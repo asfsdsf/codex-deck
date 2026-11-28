@@ -6,6 +6,7 @@ import {
   responseItemRawLine,
 } from "../unit/test-utils";
 import { test, expect } from "./helpers/codex-deck-fixture";
+import { readConversationSearchHighlights } from "./helpers/conversation-search";
 import { CodexDeckPage } from "./pages/codex-deck-page";
 
 async function pageWindow(page: Page) {
@@ -525,37 +526,38 @@ test("search jumps between virtual pages on a mobile viewport without following 
   await ui.openConversationSearch();
   await ui.searchConversation("unique-scroll-search");
   await expectPositionMatchesViewport(page);
-  await expect(page.locator(".conversation-search-match-active")).toHaveCount(
-    1,
-  );
-  await expect(
-    page.locator(".conversation-search-match-active"),
-  ).toBeInViewport();
+  await expect
+    .poll(() => readConversationSearchHighlights(page))
+    .toMatchObject({ active: 1, activeMessage: 149, activeInViewport: true });
   await expectBoundedWindow(page, 6);
   await page.getByRole("button", { name: "Next search result" }).click();
   await expectPositionMatchesViewport(page);
-  await expect(
-    page.locator(".conversation-search-match-active"),
-  ).toBeInViewport();
+  await expect
+    .poll(() => readConversationSearchHighlights(page))
+    .toMatchObject({ active: 1, activeMessage: 549, activeInViewport: true });
   await page.getByRole("button", { name: "Previous search result" }).click();
   await expectPositionMatchesViewport(page);
+  await expect
+    .poll(() => readConversationSearchHighlights(page))
+    .toMatchObject({ active: 1, activeMessage: 149, activeInViewport: true });
   const positionBeforeAppend = await page
     .locator("[data-conversation-position]")
     .getAttribute("data-current-message");
   await app.appendSessionMessage(
     "alpha",
     "assistant",
-    "Background live message",
+    "Background live message unique-scroll-search",
   );
   await expect(page.locator("[data-total-messages]")).toHaveText("601");
+  await expect(page.getByText("1/3", { exact: true })).toBeVisible();
   await expect(page.locator("[data-conversation-position]")).toHaveAttribute(
     "data-current-message",
     positionBeforeAppend!,
   );
   await expectPositionMatchesViewport(page);
-  await expect(
-    page.locator(".conversation-search-match-active"),
-  ).toBeInViewport();
+  await expect
+    .poll(() => readConversationSearchHighlights(page))
+    .toMatchObject({ active: 1, activeMessage: 149, activeInViewport: true });
 });
 
 test("steps exactly 100 messages from the topmost block and styles the message counter", async ({

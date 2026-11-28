@@ -2,7 +2,11 @@ import { test, expect } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
-import { responseItemMessageLine } from "../unit/test-utils";
+import {
+  responseItemMessageLine,
+  responseItemRawLine,
+} from "../unit/test-utils";
+import { readConversationSearchHighlights } from "./helpers/conversation-search";
 
 test.describe("codex-deck integration", () => {
   test("switches between text and block modes without crashing the conversation", async ({
@@ -221,13 +225,70 @@ test.describe("codex-deck integration", () => {
     await codexDeckPage.openConversationSearch();
     await codexDeckPage.searchConversation("launch");
 
-    await expect(page.locator("[data-conversation-search-match]")).toHaveCount(
-      2,
-    );
+    await expect
+      .poll(async () => (await readConversationSearchHighlights(page)).total)
+      .toBe(2);
     await expect(page.getByText("1/2", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "Next search result" }).click();
     await expect(page.getByText("2/2", { exact: true })).toBeVisible();
+  });
+
+  test("visits every counted search match, including collapsed blocks", async ({
+    page,
+    app,
+  }) => {
+    await appendFile(
+      join(app.rootDir, "sessions", `${app.sessions.alpha}.jsonl`),
+      [
+        responseItemRawLine({
+          type: "reasoning",
+          summary: [
+            { type: "summary_text", text: "Reasoning mentions the beacon." },
+          ],
+        }),
+        responseItemMessageLine(
+          "assistant",
+          "A **bea**con, plus [docs](https://example.com/beacon-guide).",
+        ),
+        responseItemRawLine({
+          type: "function_call",
+          call_id: "search-tool",
+          name: "exec_command",
+          arguments: JSON.stringify({ cmd: "echo beacon" }),
+        }),
+        responseItemRawLine({
+          type: "function_call_output",
+          call_id: "search-tool",
+          output: "first beacon\nsecond beacon",
+        }),
+      ].join("\n") + "\n",
+    );
+    const codexDeckPage = new CodexDeckPage(page);
+    await codexDeckPage.goto(app.baseURL);
+    await codexDeckPage.selectSession("Review the launch checklist");
+    await expect(page.getByText("docs", { exact: true })).toBeVisible();
+    await codexDeckPage.openConversationSearch();
+    await codexDeckPage.searchConversation("BEACON");
+
+    // Link targets and the collapsed reasoning/output previews are not
+    // rendered text; every counted match is painted once it is shown.
+    await expect(page.getByText("1/5", { exact: true })).toBeVisible();
+    for (let index = 1; index <= 5; index++) {
+      await expect(page.getByText(`${index}/5`, { exact: true })).toBeVisible();
+      await expect
+        .poll(() => readConversationSearchHighlights(page))
+        .toMatchObject({
+          active: 1,
+          activeText: "beacon",
+          activeInViewport: true,
+        });
+      await page.getByRole("button", { name: "Next search result" }).click();
+    }
+    await expect(page.getByText("1/5", { exact: true })).toBeVisible();
+    await expect
+      .poll(async () => (await readConversationSearchHighlights(page)).total)
+      .toBe(5);
   });
 
   test("keeps conversation search focused while typing", async ({
@@ -255,6 +316,15 @@ test.describe("codex-deck integration", () => {
     await expect(searchInput).toBeFocused();
     await expect(searchInput).toHaveValue("launch");
     await expect(page.getByText("1/2", { exact: true })).toBeVisible();
+
+    // Enter that commits an IME composition does not move to the next match.
+    await searchInput.dispatchEvent("keydown", {
+      key: "Enter",
+      isComposing: true,
+    });
+    await expect(page.getByText("1/2", { exact: true })).toBeVisible();
+    await searchInput.press("Enter");
+    await expect(page.getByText("2/2", { exact: true })).toBeVisible();
   });
 
   test("resets conversation search when switching sessions", async ({
@@ -271,9 +341,9 @@ test.describe("codex-deck integration", () => {
     await codexDeckPage.openConversationSearch();
     await codexDeckPage.searchConversation("launch");
 
-    await expect(page.locator("[data-conversation-search-match]")).toHaveCount(
-      2,
-    );
+    await expect
+      .poll(async () => (await readConversationSearchHighlights(page)).total)
+      .toBe(2);
     await expect(page.getByText("1/2", { exact: true })).toBeVisible();
 
     await codexDeckPage.selectSession("Summarize the beta release notes");
@@ -281,9 +351,9 @@ test.describe("codex-deck integration", () => {
     await expect(
       page.getByRole("searchbox", { name: "Search conversation" }),
     ).toBeHidden();
-    await expect(page.locator("[data-conversation-search-match]")).toHaveCount(
-      0,
-    );
+    await expect
+      .poll(async () => (await readConversationSearchHighlights(page)).total)
+      .toBe(0);
 
     await codexDeckPage.openConversationSearch();
     await expect(

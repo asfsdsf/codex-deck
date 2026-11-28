@@ -97,6 +97,12 @@ export function SessionSearchBar(props: SessionSearchBarProps) {
             value={query}
             onChange={(event) => onChangeQuery(event.target.value)}
             onKeyDown={(event) => {
+              // Enter or Escape that confirms or cancels an IME composition
+              // belongs to the IME, not to the search.
+              if (event.nativeEvent.isComposing) {
+                return;
+              }
+
               if (event.key === "Enter") {
                 event.preventDefault();
                 onNavigate(event.shiftKey ? "previous" : "next");
