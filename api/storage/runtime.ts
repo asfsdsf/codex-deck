@@ -763,6 +763,19 @@ export interface CodexApprovalRequest {
   availableDecisions: CodexApprovalDecisionOption[];
 }
 
+/** Server requests a thread is blocked on, keyed by request ID. */
+export interface CodexPendingThreadRequests {
+  threadId: string;
+  /** Command, file-change and permission approvals. */
+  approvalRequestIds: string[];
+  /** User-input questions and MCP elicitations. */
+  questionRequestIds: string[];
+}
+
+export interface CodexPendingRequestsResponse {
+  threads: CodexPendingThreadRequests[];
+}
+
 export interface CodexApprovalResponsePayload {
   decisionId?: string;
   grant?: "allow" | "deny";

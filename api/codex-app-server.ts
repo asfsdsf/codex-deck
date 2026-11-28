@@ -123,6 +123,7 @@ import type {
   CodexAppServerEvent,
   CodexCollabAgentState,
   CodexCollabAgentStatus,
+  CodexPendingThreadRequests,
   CodexTurnError,
 } from "./storage";
 import { CodexDeckDynamicToolHost } from "./codex-dynamic-tools";
@@ -3755,6 +3756,26 @@ export class CodexAppServerClient {
     } finally {
       pendingRequest.responseInFlight = false;
     }
+  }
+
+  /** Pending request IDs for every thread that is blocked on the user. */
+  public listPendingRequestIdsByThread(): CodexPendingThreadRequests[] {
+    const byThread = new Map<string, CodexPendingThreadRequests>();
+    const entry = (threadId: string) => {
+      let value = byThread.get(threadId);
+      if (!value) {
+        value = { threadId, approvalRequestIds: [], questionRequestIds: [] };
+        byThread.set(threadId, value);
+      }
+      return value;
+    };
+    for (const request of this.pendingApprovalRequests.values())
+      entry(request.threadId).approvalRequestIds.push(request.requestId);
+    for (const request of this.pendingUserInputRequests.values())
+      entry(request.threadId).questionRequestIds.push(request.requestId);
+    for (const { request } of this.pendingElicitations.values())
+      entry(request.threadId).questionRequestIds.push(request.requestId);
+    return [...byThread.values()];
   }
 
   public listPendingElicitations(threadId: string): CodexElicitationRequest[] {
@@ -7799,6 +7820,7 @@ export interface CodexAppServerClientFacade {
     response: CodexUserInputResponsePayload,
   ) => Promise<void>;
   listPendingApprovalRequests?: (threadId: string) => CodexApprovalRequest[];
+  listPendingRequestIdsByThread?: () => CodexPendingThreadRequests[];
   submitApproval?: (
     threadId: string,
     requestId: string,
@@ -7971,6 +7993,8 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
     ) => client!.submitUserInput(threadId, requestId, response),
     listPendingApprovalRequests: (threadId: string) =>
       client!.listPendingApprovalRequests(threadId),
+    listPendingRequestIdsByThread: () =>
+      client!.listPendingRequestIdsByThread(),
     submitApproval: (
       threadId: string,
       requestId: string,

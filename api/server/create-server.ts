@@ -91,6 +91,8 @@ import {
   type CodexUserInputResponsePayload,
   type CodexApprovalRequest,
   type CodexApprovalResponsePayload,
+  type CodexPendingRequestsResponse,
+  type CodexPendingThreadRequests,
   type CreateCodexThreadRequest,
   type SendCodexMessageInputItem,
   type SendCodexMessageRequest,
@@ -5945,6 +5947,22 @@ export function createServer(options: ServerOptions) {
       }
     },
   );
+
+  app.get("/api/codex/requests/pending", (c) => {
+    try {
+      const client = getCodexAppServerClient();
+      const threads: CodexPendingThreadRequests[] =
+        typeof client.listPendingRequestIdsByThread === "function"
+          ? client.listPendingRequestIdsByThread()
+          : [];
+      return c.json({ threads } satisfies CodexPendingRequestsResponse);
+    } catch (error) {
+      console.warn(
+        `[codex-deck] degraded pending requests response: ${toErrorMessage(error)}`,
+      );
+      return c.json({ threads: [] } satisfies CodexPendingRequestsResponse);
+    }
+  });
 
   app.get("/api/codex/threads/:id/requests/approvals", async (c) => {
     const threadId = c.req.param("id")?.trim();

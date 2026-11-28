@@ -40,7 +40,8 @@ This document records the current button-to-command mapping for the Workflow pan
 - When `Init` is triggered from the Workflow bottom composer with draft content, the first bootstrap message now includes a handoff hint and embeds the draft as the user's first request, so a second manual `Send` is not required.
 - When a workflow has no `workflow.boundSession`, slash-command suggestions are hidden and `/...` input is treated as ordinary draft text until the workflow is initialized.
 - In the Codex message viewport, when the selected session matches `workflow.boundSession`, a `Workflow` button appears under the header at the top-left and jumps to the first matching workflow.
-- In the left Codex session list, workflow-linked sessions show an inline role label before the title: `scheduler`, `flow task`, or `flow chat`.
+- In the left Codex session list, workflow-linked sessions show a role label: `scheduler`, `flow task`, or `flow chat`. Compact rows place it before the title, comfortable rows on the detail line, and the row's hover card repeats it.
+- The left Workflow list shares the session list's rows: a one-line title in compact density (the hover card shows the full title, path and times), the time on the right, and **Delete workflow** in the row's `…` menu or right-click menu. Grouping, pins and view options apply to the Codex session list only.
 - In the main Workflow viewport header, the right-pane toggle is UI-only and does not invoke `codex-deck-flow`.
 - In Workflow view, the right pane now reads diff/file-tree/file-content/skills from the selected workflow's `projectRoot` even when no workflow session is bound.
 - In the Workflow `History` tab, entries render as structured cards with status badges, task/session jump buttons, and syntax-highlighted JSON blocks for payloads and remaining details instead of a single raw event dump.

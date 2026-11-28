@@ -13,7 +13,7 @@ import {
 import { useDeckPluginContributions } from "../hooks/use-deck-plugin-contributions";
 import {
   DeckPluginSessionTips,
-  DeckPluginSessionToggles,
+  buildDeckPluginSessionRowExtensions,
   PluginHookWaitingBanner,
   type PluginHookWaitBannerProps,
 } from "../components/deck-plugin-contributions";
@@ -117,7 +117,9 @@ import {
   normalizeSessionSelectionId,
   resolveSessionSelection,
 } from "../session-selection";
-import SessionList from "../../builtin-plugins/sessions/client";
+import SessionList, {
+  NewSessionPopover,
+} from "../../builtin-plugins/sessions/client";
 import SessionDeleteDialog, {
   type SessionDeleteMode,
 } from "../components/session-delete-dialog";
@@ -316,6 +318,7 @@ import {
   startCodexSideThread,
   compactCodexThread,
   archiveCodexThread,
+  listCodexPendingRequests,
   getCodexThreadGoal,
   clearCodexThreadGoal,
   setCodexThreadGoal,
@@ -394,6 +397,16 @@ import {
   trackSessionRunning,
   type TrackedSessionStatusMap,
 } from "../session-status";
+import {
+  applyPendingRequestChange,
+  countPendingRequests,
+  getSessionActivityTime,
+  getSessionPinsStorageKey,
+  persistPinnedSessionIds,
+  readPinnedSessionIds,
+  togglePinnedSessionId,
+  type PendingRequestIdsByThread,
+} from "../session-list-model";
 import {
   createSettleChimeTracker,
   playSessionSettleChime,
@@ -1494,6 +1507,11 @@ export default function CodexDeckApp() {
     useState<TrackedSessionStatusMap>(() =>
       readTrackedSessionStatuses(undefined, MAIN_CODEX_HOME_ID),
     );
+  const [pinnedSessionIds, setPinnedSessionIds] = useState<string[]>(() =>
+    readPinnedSessionIds(undefined, MAIN_CODEX_HOME_ID),
+  );
+  const [pendingRequestIdsByThread, setPendingRequestIdsByThread] =
+    useState<PendingRequestIdsByThread>({});
   const [connectionFailureNotice, setConnectionFailureNotice] =
     useState<ConnectionFailureNotice | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
@@ -2106,6 +2124,8 @@ export default function CodexDeckApp() {
     setTrackedSessionStatuses(
       readTrackedSessionStatuses(undefined, normalizedHomeId),
     );
+    setPinnedSessionIds(readPinnedSessionIds(undefined, normalizedHomeId));
+    setPendingRequestIdsByThread({});
     setNewSessionCwdState(EMPTY_NEW_SESSION_CWD_STATE);
     setPendingUserMessagesBySession({});
     pendingUserMessagesBySessionRef.current = {};
@@ -3596,6 +3616,75 @@ export default function CodexDeckApp() {
     [setThreadUnread, showCommandNoticeForDuration],
   );
 
+  const handleToggleSessionPin = useCallback(
+    (sessionId: string) => {
+      setPinnedSessionIds((current) => {
+        const next = togglePinnedSessionId(current, sessionId);
+        persistPinnedSessionIds(next, undefined, selectedCodexHomeId);
+        return next;
+      });
+    },
+    [selectedCodexHomeId],
+  );
+
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (
+        event.key !== null &&
+        event.key !== getSessionPinsStorageKey(selectedCodexHomeId)
+      )
+        return;
+      setPinnedSessionIds(readPinnedSessionIds(undefined, selectedCodexHomeId));
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [selectedCodexHomeId]);
+
+  const handleCopySessionListText = useCallback(
+    (text: string, description: string) => {
+      void copyTextToClipboard(text).then(
+        () => showCommandNoticeForDuration(`Copied ${description}.`),
+        (error) =>
+          setInteractionError(
+            error instanceof Error ? error.message : String(error),
+          ),
+      );
+    },
+    [showCommandNoticeForDuration],
+  );
+
+  const sessionTogglePlugins = useMemo(
+    () =>
+      (pluginContributions.snapshot?.plugins ?? []).filter(
+        (plugin) => plugin.contributions.sessionToggle,
+      ),
+    [pluginContributions.snapshot],
+  );
+  const togglePluginSession = pluginContributions.toggle;
+  const getSessionRowExtensions = useCallback(
+    (threadId: string) =>
+      buildDeckPluginSessionRowExtensions(
+        sessionTogglePlugins,
+        threadId,
+        togglePluginSession,
+      ),
+    [sessionTogglePlugins, togglePluginSession],
+  );
+
+  const recentSessionProjects = useMemo(() => {
+    const latest = new Map<string, number>();
+    for (const session of sessions) {
+      if (!session.project) continue;
+      const time = getSessionActivityTime(session);
+      if (time > (latest.get(session.project) ?? -1))
+        latest.set(session.project, time);
+    }
+    return [...latest]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([project]) => project);
+  }, [sessions]);
+
   useEffect(() => {
     if (!apiReady || !isPageVisible) {
       return;
@@ -5018,6 +5107,72 @@ export default function CodexDeckApp() {
     setLoading(false);
   }, []);
 
+  // Approvals and questions a session waits on, for the session list. A
+  // snapshot is fetched with every full session list; stream events keep it
+  // current and are replayed over a snapshot that was in flight.
+  const pendingRequestsRefreshRef = useRef<{
+    id: number;
+    changes: Parameters<typeof applyPendingRequestChange>[1][];
+  } | null>(null);
+  const pendingRequestsRefreshIdRef = useRef(0);
+  const refreshPendingRequests = useCallback(() => {
+    const generation = codexHomeGenerationRef.current;
+    const id = ++pendingRequestsRefreshIdRef.current;
+    pendingRequestsRefreshRef.current = { id, changes: [] };
+    void listCodexPendingRequests().then(
+      (threads) => {
+        const refresh = pendingRequestsRefreshRef.current;
+        if (codexHomeGenerationRef.current !== generation || refresh?.id !== id)
+          return;
+        pendingRequestsRefreshRef.current = null;
+        let next: PendingRequestIdsByThread = {};
+        for (const thread of threads) {
+          if (
+            !thread.approvalRequestIds.length &&
+            !thread.questionRequestIds.length
+          )
+            continue;
+          next[thread.threadId] = {
+            approvals: [...thread.approvalRequestIds],
+            questions: [...thread.questionRequestIds],
+          };
+        }
+        for (const change of refresh.changes)
+          next = applyPendingRequestChange(next, change);
+        setPendingRequestIdsByThread(next);
+      },
+      () => {
+        if (pendingRequestsRefreshRef.current?.id === id)
+          pendingRequestsRefreshRef.current = null;
+      },
+    );
+  }, []);
+  const trackPendingRequestEvent = useCallback((event: CodexAppServerEvent) => {
+    if (
+      event.type !== "approval_requests_changed" &&
+      event.type !== "user_input_requests_changed" &&
+      event.type !== "elicitation_requests_changed"
+    )
+      return;
+    const change = {
+      kind:
+        event.type === "approval_requests_changed"
+          ? ("approval" as const)
+          : ("question" as const),
+      threadId: event.threadId,
+      requestId: event.requestId,
+      pending: event.pending,
+    };
+    pendingRequestsRefreshRef.current?.changes.push(change);
+    setPendingRequestIdsByThread((current) =>
+      applyPendingRequestChange(current, change),
+    );
+  }, []);
+  const pendingRequestCounts = useMemo(
+    () => countPendingRequests(pendingRequestIdsByThread),
+    [pendingRequestIdsByThread],
+  );
+
   useEffect(() => {
     if (!apiReady || !isPageVisible) {
       return;
@@ -5032,6 +5187,7 @@ export default function CodexDeckApp() {
         });
         handleSessionsFull(event);
         publishCodexRuntimeEvent(null);
+        refreshPendingRequests();
       },
       onSessionsUpdate: (sessions) => {
         if (codexHomeGenerationRef.current !== generation) return;
@@ -5065,6 +5221,7 @@ export default function CodexDeckApp() {
       },
       onCodexAppServerEvent: (event) => {
         if (codexHomeGenerationRef.current === generation) {
+          trackPendingRequestEvent(event);
           handleCodexAppServerEvent(event);
         }
       },
@@ -5083,6 +5240,8 @@ export default function CodexDeckApp() {
     handleSkillsChanged,
     handleCodexAppServerEvent,
     handleSessionsError,
+    refreshPendingRequests,
+    trackPendingRequestEvent,
     selectedCodexHomeId,
   ]);
 
@@ -8900,7 +9059,7 @@ export default function CodexDeckApp() {
           ...current,
           [threadId]: name,
         }));
-        showCommandNoticeForDuration("Renamed current thread.");
+        showCommandNoticeForDuration("Renamed session.");
         return true;
       } catch (error) {
         setInteractionError(
@@ -12500,7 +12659,8 @@ export default function CodexDeckApp() {
             )
           }
           controls={
-            !leftPluginEntry && (
+            !leftPluginEntry &&
+            centerView !== "session" && (
               <>
                 {" "}
                 <label
@@ -12676,20 +12836,67 @@ export default function CodexDeckApp() {
               }
               onSelectSession={handleSelectLeftPaneItem}
               onRequestDeleteSession={handleRequestDeleteLeftPaneItem}
-              renderSessionControls={
-                centerView === "session" &&
-                pluginContributions.snapshot?.plugins.some(
-                  (p) => p.contributions.sessionToggle,
-                )
-                  ? (id, placement) => (
-                      <DeckPluginSessionToggles
-                        plugins={pluginContributions.snapshot!.plugins}
-                        placement={placement}
-                        threadId={id}
-                        onToggle={pluginContributions.toggle}
-                      />
-                    )
+              enableViewOptions={centerView === "session"}
+              toolbarActions={
+                centerView === "session" ? (
+                  <NewSessionPopover
+                    cwd={newSessionCwd}
+                    placeholder={newSessionPlaceholder}
+                    onCwdChange={(value) =>
+                      setNewSessionCwdState(
+                        setNewSessionCwdFromUserInput(value),
+                      )
+                    }
+                    onCreate={(cwd) => handleCreateSession(cwd)}
+                    creating={creatingSession}
+                    recentProjects={recentSessionProjects}
+                  />
+                ) : undefined
+              }
+              pinnedSessionIds={pinnedSessionIds}
+              onTogglePin={
+                centerView === "session" ? handleToggleSessionPin : undefined
+              }
+              onRenameSession={
+                centerView === "session" ? handleRenameThread : undefined
+              }
+              onArchiveSession={
+                centerView === "session"
+                  ? (threadId) => void handleArchiveThread(threadId)
                   : undefined
+              }
+              onCreateSessionInProject={
+                centerView === "session"
+                  ? (project) => void handleCreateSession(project)
+                  : undefined
+              }
+              pendingRequests={
+                centerView === "session" ? pendingRequestCounts : undefined
+              }
+              getRowExtensions={
+                centerView === "session" && sessionTogglePlugins.length
+                  ? getSessionRowExtensions
+                  : undefined
+              }
+              projectOptions={projects}
+              projectFilter={centerView === "session" ? selectedProject : null}
+              onProjectFilterChange={
+                centerView === "session"
+                  ? (project) => {
+                      setSelectedProject(project);
+                      setNewSessionCwdState(
+                        clearNewSessionCwdForProjectSelection(),
+                      );
+                    }
+                  : undefined
+              }
+              onCopyText={handleCopySessionListText}
+              copyIdLabel={
+                centerView === "terminal"
+                  ? "Copy terminal ID"
+                  : centerView === "workflow"
+                    ? "Copy workflow ID"
+                    : "Copy session ID"
               }
               onToggleReadReceipt={
                 centerView === "session" ? handleToggleReadReceipt : undefined
@@ -12735,7 +12942,6 @@ export default function CodexDeckApp() {
                     ? "Delete workflow"
                     : "Delete session"
               }
-              searchControls={null}
               onDeepSearch={
                 centerView === "session" ? searchSessionContent : undefined
               }

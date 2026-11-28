@@ -1,6 +1,27 @@
 import { useEffect, useState } from "react";
-import { Loader2, Redo2, Sparkles, SkipForward, X } from "lucide-react";
+import {
+  Bell,
+  Bookmark,
+  Bot,
+  Brain,
+  Clock3,
+  Eye,
+  Flag,
+  Loader2,
+  Puzzle,
+  Redo2,
+  RefreshCw,
+  ShieldCheck,
+  SkipForward,
+  Sparkles,
+  Star,
+  Wrench,
+  X,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
 import type { DeckPluginContributionsSnapshot } from "../../api/deck-plugin-manifest";
+import type { SessionRowExtension } from "../../builtin-plugins/sessions/types";
 
 export interface PluginHookWaitBannerProps {
   pluginName: string;
@@ -163,71 +184,70 @@ export function PluginHookWaitingBanner({
 }
 
 type Plugin = DeckPluginContributionsSnapshot["plugins"][number];
-export function DeckPluginSessionToggles({
-  plugins,
-  placement,
-  threadId,
-  onToggle,
-}: {
-  plugins: Plugin[];
-  placement: "actions" | "below";
-  threadId: string;
+
+/** Icons a plugin may name in `sessionToggle.icon`; unknown names use Puzzle. */
+export const DECK_PLUGIN_SESSION_ICONS: Record<string, LucideIcon> = {
+  bell: Bell,
+  bookmark: Bookmark,
+  bot: Bot,
+  brain: Brain,
+  clock: Clock3,
+  eye: Eye,
+  flag: Flag,
+  redo: Redo2,
+  refresh: RefreshCw,
+  shield: ShieldCheck,
+  sparkles: Sparkles,
+  star: Star,
+  wrench: Wrench,
+  zap: Zap,
+};
+
+export function getDeckPluginSessionIcon(name: string | undefined): LucideIcon {
+  return (name && DECK_PLUGIN_SESSION_ICONS[name]) || Puzzle;
+}
+
+function describePluginStatus(
+  plugin: Plugin,
+  threadId: string,
+): string | undefined {
+  if (plugin.workerError) return "Worker unavailable";
+  const status = plugin.statuses[threadId];
+  if (!status) return undefined;
+  const phase = status.phase.replaceAll("_", " ");
+  return status.reason ? `${phase}: ${status.reason}` : phase;
+}
+
+/**
+ * Session-row extensions for every plugin with a session toggle: the row
+ * shows the declared icon while the toggle is on, the hover card shows its
+ * state, and the row menu switches it.
+ */
+export function buildDeckPluginSessionRowExtensions(
+  plugins: Plugin[],
+  threadId: string,
   onToggle: (
     pluginId: string,
     threadId: string,
     enabled: boolean,
-  ) => Promise<void>;
-}) {
-  const [pending, setPending] = useState<string | null>(null);
-  const compact = placement === "actions";
-  const buttons = plugins.flatMap((plugin) => {
+  ) => Promise<void>,
+): SessionRowExtension[] {
+  return plugins.flatMap((plugin) => {
     const toggle = plugin.contributions.sessionToggle;
-    if (!toggle || (plugin.id === "auto-recovery") !== compact) return [];
-    const enabled = plugin.sessions[threadId] === true;
-    return (
-      <button
-        key={plugin.id}
-        type="button"
-        role="switch"
-        aria-checked={enabled}
-        aria-label={`${toggle.label} ${threadId}`}
-        disabled={pending === plugin.id}
-        title={
-          compact ? `${toggle.label} (${enabled ? "on" : "off"})` : toggle.label
-        }
-        className={
-          compact
-            ? "inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:bg-zinc-700/60 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 aria-checked:bg-cyan-500/10 aria-checked:text-cyan-400 aria-checked:opacity-100 disabled:cursor-wait"
-            : "inline-flex min-h-7 items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-2 text-[11px] text-zinc-400 hover:bg-zinc-800 aria-checked:border-cyan-500 aria-checked:text-cyan-400 disabled:opacity-50"
-        }
-        onClick={(event) => {
-          event.stopPropagation();
-          setPending(plugin.id);
-          void onToggle(plugin.id, threadId, !enabled).finally(() =>
-            setPending(null),
-          );
-        }}
-      >
-        {compact ? (
-          <Redo2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-        ) : (
-          <>
-            <span
-              aria-hidden="true"
-              className={`h-1.5 w-1.5 rounded-full ${enabled ? "bg-cyan-500" : "bg-zinc-400"}`}
-            />
-            {toggle.label}
-          </>
-        )}
-      </button>
-    );
+    if (!toggle) return [];
+    const active = plugin.sessions[threadId] === true;
+    return [
+      {
+        id: plugin.id,
+        label: toggle.label,
+        icon: getDeckPluginSessionIcon(toggle.icon),
+        indicator: toggle.indicator ?? "trailing",
+        active,
+        detail: active ? describePluginStatus(plugin, threadId) : undefined,
+        onToggle: () => onToggle(plugin.id, threadId, !active),
+      },
+    ];
   });
-  if (compact || !buttons.length) return <>{buttons}</>;
-  return (
-    <div className="col-span-full flex flex-wrap gap-1 px-2.5 pb-1.5">
-      {buttons}
-    </div>
-  );
 }
 
 export function DeckPluginSessionTips({

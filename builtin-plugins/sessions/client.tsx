@@ -1,118 +1,83 @@
 import {
-  useState,
-  useMemo,
-  useEffect,
   memo,
+  useCallback,
+  useEffect,
+  useMemo,
   useRef,
+  useState,
   type ReactNode,
   type RefObject,
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { formatSessionTimeLabel } from "../../web/utils";
-import type { SessionStatus } from "../../web/session-status";
+import {
+  Archive,
+  Copy,
+  Folder,
+  Mail,
+  MailOpen,
+  PencilLine,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import type {
   SessionContentSearchCommand,
   SessionContentSearchResponse,
 } from "@codex-deck/api";
+import {
+  DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+  SESSION_GROUP_INITIAL_LIMIT,
+  SESSION_GROUP_SHOW_MORE_STEP,
+  buildSessionListGroups,
+  formatAbsoluteSessionTime,
+  formatCompactRelativeTime,
+  getGroupVisibleCount,
+  getSessionRowState,
+  getSessionSortTime,
+  matchesSessionListShow,
+  persistCollapsedSessionGroups,
+  persistSessionListViewOptions,
+  readCollapsedSessionGroups,
+  readSessionListViewOptions,
+  type SessionListGroup,
+  type SessionListShow,
+  type SessionListViewOptions,
+  type SessionPendingRequests,
+  type SessionRowState,
+} from "../../web/session-list-model";
+import {
+  FloatingPanel,
+  MenuItem,
+  MenuSeparator,
+  type PopoverAnchor,
+} from "./popover";
+import {
+  SessionGroupHeader,
+  SessionRow,
+  ShowMoreRow,
+  Spinner,
+  type GroupAggregate,
+} from "./session-row";
+import { SessionHoverCard } from "./session-hover-card";
+import { SessionListViewOptionsButton } from "./view-options";
+import type { SessionListItem, SessionRowExtension } from "./types";
 
-interface SessionListItem {
-  id: string;
-  display: string;
-  projectName: string;
-  createdAt?: number;
-  lastUserMessageAt?: number;
-  timestamp: number;
-  workflowRoleLabel?: string | null;
-  sessionType?: "diff-guide" | "review" | "side";
-  status?: SessionStatus;
-  /** Shared Codex read receipt; absent when the app-server has none. */
-  readReceipt?: "read" | "unread" | null;
-  /** Named Codex project/section ("Project · Section"), if assigned. */
-  organizationLabel?: string | null;
-  origin?: { attached?: boolean };
-}
+export type { SessionListItem, SessionRowExtension } from "./types";
+export { NewSessionPopover } from "./new-session-popover";
 
-function SessionStatusIcon({
-  status,
-  shared,
-}: {
-  status: SessionStatus;
-  shared?: boolean;
-}) {
-  const label =
-    status === "running"
-      ? "Running"
-      : status === "unreviewed"
-        ? shared
-          ? "Unread"
-          : "Unreviewed"
-        : "Completed";
+const HOVER_CARD_DELAY_MS = 700;
+const HOVER_CARD_CLOSE_MS = 120;
+const HOVER_CARD_WARM_MS = 400;
+const NO_EXTENSIONS: SessionRowExtension[] = [];
 
-  return (
-    <span
-      role="img"
-      aria-label={label}
-      title={label}
-      className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center ${
-        status === "running"
-          ? "text-cyan-400"
-          : status === "unreviewed"
-            ? "text-amber-400"
-            : "text-emerald-500/80"
-      }`}
-    >
-      {status === "running" ? (
-        <svg
-          className="h-3 w-3 animate-spin"
-          fill="none"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-        >
-          <circle
-            className="opacity-25"
-            cx="12"
-            cy="12"
-            r="9"
-            stroke="currentColor"
-            strokeWidth="3"
-          />
-          <path
-            className="opacity-90"
-            d="M12 3a9 9 0 018.5 6"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeWidth="3"
-          />
-        </svg>
-      ) : status === "unreviewed" ? (
-        <svg
-          className="h-3 w-3"
-          fill="currentColor"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="6" />
-        </svg>
-      ) : (
-        <svg
-          className="h-3 w-3"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="9" strokeWidth="2" />
-          <path
-            d="m8.5 12 2.25 2.25L15.75 9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth="2"
-          />
-        </svg>
-      )}
-    </span>
-  );
-}
+const SHOW_FILTER_LABELS: Record<Exclude<SessionListShow, "all">, string> = {
+  unread: "Unread",
+  running: "Running",
+  waiting: "Waiting for you",
+};
 
 interface SessionListProps {
   sessions: SessionListItem[];
@@ -127,16 +92,72 @@ interface SessionListProps {
   noMatchLabel?: string;
   countLabel?: string;
   deleteButtonLabel?: string;
-  searchControls?: ReactNode;
-  renderSessionControls?: (
-    sessionId: string,
-    placement: "actions" | "below",
-  ) => ReactNode;
+  copyIdLabel?: string;
   searchPlaceholder?: string;
   onDeepSearch?: (
     query: string,
     includeAttachedThreads: boolean,
   ) => Promise<SessionContentSearchResponse>;
+  /** Grouping, sorting, filters and pins; off keeps the given order. */
+  enableViewOptions?: boolean;
+  toolbarActions?: ReactNode;
+  pinnedSessionIds?: readonly string[];
+  onTogglePin?: (sessionId: string) => void;
+  onRenameSession?: (sessionId: string, name: string) => Promise<boolean>;
+  onArchiveSession?: (sessionId: string) => void;
+  onCreateSessionInProject?: (project: string) => void;
+  pendingRequests?: Readonly<Record<string, SessionPendingRequests>>;
+  getRowExtensions?: (sessionId: string) => SessionRowExtension[];
+  projectOptions?: readonly string[];
+  projectFilter?: string | null;
+  onProjectFilterChange?: (project: string | null) => void;
+  onCopyText?: (text: string, description: string) => void;
+}
+
+type ListEntry =
+  | {
+      type: "header";
+      key: string;
+      group: SessionListGroup<SessionListItem>;
+      collapsed: boolean;
+      aggregate: GroupAggregate;
+    }
+  | { type: "row"; key: string; session: SessionListItem }
+  | {
+      type: "more";
+      key: string;
+      groupKey: string;
+      remaining: number;
+      canShowLess: boolean;
+    };
+
+type MenuState =
+  | {
+      kind: "session";
+      sessionId: string;
+      anchor: PopoverAnchor;
+      trigger: HTMLElement | null;
+    }
+  | {
+      kind: "group";
+      group: SessionListGroup<SessionListItem>;
+      anchor: PopoverAnchor;
+      trigger: HTMLElement | null;
+    };
+
+function copyWithFallback(text: string): void {
+  void navigator.clipboard?.writeText(text).catch(() => undefined);
+}
+
+function matchesQuery(session: SessionListItem, query: string): boolean {
+  return [
+    session.display,
+    session.projectName,
+    session.project,
+    session.id,
+    session.organizationLabel,
+    session.workflowRoleLabel,
+  ].some((value) => value?.toLowerCase().includes(query));
 }
 
 const SessionList = memo(function SessionList(props: SessionListProps) {
@@ -153,19 +174,25 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     noMatchLabel = "No sessions match",
     countLabel = "session",
     deleteButtonLabel = "Delete session",
-    searchControls,
-    renderSessionControls,
+    copyIdLabel = "Copy session ID",
     searchPlaceholder = "Search...",
     onDeepSearch,
+    enableViewOptions = false,
+    toolbarActions,
+    pinnedSessionIds,
+    onTogglePin,
+    onRenameSession,
+    onArchiveSession,
+    onCreateSessionInProject,
+    pendingRequests,
+    getRowExtensions,
+    projectOptions,
+    projectFilter,
+    onProjectFilterChange,
+    onCopyText,
   } = props;
+
   const [search, setSearch] = useState("");
-  const [includeAttached, setIncludeAttached] = useState(false);
-  const includeAttachedInSearch = Boolean(
-    onDeepSearch && search.trim() && includeAttached,
-  );
-  const hasAttached = Boolean(
-    onDeepSearch && sessions.some((session) => session.origin?.attached),
-  );
   const [deepSearchResult, setDeepSearchResult] = useState<{
     query: string;
     sessionIds: Set<string>;
@@ -173,8 +200,45 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   } | null>(null);
   const [deepSearchLoading, setDeepSearchLoading] = useState(false);
   const [deepSearchError, setDeepSearchError] = useState<string | null>(null);
-  const parentRef = useRef<HTMLDivElement>(null);
   const deepSearchRequestIdRef = useRef(0);
+
+  const [storedViewOptions, setStoredViewOptions] =
+    useState<SessionListViewOptions>(() => readSessionListViewOptions());
+  const viewOptions: SessionListViewOptions = enableViewOptions
+    ? storedViewOptions
+    : {
+        ...DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+        groupBy: "none",
+        density: storedViewOptions.density,
+      };
+  const updateViewOptions = useCallback((next: SessionListViewOptions) => {
+    setStoredViewOptions(next);
+    persistSessionListViewOptions(next);
+  }, []);
+
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
+    () => new Set(readCollapsedSessionGroups()),
+  );
+  const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const parentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const query = search.trim().toLowerCase();
+  const searching = query.length > 0;
+  const includeAttached = enableViewOptions && viewOptions.includeSideChats;
+  const hasAttached = useMemo(
+    () => sessions.some((session) => session.origin?.attached),
+    [sessions],
+  );
 
   const handleSearchChange = (value: string) => {
     deepSearchRequestIdRef.current += 1;
@@ -185,29 +249,22 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   };
 
   const handleDeepSearch = async () => {
-    const query = search.trim();
-    if (!query || !onDeepSearch || deepSearchLoading) {
-      return;
-    }
-
+    const trimmed = search.trim();
+    if (!trimmed || !onDeepSearch || deepSearchLoading) return;
     const requestId = deepSearchRequestIdRef.current + 1;
     deepSearchRequestIdRef.current = requestId;
     setDeepSearchLoading(true);
     setDeepSearchError(null);
     try {
-      const result = await onDeepSearch(query, includeAttachedInSearch);
-      if (deepSearchRequestIdRef.current !== requestId) {
-        return;
-      }
+      const result = await onDeepSearch(trimmed, includeAttached);
+      if (deepSearchRequestIdRef.current !== requestId) return;
       setDeepSearchResult({
-        query,
+        query: trimmed,
         sessionIds: new Set(result.sessionIds),
         command: result.command,
       });
     } catch (error) {
-      if (deepSearchRequestIdRef.current !== requestId) {
-        return;
-      }
+      if (deepSearchRequestIdRef.current !== requestId) return;
       setDeepSearchResult(null);
       setDeepSearchError(
         error instanceof Error ? error.message : "Deep search failed.",
@@ -219,42 +276,178 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     }
   };
 
-  const filteredSessions = useMemo(() => {
-    const visible = sessions.filter(
-      (session) => includeAttachedInSearch || !session.origin?.attached,
-    );
-    if (!search.trim()) return visible;
-    if (onDeepSearch && deepSearchResult?.query === search.trim()) {
-      return visible.filter((session) =>
-        deepSearchResult.sessionIds.has(session.id),
+  const pinnedSet = useMemo(
+    () => new Set(enableViewOptions ? (pinnedSessionIds ?? []) : []),
+    [enableViewOptions, pinnedSessionIds],
+  );
+
+  const rowStates = useMemo(() => {
+    const states = new Map<string, SessionRowState>();
+    for (const session of sessions) {
+      states.set(
+        session.id,
+        getSessionRowState(session.status, pendingRequests?.[session.id]),
       );
     }
-    const query = search.toLowerCase();
+    return states;
+  }, [pendingRequests, sessions]);
+  const stateOf = useCallback(
+    (id: string): SessionRowState => rowStates.get(id) ?? { kind: "idle" },
+    [rowStates],
+  );
+
+  const visibleSessions = useMemo(() => {
+    const visible = sessions.filter(
+      (session) => includeAttached || !session.origin?.attached,
+    );
+    const deepMatches =
+      onDeepSearch && deepSearchResult?.query === search.trim()
+        ? deepSearchResult.sessionIds
+        : null;
     return visible.filter(
       (session) =>
-        session.display.toLowerCase().includes(query) ||
-        session.projectName.toLowerCase().includes(query),
+        (!searching ||
+          (deepMatches
+            ? deepMatches.has(session.id)
+            : matchesQuery(session, query))) &&
+        matchesSessionListShow(stateOf(session.id), viewOptions.show),
     );
   }, [
     deepSearchResult,
-    includeAttachedInSearch,
+    includeAttached,
     onDeepSearch,
-    sessions,
+    query,
     search,
+    searching,
+    sessions,
+    stateOf,
+    viewOptions.show,
   ]);
 
+  const groups = useMemo((): SessionListGroup<SessionListItem>[] => {
+    if (!enableViewOptions) {
+      return visibleSessions.length
+        ? [
+            {
+              key: "all",
+              kind: "all",
+              label: "",
+              time: 0,
+              sessions: visibleSessions,
+            },
+          ]
+        : [];
+    }
+    return buildSessionListGroups(visibleSessions, {
+      groupBy: searching ? "none" : viewOptions.groupBy,
+      sortBy: viewOptions.sortBy,
+      pinnedIds: searching ? undefined : pinnedSet,
+      now,
+    });
+  }, [
+    enableViewOptions,
+    now,
+    pinnedSet,
+    searching,
+    viewOptions.groupBy,
+    viewOptions.sortBy,
+    visibleSessions,
+  ]);
+
+  const entries = useMemo((): ListEntry[] => {
+    const list: ListEntry[] = [];
+    const limitGroups =
+      enableViewOptions && !searching && viewOptions.show === "all";
+    for (const group of groups) {
+      const collapsed = Boolean(group.label) && collapsedGroups.has(group.key);
+      if (group.label) {
+        const aggregate: GroupAggregate = { running: 0, waiting: 0, unread: 0 };
+        for (const session of group.sessions) {
+          const kind = stateOf(session.id).kind;
+          if (kind === "running") aggregate.running += 1;
+          else if (kind === "waiting") aggregate.waiting += 1;
+          else if (kind === "unread") aggregate.unread += 1;
+        }
+        list.push({
+          type: "header",
+          key: `header:${group.key}`,
+          group,
+          collapsed,
+          aggregate,
+        });
+      }
+      if (collapsed) continue;
+      let visibleCount = group.sessions.length;
+      const limit = groupLimits[group.key] ?? SESSION_GROUP_INITIAL_LIMIT;
+      if (limitGroups && group.kind === "project") {
+        visibleCount = getGroupVisibleCount(
+          group.sessions,
+          limit,
+          (session) =>
+            session.id === selectedSession ||
+            stateOf(session.id).kind !== "idle",
+        );
+        const selectedIndex = selectedSession
+          ? group.sessions.findIndex(
+              (session) => session.id === selectedSession,
+            )
+          : -1;
+        visibleCount = Math.max(visibleCount, selectedIndex + 1);
+      }
+      for (const session of group.sessions.slice(0, visibleCount)) {
+        list.push({ type: "row", key: `row:${session.id}`, session });
+      }
+      const remaining = group.sessions.length - visibleCount;
+      const canShowLess = limit > SESSION_GROUP_INITIAL_LIMIT;
+      if (
+        limitGroups &&
+        group.kind === "project" &&
+        (remaining > 0 || canShowLess)
+      ) {
+        list.push({
+          type: "more",
+          key: `more:${group.key}`,
+          groupKey: group.key,
+          remaining,
+          canShowLess,
+        });
+      }
+    }
+    return list;
+  }, [
+    collapsedGroups,
+    enableViewOptions,
+    groupLimits,
+    groups,
+    searching,
+    selectedSession,
+    stateOf,
+    viewOptions.show,
+  ]);
+
+  const compact = viewOptions.density === "compact";
   const virtualizer = useVirtualizer({
-    count: filteredSessions.length,
+    count: entries.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: () => 76,
+    estimateSize: (index) => {
+      const entry = entries[index];
+      if (entry?.type === "header") return index === 0 ? 28 : 36;
+      if (entry?.type === "more") return 28;
+      return compact ? 34 : 58;
+    },
+    getItemKey: (index) => entries[index]?.key ?? index,
     overscan: 10,
     measureElement: (element) => element.getBoundingClientRect().height,
   });
   const virtualItems = virtualizer.getVirtualItems();
+
   const visibleSessionIds = onVisibleSessionIdsChange
     ? virtualItems
-        .map(({ index }) => filteredSessions[index]?.id)
-        .filter(Boolean)
+        .map(({ index }) => {
+          const entry = entries[index];
+          return entry?.type === "row" ? entry.session.id : null;
+        })
+        .filter((id): id is string => Boolean(id))
         .sort()
         .join("\n")
     : "";
@@ -264,151 +457,486 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     );
   }, [onVisibleSessionIdsChange, visibleSessionIds]);
 
-  return (
-    <div className="session-list-surface h-full overflow-hidden bg-zinc-950 flex flex-col">
-      <div className="mx-2 mb-1 space-y-2 rounded-lg px-2 py-1.5 transition-colors focus-within:bg-zinc-800/50 hover:bg-zinc-800/40">
-        <div className="flex min-w-0 items-center gap-2 text-zinc-500">
-          {searchControls ? (
-            <div className="flex shrink-0 items-center gap-2">
-              {searchControls}
-            </div>
+  // Bring a newly selected session into view, also when it was selected
+  // elsewhere (a new session, a notification, a workflow shortcut).
+  const pendingRevealRef = useRef<string | null>(selectedSession);
+  useEffect(() => {
+    pendingRevealRef.current = selectedSession;
+  }, [selectedSession]);
+  useEffect(() => {
+    const target = pendingRevealRef.current;
+    if (!target) return;
+    const index = entries.findIndex(
+      (entry) => entry.type === "row" && entry.session.id === target,
+    );
+    if (index < 0) return;
+    pendingRevealRef.current = null;
+    virtualizer.scrollToIndex(index, { align: "auto" });
+  }, [entries, selectedSession, virtualizer]);
+
+  // Hover card: opens after a dwell, then follows the pointer between rows.
+  const [hoverCard, setHoverCard] = useState<{
+    id: string;
+    rect: DOMRect;
+  } | null>(null);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const hoverWarmUntilRef = useRef(0);
+  const hoverCardOpenRef = useRef(false);
+  hoverCardOpenRef.current = hoverCard !== null;
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+  const closeHoverCard = useCallback(() => {
+    clearHoverTimers();
+    if (hoverCardOpenRef.current)
+      hoverWarmUntilRef.current = Date.now() + HOVER_CARD_WARM_MS;
+    setHoverCard(null);
+  }, [clearHoverTimers]);
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = menu !== null;
+  const renamingRef = useRef(false);
+  renamingRef.current = renamingId !== null;
+  const handleHoverStart = useCallback(
+    (sessionId: string, element: HTMLElement) => {
+      clearHoverTimers();
+      if (
+        menuOpenRef.current ||
+        renamingRef.current ||
+        !window.matchMedia("(hover: hover)").matches
+      )
+        return;
+      const show = () =>
+        setHoverCard({ id: sessionId, rect: element.getBoundingClientRect() });
+      if (hoverCardOpenRef.current || Date.now() < hoverWarmUntilRef.current) {
+        show();
+      } else {
+        hoverOpenTimerRef.current = window.setTimeout(
+          show,
+          HOVER_CARD_DELAY_MS,
+        );
+      }
+    },
+    [clearHoverTimers],
+  );
+  const handleHoverEnd = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null)
+      window.clearTimeout(hoverCloseTimerRef.current);
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      closeHoverCard();
+    }, HOVER_CARD_CLOSE_MS);
+  }, [closeHoverCard]);
+  useEffect(() => clearHoverTimers, [clearHoverTimers]);
+
+  const openSessionMenu = useCallback(
+    (sessionId: string, anchor: PopoverAnchor, trigger: HTMLElement | null) => {
+      closeHoverCard();
+      setMenu({ kind: "session", sessionId, anchor, trigger });
+    },
+    [closeHoverCard],
+  );
+  const openGroupMenu = useCallback(
+    (
+      group: SessionListGroup<SessionListItem>,
+      anchor: PopoverAnchor,
+      trigger: HTMLElement | null,
+    ) => {
+      closeHoverCard();
+      setMenu({ kind: "group", group, anchor, trigger });
+    },
+    [closeHoverCard],
+  );
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const menuTriggerRef = useRef<HTMLElement | null>(null);
+  menuTriggerRef.current = menu?.trigger ?? null;
+
+  const toggleGroup = useCallback((key: string) => {
+    setCollapsedGroups((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      persistCollapsedSessionGroups([...next]);
+      return next;
+    });
+    setGroupLimits((current) => {
+      if (!(key in current)) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }, []);
+
+  const requestRename = useCallback(
+    (sessionId: string) => {
+      if (!onRenameSession) return;
+      closeHoverCard();
+      setRenamingId(sessionId);
+    },
+    [closeHoverCard, onRenameSession],
+  );
+  const submitRename = useCallback(
+    (sessionId: string, name: string) => {
+      setRenamingId(null);
+      void onRenameSession?.(sessionId, name);
+    },
+    [onRenameSession],
+  );
+  const cancelRename = useCallback(() => setRenamingId(null), []);
+
+  const copyText = useCallback(
+    (text: string, description: string) => {
+      if (onCopyText) onCopyText(text, description);
+      else copyWithFallback(text);
+    },
+    [onCopyText],
+  );
+
+  const sessionById = useMemo(
+    () => new Map(sessions.map((session) => [session.id, session])),
+    [sessions],
+  );
+  const extensionsFor = useCallback(
+    (sessionId: string) => getRowExtensions?.(sessionId) ?? NO_EXTENSIONS,
+    [getRowExtensions],
+  );
+
+  const showProjectOnRows =
+    !enableViewOptions || searching || viewOptions.groupBy !== "project";
+  const hasRowMenu = true;
+  const filtersActive =
+    viewOptions.show !== "all" || Boolean(projectFilter) || searching;
+
+  const renderMenu = () => {
+    if (!menu) return null;
+    if (menu.kind === "group") {
+      const project = menu.group.project;
+      if (!project) return null;
+      return (
+        <FloatingPanel
+          anchor={menu.anchor}
+          role="menu"
+          label={`Project actions ${menu.group.label}`}
+          triggerRef={menuTriggerRef}
+          onClose={closeMenu}
+          className="w-[224px]"
+        >
+          {onCreateSessionInProject ? (
+            <MenuItem
+              icon={Plus}
+              label="New session here"
+              onSelect={() => {
+                closeMenu();
+                onCreateSessionInProject(project);
+              }}
+            />
           ) : null}
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <svg
-              className="w-4 h-4 flex-shrink-0"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-              />
-            </svg>
+          <MenuItem
+            icon={Copy}
+            label="Copy project path"
+            onSelect={() => {
+              closeMenu();
+              copyText(project, "project path");
+            }}
+          />
+          {onProjectFilterChange ? (
+            <MenuItem
+              icon={Folder}
+              label="Show only this project"
+              onSelect={() => {
+                closeMenu();
+                onProjectFilterChange(project);
+              }}
+            />
+          ) : null}
+        </FloatingPanel>
+      );
+    }
+    const session = sessionById.get(menu.sessionId);
+    if (!session) return null;
+    const pinned = pinnedSet.has(session.id);
+    const extensions = extensionsFor(session.id).filter(
+      (extension) => extension.onToggle,
+    );
+    const readToggle =
+      onToggleReadReceipt && session.readReceipt ? session.readReceipt : null;
+    const primaryItems = [
+      enableViewOptions && onTogglePin ? (
+        <MenuItem
+          key="pin"
+          icon={pinned ? PinOff : Pin}
+          label={pinned ? "Unpin" : "Pin"}
+          onSelect={() => {
+            closeMenu();
+            onTogglePin(session.id);
+          }}
+        />
+      ) : null,
+      onRenameSession ? (
+        <MenuItem
+          key="rename"
+          icon={PencilLine}
+          label="Rename"
+          onSelect={() => {
+            closeMenu();
+            requestRename(session.id);
+          }}
+        />
+      ) : null,
+      readToggle ? (
+        <MenuItem
+          key="read"
+          icon={readToggle === "read" ? Mail : MailOpen}
+          label={readToggle === "read" ? "Mark as unread" : "Mark as read"}
+          onSelect={() => {
+            closeMenu();
+            onToggleReadReceipt?.(session.id, readToggle === "read");
+          }}
+        />
+      ) : null,
+      ...extensions.map((extension) => (
+        <MenuItem
+          key={`extension:${extension.id}`}
+          icon={extension.icon}
+          label={extension.label}
+          checked={extension.active}
+          onSelect={() => {
+            closeMenu();
+            void extension.onToggle?.();
+          }}
+        />
+      )),
+    ].filter(Boolean);
+    const destructiveItems = [
+      onArchiveSession ? (
+        <MenuItem
+          key="archive"
+          icon={Archive}
+          label="Archive"
+          onSelect={() => {
+            closeMenu();
+            onArchiveSession(session.id);
+          }}
+        />
+      ) : null,
+      onRequestDeleteSession ? (
+        <MenuItem
+          key="delete"
+          icon={Trash2}
+          label={deleteButtonLabel}
+          danger
+          onSelect={() => {
+            closeMenu();
+            onRequestDeleteSession(session.id);
+          }}
+        />
+      ) : null,
+    ].filter(Boolean);
+    return (
+      <FloatingPanel
+        anchor={menu.anchor}
+        role="menu"
+        label={`Actions for ${session.display}`}
+        triggerRef={menuTriggerRef}
+        onClose={closeMenu}
+        className="w-[224px]"
+      >
+        {primaryItems}
+        {primaryItems.length ? <MenuSeparator /> : null}
+        <MenuItem
+          icon={Copy}
+          label={copyIdLabel}
+          onSelect={() => {
+            closeMenu();
+            copyText(session.id, "ID");
+          }}
+        />
+        {session.project ? (
+          <MenuItem
+            icon={Copy}
+            label="Copy project path"
+            onSelect={() => {
+              closeMenu();
+              copyText(session.project!, "project path");
+            }}
+          />
+        ) : null}
+        {enableViewOptions && onProjectFilterChange && session.project ? (
+          <MenuItem
+            icon={Folder}
+            label="Show only this project"
+            onSelect={() => {
+              closeMenu();
+              onProjectFilterChange(session.project!);
+            }}
+          />
+        ) : null}
+        {destructiveItems.length ? <MenuSeparator /> : null}
+        {destructiveItems}
+      </FloatingPanel>
+    );
+  };
+
+  const hoveredSession = hoverCard ? sessionById.get(hoverCard.id) : undefined;
+  const total = sessions.filter(
+    (session) => includeAttached || !session.origin?.attached,
+  ).length;
+  const shown = visibleSessions.length;
+  const plural = (count: number) => (count === 1 ? "" : "s");
+
+  return (
+    <div className="session-list-surface @container flex h-full flex-col overflow-hidden bg-zinc-950">
+      <div className="space-y-1.5 px-2 pb-1.5">
+        <div className="flex min-w-0 items-center gap-1">
+          <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-zinc-800/40 px-2 text-zinc-500 transition-colors focus-within:bg-zinc-800/70 hover:bg-zinc-800/60 pointer-coarse:h-9">
+            <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <input
               ref={searchInputRef}
               type="text"
               value={search}
-              onChange={(e) => handleSearchChange(e.target.value)}
+              onChange={(event) => handleSearchChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && search) {
+                  event.preventDefault();
+                  handleSearchChange("");
+                }
+              }}
               placeholder={searchPlaceholder}
-              className="min-w-0 flex-1 bg-transparent text-[13px] text-zinc-200 placeholder-zinc-500 focus:outline-none"
+              aria-label={searchPlaceholder.replace(/\.+$/, "")}
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-zinc-200 placeholder-zinc-500 focus:outline-none pointer-coarse:text-base"
             />
-            {search && (
+            {search ? (
               <button
                 type="button"
                 onClick={() => handleSearchChange("")}
-                className="text-zinc-600 hover:text-zinc-400 transition-colors"
+                className="inline-flex shrink-0 text-zinc-500 transition-colors hover:text-zinc-300"
                 aria-label="Clear search"
                 title="Clear search"
               >
-                <svg
-                  className="w-4 h-4"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M6 18L18 6M6 6l12 12"
-                  />
-                </svg>
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
-            )}
+            ) : null}
             {search.trim() && onDeepSearch ? (
               <button
                 type="button"
                 onClick={() => void handleDeepSearch()}
                 disabled={deepSearchLoading}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-zinc-800 px-2 text-[11px] font-medium text-zinc-200 transition-colors hover:bg-zinc-700 disabled:cursor-wait disabled:opacity-60"
+                className="inline-flex h-5 shrink-0 items-center gap-1 rounded bg-zinc-800 px-1.5 text-[11px] font-medium text-zinc-200 transition-colors hover:bg-zinc-700 disabled:cursor-wait disabled:opacity-60"
                 aria-label="Deep search all session content"
                 title="Search all session history files"
               >
-                {deepSearchLoading ? (
-                  <svg
-                    className="h-3 w-3 animate-spin"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                  >
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="9"
-                      stroke="currentColor"
-                      strokeWidth="3"
-                    />
-                    <path
-                      className="opacity-90"
-                      d="M12 3a9 9 0 018.5 6"
-                      stroke="currentColor"
-                      strokeLinecap="round"
-                      strokeWidth="3"
-                    />
-                  </svg>
-                ) : null}
+                {deepSearchLoading ? <Spinner className="h-3 w-3" /> : null}
                 Deep
               </button>
             ) : null}
           </div>
-        </div>
-        {search.trim() && hasAttached && (
-          <label className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">
-            <input
-              type="checkbox"
-              checked={includeAttached}
-              onChange={(event) => {
-                setIncludeAttached(event.target.checked);
-                handleSearchChange(search);
-              }}
+          {enableViewOptions ? (
+            <SessionListViewOptionsButton
+              options={viewOptions}
+              onChange={updateViewOptions}
+              projectOptions={projectOptions}
+              projectFilter={projectFilter}
+              onProjectFilterChange={onProjectFilterChange}
+              showSideChatOption={hasAttached || viewOptions.includeSideChats}
             />
-            Include attached side chats
-          </label>
-        )}
+          ) : null}
+          {toolbarActions}
+        </div>
+        {enableViewOptions && (projectFilter || viewOptions.show !== "all") ? (
+          <div className="flex flex-wrap gap-1">
+            {projectFilter && onProjectFilterChange ? (
+              <button
+                type="button"
+                onClick={() => onProjectFilterChange(null)}
+                title={`Showing ${projectFilter}. Click to show all projects.`}
+                className="inline-flex h-6 max-w-full items-center gap-1 rounded-full border border-zinc-700 pr-1.5 pl-2 text-[11px] text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-100"
+              >
+                <Folder
+                  className="h-3 w-3 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {projectFilter
+                    .split(/[\\/]+/)
+                    .filter(Boolean)
+                    .at(-1) ?? projectFilter}
+                </span>
+                <X
+                  className="h-3 w-3 shrink-0"
+                  aria-label="Clear project filter"
+                />
+              </button>
+            ) : null}
+            {viewOptions.show !== "all" ? (
+              <button
+                type="button"
+                onClick={() =>
+                  updateViewOptions({ ...viewOptions, show: "all" })
+                }
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-zinc-700 pr-1.5 pl-2 text-[11px] text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-100"
+              >
+                {SHOW_FILTER_LABELS[viewOptions.show]}
+                <X
+                  className="h-3 w-3 shrink-0"
+                  aria-label="Show all sessions"
+                />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {onDeepSearch && deepSearchError ? (
-          <p className="text-[10px] text-red-400" role="alert">
+          <p className="px-0.5 text-[10px] text-red-400" role="alert">
             {deepSearchError}
           </p>
         ) : onDeepSearch && deepSearchResult ? (
-          <p className="text-[10px] text-zinc-500" aria-live="polite">
-            {filteredSessions.length} deep search match
-            {filteredSessions.length === 1 ? "" : "es"} via{" "}
+          <p className="px-0.5 text-[10px] text-zinc-500" aria-live="polite">
+            {shown} deep search match{shown === 1 ? "" : "es"} via{" "}
             {deepSearchResult.command}
           </p>
         ) : null}
       </div>
 
-      <div ref={parentRef} className="flex-1 overflow-y-auto">
+      <div
+        ref={parentRef}
+        className="flex-1 overflow-y-auto"
+        onScroll={hoverCard ? closeHoverCard : undefined}
+      >
         {loading ? (
-          <div className="flex items-center justify-center py-8">
-            <svg
-              className="w-5 h-5 text-zinc-600 animate-spin"
-              fill="none"
-              viewBox="0 0 24 24"
-            >
-              <circle
-                className="opacity-25"
-                cx="12"
-                cy="12"
-                r="10"
-                stroke="currentColor"
-                strokeWidth="4"
-              />
-              <path
-                className="opacity-75"
-                fill="currentColor"
-                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-              />
-            </svg>
+          <div className="flex items-center justify-center py-8 text-zinc-600">
+            <Spinner className="h-5 w-5" />
           </div>
-        ) : filteredSessions.length === 0 ? (
-          <p className="py-8 text-center text-xs text-zinc-600">
-            {search ? noMatchLabel : emptyLabel}
-          </p>
+        ) : entries.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 py-8 text-center text-xs text-zinc-600">
+            <p>
+              {filtersActive && sessions.length ? noMatchLabel : emptyLabel}
+            </p>
+            {enableViewOptions && filtersActive && sessions.length ? (
+              <button
+                type="button"
+                onClick={() => {
+                  handleSearchChange("");
+                  if (viewOptions.show !== "all")
+                    updateViewOptions({ ...viewOptions, show: "all" });
+                  onProjectFilterChange?.(null);
+                }}
+                className="rounded px-2 py-1 text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
+              >
+                Clear search and filters
+              </button>
+            ) : null}
+          </div>
         ) : (
           <div
             style={{
@@ -418,21 +946,11 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
             }}
           >
             {virtualItems.map((virtualItem) => {
-              const session = filteredSessions[virtualItem.index];
-              const sessionTypeLabel =
-                session.sessionType === "diff-guide"
-                  ? "diff guide"
-                  : session.sessionType;
-              const readToggle =
-                onToggleReadReceipt && session.readReceipt
-                  ? session.readReceipt
-                  : null;
-              const sessionTypeTitle = sessionTypeLabel
-                ? `${sessionTypeLabel[0].toUpperCase()}${sessionTypeLabel.slice(1)} session`
-                : undefined;
+              const entry = entries[virtualItem.index];
+              if (!entry) return null;
               return (
                 <div
-                  key={session.id}
+                  key={entry.key}
                   data-index={virtualItem.index}
                   ref={virtualizer.measureElement}
                   style={{
@@ -442,164 +960,75 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                     width: "100%",
                     transform: `translateY(${virtualItem.start}px)`,
                   }}
-                  className="overflow-hidden px-2 py-px"
+                  className={`px-2 ${entry.type === "row" ? "py-px" : entry.type === "header" && virtualItem.index > 0 ? "pt-2" : ""}`}
                 >
-                  <div className="group grid grid-cols-[minmax(0,1fr)_auto]">
-                    <button
-                      type="button"
-                      onClick={() => onSelectSession(session.id)}
-                      className={`col-span-full row-start-1 grid grid-cols-subgrid rounded-lg px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/50 ${
-                        selectedSession === session.id
-                          ? "bg-zinc-800"
-                          : "hover:bg-zinc-800/45"
-                      }`}
-                      aria-current={
-                        selectedSession === session.id ? "page" : undefined
-                      }
-                    >
-                      <p className="text-[13.5px] text-zinc-200 leading-snug line-clamp-2 break-words">
-                        {session.sessionType ? (
-                          <span
-                            title={sessionTypeTitle}
-                            aria-label={sessionTypeTitle}
-                            className="mr-1.5 inline-flex rounded-md bg-zinc-700/60 px-1.5 py-px align-middle text-[10px] font-medium tracking-[0.01em] text-zinc-300"
-                          >
-                            {sessionTypeLabel}
-                          </span>
-                        ) : null}
-                        {session.workflowRoleLabel ? (
-                          <span className="mr-1.5 inline-flex rounded-md bg-zinc-700/60 px-1.5 py-px align-middle text-[10px] font-medium tracking-[0.01em] text-zinc-300">
-                            {session.workflowRoleLabel}
-                          </span>
-                        ) : null}
-                        <span>{session.display}</span>
-                      </p>
-                      <div className="col-start-1 mt-1 flex items-center justify-between gap-2">
-                        <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-zinc-500">
-                          {session.status ? (
-                            <SessionStatusIcon
-                              status={session.status}
-                              shared={!!session.readReceipt}
-                            />
-                          ) : null}
-                          <span className="truncate">
-                            {session.projectName}
-                          </span>
-                          {session.organizationLabel ? (
-                            <span
-                              className="max-w-[50%] shrink-0 truncate rounded-md bg-zinc-800 px-1.5 py-px text-[10px] font-medium text-zinc-300"
-                              title={`Codex project: ${session.organizationLabel}`}
-                            >
-                              {session.organizationLabel}
-                            </span>
-                          ) : null}
-                        </span>
-                        <span
-                          className="shrink-0 text-[11px] text-zinc-500"
-                          title="Created - last user message"
-                        >
-                          {formatSessionTimeLabel(
-                            session.createdAt,
-                            session.lastUserMessageAt ?? session.timestamp,
-                          )}
-                        </span>
-                      </div>
-                    </button>
-                    <div className="relative col-start-2 row-start-1 mt-1.5 mr-1.5 flex items-start gap-0.5 self-start empty:hidden">
-                      {renderSessionControls?.(session.id, "actions")}
-                      {readToggle && onToggleReadReceipt ? (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onToggleReadReceipt(
-                              session.id,
-                              readToggle === "read",
-                            );
-                          }}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:bg-zinc-700/60 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
-                          aria-label={`${readToggle === "read" ? "Mark as unread" : "Mark as read"} ${session.id}`}
-                          title={
-                            readToggle === "read"
-                              ? "Mark as unread (shared with other Codex clients)"
-                              : "Mark as read (shared with other Codex clients)"
-                          }
-                        >
-                          {readToggle === "read" ? (
-                            <svg
-                              className="h-4 w-4"
-                              fill="none"
-                              stroke="currentColor"
-                              viewBox="0 0 24 24"
-                              aria-hidden="true"
-                            >
-                              <circle
-                                cx="12"
-                                cy="12"
-                                r="8"
-                                strokeWidth={1.75}
-                              />
-                              <circle
-                                cx="12"
-                                cy="12"
-                                r="3.5"
-                                fill="currentColor"
-                                stroke="none"
-                              />
-                            </svg>
-                          ) : (
-                            <svg
-                              className="h-4 w-4"
-                              fill="none"
-                              stroke="currentColor"
-                              viewBox="0 0 24 24"
-                              aria-hidden="true"
-                            >
-                              <circle
-                                cx="12"
-                                cy="12"
-                                r="8"
-                                strokeWidth={1.75}
-                              />
-                              <path
-                                d="m8.75 12 2.25 2.25 4.25-4.5"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth={1.75}
-                              />
-                            </svg>
-                          )}
-                        </button>
-                      ) : null}
-                      {onRequestDeleteSession && (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onRequestDeleteSession(session.id);
-                          }}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60"
-                          aria-label={`${deleteButtonLabel} ${session.id}`}
-                          title={deleteButtonLabel}
-                        >
-                          <svg
-                            className="h-4 w-4"
-                            fill="none"
-                            stroke="currentColor"
-                            viewBox="0 0 24 24"
-                          >
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              strokeWidth={1.75}
-                              d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2m3 0-.7 11.1A2 2 0 0115.3 20H8.7a2 2 0 01-1.99-1.9L6 7m4 4v5m4-5v5"
-                            />
-                          </svg>
-                        </button>
+                  {entry.type === "header" ? (
+                    <SessionGroupHeader
+                      group={entry.group}
+                      collapsed={entry.collapsed}
+                      count={entry.group.sessions.length}
+                      aggregate={entry.aggregate}
+                      timeLabel={formatCompactRelativeTime(
+                        entry.group.time,
+                        now,
                       )}
-                    </div>
-                    {renderSessionControls?.(session.id, "below")}
-                  </div>
+                      timeTitle={`${viewOptions.sortBy === "created" ? "Newest session created" : "Last activity"}: ${formatAbsoluteSessionTime(entry.group.time)}`}
+                      onToggle={toggleGroup}
+                      onCreateSession={onCreateSessionInProject}
+                      onOpenMenu={openGroupMenu}
+                    />
+                  ) : entry.type === "more" ? (
+                    <ShowMoreRow
+                      remaining={entry.remaining}
+                      canShowLess={entry.canShowLess}
+                      onShowMore={() =>
+                        setGroupLimits((current) => ({
+                          ...current,
+                          [entry.groupKey]:
+                            (current[entry.groupKey] ??
+                              SESSION_GROUP_INITIAL_LIMIT) +
+                            SESSION_GROUP_SHOW_MORE_STEP,
+                        }))
+                      }
+                      onShowLess={() =>
+                        setGroupLimits((current) => {
+                          const next = { ...current };
+                          delete next[entry.groupKey];
+                          return next;
+                        })
+                      }
+                    />
+                  ) : (
+                    <SessionRow
+                      session={entry.session}
+                      state={stateOf(entry.session.id)}
+                      selected={selectedSession === entry.session.id}
+                      density={viewOptions.density}
+                      showProject={showProjectOnRows}
+                      timeLabel={formatCompactRelativeTime(
+                        getSessionSortTime(entry.session, viewOptions.sortBy),
+                        now,
+                      )}
+                      timeTitle={`${viewOptions.sortBy === "created" ? "Created" : "Last activity"}: ${formatAbsoluteSessionTime(getSessionSortTime(entry.session, viewOptions.sortBy))}`}
+                      pinned={pinnedSet.has(entry.session.id)}
+                      extensions={extensionsFor(entry.session.id)}
+                      renaming={renamingId === entry.session.id}
+                      menuOpen={
+                        menu?.kind === "session" &&
+                        menu.sessionId === entry.session.id
+                      }
+                      hasMenu={hasRowMenu}
+                      onSelect={onSelectSession}
+                      onOpenMenu={openSessionMenu}
+                      onRequestRename={
+                        onRenameSession ? requestRename : undefined
+                      }
+                      onSubmitRename={submitRename}
+                      onCancelRename={cancelRename}
+                      onHoverStart={handleHoverStart}
+                      onHoverEnd={handleHoverEnd}
+                    />
+                  )}
                 </div>
               );
             })}
@@ -608,11 +1037,23 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
       </div>
 
       <div className="px-3 py-1.5">
-        <div className="text-[10px] text-zinc-600 text-center">
-          {sessions.length} {countLabel}
-          {sessions.length !== 1 ? "s" : ""}
+        <div className="text-center text-[10px] text-zinc-600 tabular-nums">
+          {shown === total
+            ? `${total} ${countLabel}${plural(total)}`
+            : `${shown} of ${total} ${countLabel}${plural(total)}`}
         </div>
       </div>
+      {renderMenu()}
+      {hoveredSession && hoverCard ? (
+        <SessionHoverCard
+          session={hoveredSession}
+          state={stateOf(hoveredSession.id)}
+          anchor={hoverCard.rect}
+          pinned={pinnedSet.has(hoveredSession.id)}
+          extensions={extensionsFor(hoveredSession.id)}
+          now={now}
+        />
+      ) : null}
     </div>
   );
 });
