@@ -16,6 +16,7 @@ import type {
   ConversationStreamHandlers,
   ConversationStreamSubscriptionOptions,
   ConversationHoverSettingsHandlers,
+  PluginEventsSubscriptionOptions,
   SessionsStreamHandlers,
   TerminalsStreamHandlers,
   TerminalStreamHandlers,
@@ -25,10 +26,53 @@ import type {
   WorkflowsStreamHandlers,
   WebTransport,
 } from "./types";
-import { addCodexHomeToApiUrl } from "../codex-home-scope";
+import {
+  addCodexHomeToApiUrl,
+  getActiveCodexHomeId,
+} from "../codex-home-scope";
 
 import { subscribeLocalConversation } from "./local-conversation";
 import type { ConversationHoverSettings } from "../../api/conversation-hover-settings";
+import {
+  PLUGIN_SSE_EVENT,
+  PLUGIN_SSE_SINCE_PARAM,
+  type PluginEventsResponse,
+} from "../../api/plugins/http-types";
+
+interface PluginEventsSubscriber {
+  homeId: string;
+  options: PluginEventsSubscriptionOptions;
+}
+
+/**
+ * The earliest of several `epoch:seq` cursors, so every subscriber of one
+ * stream gets its own gap replayed (each drops events it already has).
+ */
+function earliestPluginCursor(cursors: string[]): string | undefined {
+  let earliest: { cursor: string; seq: number } | null = null;
+  for (const cursor of cursors) {
+    const parsed = Number(cursor.slice(cursor.lastIndexOf(":") + 1));
+    const seq = Number.isFinite(parsed) ? parsed : Infinity;
+    if (!earliest || seq < earliest.seq) earliest = { cursor, seq };
+  }
+  return earliest?.cursor;
+}
+
+function parsePluginEventsBatch(data: string): PluginEventsResponse | null {
+  try {
+    const batch = JSON.parse(data) as PluginEventsResponse;
+    if (
+      !batch ||
+      typeof batch !== "object" ||
+      !Array.isArray(batch.events) ||
+      typeof batch.cursor !== "string"
+    )
+      return null;
+    return { ...batch, reset: batch.reset === true };
+  } catch {
+    return null;
+  }
+}
 
 const WORKFLOW_DETAIL_POLL_INTERVAL_MS = 3_000;
 const WORKFLOW_DAEMON_STATUS_POLL_INTERVAL_MS = 5_000;
@@ -135,8 +179,26 @@ export function createLocalTransport(): WebTransport {
     onWorkflowsRemoved: (workflowKeys: string[]) => void;
     onError?: () => void;
   }>();
+  const pluginEventsSubscribers = new Set<PluginEventsSubscriber>();
   let unsubscribeSharedRealtimeStream: (() => void) | null = null;
   let sharedRealtimeUrl: string | null = null;
+  let sharedRealtimeHomeId: string | null = null;
+  // Where the current connection's plugin events are: the cursor it opened
+  // with, then the cursor of its latest batch (null: no plugin events).
+  let sharedRealtimePluginSince: string | null = null;
+
+  const pluginSinceFor = (homeId: string): string | null => {
+    let subscribed = false;
+    const cursors: string[] = [];
+    for (const subscriber of pluginEventsSubscribers) {
+      if (subscriber.homeId !== homeId) continue;
+      subscribed = true;
+      const since = subscriber.options.since();
+      if (since) cursors.push(since);
+    }
+    // An empty cursor still asks for plugin events (the server resets it).
+    return subscribed ? (earliestPluginCursor(cursors) ?? "") : null;
+  };
 
   const stopSharedRealtimeStreamIfIdle = () => {
     if (
@@ -145,7 +207,8 @@ export function createLocalTransport(): WebTransport {
       hoverSettingsSubscribers.size > 0 ||
       terminalsStreamSubscribers.size > 0 ||
       conversationAppServerSubscribers.size > 0 ||
-      workflowsStreamSubscribers.size > 0
+      workflowsStreamSubscribers.size > 0 ||
+      pluginEventsSubscribers.size > 0
     ) {
       return;
     }
@@ -153,21 +216,44 @@ export function createLocalTransport(): WebTransport {
     unsubscribeSharedRealtimeStream();
     unsubscribeSharedRealtimeStream = null;
     sharedRealtimeUrl = null;
+    sharedRealtimeHomeId = null;
   };
 
-  const ensureSharedRealtimeStream = () => {
+  const ensureSharedRealtimeStream = (reconnect = false) => {
     const url = addCodexHomeToApiUrl("/api/sessions/stream");
-    if (unsubscribeSharedRealtimeStream && sharedRealtimeUrl === url) {
+    if (
+      unsubscribeSharedRealtimeStream &&
+      sharedRealtimeUrl === url &&
+      !reconnect
+    ) {
       return;
     }
     unsubscribeSharedRealtimeStream?.();
     sharedRealtimeUrl = url;
+    const homeId = getActiveCodexHomeId();
+    sharedRealtimeHomeId = homeId;
 
     // Keep a single local EventSource for global realtime state so two visible
     // pages do not exhaust the browser's per-origin connection budget.
     unsubscribeSharedRealtimeStream = createReconnectingEventSource({
-      createUrl: () => url,
+      // Plugin events resume from the subscribers' cursor on every reconnect.
+      createUrl: () => {
+        const since = pluginSinceFor(homeId);
+        sharedRealtimePluginSince = since;
+        if (since === null) return url;
+        const parsed = new URL(url, "http://codex-deck.local");
+        parsed.searchParams.set(PLUGIN_SSE_SINCE_PARAM, since);
+        return `${parsed.pathname}${parsed.search}`;
+      },
       configure: (eventSource) => {
+        eventSource.addEventListener(PLUGIN_SSE_EVENT, (event) => {
+          const batch = parsePluginEventsBatch(event.data);
+          if (!batch) return;
+          sharedRealtimePluginSince = batch.cursor;
+          for (const subscriber of [...pluginEventsSubscribers]) {
+            if (subscriber.homeId === homeId) subscriber.options.onBatch(batch);
+          }
+        });
         eventSource.addEventListener("sessions", (event) => {
           const sessions = JSON.parse(event.data);
           for (const subscriber of sessionsStreamSubscribers) {
@@ -266,6 +352,12 @@ export function createLocalTransport(): WebTransport {
         for (const subscriber of workflowsStreamSubscribers) {
           subscriber.onError?.();
         }
+        for (const subscriber of pluginEventsSubscribers) {
+          if (subscriber.homeId === homeId)
+            subscriber.options.onError?.(
+              new Error("The realtime stream disconnected."),
+            );
+        }
       },
     });
   };
@@ -308,6 +400,26 @@ export function createLocalTransport(): WebTransport {
 
       return () => {
         sessionsStreamSubscribers.delete(handlers);
+        stopSharedRealtimeStreamIfIdle();
+      };
+    },
+
+    subscribePluginEvents(options: PluginEventsSubscriptionOptions) {
+      const subscriber: PluginEventsSubscriber = {
+        homeId: options.homeId ?? getActiveCodexHomeId(),
+        options,
+      };
+      pluginEventsSubscribers.add(subscriber);
+      // An open stream that lacks this subscriber's cursor reconnects, so the
+      // server replays what the subscriber missed.
+      ensureSharedRealtimeStream(
+        unsubscribeSharedRealtimeStream !== null &&
+          sharedRealtimeHomeId === subscriber.homeId &&
+          sharedRealtimePluginSince !== (options.since() ?? ""),
+      );
+
+      return () => {
+        pluginEventsSubscribers.delete(subscriber);
         stopSharedRealtimeStreamIfIdle();
       };
     },

@@ -1,0 +1,553 @@
+/**
+ * Contract of the `codex-deck.core` built-in: the services it provides and the
+ * dependencies (`CoreDeps`) the server injects. Everything here is type-only.
+ */
+import type { CodexAppServerClientFacade } from "../../codex-app-server";
+import type { Json, PluginVetoMap } from "../types";
+
+/* ------------------------------------------------------------------ */
+/* Session state                                                      */
+/* ------------------------------------------------------------------ */
+
+export type CoreTurnStatus =
+  | "inProgress"
+  | "completed"
+  | "failed"
+  | "interrupted";
+export type CoreTurnEndStatus = "completed" | "failed" | "interrupted";
+
+export interface CoreTurnError {
+  message: string;
+  additionalDetails: string | null;
+}
+
+/**
+ * A session as Codex Deck reads it (the shape of the app-server's
+ * `readPluginSession`). It may carry fields such as the rollout `path`; the
+ * core never passes those on to plugins.
+ */
+export interface CoreSessionSnapshot {
+  threadId: string;
+  cwd?: string | null;
+  codexHome?: string | null;
+  interactive: boolean;
+  activeTurnId: string | null;
+  pendingInteraction: boolean;
+  queuedMessages: boolean;
+  turns: Array<{
+    id: string;
+    status: CoreTurnStatus | null;
+    error: CoreTurnError | null;
+    userText: string;
+    assistantText?: string;
+    compaction?: boolean;
+    completedAt: number | null;
+  }>;
+}
+
+export interface SessionTurn {
+  id: string;
+  status: CoreTurnStatus | null;
+  error: CoreTurnError | null;
+  userText: string;
+  assistantText: string;
+  /** The turn compacted the conversation. */
+  compaction: boolean;
+  completedAt: number | null;
+}
+
+/** `sessions.state()`: what plugins may know about a user session. */
+export interface SessionState {
+  threadId: string;
+  cwd: string | null;
+  codexHome: string | null;
+  interactive: boolean;
+  activeTurnId: string | null;
+  pendingInteraction: boolean;
+  queuedMessages: boolean;
+  /** Changes on every manual action, toggle change, turn start, wait or queue change. */
+  revision: string;
+  /** Latest manual action on the session (ms), 0 when none was recorded. */
+  manualActionAt: number;
+  turns: SessionTurn[];
+}
+
+export interface SessionTurnEnd {
+  threadId: string;
+  turnId: string;
+  status: CoreTurnEndStatus;
+  at: number | null;
+  error: CoreTurnError | null;
+}
+
+export interface SessionSummary {
+  threadId: string;
+  title: string;
+  cwd: string;
+  createdAt: number | null;
+  updatedAt: number;
+}
+
+export interface SessionListOptions {
+  /** Only sessions updated at or after this time (ms). */
+  updatedSince?: number;
+  /** Only sessions whose working directory equals this path. */
+  cwd?: string;
+  /** Default 100, at most 1000. */
+  limit?: number;
+}
+
+/** Browsers send a single JSON object; plugins may pass the id directly. */
+export type ThreadRef = string | { threadId: string };
+export type RequestRef = string | { requestId: string };
+
+export interface TurnsOptions {
+  /** Return the turns after this one (it must exist). */
+  afterTurnId?: string;
+  /** Default 100, at most 1000. */
+  limit?: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* Rollout records and the sub-agent tree                             */
+/* ------------------------------------------------------------------ */
+
+export interface SessionItemsOptions {
+  /** The cursor of the previous page; omitted or null reads from the start. */
+  cursor?: string | null;
+  /** Only records whose `type` or `payload.type` is listed (at most 64). */
+  types?: string[];
+  /**
+   * Bytes of the rollout to scan (default 1 MiB, at most 8 MiB). A single
+   * record longer than this is still returned whole.
+   */
+  maxBytes?: number;
+}
+
+export interface SessionItem {
+  /** Byte offset of the record's line in the (decompressed) rollout. */
+  offset: number;
+  /** The JSON record as Codex wrote it. */
+  record: Json;
+}
+
+export interface SessionItemsPage {
+  /** Complete records in file order. Unparsable lines are skipped. */
+  items: SessionItem[];
+  /** Opaque; pass it to the next call. It always sits at a line boundary. */
+  cursor: string;
+  /**
+   * The cursor's rollout was replaced, rewritten or truncated: this page
+   * restarts at offset 0, so drop everything derived from earlier pages.
+   */
+  reset: boolean;
+  /** The scan reached the end of the rollout (a partial last line stays unread). */
+  done: boolean;
+}
+
+export interface SessionTreeNode {
+  threadId: string;
+  parentThreadId: string | null;
+  /** 0 for the root. */
+  depth: number;
+  /** Sub-agent nickname Codex assigned (for example "Feynman"). */
+  nickname: string | null;
+  /** Sub-agent role (for example "explorer"). */
+  role: string | null;
+  /** Status of the spawn edge from the parent (`open`, `closed`); null for the root or when unknown. */
+  status: string | null;
+  /** Thread name or title, at most 200 characters. */
+  title: string | null;
+  cwd: string | null;
+  createdAt: number | null;
+  updatedAt: number | null;
+}
+
+export interface SessionTree {
+  rootThreadId: string;
+  /** The root first, then breadth-first; at most 512 nodes. */
+  nodes: SessionTreeNode[];
+}
+
+/* ------------------------------------------------------------------ */
+/* Guarded submissions                                                */
+/* ------------------------------------------------------------------ */
+
+export type GuardedAction =
+  PluginVetoMap["session/before-guarded-submit"]["action"];
+
+export interface GuardedSubmitInput {
+  threadId: string;
+  action?: GuardedAction;
+  /** Message text (default "continue"); ignored for compaction. */
+  text?: string | null;
+  /** Caller-chosen idempotency key. */
+  requestId: string;
+  /** The failed turn being answered; it must still be the last turn. */
+  expectedTurnId: string;
+  /** `SessionState.revision` the decision was based on. */
+  revision: string;
+  /** Deadline (ms); the submission is refused once it has passed. */
+  expiresAt: number;
+}
+
+export type GuardedPhase = "intent" | "accepted" | "ambiguous" | "abandoned";
+
+export interface GuardedSubmission {
+  requestId: string;
+  threadId: string;
+  expectedTurnId: string;
+  action: GuardedAction;
+  text: string | null;
+  /**
+   * `intent`: recorded, not confirmed sent; `ambiguous`: the send failed in a
+   * way that may still have reached Codex; `abandoned`: given up by the caller.
+   */
+  phase: GuardedPhase;
+  /** The turn the submission started, once known. */
+  turnId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SessionsService {
+  list(options?: SessionListOptions): Promise<SessionSummary[]>;
+  state(thread: ThreadRef): Promise<SessionState>;
+  /** Turns oldest first, after `afterTurnId` when given. */
+  turns(
+    thread: ThreadRef | ({ threadId: string } & TurnsOptions),
+    options?: TurnsOptions,
+  ): Promise<SessionTurn[]>;
+  /** The most recent turn that ended, or null. */
+  lastTurnEnd(thread: ThreadRef): Promise<SessionTurnEnd | null>;
+  /**
+   * Incremental, lossless read of the thread's rollout records (session
+   * meta, turn context, response items, events), including archived and
+   * compressed rollouts. Loop until `done`; keep the cursor for later reads.
+   */
+  items(
+    thread: ThreadRef | ({ threadId: string } & SessionItemsOptions),
+    options?: SessionItemsOptions,
+  ): Promise<SessionItemsPage>;
+  /** The sub-agent family the thread belongs to, from its root down. */
+  tree(thread: ThreadRef): Promise<SessionTree>;
+  /**
+   * Answer a failed last turn with a message or a compaction. Guards: the
+   * caller's session toggle, the runner lease, an interactive idle session
+   * with nothing pending or queued, the failed `expectedTurnId` as last turn,
+   * a matching revision, the deadline and the veto chain. One intent exists
+   * per failed turn; repeating a request (or another request for the same
+   * failed turn) returns the first intent.
+   */
+  submitGuarded(input: GuardedSubmitInput): Promise<GuardedSubmission>;
+  /** The caller's intent, reconciled against history; null when unknown. */
+  submission(request: RequestRef): Promise<GuardedSubmission | null>;
+  /**
+   * Give up an unaccepted intent once the session revision moved on. The
+   * failed turn stays answered by it: no new submission can target it.
+   */
+  abandon(request: RequestRef): Promise<GuardedSubmission>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Plugin-owned Codex sessions                                        */
+/* ------------------------------------------------------------------ */
+
+export interface CoreCodexHome {
+  id: string;
+  label: string;
+  path: string;
+  available: boolean;
+  unavailableReason: string | null;
+}
+
+export interface CodexSessionRef {
+  sessionId: string;
+  key: string;
+  threadId: string;
+  homeId: string;
+  cwd: string;
+}
+
+export interface CodexSessionState {
+  threadId: string;
+  cwd: string | null;
+  interactive: boolean;
+  activeTurnId: string | null;
+  pendingInteraction: boolean;
+  queuedMessages: boolean;
+  turns: SessionTurn[];
+}
+
+export interface CodexSessionRequest {
+  requestId: string;
+  /** Last turn of the thread when the request was made. */
+  previousTurnId: string | null;
+  phase: GuardedPhase;
+  turnId: string | null;
+  createdAt: number;
+}
+
+export interface CodexSessionView extends CodexSessionRef {
+  session: CodexSessionState;
+  submission: CodexSessionRequest | null;
+}
+
+export interface CodexSessionsService {
+  homes(): Promise<CoreCodexHome[]>;
+  /** One thread per (caller, home, key); reused across restarts. */
+  ensure(input: {
+    key: string;
+    homeId: string;
+    cwd: string;
+  }): Promise<CodexSessionRef>;
+  submit(input: {
+    sessionId: string;
+    requestId: string;
+    text: string;
+    outputSchema?: Record<string, unknown> | null;
+  }): Promise<CodexSessionRequest>;
+  get(input: {
+    sessionId: string;
+    requestId?: string;
+  }): Promise<CodexSessionView>;
+  interrupt(input: {
+    sessionId: string;
+    requestId: string;
+  }): Promise<{ interrupted: boolean }>;
+  /** Give up an ambiguous request that never reached the (idle) thread. */
+  abandon(input: {
+    sessionId: string;
+    requestId: string;
+  }): Promise<CodexSessionRequest>;
+  list(): Promise<CodexSessionRef[]>;
+  /** Forget the session (the Codex thread itself is kept). */
+  remove(input: { sessionId: string }): Promise<{ removed: boolean }>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Chat and Codex facade                                              */
+/* ------------------------------------------------------------------ */
+
+export interface ChatProvider {
+  id: string;
+  label: string;
+  model: string | null;
+  reasoningEffort: string | null;
+}
+
+export interface ChatCompleteInput {
+  providerId: string;
+  /** Blank or omitted: the prompt is sent as the only message. */
+  instructions?: string;
+  prompt: string;
+  /** JSON Schema of the structured reply. */
+  schema: Record<string, unknown>;
+}
+
+export interface ChatCompletion {
+  /** HTTP status of the provider (404 when the provider does not exist). */
+  status: number;
+  content?: string;
+}
+
+export interface ChatService {
+  providers(): Promise<ChatProvider[]>;
+  complete(
+    input: ChatCompleteInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<ChatCompletion>;
+}
+
+/* ------------------------------------------------------------------ */
+/* System prompt                                                      */
+/* ------------------------------------------------------------------ */
+
+export interface SystemPromptInput {
+  /** Model slug; default: the top-level `model` of the home's config.toml. */
+  model?: string | null;
+  /** Working directory the session would start in (project config applies). */
+  cwd?: string | null;
+}
+
+export interface SystemPromptBase {
+  /** The base instructions Codex gives a new session. */
+  text: string;
+  model: string | null;
+  /** `cli`: rendered by the Codex CLI; `rollout`: the newest recorded session. */
+  source: "cli" | "rollout";
+}
+
+export interface SystemPromptService {
+  /**
+   * The base instructions (system prompt) Codex would use for a new session
+   * of this home. Cached for 10 minutes per model, cwd and config.toml
+   * version. Rejects with `timeout` when the CLI hangs, `upstream` when it
+   * fails, and `not-found` when no source has them.
+   */
+  base(
+    input?: SystemPromptInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<SystemPromptBase>;
+}
+
+/** App-server methods that start, steer, compact or interrupt turns. */
+export type CodexFacadeBlocked =
+  | "sendMessage"
+  | "compactThread"
+  | "interruptThread"
+  | "startThreadQueueMessage"
+  | "implementPlanInFreshThread";
+
+/** The app-server facade without methods that drive turns. */
+export type CodexFacadeService = Omit<
+  Partial<CodexAppServerClientFacade>,
+  CodexFacadeBlocked
+>;
+
+/* ------------------------------------------------------------------ */
+/* Dependencies                                                       */
+/* ------------------------------------------------------------------ */
+
+/** Minimal app-server event: turn ends carry `turnId` and `terminalStatus`. */
+export interface CoreCodexEvent {
+  type: string;
+  threadId?: unknown;
+  turnId?: unknown;
+  terminalStatus?: unknown;
+  error?: unknown;
+}
+
+/**
+ * The app-server methods plugin-owned sessions use (a `CodexAppServerClient`
+ * fits; see `coreCodexClient` in ./app-server). `readPluginSession` must reject
+ * with a `not-found` PluginError when the thread does not exist.
+ */
+export interface CoreCodexClient {
+  createThread(input: { cwd: string; readOnly?: boolean }): Promise<string>;
+  readPluginSession(threadId: string): Promise<CoreSessionSnapshot>;
+  sendMessage(input: {
+    threadId: string;
+    text?: string;
+    outputSchema?: Record<string, unknown> | null;
+    readOnly?: boolean;
+    beforeSubmit?: () => void;
+  }): Promise<{ turnId: string | null }>;
+  interruptThread(threadId: string, expectedTurnId?: string): Promise<void>;
+  subscribeAppServerEvents?(
+    listener: (event: CoreCodexEvent) => void,
+  ): () => void;
+  close?(): Promise<void>;
+}
+
+export interface CoreChatDeps {
+  providers(): Promise<
+    Array<{
+      id: string;
+      label: string;
+      model?: string | null;
+      reasoningEffort?: string | null;
+    }>
+  >;
+  /** `LlmConversations.completeForPlugin` with the server's proxy settings. */
+  complete(
+    params: {
+      providerId: string;
+      instructions: string;
+      prompt: string;
+      schema: Record<string, unknown>;
+    },
+    signal: AbortSignal,
+  ): Promise<{ status: number; content?: string }>;
+}
+
+export interface CoreProcessInput {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  /** Aborted on timeout or cancel; the process must be killed then. */
+  signal: AbortSignal;
+}
+
+/** Run a process to completion; reject when it fails or exits non-zero. */
+export type CoreProcessRunner = (
+  input: CoreProcessInput,
+) => Promise<{ stdout: string }>;
+
+/** How the core runs the Codex CLI (read-only `codex debug` commands). */
+export interface CoreCliDeps {
+  /** The Codex binary (default: `CODEX_CLI_PATH`, else `codex`). */
+  codexPath?(): string;
+  /** Extra environment such as the proxy; `CODEX_HOME` is always the home. */
+  env?(): NodeJS.ProcessEnv;
+  /** Default: `execFile`. */
+  run?: CoreProcessRunner;
+  /** Per command (default 30 s). */
+  timeoutMs?: number;
+}
+
+/**
+ * What the core built-in needs from the server. create-server.ts wires the
+ * real implementations; tests pass fakes. Every function is called lazily
+ * (never during construction).
+ */
+export interface CoreDeps<H extends CoreCodexHome = CoreCodexHome> {
+  /** Read a user session of this home (app-server `readPluginSession`). */
+  readSession(threadId: string): Promise<CoreSessionSnapshot>;
+  /** Sessions of this home; may pre-filter, the core filters and limits again. */
+  listSessions(options: SessionListOptions): Promise<SessionSummary[]>;
+  /** Send a message; `validate` must run immediately before submitting. */
+  sendMessage(
+    threadId: string,
+    text: string,
+    validate: () => void,
+  ): Promise<{ turnId: string | null }>;
+  /** Start compacting; `validate` must run immediately before the request. */
+  compactThread(
+    threadId: string,
+    validate: () => void,
+  ): Promise<{ turnId: string | null }>;
+  /** Resume a session so its live events arrive (called when a toggle turns on). */
+  watchSession?(threadId: string): Promise<void>;
+  /**
+   * The rollout file the server's session index selected for a thread. The
+   * core also looks in the state DB and the home's session directories, and
+   * never passes the path on to plugins.
+   */
+  rolloutPath?(threadId: string): Promise<string | null>;
+  /** Running the Codex CLI for `systemPrompt`. */
+  cli?: CoreCliDeps;
+  /** Whether this process holds the runner lease of the home. */
+  isRunner(): boolean;
+  /** Whether a plugin's session toggle is on (`PluginUiStore.isOn`). */
+  isToggleOn(pluginId: string, threadId: string): Promise<boolean>;
+  /** Run a veto chain on the plugin bus. */
+  veto<N extends keyof PluginVetoMap>(
+    name: N,
+    payload: PluginVetoMap[N],
+  ): Promise<{ veto: string; pluginId: string } | null>;
+  /** Publish on the plugin bus; `to` makes the event owner-only. */
+  publish(
+    name: string,
+    payload: unknown,
+    options: { to?: string | null; threadId?: string | null },
+  ): void;
+  /** Codex homes plugin-owned sessions may use. */
+  homes(): H[];
+  /** A dedicated client for a home; the core closes it when it stops. */
+  codexClientForHome(home: H): CoreCodexClient;
+  llm: CoreChatDeps;
+  /** The main app-server facade (methods that drive turns are removed). */
+  codexFacade(): Partial<CodexAppServerClientFacade>;
+}
+
+declare module "../types" {
+  interface PluginServiceMap {
+    sessions: SessionsService;
+    codexSessions: CodexSessionsService;
+    chat: ChatService;
+    codex: CodexFacadeService;
+    systemPrompt: SystemPromptService;
+  }
+}

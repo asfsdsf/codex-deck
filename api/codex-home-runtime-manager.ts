@@ -1,7 +1,9 @@
-import { DeckPluginStore } from "./deck-plugin-store";
 import { fork, type ChildProcess } from "node:child_process";
+import { access, readdir } from "node:fs/promises";
+import { join } from "node:path";
 import type { ResolvedCodexHome } from "./codex-home-registry";
 import { equalCodexProxyConfig } from "./codex-proxy";
+import { PLUGIN_MANIFEST_FILE } from "./plugins/manifest";
 import {
   CODEX_HOME_RUNTIME_CHILD_ENV,
   CODEX_HOME_RUNTIME_MAIN_HOME_ENV,
@@ -37,6 +39,28 @@ interface RuntimeHandle {
 
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Whether `<home>/codex-deck/plugins` holds at least one package plugin. */
+async function hasPackagePlugins(homePath: string): Promise<boolean> {
+  const pluginsDir = join(homePath, "codex-deck", "plugins");
+  let entries;
+  try {
+    entries = await readdir(pluginsDir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    try {
+      await access(join(pluginsDir, entry.name, PLUGIN_MANIFEST_FILE));
+      return true;
+    } catch {
+      // Not a plugin package.
+    }
+  }
+  return false;
 }
 
 function runtimeErrorResponse(error: unknown): Response {
@@ -121,7 +145,7 @@ export class CodexHomeRuntimeManager {
     }
   }
 
-  /** Enabled backend plugins must run even if no browser has opened this home. */
+  /** Package plugins must run even if no browser has opened their home. */
   public async startBackgroundHomes(): Promise<void> {
     this.backgroundActive = true;
     if (!this.backgroundTimer) {
@@ -139,16 +163,7 @@ export class CodexHomeRuntimeManager {
         .filter((home) => home.available)
         .map(async (home) => {
           try {
-            const snapshot = await new DeckPluginStore(
-              home.path,
-              () => {},
-            ).list();
-            if (
-              this.backgroundActive &&
-              snapshot.plugins.some(
-                (plugin) => plugin.enabled && plugin.entrypoints.backend,
-              )
-            )
+            if ((await hasPackagePlugins(home.path)) && this.backgroundActive)
               await this.getOrStartRuntime(home);
           } catch (error) {
             console.error(

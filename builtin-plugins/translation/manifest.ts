@@ -1,20 +1,15 @@
-import type { DeckBuiltinPlugin } from "../types";
+import type { BuiltinPluginMeta } from "../types";
 
-export const translationPlugin: DeckBuiltinPlugin = {
+export const translationPlugin: BuiltinPluginMeta = {
   manifest: {
-    schemaVersion: 1,
     id: "codex-deck.translation",
     name: "Translation",
     version: "1.0.0",
     description:
       "Translate conversation text using the configured translation backend.",
     author: "Codex Deck",
-    capabilities: ["services.provide"],
-    entrypoints: {},
-    services: {
-      provides: ["codex-deck.translation"],
-    },
   },
   canDisable: true,
   defaultEnabled: true,
+  hasClient: false,
 };

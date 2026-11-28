@@ -1,29 +1,15 @@
-import type { PaneEntry } from "../../web/plugins/pane-entries";
+import type { PluginPaneEntry } from "../../web/plugin-host/contributions";
 import PaneMore from "../../web/plugins/pane-more";
-import { FileTypeIcon } from "../../web/components/deepseek/FileTypeIcon";
+import { PluginIcon } from "../../web/plugins/plugin-icon";
 import { RightPaneIcon } from "../../web/components/deepseek/right-pane-icons";
-import { Puzzle, Sparkles, Terminal, Zap } from "lucide-react";
-export function ToolIcon({ mode, size }: { mode: string; size: number }) {
-  if (mode === "files") return <FileTypeIcon kind="folder" size={size} />;
-  if (mode === "git" || mode === "tasks")
-    return <RightPaneIcon name={mode} size={size} />;
-  const Icon =
-    mode === "skills"
-      ? Sparkles
-      : mode === "process"
-        ? Terminal
-        : mode === "hooks"
-          ? Zap
-          : Puzzle;
-  return <Icon size={size} aria-hidden="true" />;
-}
+
 export default function RightPaneGuide({
   entries,
   onOpen,
   onBrowse,
   onCreate,
 }: {
-  entries: PaneEntry[];
+  entries: readonly PluginPaneEntry[];
   onOpen: (key: string) => void;
   onBrowse: () => void;
   onCreate?: () => void;
@@ -36,7 +22,7 @@ export default function RightPaneGuide({
           className="right-pane-start__compass"
           size={56}
         />
-        {entries.map(({ key, view }) => (
+        {entries.map(({ key, title, description, icon }) => (
           <button
             key={key}
             type="button"
@@ -47,15 +33,13 @@ export default function RightPaneGuide({
             <span
               className={`right-pane-start__icon right-pane-start__icon--${key}`}
             >
-              <ToolIcon mode={key} size={22} />
+              <PluginIcon icon={icon} size={22} />
             </span>
             <span className="right-pane-start__entry-copy">
-              <span className="right-pane-start__entry-title">
-                {view.title}
-              </span>
-              {view.description && (
+              <span className="right-pane-start__entry-title">{title}</span>
+              {description && (
                 <span className="right-pane-start__entry-description">
-                  {view.description}
+                  {description}
                 </span>
               )}
             </span>

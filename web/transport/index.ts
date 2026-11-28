@@ -8,6 +8,7 @@ import type {
   CodexDeckUpdateOutputStreamHandlers,
   ConversationStreamHandlers,
   ConversationStreamSubscriptionOptions,
+  PluginEventsSubscriptionOptions,
   SessionsStreamHandlers,
   TerminalsStreamHandlers,
   TerminalStreamHandlers,
@@ -24,6 +25,7 @@ export type {
   ConversationStreamHandlers,
   ConversationStreamPhase,
   ConversationStreamSubscriptionOptions,
+  PluginEventsSubscriptionOptions,
   SessionsStreamHandlers,
   TerminalsStreamHandlers,
   TerminalStreamHandlers,
@@ -135,6 +137,21 @@ export function subscribeTerminalStream(
   options: TerminalStreamSubscriptionOptions,
 ): () => void {
   return getTransport().subscribeTerminalStream(handlers, options);
+}
+
+/**
+ * Browser-visible plugin events. The transport is chosen when subscribing:
+ * resubscribe after the connection mode changes.
+ */
+export function subscribePluginEvents(
+  options: PluginEventsSubscriptionOptions,
+): () => void {
+  return getTransport().subscribePluginEvents(options);
+}
+
+/** Whether requests currently go through the remote relay. */
+export function getTransportConnection(): "local" | "remote" {
+  return remoteClient.isConnected() ? "remote" : "local";
 }
 
 export function notifyConversationMutation(sessionId: string): void {

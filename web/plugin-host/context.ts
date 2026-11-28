@@ -1,0 +1,620 @@
+/**
+ * Builds the `ClientContext` one client module instance receives. Every
+ * registration and effect is tracked; disposing the context aborts
+ * `ctx.signal` and runs the disposers in reverse order (LIFO).
+ */
+import type {
+  ClientContext,
+  ClientState,
+  CommandRegistration,
+  DeckContext,
+  Dispose,
+  LayoutProps,
+  LayoutRegistration,
+  PaneRegistration,
+  PaneSide,
+  PluginInfo,
+  ServiceCallOptions,
+  SessionTipRegistration,
+  SessionToggleRegistration,
+  SettingsRegistration,
+  SlotProps,
+  SlotRegistration,
+  UiIsolation,
+  UiPiece,
+  ViewRegistration,
+} from "../../plugin-sdk";
+import {
+  paneKey,
+  viewKey,
+  type ContributionStores,
+  type SessionUiStore,
+} from "./contributions";
+import type { PluginEventHub } from "./events";
+import type { PluginModuleLoader } from "./loader";
+import type { PluginServiceCallInput } from "./services";
+import {
+  createPluginState,
+  type PluginStateHandle,
+  type StateEventSource,
+  type StateStorage,
+} from "./state";
+import type { ToastStore, ValueStore } from "./store";
+
+/** App actions behind `ctx.navigate`, keyed by registry keys. */
+export interface DeckNavigator {
+  session(threadId: string): void;
+  pane(side: PaneSide, key: string): boolean;
+  view(key: string, args?: string): void;
+  settings(id: string): void;
+}
+
+/** What the registry offers each context. */
+export interface ClientContextHost {
+  readonly homeId: string;
+  readonly stores: ContributionStores;
+  readonly sessionUi: SessionUiStore;
+  readonly toasts: ToastStore;
+  readonly deckContext: ValueStore<DeckContext>;
+  readonly loader: PluginModuleLoader;
+  readonly hub: PluginEventHub | null;
+  readonly stateStorage?: StateStorage | null;
+  readonly stateEvents?: StateEventSource | null;
+  nextSeq(): number;
+  navigator(): DeckNavigator;
+  callService(input: PluginServiceCallInput): Promise<unknown>;
+  /** A plugin callback failed outside `apply` (logged and shown as a toast). */
+  reportError(plugin: PluginInfo, error: unknown, where: string): void;
+}
+
+export interface ClientContextOptions {
+  host: ClientContextHost;
+  plugin: PluginInfo;
+  /** Revision used for asset caching. */
+  rev: string;
+}
+
+export interface ClientContextHandle {
+  readonly ctx: ClientContext;
+  readonly disposed: boolean;
+  dispose(): Promise<void>;
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function requireText(value: unknown, field: string): string {
+  if (typeof value !== "string" || !value.trim())
+    throw new TypeError(`${field} must be a non-empty string.`);
+  return value;
+}
+
+function optionalText(value: unknown, field: string): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string")
+    throw new TypeError(`${field} must be a string.`);
+  return value;
+}
+
+function order(value: unknown, field: string): number {
+  if (value === undefined) return 0;
+  if (typeof value !== "number" || !Number.isFinite(value))
+    throw new TypeError(`${field} must be a finite number.`);
+  return value;
+}
+
+/** React components (functions or exotic objects) and mountables. */
+export function isUiPiece(value: unknown): boolean {
+  if (typeof value === "function") return true;
+  if (!value || typeof value !== "object") return false;
+  return (
+    typeof (value as { mount?: unknown }).mount === "function" ||
+    "$$typeof" in value
+  );
+}
+
+function requirePiece<P>(value: unknown, field: string): UiPiece<P> {
+  if (!isUiPiece(value))
+    throw new TypeError(
+      `${field} must be a React component or { mount(el, props) }.`,
+    );
+  return value as UiPiece<P>;
+}
+
+function isolationOf(value: unknown): UiIsolation {
+  if (value === undefined || value === "none") return "none";
+  if (value === "shadow") return "shadow";
+  throw new TypeError('isolation must be "none" or "shadow".');
+}
+
+/** One signal that aborts when any input aborts. */
+function anySignal(signals: Array<AbortSignal | undefined>): AbortSignal {
+  const inputs = signals.filter((signal): signal is AbortSignal => !!signal);
+  if (inputs.length === 1) return inputs[0];
+  const controller = new AbortController();
+  for (const signal of inputs) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), {
+      once: true,
+      signal: controller.signal,
+    });
+  }
+  return controller.signal;
+}
+
+export function createClientContext(
+  options: ClientContextOptions,
+): ClientContextHandle {
+  const { host, plugin, rev } = options;
+  const pluginId = plugin.id;
+  const controller = new AbortController();
+  const disposers: Array<() => void | Promise<void>> = [];
+  let disposed = false;
+  let state: PluginStateHandle | null = null;
+
+  const runSafely = (dispose: () => void | Promise<void>) => {
+    try {
+      const result = dispose();
+      if (result && typeof result.then === "function")
+        result.catch((error) => host.reportError(plugin, error, "dispose"));
+    } catch (error) {
+      host.reportError(plugin, error, "dispose");
+    }
+  };
+
+  /** Track a disposer; the returned Dispose runs it early (once). */
+  const track = (dispose: () => void | Promise<void>): Dispose => {
+    if (disposed) {
+      runSafely(dispose);
+      return () => {};
+    }
+    let done = false;
+    const run = () => {
+      if (done) return;
+      done = true;
+      const index = disposers.indexOf(run);
+      if (index >= 0) disposers.splice(index, 1);
+      return dispose();
+    };
+    disposers.push(run);
+    return () => runSafely(run);
+  };
+
+  const register = (add: () => () => void): Dispose => {
+    if (disposed) return () => {};
+    return track(add());
+  };
+
+  const base = () => ({
+    pluginId,
+    source: plugin.source,
+    seq: host.nextSeq(),
+  });
+
+  const guard =
+    <A extends unknown[]>(
+      where: string,
+      fn: (...args: A) => void | Promise<void>,
+    ) =>
+    async (...args: A): Promise<void> => {
+      try {
+        await fn(...args);
+      } catch (error) {
+        host.reportError(plugin, error, where);
+      }
+    };
+
+  const assetUrls = new Map<string, Promise<string>>();
+
+  const services = {
+    call(
+      service: string,
+      method: string,
+      params?: unknown,
+      callOptions: ServiceCallOptions = {},
+    ): Promise<unknown> {
+      return host.callService({
+        service: requireText(service, "service"),
+        method: requireText(method, "method"),
+        params,
+        pluginId,
+        signal: anySignal([controller.signal, callOptions.signal]),
+      });
+    },
+  } as ClientContext["services"];
+
+  const ctx: ClientContext = {
+    plugin,
+    signal: controller.signal,
+
+    async effect(setup) {
+      if (disposed) return;
+      const cleanup = await setup();
+      if (typeof cleanup === "function") track(cleanup);
+    },
+
+    slots: {
+      register(slot, registration) {
+        return register(() => {
+          const name = requireText(slot, "slot");
+          const id = requireText(registration.id, "slot id");
+          return host.stores.slots.add({
+            ...base(),
+            key: `${name}:${pluginId}/${id}`,
+            slot: name,
+            id,
+            title: optionalText(registration.title, "slot title"),
+            order: order(registration.order, "slot order"),
+            component: requirePiece<SlotProps<string>>(
+              (registration as SlotRegistration<string>).component,
+              "slot component",
+            ),
+            isolation: isolationOf(registration.isolation),
+          });
+        });
+      },
+    },
+
+    views: {
+      register(registration: ViewRegistration) {
+        return register(() => {
+          const id = requireText(registration.id, "view id");
+          return host.stores.views.add({
+            ...base(),
+            key: viewKey(pluginId, id),
+            id,
+            title: requireText(registration.title, "view title"),
+            description: optionalText(
+              registration.description,
+              "view description",
+            ),
+            component: requirePiece(registration.component, "view component"),
+            isolation: isolationOf(registration.isolation),
+          });
+        });
+      },
+    },
+
+    panes: {
+      register(side: PaneSide, registration: PaneRegistration) {
+        return register(() => {
+          if (side !== "left" && side !== "right")
+            throw new TypeError('pane side must be "left" or "right".');
+          const id = requireText(registration.id, "pane id");
+          const onOpen = registration.onOpen;
+          return host.stores.panes[side].add({
+            ...base(),
+            key: paneKey(pluginId, plugin.source, id),
+            side,
+            id,
+            title: requireText(registration.title, "pane title"),
+            description: optionalText(
+              registration.description,
+              "pane description",
+            ),
+            icon: registration.icon ?? null,
+            order: order(registration.order, "pane order"),
+            component: requirePiece(registration.component, "pane component"),
+            isolation: isolationOf(registration.isolation),
+            requiresSession: registration.requiresSession === true,
+            open: guard(`pane ${id} onOpen`, (context: DeckContext) =>
+              onOpen?.call(registration, context),
+            ),
+          });
+        });
+      },
+    },
+
+    layouts: {
+      register<P = LayoutProps>(
+        side: PaneSide,
+        registration: LayoutRegistration<P>,
+      ) {
+        return register(() => {
+          if (side !== "left" && side !== "right")
+            throw new TypeError('layout side must be "left" or "right".');
+          return host.stores.layouts[side].add({
+            ...base(),
+            key: `${pluginId}/layout`,
+            side,
+            priority: order(registration.priority, "layout priority"),
+            component: requirePiece<LayoutProps>(
+              registration.component,
+              "layout component",
+            ),
+            isolation: isolationOf(registration.isolation),
+          });
+        });
+      },
+    },
+
+    settings: {
+      register(registration: SettingsRegistration) {
+        return register(() => {
+          const id =
+            registration.id === undefined
+              ? pluginId
+              : requireText(registration.id, "settings id");
+          return host.stores.settings.add({
+            ...base(),
+            key: id,
+            id,
+            title: requireText(registration.title, "settings title"),
+            description: optionalText(
+              registration.description,
+              "settings description",
+            ),
+            order: order(registration.order, "settings order"),
+            component: requirePiece(
+              registration.component,
+              "settings component",
+            ),
+            isolation: isolationOf(registration.isolation),
+          });
+        });
+      },
+    },
+
+    commands: {
+      register(registration: CommandRegistration) {
+        return register(() => {
+          const id = requireText(registration.id, "command id");
+          if (/\s|^\//.test(id))
+            throw new TypeError(
+              "command id must not contain spaces or start with /.",
+            );
+          if (typeof registration.run !== "function")
+            throw new TypeError("command run must be a function.");
+          return host.stores.commands.add({
+            ...base(),
+            key: `${pluginId}/${id}`,
+            id,
+            name: `/${id}`,
+            title: requireText(registration.title, "command title"),
+            description: requireText(
+              registration.description,
+              "command description",
+            ),
+            supportsInlineArgs: registration.supportsInlineArgs === true,
+            requiresSession: registration.requiresSession === true,
+            run: guard(`command /${id}`, (input) =>
+              registration.run.call(registration, input),
+            ),
+          });
+        });
+      },
+    },
+
+    session: {
+      toggle(registration: SessionToggleRegistration) {
+        return register(() => {
+          const indicator = registration.indicator ?? "trailing";
+          if (!["leading", "trailing", "none"].includes(indicator))
+            throw new TypeError(
+              'toggle indicator must be "leading", "trailing" or "none".',
+            );
+          return host.stores.toggles.add({
+            ...base(),
+            key: pluginId,
+            label: requireText(registration.label, "toggle label"),
+            icon: registration.icon ?? null,
+            indicator,
+          });
+        });
+      },
+      tip(registration: SessionTipRegistration = {}) {
+        return register(() =>
+          host.stores.tips.add({
+            ...base(),
+            key: pluginId,
+            component:
+              registration.component === undefined
+                ? null
+                : requirePiece(registration.component, "tip component"),
+            isolation: isolationOf(registration.isolation),
+          }),
+        );
+      },
+      isOn(threadId: string) {
+        return host.sessionUi.isOn(pluginId, threadId);
+      },
+    },
+
+    services,
+    server: {
+      call<T = unknown>(
+        method: string,
+        params?: unknown,
+        callOptions?: ServiceCallOptions,
+      ): Promise<T> {
+        return services.call(
+          pluginId,
+          method,
+          params,
+          callOptions,
+        ) as Promise<T>;
+      },
+    },
+
+    events: {
+      on(type: string, listener: (payload: never, event: never) => void) {
+        const hub = host.hub;
+        if (!hub) return track(() => {});
+        return register(() =>
+          hub.on({
+            pluginId,
+            type: requireText(type, "event type"),
+            listener: (event) =>
+              (listener as (payload: unknown, event: unknown) => void)(
+                event.payload,
+                event,
+              ),
+          }),
+        );
+      },
+      onPush(topic, listener) {
+        const hub = host.hub;
+        if (!hub) return track(() => {});
+        const name = requireText(topic, "push topic");
+        return register(() =>
+          hub.on({
+            pluginId,
+            type: "ui/push",
+            listener: (event) => {
+              const push = event.payload as {
+                pluginId?: unknown;
+                topic?: unknown;
+                payload?: unknown;
+              } | null;
+              if (push?.pluginId === pluginId && push.topic === name)
+                listener(push.payload as never, event as never);
+            },
+          }),
+        );
+      },
+      onResync(listener) {
+        const hub = host.hub;
+        if (!hub) return track(() => {});
+        return register(() =>
+          hub.onResync(() => {
+            try {
+              listener();
+            } catch (error) {
+              host.reportError(plugin, error, "resync listener");
+            }
+          }),
+        );
+      },
+    } as ClientContext["events"],
+
+    notify: {
+      toast(toast) {
+        const id = host.toasts.push({
+          ...toast,
+          message: requireText(toast?.message, "toast message"),
+          pluginId,
+        });
+        return () => host.toasts.dismiss(id);
+      },
+    },
+
+    navigate: {
+      session(threadId) {
+        host.navigator().session(requireText(threadId, "threadId"));
+      },
+      pane(side, id) {
+        const entries = host.stores.panes[side]?.getSnapshot() ?? [];
+        const entry =
+          entries.find(
+            (item) => item.pluginId === pluginId && item.id === id,
+          ) ?? entries.find((item) => item.key === id);
+        return entry ? host.navigator().pane(side, entry.key) : false;
+      },
+      view(id, args) {
+        const entries = host.stores.views.getSnapshot();
+        const entry =
+          entries.find(
+            (item) => item.pluginId === pluginId && item.id === id,
+          ) ?? entries.find((item) => item.key === id);
+        if (!entry) {
+          console.warn(`Plugin ${pluginId} opened an unknown view "${id}".`);
+          return;
+        }
+        host.navigator().view(entry.key, args);
+      },
+      settings(id) {
+        const own = host.stores.settings
+          .getSnapshot()
+          .find((item) => item.pluginId === pluginId);
+        host.navigator().settings(id ?? own?.id ?? pluginId);
+      },
+    },
+
+    context: {
+      get: () => host.deckContext.getSnapshot(),
+      subscribe(listener) {
+        return register(() =>
+          host.deckContext.subscribe(() => {
+            try {
+              listener(host.deckContext.getSnapshot());
+            } catch (error) {
+              host.reportError(plugin, error, "context listener");
+            }
+          }),
+        );
+      },
+    },
+
+    get state(): ClientState {
+      if (!state) {
+        state = createPluginState({
+          homeId: host.homeId,
+          pluginId,
+          storage: host.stateStorage,
+          events: host.stateEvents,
+        });
+        const created = state;
+        track(() => created.dispose());
+      }
+      return state;
+    },
+
+    assets: {
+      url(path) {
+        let url = assetUrls.get(path);
+        if (!url) {
+          url = host.loader.assetUrl(pluginId, rev, path).then((value) => {
+            track(() => host.loader.revoke(value));
+            return value;
+          });
+          assetUrls.set(path, url);
+          url.catch(() => assetUrls.delete(path));
+        }
+        return url;
+      },
+      text: (path) => host.loader.assetText(pluginId, rev, path),
+      import: (path) => host.loader.importAsset(pluginId, rev, path),
+      async style(path, styleOptions = {}) {
+        const css = await host.loader.assetText(pluginId, rev, path);
+        if (typeof document === "undefined")
+          throw new Error("Styles need a document.");
+        const root = styleOptions.root ?? document;
+        const style = document.createElement("style");
+        style.dataset.deckPlugin = pluginId;
+        style.dataset.deckAsset = path;
+        style.textContent = css;
+        if ("head" in root && root.head) root.head.append(style);
+        else (root as ShadowRoot | HTMLElement).append(style);
+        return register(() => () => style.remove());
+      },
+    },
+  };
+
+  return {
+    ctx,
+    get disposed() {
+      return disposed;
+    },
+    async dispose() {
+      if (disposed) return;
+      disposed = true;
+      controller.abort(
+        new DOMException("The plugin was unloaded.", "AbortError"),
+      );
+      while (disposers.length > 0) {
+        const run = disposers[disposers.length - 1];
+        try {
+          await run();
+        } catch (error) {
+          host.reportError(plugin, error, "dispose");
+        }
+        // `run` removes itself; guard against a disposer that re-registers.
+        if (disposers[disposers.length - 1] === run) disposers.pop();
+      }
+    },
+  };
+}

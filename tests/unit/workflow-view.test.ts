@@ -11,7 +11,7 @@ import type {
 } from "../../api/storage";
 import WorkflowView, {
   WorkflowHistoryEntryCard,
-} from "../../builtin-plugins/workflow/client";
+} from "../../builtin-plugins/workflow/workflow-view";
 
 (globalThis as { React?: typeof React }).React = React;
 

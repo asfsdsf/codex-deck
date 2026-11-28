@@ -1,31 +1,75 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import React, { createElement, type ComponentProps } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import DiffPane from "../../builtin-plugins/right-pane/client";
-import { paneEntries } from "../../web/plugins/pane-entries";
-import { panePlugins } from "../../builtin-plugins/panes/manifests";
+import { prerender } from "react-dom/static";
+import DiffPane from "../../builtin-plugins/right-pane/right-pane";
+import { applyBuiltinClients } from "../helpers/builtin-clients";
 
 (globalThis as { React?: typeof React }).React = React;
 
 type DiffPaneProps = ComponentProps<typeof DiffPane>;
 
-function renderDiffPane(overrides: Partial<DiffPaneProps> = {}): string {
+// The right panes the built-in client modules register, in their order. Their
+// pieces are lazy, so rendering waits for them (prerender resolves Suspense).
+const registry = await applyBuiltinClients();
+const RIGHT_PANES = registry.stores.sortedPanes.right.getSnapshot();
+
+test("built-in right panes register with their ids, titles, order and icons", () => {
+  assert.deepEqual(
+    RIGHT_PANES.map(({ key, title, order, pluginId }) => ({
+      key,
+      title,
+      order,
+      pluginId,
+    })),
+    [
+      { key: "files", title: "Files", order: 10, pluginId: "codex-deck.files" },
+      { key: "git", title: "Git", order: 20, pluginId: "codex-deck.git" },
+      { key: "tasks", title: "Tasks", order: 30, pluginId: "codex-deck.tasks" },
+      {
+        key: "skills",
+        title: "Skills",
+        order: 40,
+        pluginId: "codex-deck.skills",
+      },
+      { key: "hooks", title: "Hooks", order: 50, pluginId: "codex-deck.hooks" },
+      {
+        key: "process",
+        title: "Process",
+        order: 60,
+        pluginId: "codex-deck.process",
+      },
+    ],
+  );
+  assert.ok(RIGHT_PANES.every((entry) => entry.icon));
+  assert.deepEqual(
+    registry.stores.sortedPanes.left
+      .getSnapshot()
+      .map(({ key, title }) => [key, title]),
+    [
+      ["terminal", "Terminal"],
+      ["sessions", "Codex"],
+      ["workflow", "Workflow"],
+    ],
+  );
+  assert.equal(
+    registry.stores.layout.left.getSnapshot()?.pluginId,
+    "codex-deck.left-pane",
+  );
+  assert.equal(
+    registry.stores.layout.right.getSnapshot()?.pluginId,
+    "codex-deck.right-pane",
+  );
+});
+
+async function renderDiffPane(
+  overrides: Partial<DiffPaneProps> = {},
+): Promise<string> {
   const props: DiffPaneProps = {
     homeId: "default",
     onBrowsePlugins: () => {},
     onCreatePlugin: () => {},
-    entries: paneEntries(
-      panePlugins.map(({ manifest }) => ({
-        id: manifest.id,
-        name: manifest.name,
-        source: "builtin",
-        sessions: {},
-        statuses: {},
-        contributions: manifest.contributions!,
-      })),
-      "pane.right",
-    ),
+    entries: RIGHT_PANES,
     collapsed: false,
     fileLinkOpenVersion: 0,
     isMobilePhone: false,
@@ -111,11 +155,12 @@ function renderDiffPane(overrides: Partial<DiffPaneProps> = {}): string {
     ...overrides,
   };
 
-  return renderToStaticMarkup(createElement(DiffPane, props));
+  const { prelude } = await prerender(createElement(DiffPane, props));
+  return new Response(prelude).text();
 }
 
-test("DiffPane keeps the current file preview visible while the file tree refreshes", () => {
-  const html = renderDiffPane({
+test("DiffPane keeps the current file preview visible while the file tree refreshes", async () => {
+  const html = await renderDiffPane({
     loading: true,
   });
 
@@ -123,8 +168,8 @@ test("DiffPane keeps the current file preview visible while the file tree refres
   assert.doesNotMatch(html, /Loading file tree/);
 });
 
-test("DiffPane keeps the current file preview visible while the file content refreshes", () => {
-  const html = renderDiffPane({
+test("DiffPane keeps the current file preview visible while the file content refreshes", async () => {
+  const html = await renderDiffPane({
     fileContentLoading: true,
   });
 
@@ -132,8 +177,8 @@ test("DiffPane keeps the current file preview visible while the file content ref
   assert.doesNotMatch(html, /Loading file content/);
 });
 
-test("DiffPane still shows a blocking loading state before the first file tree payload arrives", () => {
-  const html = renderDiffPane({
+test("DiffPane still shows a blocking loading state before the first file tree payload arrives", async () => {
+  const html = await renderDiffPane({
     loading: true,
     fileTreeNodesData: null,
     fileContent: null,
@@ -143,8 +188,8 @@ test("DiffPane still shows a blocking loading state before the first file tree p
   assert.match(html, /Loading files/);
 });
 
-test("right sidebar start page offers Files, Git, Tasks, Skills, Hooks, and Process", () => {
-  const html = renderDiffPane({ mode: "home" });
+test("right sidebar start page offers Files, Git, Tasks, Skills, Hooks, and Process", async () => {
+  const html = await renderDiffPane({ mode: "home" });
 
   assert.match(html, /data-right-pane-guide-entry="files"/);
   assert.match(html, /data-right-pane-guide-entry="git"/);
@@ -159,24 +204,24 @@ test("right sidebar start page offers Files, Git, Tasks, Skills, Hooks, and Proc
   assert.doesNotMatch(html, /Terminal run|Last turn|Staged/);
 });
 
-test("Process pane uses mode-specific refresh rates and handles workflow projects", () => {
+test("Process pane uses mode-specific refresh rates and handles workflow projects", async () => {
   assert.match(
-    renderDiffPane({ mode: "process" }),
+    await renderDiffPane({ mode: "process" }),
     /Local.*Refresh every.*0\.5/,
   );
   assert.match(
-    renderDiffPane({ mode: "process", connectionMode: "remote" }),
+    await renderDiffPane({ mode: "process", connectionMode: "remote" }),
     /Remote.*Refresh every.*2/,
   );
   assert.match(
-    renderDiffPane({ mode: "process", threadId: null }),
+    await renderDiffPane({ mode: "process", threadId: null }),
     /Open a session to inspect its background processes and output/,
   );
 });
 
-test("workflow project panes keep configuration and unavailable states without thread runtime panels", () => {
+test("workflow project panes keep configuration and unavailable states without thread runtime panels", async () => {
   const project = { sessionId: "/repo/project", threadId: null };
-  const terminalHtml = renderDiffPane({
+  const terminalHtml = await renderDiffPane({
     ...project,
     mode: "tasks",
     terminalRunsError: "Tasks are unavailable for workflow projects.",
@@ -186,7 +231,7 @@ test("workflow project panes keep configuration and unavailable states without t
     terminalHtml,
     /Codex background commands|Loading active commands/,
   );
-  const hookHtml = renderDiffPane({ ...project, mode: "hooks" });
+  const hookHtml = await renderDiffPane({ ...project, mode: "hooks" });
   assert.match(hookHtml, /No hooks available/);
   assert.doesNotMatch(
     hookHtml,
@@ -194,17 +239,26 @@ test("workflow project panes keep configuration and unavailable states without t
   );
 });
 
-test("session panes offer background commands and a separate hook execution view", () => {
-  assert.match(renderDiffPane({ mode: "tasks" }), /Codex background commands/);
-  assert.match(renderDiffPane({ mode: "hooks" }), /aria-label="Hooks view"/);
-  assert.match(renderDiffPane({ mode: "hooks" }), />Executions<\/button>/);
+test("session panes offer background commands and a separate hook execution view", async () => {
+  assert.match(
+    await renderDiffPane({ mode: "tasks" }),
+    /Codex background commands/,
+  );
+  assert.match(
+    await renderDiffPane({ mode: "hooks" }),
+    /aria-label="Hooks view"/,
+  );
+  assert.match(
+    await renderDiffPane({ mode: "hooks" }),
+    />Executions<\/button>/,
+  );
   assert.doesNotMatch(
-    renderDiffPane({ mode: "hooks", collapsed: true }),
+    await renderDiffPane({ mode: "hooks", collapsed: true }),
     /aria-label="Hooks view"/,
   );
 });
 
-test("capability panes do not show configuration from a previous session", () => {
+test("capability panes do not show configuration from a previous session", async () => {
   const skillsData: NonNullable<DiffPaneProps["skillsData"]> = {
     sessionId: "previous-session",
     projectPath: "/previous-project",
@@ -252,22 +306,22 @@ test("capability panes do not show configuration from a previous session", () =>
     unavailableReason: null,
   };
   assert.doesNotMatch(
-    renderDiffPane({ mode: "skills", skillsData }),
+    await renderDiffPane({ mode: "skills", skillsData }),
     /previous-workspace-skill/,
   );
   assert.doesNotMatch(
-    renderDiffPane({ mode: "hooks", hooksData }),
+    await renderDiffPane({ mode: "hooks", hooksData }),
     /previous-workspace-command/,
   );
   assert.match(
-    renderDiffPane({
+    await renderDiffPane({
       mode: "skills",
       skillsData: { ...skillsData, sessionId: "session-1" },
     }),
     /previous-workspace-skill/,
   );
   assert.match(
-    renderDiffPane({
+    await renderDiffPane({
       mode: "hooks",
       hooksData: { ...hooksData, sessionId: "session-1" },
     }),
@@ -275,14 +329,14 @@ test("capability panes do not show configuration from a previous session", () =>
   );
 });
 
-test("Git page shows the Git and Session lenses and hides when another tab is active", () => {
-  const html = renderDiffPane({ mode: "git" });
+test("Git page shows the Git and Session lenses and hides when another tab is active", async () => {
+  const html = await renderDiffPane({ mode: "git" });
 
   assert.match(html, /aria-label="Git view"/);
   assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>Git</);
   assert.match(html, />Session</);
   assert.match(html, /data-git-root=""/);
 
-  const hidden = renderDiffPane({ mode: "files" });
+  const hidden = await renderDiffPane({ mode: "files" });
   assert.doesNotMatch(hidden, /aria-label="Git view"/);
 });

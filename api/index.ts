@@ -225,6 +225,19 @@ process.on("SIGTERM", () => {
   void shutdown();
 });
 
+// A package plugin's stray error stops only that plugin. Anything else keeps
+// Node's default outcome: the daemon exits.
+const handleProcessError = (kind: string) => (error: unknown) => {
+  if (server.failPluginForError(error)) {
+    console.error(`[codex-deck] plugin ${kind}:`, error);
+    return;
+  }
+  console.error(`[codex-deck] ${kind}:`, error);
+  process.exit(1);
+};
+process.on("unhandledRejection", handleProcessError("unhandledRejection"));
+process.on("uncaughtException", handleProcessError("uncaughtException"));
+
 const startup = isRuntimeChild
   ? server.initialize().then(() =>
       startCodexHomeRuntimeWorker({

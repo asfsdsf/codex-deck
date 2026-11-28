@@ -20,7 +20,7 @@ export function addCodexHomeToApiUrl(
     url.startsWith("/api/codex-homes") ||
     url.startsWith("/api/codex-deck/config") ||
     (homeId.startsWith("llm:") &&
-      (url === "/api/translate" || url.startsWith("/api/translations/")))
+      url.startsWith("/api/plugins/codex-deck.translation/routes/"))
   ) {
     return url;
   }

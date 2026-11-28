@@ -1,9 +1,9 @@
-import { DeckPluginSlot } from "../plugins/slot";
-import type { DeckPluginContributionsSnapshot } from "../../api/deck-plugin-manifest";
+import { useMemo } from "react";
+import { DeckSlot } from "../plugin-host/slot";
+import { useDeckContext } from "../plugin-host/react";
 import CenteredConfirmDialog from "./centered-confirm-dialog";
 
 interface MemoriesModalProps {
-  plugins?: DeckPluginContributionsSnapshot["plugins"];
   open: boolean;
   threadId?: string | null;
   homeId?: string;
@@ -39,6 +39,12 @@ export default function MemoriesModal(props: MemoriesModalProps) {
     onHideResetConfirm,
     onConfirmReset,
   } = props;
+  const deckContext = useDeckContext();
+  const threadId = props.threadId ?? null;
+  const slotContext = useMemo(
+    () => deckContext && { ...deckContext, threadId },
+    [deckContext, threadId],
+  );
 
   if (!open) {
     return null;
@@ -63,13 +69,13 @@ export default function MemoriesModal(props: MemoriesModalProps) {
             </div>
           </div>
           <div className="space-y-3 p-4">
-            <DeckPluginSlot
-              key={`${props.homeId}:${props.threadId}`}
-              plugins={props.plugins ?? []}
-              slot="memory.settings"
-              homeId={props.homeId ?? "main"}
-              context={{ threadId: props.threadId ?? null, cwd: null }}
-            />
+            {slotContext && (
+              <DeckSlot
+                key={`${props.homeId}:${threadId}`}
+                name="memory.settings"
+                context={slotContext}
+              />
+            )}
             {loading ? (
               <div className="rounded border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-400">
                 Loading memory settings...

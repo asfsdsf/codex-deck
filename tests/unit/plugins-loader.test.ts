@@ -660,8 +660,13 @@ test("readClient and readAsset serve listed package files only", async (t) => {
 test("watch reports the plugin directories that changed", async (t) => {
   const { demo, pluginsDir, loader } = await createWorkspace(t);
   const batches: string[][] = [];
+  let ready!: () => void;
+  const watching = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
   const dispose = loader.watch((ids) => batches.push(ids), {
     debounceMs: 100,
+    onReady: () => ready(),
   });
   t.after(dispose);
   const waitFor = async (id: string) => {
@@ -672,7 +677,10 @@ test("watch reports the plugin directories that changed", async (t) => {
     }
     assert.fail(`watch did not report ${id}: ${JSON.stringify(batches)}`);
   };
-  await sleep(400);
+  // Wait for the initial scan, then drop late events from the workspace setup.
+  await watching;
+  await sleep(250);
+  batches.length = 0;
 
   await writeFile(join(demo, "engine.mjs"), engineSource("watched"));
   await waitFor("demo");

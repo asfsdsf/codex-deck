@@ -150,7 +150,9 @@ function ensureAllowedProxyPath(path: string): void {
       path.includes("/stream")) ||
     (path.startsWith("/api/conversation/") && path.includes("/stream")) ||
     path.startsWith("/api/terminals/stream") ||
-    (path.startsWith("/api/terminals/") && path.includes("/stream"))
+    (path.startsWith("/api/terminals/") && path.includes("/stream")) ||
+    // Plugin SSE routes; plugin events long-poll GET /api/plugins/events instead.
+    /^\/api\/plugins\/(?:[^?#]*\/)?stream(?:[/?#]|$)/.test(path)
   ) {
     throw new Error(
       "Stream endpoints are not available through remote HTTP proxy",

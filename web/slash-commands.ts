@@ -1,4 +1,5 @@
-import { DECK_BUILTIN_PLUGINS } from "../builtin-plugins/catalog";
+import type { PluginCommandEntry } from "./plugin-host/contributions";
+
 export interface SlashCommandDefinition {
   name: string;
   description: string;
@@ -147,14 +148,41 @@ export function parseSlashCommandInvocation(
   };
 }
 
+/** Slash command definitions of the commands plugins registered. */
+export function pluginSlashCommands(
+  entries: readonly Pick<
+    PluginCommandEntry,
+    "name" | "description" | "supportsInlineArgs"
+  >[],
+): SlashCommandDefinition[] {
+  return entries.map((entry) => ({
+    name: entry.name,
+    description: entry.description,
+    supportsInlineArgs: entry.supportsInlineArgs,
+  }));
+}
+
+/**
+ * The composer's commands: the app's own, then plugin commands. An app
+ * command keeps its name when a plugin registers the same one.
+ */
+export function withPluginSlashCommands(
+  core: readonly SlashCommandDefinition[],
+  plugin: readonly SlashCommandDefinition[],
+): SlashCommandDefinition[] {
+  const taken = new Set(
+    core.map((command) => normalizeCommandName(command.name)),
+  );
+  return [
+    ...core,
+    ...plugin.filter(
+      (command) => !taken.has(normalizeCommandName(command.name)),
+    ),
+  ];
+}
+
+/** The app's own composer commands; plugin commands come from the registry. */
 export const SESSION_COMPOSER_SLASH_COMMANDS: SlashCommandDefinition[] = [
-  ...DECK_BUILTIN_PLUGINS.flatMap((plugin) =>
-    (plugin.manifest.contributions?.commands ?? []).map((command) => ({
-      name: `/${command.id}`,
-      description: command.description,
-      supportsInlineArgs: command.supportsInlineArgs,
-    })),
-  ),
   {
     name: "/attachments",
     description: "View and manage resources attached to this conversation",

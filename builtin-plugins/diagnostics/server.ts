@@ -4,12 +4,13 @@ import {
   type BuiltinCodexRouteOptions,
 } from "../server-context";
 
+/** Mounted at /api/plugins/codex-deck.diagnostics/routes. */
 export function registerFeatureRoutes(
   app: Hono,
-  deps: BuiltinCodexRouteOptions = {},
+  deps: BuiltinCodexRouteOptions,
 ) {
   const run = builtinCodexRouteRunner(deps);
-  app.get("/api/codex/warnings", (c) =>
+  app.get("/warnings", (c) =>
     run(c, async (client) => {
       if (!client.listRetainedWarnings)
         return c.json({ error: "Retained warnings unavailable." }, 501);
@@ -18,7 +19,7 @@ export function registerFeatureRoutes(
       };
     }),
   );
-  app.get("/api/codex/debug-config", (c) =>
+  app.get("/debug-config", (c) =>
     run(c, async (client) => {
       if (!client.getConfigDiagnostics)
         return c.json({ error: "Configuration diagnostics unavailable." }, 501);

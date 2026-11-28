@@ -1,4 +1,4 @@
-import type { DeckPluginSession } from "./deck-plugin-manifest";
+import type { CoreSessionSnapshot } from "./plugins/core/types";
 import { CodexInputError } from "./codex-input-error";
 import {
   getAnswerRestriction,
@@ -395,6 +395,9 @@ export interface SendCodexMessageResult {
   turnId: string | null;
   steered?: boolean;
 }
+
+/** A session as plugins read it; the core never passes `path` on to plugins. */
+export type CodexPluginSession = CoreSessionSnapshot & { path: string | null };
 
 export type CodexTurnStatus =
   | "inProgress"
@@ -3458,7 +3461,9 @@ export class CodexAppServerClient {
     await this.resumeThread(threadId);
   }
 
-  public async readPluginSession(threadId: string): Promise<DeckPluginSession> {
+  public async readPluginSession(
+    threadId: string,
+  ): Promise<CodexPluginSession> {
     const result = await this.readThreadWithTurns(threadId);
     const thread = asRecord(asRecord(result)?.thread);
     const queue = await this.listThreadQueue(threadId);
@@ -3533,7 +3538,6 @@ export class CodexAppServerClient {
         this.listPendingElicitations(threadId).length > 0,
       // If queue state cannot be verified, automatic submissions remain blocked.
       queuedMessages: !queue.supported || queue.items.length > 0,
-      revision: "",
       turns,
     };
   }
@@ -7790,7 +7794,7 @@ export interface CodexAppServerClientFacade {
   sendMessage: (
     input: SendCodexMessageInput,
   ) => Promise<SendCodexMessageResult>;
-  readPluginSession?: (threadId: string) => Promise<DeckPluginSession>;
+  readPluginSession?: (threadId: string) => Promise<CodexPluginSession>;
   watchPluginSession?: (threadId: string) => Promise<void>;
   getThreadState: (
     threadId: string,

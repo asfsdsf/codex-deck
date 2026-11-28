@@ -1,49 +1,67 @@
-import type { DeckBuiltinModule } from "../api/deck-builtin-runtime";
-import type { CodexAppServerClientFacade } from "../api/codex-app-server";
-import { registerFeatureRoutes as diagnostics } from "./diagnostics/server";
+import type { Hono } from "hono";
+import type { PluginContext, PluginDefinition } from "../api/plugins/types";
+import type { CodexFacadeService } from "../api/plugins/core/types";
 import { registerFeatureRoutes as daybreak } from "./daybreak/server";
+import { registerFeatureRoutes as diagnostics } from "./diagnostics/server";
 import { registerFeatureRoutes as experimental } from "./experimental/server";
-import { registerFeatureRoutes as recap } from "./recap/server";
-import { registerFeatureRoutes as usage } from "./usage/server";
-import { registerTranslationRoutes } from "./translation/server";
 import { registerMemoryInsightRoutes } from "./memory/server";
+import { registerFeatureRoutes as recap } from "./recap/server";
+import type { BuiltinCodexRouteOptions } from "./server-context";
+import { registerTranslationRoutes } from "./translation/server";
+import { registerFeatureRoutes as usage } from "./usage/server";
 
 export interface BuiltinServerOptions {
+  /** Subscribe the server to app-server events before a route reads live state. */
   subscribe?: () => void;
-  getClient?: () => CodexAppServerClientFacade;
   getTranslationCommand?: () => string | undefined;
 }
 
-export function builtinServerModules(
+/** The core `codex` facade of a plugin context. */
+const codexOf = (ctx: PluginContext) => (): CodexFacadeService =>
+  ctx.use("codex");
+
+/** A built-in whose routes read the Codex app-server through `codex`. */
+function codexRoutes(
+  register: (routes: Hono, deps: BuiltinCodexRouteOptions) => void,
   options: BuiltinServerOptions,
-): DeckBuiltinModule[] {
-  return [
-    {
-      id: "codex-deck.diagnostics",
-      apply: (ctx) => diagnostics(ctx.routes, options),
+): PluginDefinition {
+  return {
+    inject: ["codex"],
+    apply(ctx) {
+      register(ctx.routes, {
+        subscribe: options.subscribe,
+        getClient: codexOf(ctx),
+      });
     },
-    {
-      id: "codex-deck.daybreak",
-      apply: (ctx) => daybreak(ctx.routes, options),
-    },
-    {
-      id: "codex-deck.experimental",
-      apply: (ctx) => experimental(ctx.routes, options),
-    },
-    { id: "codex-deck.recap", apply: (ctx) => recap(ctx.routes, options) },
-    { id: "codex-deck.usage", apply: (ctx) => usage(ctx.routes, options) },
-    {
-      id: "codex-deck.translation",
-      apply: (ctx) =>
+  };
+}
+
+/**
+ * Server definitions of the built-ins that have a backend, by plugin id. Their
+ * routes are mounted at /api/plugins/<id>/routes while the plugin is active.
+ */
+export function builtinServerDefinitions(
+  options: BuiltinServerOptions = {},
+): Record<string, PluginDefinition> {
+  return {
+    "codex-deck.diagnostics": codexRoutes(diagnostics, options),
+    "codex-deck.daybreak": codexRoutes(daybreak, options),
+    "codex-deck.experimental": codexRoutes(experimental, options),
+    "codex-deck.recap": codexRoutes(recap, options),
+    "codex-deck.usage": codexRoutes(usage, options),
+    "codex-deck.translation": {
+      apply(ctx) {
         registerTranslationRoutes(ctx.routes, {
-          ...options,
+          getTranslationCommand: options.getTranslationCommand,
           signal: ctx.signal,
-        }),
+        });
+      },
     },
-    {
-      id: "codex-deck.memory",
-      apply: (ctx) =>
-        registerMemoryInsightRoutes(ctx.routes, options.getClient),
+    "codex-deck.memory": {
+      inject: ["codex"],
+      apply(ctx) {
+        registerMemoryInsightRoutes(ctx.routes, codexOf(ctx));
+      },
     },
-  ];
+  };
 }

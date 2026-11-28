@@ -18,6 +18,7 @@ export interface TranslationRouteOptions {
   signal?: AbortSignal;
 }
 
+/** Mounted at /api/plugins/codex-deck.translation/routes. */
 export function registerTranslationRoutes(
   app: Hono,
   options: TranslationRouteOptions,
@@ -37,13 +38,13 @@ export function registerTranslationRoutes(
     { once: true },
   );
 
-  app.get("/api/translations/:id", (c) => {
+  app.get("/translations/:id", (c) => {
     const job = jobs.get(c.req.param("id"));
     if (!job) return c.json({ error: "Translation not found" }, 404);
     return c.json(job.progress);
   });
 
-  app.get("/api/translations/:id/stream", (c) => {
+  app.get("/translations/:id/stream", (c) => {
     const job = jobs.get(c.req.param("id"));
     if (!job) return c.json({ error: "Translation not found" }, 404);
     return streamSSE(c, async (stream) => {
@@ -86,7 +87,7 @@ export function registerTranslationRoutes(
     });
   });
 
-  app.post("/api/translate", async (c) => {
+  app.post("/translate", async (c) => {
     try {
       const body = (await c.req.json()) as Partial<TranslateTextRequest>;
       if (typeof body.text !== "string" || !body.text.trim()) {

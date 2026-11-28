@@ -2271,13 +2271,13 @@ export async function startCodexReview(
 }
 
 export function getCodexMemoryStatus(): Promise<CodexMemoryStatus> {
-  return requestJson("/api/codex/memories/status");
+  return requestJson("/api/plugins/codex-deck.memory/routes/memories/status");
 }
 export function getCodexThreadMemory(
   threadId: string,
 ): Promise<CodexThreadMemory> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/memory`,
+    `/api/plugins/codex-deck.memory/routes/threads/${encodeURIComponent(threadId)}/memory`,
   );
 }
 
@@ -2455,31 +2455,34 @@ export function getCodexUsageDashboard(
   threadId: string | null,
 ): Promise<import("@codex-deck/api").UsageDashboardSnapshot> {
   return requestJson(
-    `/api/codex/usage${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
+    `/api/plugins/codex-deck.usage/routes/usage${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
   );
 }
 export function consumeCodexResetCredit(
   idempotencyKey: string,
   creditId: string | null,
 ): Promise<{ outcome: string }> {
-  return requestJson("/api/codex/usage/reset-credit", {
-    method: "POST",
-    body: JSON.stringify({ idempotencyKey, creditId }),
-  });
+  return requestJson(
+    "/api/plugins/codex-deck.usage/routes/usage/reset-credit",
+    {
+      method: "POST",
+      body: JSON.stringify({ idempotencyKey, creditId }),
+    },
+  );
 }
 
 export function getCodexRecap(
   threadId: string,
 ): Promise<{ recap: import("@codex-deck/api").ConversationRecap | null }> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/recap`,
+    `/api/plugins/codex-deck.recap/routes/threads/${encodeURIComponent(threadId)}/recap`,
   );
 }
 export function startCodexRecap(
   threadId: string,
 ): Promise<{ recap: import("@codex-deck/api").ConversationRecap }> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/recap`,
+    `/api/plugins/codex-deck.recap/routes/threads/${encodeURIComponent(threadId)}/recap`,
     { method: "POST" },
   );
 }
@@ -2488,17 +2491,20 @@ export function getCodexExperimentalFeatures(
   threadId: string | null,
 ): Promise<{ features: import("@codex-deck/api").ExperimentalFeature[] }> {
   return requestJson(
-    `/api/codex/experimental${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
+    `/api/plugins/codex-deck.experimental/routes/experimental${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
   );
 }
 export function setCodexExperimentalFeatures(
   threadId: string | null,
   updates: Record<string, boolean>,
 ): Promise<import("@codex-deck/api").ExperimentalWriteResult> {
-  return requestJson("/api/codex/experimental", {
-    method: "POST",
-    body: JSON.stringify({ threadId, updates }),
-  });
+  return requestJson(
+    "/api/plugins/codex-deck.experimental/routes/experimental",
+    {
+      method: "POST",
+      body: JSON.stringify({ threadId, updates }),
+    },
+  );
 }
 
 export function getCodexDaybreak(
@@ -2506,7 +2512,7 @@ export function getCodexDaybreak(
   model: string | null,
 ): Promise<import("@codex-deck/api").DaybreakState> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/daybreak${model ? `?model=${encodeURIComponent(model)}` : ""}`,
+    `/api/plugins/codex-deck.daybreak/routes/threads/${encodeURIComponent(threadId)}/daybreak${model ? `?model=${encodeURIComponent(model)}` : ""}`,
   );
 }
 export function setCodexDaybreak(
@@ -2515,7 +2521,7 @@ export function setCodexDaybreak(
   model: string | null,
 ): Promise<import("@codex-deck/api").DaybreakState> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/daybreak`,
+    `/api/plugins/codex-deck.daybreak/routes/threads/${encodeURIComponent(threadId)}/daybreak`,
     { method: "POST", body: JSON.stringify({ enabled, model }) },
   );
 }
@@ -2524,14 +2530,14 @@ export function getCodexWarnings(
   threadId: string | null,
 ): Promise<{ warnings: CodexOperationalNotification[] }> {
   return requestJson(
-    `/api/codex/warnings${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
+    `/api/plugins/codex-deck.diagnostics/routes/warnings${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
   );
 }
 export function getCodexConfigDiagnostics(
   threadId: string | null,
 ): Promise<import("@codex-deck/api").ConfigDiagnostics> {
   return requestJson(
-    `/api/codex/debug-config${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
+    `/api/plugins/codex-deck.diagnostics/routes/debug-config${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
   );
 }
 

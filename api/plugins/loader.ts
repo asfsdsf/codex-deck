@@ -648,7 +648,7 @@ export class PackageLoader {
    */
   watch(
     onChange: (ids: string[]) => void,
-    options: { debounceMs?: number } = {},
+    options: { debounceMs?: number; onReady?: () => void } = {},
   ): Disposer {
     const debounceMs = options.debounceMs ?? 500;
     mkdirSync(this.pluginsDir, { recursive: true });
@@ -698,6 +698,7 @@ export class PackageLoader {
       timer = setTimeout(flush, debounceMs);
     });
     watcher.on("error", () => undefined);
+    if (options.onReady) watcher.once("ready", options.onReady);
 
     return async () => {
       closed = true;

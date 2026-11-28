@@ -7,18 +7,35 @@ import { registerRealtimeVoiceRoutes } from "./realtime-voice-routes";
 import { registerBackgroundTerminalRoutes } from "./background-terminal-routes";
 import { registerOperationalNotificationRoutes } from "./operational-notification-routes";
 import { registerHookRunRoutes } from "./hook-run-routes";
-import { DeckBuiltinRuntime } from "../deck-builtin-runtime";
-import { DeckPluginServices } from "../deck-plugin-services";
-import { builtinServerModules } from "../../builtin-plugins/server";
 import { serviceTierAvailable } from "../service-tiers";
 import { registerReviewRoutes } from "./review-routes";
 import { registerExtensionRoutes } from "./extension-routes";
+import { PluginHost } from "../plugins/host";
+import { PluginError } from "../plugins/errors";
+import { FirstMessageJobs } from "../plugins/first-message";
+import { createPluginIngest, createRolloutTurnEnds } from "../plugins/ingest";
 import {
-  registerDeckPluginRoutes,
-  serveDeckPluginFile,
-} from "./deck-plugin-routes";
-import { DeckPluginWorkers } from "../deck-plugin-workers";
-import { DeckPluginStore } from "../deck-plugin-store";
+  pluginSseBatch,
+  registerPluginRoutes,
+  watchPluginClientEvents,
+} from "../plugins/http-routes";
+import {
+  PLUGIN_SSE_EVENT,
+  PLUGIN_SSE_SINCE_PARAM,
+  type PluginEventsResponse,
+} from "../plugins/http-types";
+import type { PluginHomeInfo } from "../plugins/types";
+import { hostDeps } from "../plugins/core";
+import {
+  coreCodexClient,
+  coreCodexFacade,
+  missingThreadAsNotFound,
+} from "../plugins/core/app-server";
+import type { CoreDeps } from "../plugins/core/types";
+import { coreBuiltin } from "../../builtin-plugins/core/server";
+import { DECK_BUILTIN_PLUGINS } from "../../builtin-plugins/catalog";
+import { builtinServerDefinitions } from "../../builtin-plugins/server";
+import { codexProxyEnvironment } from "../codex-proxy";
 import { registerThreadHistoryRoutes } from "./thread-history-routes";
 import { registerGitWorkspaceRoutes } from "./git-workspace-routes";
 import { registerWorkspaceFileRoutes } from "./workspace-file-routes";
@@ -157,15 +174,16 @@ import {
   offWorkflowChange,
   onDiffGuideChange,
 } from "../watcher";
-import { dirname, join, resolve } from "path";
+import { basename, dirname, join, resolve } from "path";
 import { homedir } from "os";
 import { fileURLToPath } from "url";
 import { createReadStream } from "fs";
-import { readFileSync, existsSync } from "fs";
+import { readFileSync, existsSync, realpathSync } from "fs";
 import { open as openFile, readdir, stat } from "fs/promises";
 import open from "open";
 import { isPathWithinDirectory, splitPathSegments } from "../path-utils";
 import {
+  CodexAppServerClient,
   CodexAppServerRpcError,
   CodexAppServerTransportError,
   closeCodexAppServerClient,
@@ -247,6 +265,8 @@ const DEFAULT_CONVERSATION_RAW_CHUNK_MAX_BYTES = 512 * 1024;
 const DEFAULT_CONVERSATION_STREAM_BATCH_MAX_BYTES = 128 * 1024;
 const CONVERSATION_RECONCILE_INTERVAL_MS = 2_000;
 const SESSION_DELTA_LOG_LIMIT = 500;
+/** Thread context key (and Codex tag) of the first-message plugins' context. */
+const FIRST_MESSAGE_CONTEXT_KEY = "plugin-context";
 const ENABLE_WAIT_MODE_DETECTION_LOG = false;
 
 function getWebDistPath(): string {
@@ -255,6 +275,38 @@ function getWebDistPath(): string {
     return prodPath;
   }
   return join(__dirname, "..", "dist", "web");
+}
+
+/**
+ * The Codex home whose plugins this process runs: the main home, or for a
+ * forked home runtime the entry of its main home's catalog with this path.
+ */
+function pluginHomeInfo(
+  codexDir: string,
+  mainCatalog: ResolvedCodexHome[] | null,
+): PluginHomeInfo {
+  if (!mainCatalog)
+    return {
+      id: MAIN_CODEX_HOME_ID,
+      label: "Main",
+      path: codexDir,
+      isMain: true,
+    };
+  let canonical = resolve(codexDir);
+  try {
+    canonical = realpathSync.native(canonical);
+  } catch {
+    // A missing directory keeps its resolved path.
+  }
+  const home = mainCatalog.find(
+    (candidate) => !candidate.isMain && candidate.path === canonical,
+  );
+  return {
+    id: home?.id ?? basename(canonical),
+    label: home?.label ?? basename(canonical),
+    path: codexDir,
+    isMain: false,
+  };
 }
 
 function logWaitModeDetected(
@@ -2159,7 +2211,6 @@ export function createServer(options: ServerOptions) {
     new DaemonUpdater(createDaemonUpdaterOptionsFromEnvironment(appVersion));
 
   const app = new Hono();
-  let builtinRuntime: DeckBuiltinRuntime | undefined;
   const internalRemoteProxyAccessToken = remoteServerUrl
     ? remoteProxyAccessToken?.trim() || randomUUID()
     : null;
@@ -2200,6 +2251,112 @@ export function createServer(options: ServerOptions) {
     }),
   );
 
+  // One in-process plugin host per Codex home this process serves. A forked
+  // home runtime reads the catalog of its main home to know its own id.
+  const pluginCodexHomes = (): ResolvedCodexHome[] =>
+    options.conversationHoverCodexHome
+      ? buildCodexHomeRegistry({
+          mainCodexHome: options.conversationHoverCodexHome,
+          mainConfig: loadCodexDeckConfig(
+            process.cwd(),
+            options.conversationHoverCodexHome,
+          ).config,
+        })
+      : allCodexHomes;
+  const pluginServerDefinitions = builtinServerDefinitions({
+    subscribe: () => ensureAppServerEventSourceSubscribed(),
+    getTranslationCommand: () => runtimeTranslationCommand,
+  });
+  const coreDeps: CoreDeps<ResolvedCodexHome> = {
+    readSession: (threadId) =>
+      missingThreadAsNotFound(async () => {
+        const client = getCodexAppServerClient();
+        if (!client.readPluginSession)
+          throw new PluginError(
+            "service-unavailable",
+            "Plugin session state is unavailable.",
+          );
+        return client.readPluginSession(threadId);
+      }),
+    listSessions: async () =>
+      (await getSessions()).map((session) => ({
+        threadId: session.id,
+        title: session.display,
+        cwd: session.project,
+        createdAt: session.createdAt ?? null,
+        updatedAt: session.timestamp,
+      })),
+    // Automatic submissions keep the thread's own model and effort.
+    sendMessage: (threadId, text, validate) =>
+      getCodexAppServerClient().sendMessage({
+        threadId,
+        text,
+        beforeSubmit: validate,
+        inheritModelSettings: true,
+      }),
+    compactThread: async (threadId, validate) => {
+      const client = getCodexAppServerClient();
+      if (!client.compactThread)
+        throw new PluginError(
+          "service-unavailable",
+          "Thread compaction is unavailable.",
+        );
+      validate();
+      await client.compactThread(threadId);
+      // The compaction turn is identified later from history.
+      return { turnId: null };
+    },
+    watchSession: async (threadId) => {
+      ensureAppServerEventSourceSubscribed();
+      await getCodexAppServerClient().watchPluginSession?.(threadId);
+    },
+    rolloutPath: async (threadId) =>
+      getSessionSearchFileEntries().find(
+        (entry) => entry.sessionId === threadId,
+      )?.filePath ?? null,
+    cli: { env: () => codexProxyEnvironment(proxy) },
+    ...hostDeps(() => pluginHost),
+    homes: pluginCodexHomes,
+    codexClientForHome: (home) =>
+      coreCodexClient(
+        new CodexAppServerClient({
+          cwd: home.path,
+          readOnly: true,
+          env: {
+            CODEX_HOME: home.path,
+            ...codexProxyEnvironment(home.proxy),
+          },
+        }),
+      ),
+    llm: {
+      providers: () => llm.providers(),
+      complete: (params, signal) =>
+        llm.completeForPlugin(params, proxy, signal),
+    },
+    codexFacade: () => coreCodexFacade(getCodexAppServerClient()),
+  };
+  const pluginHost: PluginHost = new PluginHost({
+    home: pluginHomeInfo(
+      getCodexDir(),
+      options.conversationHoverCodexHome ? pluginCodexHomes() : null,
+    ),
+    deckDir: join(getCodexDir(), "codex-deck"),
+    builtins: [
+      coreBuiltin(coreDeps),
+      ...DECK_BUILTIN_PLUGINS.map((meta) => ({
+        ...meta,
+        definition: pluginServerDefinitions[meta.manifest.id] ?? null,
+      })),
+    ],
+    runnerLock: { port },
+    proxy: () => proxy,
+  });
+  const pluginFirstMessage = new FirstMessageJobs(pluginHost);
+  const pluginIngest = createPluginIngest(pluginHost);
+  // Turns run outside this daemon (the Codex CLI in a terminal) end only in
+  // their rollouts; the session watcher feeds the appended bytes.
+  const pluginRolloutTurnEnds = createRolloutTurnEnds(pluginIngest);
+
   app.use("/api/*", async (c, next) => {
     if (
       c.req.path === "/api/codex-deck/config" ||
@@ -2231,8 +2388,8 @@ export function createServer(options: ServerOptions) {
     }
     return homeRuntimeManager.fetch(homeId, c.req.raw);
   });
-  // Invalidate before awaiting any manual mutation. The same lock serializes it
-  // with automatic submissions, including requests arriving from other browsers.
+  // A manual mutation invalidates pending plugin automation on that session
+  // (its revision changes) before the mutation runs, whichever browser sent it.
   app.use("/api/*", async (c, next) => {
     if (["GET", "HEAD", "OPTIONS"].includes(c.req.method)) return next();
     const match =
@@ -2242,10 +2399,12 @@ export function createServer(options: ServerOptions) {
       (c.req.method === "DELETE"
         ? /^\/api\/sessions\/([^/]+)$/.exec(c.req.path)
         : null);
-    if (!match || !deckPluginWorkers) return next();
-    const id = decodeURIComponent(match[1]);
-    await deckPluginWorkers.manualAction(id, match[2] ?? "delete");
-    return deckPluginWorkers.withSessionLock(id, next);
+    if (match)
+      pluginIngest.manualAction(
+        decodeURIComponent(match[1]),
+        match[2] ?? "delete",
+      );
+    return next();
   });
   const sessionsRemovedListeners = new Set<
     (event: SessionsRemovedEvent) => void
@@ -2279,6 +2438,28 @@ export function createServer(options: ServerOptions) {
     for (const notify of sessionsDeltaWaiters) {
       notify();
     }
+  };
+
+  // Plugins see session list changes as session/added|updated|removed. One
+  // refresh runs at a time and changes arriving meanwhile coalesce into the
+  // next one. Nothing is published before `initialize` records the baseline.
+  let pluginSessionsTracking = false;
+  let pluginSessionsRefresh: Promise<void> = Promise.resolve();
+  let pluginSessionsRefreshQueued = false;
+  const refreshPluginSessions = (): Promise<void> => {
+    if (!pluginSessionsTracking) return pluginSessionsRefresh;
+    if (pluginSessionsRefreshQueued) return pluginSessionsRefresh;
+    pluginSessionsRefreshQueued = true;
+    pluginSessionsRefresh = pluginSessionsRefresh.then(async () => {
+      pluginSessionsRefreshQueued = false;
+      if (!pluginSessionsTracking) return;
+      try {
+        pluginIngest.sessionsListed(await getSessions());
+      } catch (error) {
+        console.error("Plugin session refresh failed:", error);
+      }
+    });
+    return pluginSessionsRefresh;
   };
 
   const recordSessionDeltaEvent = (event: {
@@ -2338,6 +2519,12 @@ export function createServer(options: ServerOptions) {
       );
     }
     notifySessionDeltaWaiters();
+    if (
+      forceFullSnapshot ||
+      changedSessionIds.length > 0 ||
+      removedSessionIds.length > 0
+    )
+      void refreshPluginSessions();
   };
 
   const waitForSessionDeltaChange = (
@@ -2502,14 +2689,13 @@ export function createServer(options: ServerOptions) {
     }
   };
 
-  let deckPluginWorkers: DeckPluginWorkers | undefined;
   const conversationEventQueues = new Map<string, Promise<void>>();
   const emitAppServerEvent = (event: CodexAppServerEvent) => {
-    builtinRuntime?.event(event);
-    if (
-      !(event.type === "native_state_changed" && event.scope === "deck-plugins")
-    )
-      deckPluginWorkers?.event(event);
+    try {
+      pluginIngest.appServerEvent(event);
+    } catch (error) {
+      console.error("Plugin event ingest failed:", error);
+    }
     if (
       event.type === "workspace_files_changed" ||
       event.type === "native_state_changed" ||
@@ -2826,6 +3012,9 @@ export function createServer(options: ServerOptions) {
       let unsubscribeTerminalBindings: (() => void) | null = null;
       let unsubscribeHoverSettings: (() => void) | null = null;
       let unsubscribeDiffGuides: (() => void) | null = null;
+      // Present (even empty) when the page follows plugin events.
+      const pluginsSince = c.req.query(PLUGIN_SSE_SINCE_PARAM);
+      let unsubscribePlugins: (() => void | Promise<void>) | null = null;
 
       const cleanup = () => {
         if (!isConnected) {
@@ -2833,6 +3022,8 @@ export function createServer(options: ServerOptions) {
         }
         isConnected = false;
         disconnectController.abort();
+        void unsubscribePlugins?.();
+        unsubscribePlugins = null;
         unsubscribeDiffGuides?.();
         appServerEventListeners.delete(handleDiffGuideEvent);
         offHistoryChange(handleSessionsChange);
@@ -3076,6 +3267,25 @@ export function createServer(options: ServerOptions) {
           event: "sessions",
           data: JSON.stringify(sessions),
         });
+        if (pluginsSince !== undefined && isConnected) {
+          // Replay from the page's cursor, then follow without a gap: the
+          // watcher starts from the replayed batch's cursor.
+          const writePlugins = (batch: PluginEventsResponse) => {
+            void stream
+              .writeSSE({
+                event: PLUGIN_SSE_EVENT,
+                data: JSON.stringify(batch),
+              })
+              .catch(cleanup);
+          };
+          const initial = pluginSseBatch(pluginHost, pluginsSince);
+          unsubscribePlugins = watchPluginClientEvents(
+            pluginHost,
+            initial.cursor,
+            writePlugins,
+          );
+          writePlugins(initial);
+        }
         await writeDiffGuides();
         if (!isConnected) return;
         unsubscribeHoverSettings = hoverSettingsRoutes.subscribe((settings) => {
@@ -5309,153 +5519,12 @@ export function createServer(options: ServerOptions) {
   registerExtensionRoutes(app, {
     subscribe: ensureAppServerEventSourceSubscribed,
   });
-  const pluginChanged = () =>
-    emitAppServerEvent({
-      type: "native_state_changed",
-      scope: "deck-plugins",
-      threadId: null,
-      revision: randomUUID(),
-    });
-  const deckPluginStore = new DeckPluginStore(getCodexDir(), () => {
-    pluginChanged();
-    void deckPluginWorkers
-      ?.reconcile()
-      .catch((error) => console.error("Plugin reconciliation failed:", error));
-  });
-  const pluginServices = new DeckPluginServices();
-  const unregisterChatProviders = pluginServices.register(
-    "codex-deck",
-    "codex-deck.chat-providers",
-    (method, params, { signal }) => {
-      if (method === "list") return llm.providers();
-      if (
-        method === "complete" &&
-        params &&
-        typeof params === "object" &&
-        !Array.isArray(params)
-      ) {
-        return llm.completeForPlugin(
-          params as Record<string, unknown>,
-          proxy,
-          signal,
-        );
-      }
-      throw new Error("Invalid chat provider service request.");
-    },
-  );
-  builtinRuntime = new DeckBuiltinRuntime(
-    deckPluginStore,
-    pluginServices,
-    builtinServerModules({
-      subscribe: ensureAppServerEventSourceSubscribed,
-      getTranslationCommand: () => runtimeTranslationCommand,
-    }),
-  );
-  deckPluginWorkers = new DeckPluginWorkers(deckPluginStore, {
-    readSession: async (id) => {
-      const client = getCodexAppServerClient();
-      if (!client.readPluginSession)
-        throw new Error("Plugin session state is unavailable.");
-      return client.readPluginSession(id);
-    },
-    watchSession: async (id) => {
-      ensureAppServerEventSourceSubscribed();
-      await getCodexAppServerClient().watchPluginSession?.(id);
-    },
-    sendMessage: (id, text, beforeSubmit) =>
-      getCodexAppServerClient().sendMessage({
-        threadId: id,
-        text,
-        beforeSubmit,
-        inheritModelSettings: true,
-      }),
-    compactThread: async (id, beforeSubmit) => {
-      const client = getCodexAppServerClient();
-      if (!client.compactThread)
-        throw new Error("Thread compaction is unavailable.");
-      beforeSubmit();
-      await client.compactThread(id);
-      // The compaction turn is identified later from history.
-      return { turnId: null };
-    },
-    changed: pluginChanged,
-    services: pluginServices,
-    builtinError: (id) => builtinRuntime?.error(id),
-    proxy,
-    codexHomes: () =>
-      options.conversationHoverCodexHome
-        ? buildCodexHomeRegistry({
-            mainCodexHome: options.conversationHoverCodexHome,
-            mainConfig: loadCodexDeckConfig(
-              process.cwd(),
-              options.conversationHoverCodexHome,
-            ).config,
-          })
-        : allCodexHomes,
-  });
-  const stopPluginWorker = deckPluginStore.beforePackageChange;
-  deckPluginStore.beforePackageChange = async (id) => {
-    await builtinRuntime?.unload(id);
-    await stopPluginWorker(id);
-  };
-  pluginServices.subscribe(() => {
-    pluginChanged();
-    void deckPluginWorkers?.reconcile().catch(() => {});
-  });
-  registerDeckPluginRoutes(app, deckPluginStore, deckPluginWorkers);
-  app.get("/api/deck-plugin-resource/:homeId/:id/:file{.+}", (c) => {
-    const homeId = c.req.param("homeId");
-    const pluginId = c.req.param("id");
-    const filePath = c.req.param("file");
-    const home = allCodexHomes.find((candidate) => candidate.id === homeId);
-    if (!home) return c.json({ error: "Unknown Codex home" }, 404);
-    if (!home.available) {
-      return c.json(
-        { error: home.unavailableReason || "Codex home is unavailable" },
-        409,
-      );
-    }
-    if (!filePath) {
-      return c.json({ error: "Plugin package file was not found." }, 404);
-    }
-    const url = new URL(c.req.url);
-    let publicOrigin = url.origin;
-    try {
-      const referer = c.req.header("referer");
-      if (referer) publicOrigin = new URL(referer).origin;
-    } catch {
-      // Fall back to the request origin when a malformed Referer is supplied.
-    }
-    const publicFilesBase = `${publicOrigin}/api/deck-plugin-resource/${encodeURIComponent(homeId)}/${encodeURIComponent(pluginId)}/`;
-    if (home.isMain) {
-      return serveDeckPluginFile(
-        c,
-        deckPluginStore,
-        pluginId,
-        filePath,
-        publicFilesBase,
-      );
-    }
-    if (!homeRuntimeManager) {
-      return c.json({ error: "Additional Codex homes are unavailable" }, 503);
-    }
-    const internalUrl = new URL(
-      `/api/deck/plugins/${encodeURIComponent(pluginId)}/files/${filePath
-        .split("/")
-        .map(encodeURIComponent)
-        .join("/")}`,
-      url,
-    );
-    const headers = new Headers(c.req.raw.headers);
-    headers.set("x-codex-deck-plugin-file-base", publicFilesBase);
-    return homeRuntimeManager.fetch(
-      homeId,
-      new Request(internalUrl, {
-        method: "GET",
-        headers,
-        signal: c.req.raw.signal,
-      }),
-    );
+  registerPluginRoutes(app, {
+    host: pluginHost,
+    firstMessage: pluginFirstMessage,
+    deckDir: join(getCodexDir(), "codex-deck"),
+    homeId: pluginHost.home.id,
+    ingest: pluginIngest,
   });
   registerIdeContextRoutes(app);
   registerMcpAppRoutes(app, {
@@ -5581,13 +5650,14 @@ export function createServer(options: ServerOptions) {
       ) {
         return c.json({ error: "beforeFirstMessageHookJobId is invalid" }, 400);
       }
+      // The browser names a finished first-message job; its developer context
+      // and base instructions are taken from the server, once.
       const hookResult = body.beforeFirstMessageHookJobId
-        ? (deckPluginWorkers?.claimBeforeFirstMessageResult(
-            body.beforeFirstMessageHookJobId,
-            threadId,
-          ) ?? null)
+        ? pluginFirstMessage.claim(body.beforeFirstMessageHookJobId, threadId)
         : null;
-      const hookContext = hookResult?.context ?? null;
+      const hookContext = hookResult?.context.length
+        ? { [FIRST_MESSAGE_CONTEXT_KEY]: hookResult.context.join("\n\n") }
+        : null;
 
       // A system prompt is fixed when a thread starts, so a hook that sets one
       // moves the still-empty session to a new thread started with it.
@@ -5613,12 +5683,7 @@ export function createServer(options: ServerOptions) {
           baseInstructions: hookResult.baseInstructions,
         });
         // Plugins keyed records and status to the empty thread's ID.
-        deckPluginWorkers?.event({
-          type: "thread_replaced",
-          threadId: targetThreadId,
-          replacedThreadId: threadId,
-          timestamp: Date.now(),
-        });
+        pluginIngest.threadReplaced(targetThreadId, threadId);
       }
 
       // Codex CLI `/ide`: fetch fresh IDE context for this turn.
@@ -6086,14 +6151,6 @@ export function createServer(options: ServerOptions) {
     },
   );
 
-  // Built-in feature routes are the API fallback. Keep normal app routes ahead
-  // of plugin startup so session streaming and other core requests stay direct.
-  app.use("/api/*", async (c, next) => {
-    const response = await builtinRuntime?.fetch(c.req.raw);
-    if (response) return response;
-    return next();
-  });
-
   const webDistPath = getWebDistPath();
 
   registerWebAssets(app, webDistPath);
@@ -6122,6 +6179,7 @@ export function createServer(options: ServerOptions) {
         () => "updated" as const,
       );
       if (result === "removed") {
+        pluginRolloutTurnEnds.forget(filePath);
         emitSessionsRemoved({
           sessionIds: [sessionId],
           actorClientId: null,
@@ -6133,6 +6191,13 @@ export function createServer(options: ServerOptions) {
       recordSessionDeltaEvent({
         changedSessionIds: [sessionId],
       });
+      // Like the session list, turn ends reach plugins only once they started.
+      if (pluginSessionsTracking)
+        await pluginRolloutTurnEnds
+          .changed(sessionId, filePath)
+          .catch((error) =>
+            console.error("Plugin rollout turn ends failed:", error),
+          );
     })();
   };
 
@@ -6144,11 +6209,24 @@ export function createServer(options: ServerOptions) {
   let httpServer: ServerType | null = null;
   let remoteServerClient: RemoteServerClient | null = null;
   let initializationPromise: Promise<void> | null = null;
+  // The host stops only after a start in progress has finished.
+  let serverStopping = false;
+  let pluginStartup: Promise<void> | null = null;
   const initialize = (): Promise<void> => {
     if (!initializationPromise) {
       initializationPromise = loadStorage().then(async () => {
-        await builtinRuntime?.reconcile();
-        await deckPluginWorkers?.start();
+        if (!serverStopping) {
+          pluginStartup = (async () => {
+            // The first listing is the baseline; later changes reach plugins.
+            pluginIngest.sessionsListed(await getSessions());
+            pluginSessionsTracking = true;
+            await pluginHost.start();
+          })().catch((error) => {
+            // Codex Deck keeps serving sessions even when plugins cannot start.
+            console.error("Plugins could not start:", error);
+          });
+          await pluginStartup;
+        }
         await homeRuntimeManager?.startBackgroundHomes();
       });
       if (options.warmAppServer) {
@@ -6232,13 +6310,24 @@ export function createServer(options: ServerOptions) {
 
       return httpServer;
     },
+    /**
+     * Stop the package plugin whose code raised an otherwise unhandled error.
+     * Returns false when the error is not attributable to a plugin.
+     */
+    failPluginForError: (error: unknown): boolean => {
+      const pluginId = pluginHost.attribute(error);
+      if (!pluginId) return false;
+      void pluginHost.failPlugin(pluginId, error).catch(() => {});
+      return true;
+    },
     stop: () => {
-      const pluginsStopped = Promise.all([
-        deckPluginWorkers?.stop(),
-        builtinRuntime?.close(),
-      ]);
+      serverStopping = true;
+      pluginSessionsTracking = false;
+      pluginFirstMessage.dispose();
+      const pluginsStopped = (pluginStartup ?? Promise.resolve()).then(() =>
+        pluginHost.stop(),
+      );
       hoverSettingsRoutes.stop();
-      unregisterChatProviders();
       offHistoryChange(handleHistoryChange);
       offSessionChange(handleSessionChange);
       if (unsubscribeAppServerEventSource) {

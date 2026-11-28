@@ -958,6 +958,11 @@ export class PluginHost {
     return this.entries.has(id);
   }
 
+  /** Scan package plugins now (after an install or uninstall) and reconcile. */
+  rescanPackages(): Promise<void> {
+    return this.serialize(() => this.refreshEntries([]));
+  }
+
   async setEnabled(id: string, enabled: boolean): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) throw new PluginError("not-found", `Unknown plugin ${id}.`);
@@ -1048,9 +1053,7 @@ export class PluginHost {
     return unit.routes.fetch(request);
   }
 
-  entry(
-    id: string,
-  ): {
+  entry(id: string): {
     manifest: PluginManifest;
     record: PackageRecord | null;
     source: "builtin" | "package";

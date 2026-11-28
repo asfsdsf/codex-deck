@@ -357,3 +357,60 @@ test("RemoteServerClient proxy requests include the internal access token", asyn
   assert.equal(response.body?.status, 200);
   assert.equal(response.body?.body?.ok, true);
 });
+
+test("RemoteServerClient proxies plugin long polls but not plugin SSE routes", async () => {
+  const relayKey = new Uint8Array(32).fill(9);
+  const fetched: string[] = [];
+  const client = createClient("correct horse battery staple", {
+    appFetch: async (request) => {
+      const url = new URL(request.url);
+      fetched.push(`${url.pathname}${url.search}`);
+      return jsonResponse({ ok: true });
+    },
+  }) as unknown as {
+    relayKey: Uint8Array | null;
+    rpcSigningPublicKey: string | null;
+    rpcSigningSecretKey: string | null;
+    registerRpcHandlers: (socket: Pick<SocketLike, "on">) => void;
+  };
+  client.relayKey = relayKey;
+  const signingKeyPair = generateRemoteRpcSigningKeyPair();
+  client.rpcSigningPublicKey = signingKeyPair.publicKey;
+  client.rpcSigningSecretKey = signingKeyPair.secretKey;
+  const handlers = new Map<string, RpcHandler>();
+  client.registerRpcHandlers({
+    on: (event, handler) => {
+      handlers.set(event, handler);
+    },
+  });
+  const handler = handlers.get("rpc-request");
+  assert.ok(handler);
+
+  const proxy = async (path: string) => {
+    const params = await encryptRemotePayload(relayKey, {
+      requestId: path,
+      body: { method: "GET", path },
+    });
+    const signed = await new Promise<{ result: string }>((resolve) => {
+      handler?.({ method: "machine-a:http", params }, resolve);
+    });
+    return decryptRemotePayload<{ ok: boolean; error?: string }>(
+      relayKey,
+      signed.result,
+    );
+  };
+
+  const events = "/api/plugins/events?since=epoch%3A3&waitMs=25000";
+  assert.equal((await proxy(events)).ok, true);
+  const routes = "/api/plugins/codex-deck.recap/routes/threads/a/recap";
+  assert.equal((await proxy(routes)).ok, true);
+  for (const path of [
+    "/api/plugins/codex-deck.translation/routes/translations/a/stream",
+    "/api/plugins/stream",
+  ]) {
+    const response = await proxy(path);
+    assert.equal(response.ok, false);
+    assert.match(response.error ?? "", /Stream endpoints/);
+  }
+  assert.deepEqual(fetched, [events, routes]);
+});

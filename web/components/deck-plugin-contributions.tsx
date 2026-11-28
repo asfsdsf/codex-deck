@@ -1,27 +1,22 @@
 import { useEffect, useState } from "react";
-import {
-  Bell,
-  Bookmark,
-  Bot,
-  Brain,
-  Clock3,
-  Eye,
-  Flag,
-  Loader2,
-  Puzzle,
-  Redo2,
-  RefreshCw,
-  ShieldCheck,
-  SkipForward,
-  Sparkles,
-  Star,
-  Wrench,
-  X,
-  Zap,
-  type LucideIcon,
-} from "lucide-react";
-import type { DeckPluginContributionsSnapshot } from "../../api/deck-plugin-manifest";
+import { Loader2, SkipForward, Sparkles, X } from "lucide-react";
+import type {
+  FirstMessageJobResponse,
+  FirstMessageStartResponse,
+} from "../../api/plugins/http-types";
+import type { PluginSessionStatus } from "../../plugin-sdk";
 import type { SessionRowExtension } from "../../builtin-plugins/sessions/types";
+import { PluginMount } from "../plugin-host/mount";
+import {
+  useDeckContext,
+  useSessionTips,
+  useSessionToggles,
+} from "../plugin-host/react";
+import type {
+  PluginSessionTipState,
+  PluginSessionToggleState,
+} from "../plugin-host/registry";
+import { resolvePluginIcon } from "../plugins/plugin-icon";
 
 export interface PluginHookWaitBannerProps {
   pluginName: string;
@@ -183,171 +178,206 @@ export function PluginHookWaitingBanner({
   );
 }
 
-type Plugin = DeckPluginContributionsSnapshot["plugins"][number];
-
-/** Icons a plugin may name in `sessionToggle.icon`; unknown names use Puzzle. */
-export const DECK_PLUGIN_SESSION_ICONS: Record<string, LucideIcon> = {
-  bell: Bell,
-  bookmark: Bookmark,
-  bot: Bot,
-  brain: Brain,
-  clock: Clock3,
-  eye: Eye,
-  flag: Flag,
-  redo: Redo2,
-  refresh: RefreshCw,
-  shield: ShieldCheck,
-  sparkles: Sparkles,
-  star: Star,
-  wrench: Wrench,
-  zap: Zap,
-};
-
-export function getDeckPluginSessionIcon(name: string | undefined): LucideIcon {
-  return (name && DECK_PLUGIN_SESSION_ICONS[name]) || Puzzle;
+/** A first-message job the composer waits for (see FirstMessageJobResponse). */
+export interface FirstMessageWait {
+  jobId: string | null;
+  homeId: string;
+  startedAt: number;
+  chain: FirstMessageStartResponse["chain"];
+  step: FirstMessageJobResponse["step"];
+  progress: string | null;
 }
 
-function describePluginStatus(
-  plugin: Plugin,
-  threadId: string,
+/** Banner props for a first-message job: the running step of its chain. */
+export function describeFirstMessageWait(
+  wait: FirstMessageWait,
+  pluginName: (pluginId: string) => string,
+): Omit<PluginHookWaitBannerProps, "variant" | "onSkip" | "onCancel"> {
+  const label = (pluginId: string, value: string | null) =>
+    value ?? `Waiting for ${pluginName(pluginId)}…`;
+  const plugins = wait.chain.map(({ pluginId, label: value }) => ({
+    id: pluginId,
+    name: pluginName(pluginId),
+    waitingLabel: label(pluginId, value),
+  }));
+  const active = wait.step ?? wait.chain[0] ?? null;
+  const index = active
+    ? wait.chain.findIndex((step) => step.pluginId === active.pluginId)
+    : -1;
+  return {
+    pluginName: active ? pluginName(active.pluginId) : "plugins",
+    waitingLabel: active
+      ? label(active.pluginId, active.label)
+      : "Preparing your first message…",
+    detail: wait.progress ?? undefined,
+    startedAt: wait.startedAt,
+    plugins,
+    completedCount: Math.max(0, index),
+  };
+}
+
+export function describePluginStatus(
+  status: PluginSessionStatus | undefined,
 ): string | undefined {
-  if (plugin.workerError) return "Worker unavailable";
-  const status = plugin.statuses[threadId];
   if (!status) return undefined;
   const phase = status.phase.replaceAll("_", " ");
   return status.reason ? `${phase}: ${status.reason}` : phase;
 }
 
 /**
- * Session-row extensions for every plugin with a session toggle: the row
- * shows the declared icon while the toggle is on, the hover card shows its
- * state, and the row menu switches it.
+ * Session-row extensions for every registered session toggle: the row shows
+ * the toggle's icon while it is on, the hover card shows the plugin's status,
+ * and the row menu switches it.
  */
 export function buildDeckPluginSessionRowExtensions(
-  plugins: Plugin[],
+  toggles: readonly PluginSessionToggleState[],
   threadId: string,
-  onToggle: (
+  statusOf: (
     pluginId: string,
     threadId: string,
-    enabled: boolean,
-  ) => Promise<void>,
+  ) => PluginSessionStatus | undefined = () => undefined,
 ): SessionRowExtension[] {
-  return plugins.flatMap((plugin) => {
-    const toggle = plugin.contributions.sessionToggle;
-    if (!toggle) return [];
-    const active = plugin.sessions[threadId] === true;
-    return [
-      {
-        id: plugin.id,
-        label: toggle.label,
-        icon: getDeckPluginSessionIcon(toggle.icon),
-        indicator: toggle.indicator ?? "trailing",
-        active,
-        detail: active ? describePluginStatus(plugin, threadId) : undefined,
-        onToggle: () => onToggle(plugin.id, threadId, !active),
-      },
-    ];
+  return toggles.map((toggle) => {
+    const active = toggle.isOn(threadId);
+    return {
+      id: toggle.pluginId,
+      label: toggle.label,
+      icon: resolvePluginIcon(toggle.icon),
+      indicator: toggle.indicator,
+      active,
+      detail: active
+        ? describePluginStatus(statusOf(toggle.pluginId, threadId))
+        : undefined,
+      // A refused change is reverted and shown as a toast by the registry.
+      onToggle: () => toggle.set(threadId, !active).catch(() => {}),
+    };
   });
 }
 
-export function DeckPluginSessionTips({
-  plugins,
-  threadId,
-  serverOffset,
-  error,
+function formatCountdown(nextAt: number | null | undefined, now: number) {
+  if (!nextAt) return "";
+  const seconds = Math.max(0, Math.ceil((nextAt - now) / 1000));
+  return seconds >= 60
+    ? `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+    : `${seconds}s`;
+}
+
+/** The tips to show for a thread: a status, and the toggle on (if any). */
+export function visibleSessionTips(
+  tips: readonly PluginSessionTipState[],
+  toggles: readonly PluginSessionToggleState[],
+  threadId: string | null,
+): PluginSessionTipState[] {
+  if (!threadId) return [];
+  return tips.filter((tip) => {
+    if (!tip.statuses[threadId]) return false;
+    const toggle = toggles.find((item) => item.pluginId === tip.pluginId);
+    return !toggle || toggle.isOn(threadId);
+  });
+}
+
+function DefaultSessionTip({
+  name,
+  status,
+  now,
   onAction,
 }: {
-  plugins: Plugin[];
-  threadId: string | null;
-  serverOffset: number;
-  error?: string;
-  onAction: (
-    pluginId: string,
-    threadId: string,
-    actionId: string,
-  ) => Promise<void>;
+  name: string;
+  status: PluginSessionStatus;
+  now: number;
+  onAction: (actionId: string) => Promise<void>;
 }) {
+  const [pending, setPending] = useState(false);
+  return (
+    <div className="pointer-events-auto rounded-lg border border-zinc-700/55 bg-zinc-900/90 p-3 text-xs text-zinc-300 shadow-sm backdrop-blur">
+      <p className="flex justify-between gap-2 font-medium text-zinc-100">
+        <span className="min-w-0 break-words">{name}</span>
+        <span className="shrink-0 tabular-nums">
+          {formatCountdown(status.nextAt, now)}
+        </span>
+      </p>
+      <p className="mt-1 capitalize">{status.phase.replaceAll("_", " ")}</p>
+      {status.reason && (
+        <p className="mt-1 break-words text-zinc-400">{status.reason}</p>
+      )}
+      {!!status.actions?.length && (
+        <div className="mt-2 flex flex-wrap justify-end gap-2">
+          {status.actions.map((action) => (
+            <button
+              key={action.id}
+              type="button"
+              disabled={pending}
+              className="min-h-8 rounded-md border border-zinc-700/55 px-2.5 py-1 text-xs text-zinc-200 transition-colors hover:bg-zinc-800/70 focus-visible:outline-2 focus-visible:outline-cyan-500 disabled:opacity-50"
+              onClick={() => {
+                setPending(true);
+                void onAction(action.id)
+                  .catch(() => {})
+                  .finally(() => setPending(false));
+              }}
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Status tips of plugins for the selected session (`ctx.session.tip`): the
+ * app's default card, or the plugin's own piece when it registered one.
+ */
+export function DeckPluginSessionTips({
+  threadId,
+  pluginName,
+}: {
+  threadId: string | null;
+  pluginName: (pluginId: string) => string;
+}) {
+  const tips = useSessionTips();
+  const toggles = useSessionToggles();
+  const context = useDeckContext();
   const [now, setNow] = useState(Date.now());
-  const [pending, setPending] = useState<Record<string, boolean>>({});
+  const visible = visibleSessionTips(tips, toggles, threadId);
+  const ticking = visible.some((tip) => tip.statuses[threadId!]?.nextAt);
   useEffect(() => {
+    if (!ticking) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
-  const visible = plugins.filter(
-    (p) =>
-      p.contributions.sessionTip &&
-      threadId &&
-      (!p.contributions.sessionToggle || p.sessions[threadId]) &&
-      (p.statuses[threadId] || p.workerError),
-  );
-  if (!visible.length && !error) return null;
+  }, [ticking]);
+  if (!threadId || !visible.length) return null;
   return (
     <aside
       aria-label="Session plugin status"
       className="pointer-events-none fixed right-3 bottom-[calc(env(safe-area-inset-bottom)+7rem)] z-30 max-h-[35dvh] w-72 max-w-[calc(100vw-1.5rem)] space-y-2 overflow-y-auto sm:right-5"
     >
-      {error && (
-        <p
-          role="alert"
-          className="rounded-lg border border-rose-500/40 bg-zinc-900 p-3 text-xs text-rose-400 shadow"
-        >
-          {error}
-        </p>
-      )}
-      {visible.map((plugin) => {
-        const status = plugin.statuses[threadId!];
-        const pendingKey = `${plugin.id}:${threadId}`;
-        const seconds = status?.nextAt
-          ? Math.max(0, Math.ceil((status.nextAt - now - serverOffset) / 1000))
-          : null;
-        const countdown =
-          seconds === null
-            ? ""
-            : seconds >= 60
-              ? `${Math.floor(seconds / 60)}m ${seconds % 60}s`
-              : `${seconds}s`;
-        return (
-          <div
-            key={plugin.id}
-            className="pointer-events-auto rounded-lg border border-zinc-700/55 bg-zinc-900/72 p-3 text-xs text-zinc-300 shadow-sm"
-          >
-            <p className="flex justify-between gap-2 font-medium">
-              <span>{plugin.name}</span>
-              <span>{countdown}</span>
-            </p>
-            <p className="mt-1 capitalize">
-              {plugin.workerError
-                ? "Worker unavailable"
-                : status?.phase.replaceAll("_", " ")}
-            </p>
-            <p className="mt-1 break-words text-zinc-400">
-              {plugin.workerError ?? status?.reason}
-            </p>
-            {!!status?.actions?.length && !plugin.workerError && (
-              <div className="mt-2 flex flex-wrap justify-end gap-2">
-                {status.actions.map((action) => (
-                  <button
-                    key={action.id}
-                    type="button"
-                    disabled={pending[pendingKey]}
-                    className="min-h-8 rounded-md border border-zinc-700/55 px-2.5 py-1 text-xs text-zinc-200 transition-colors hover:bg-zinc-800/70 focus-visible:outline-2 focus-visible:outline-cyan-500 disabled:opacity-50"
-                    onClick={() => {
-                      setPending((value) => ({ ...value, [pendingKey]: true }));
-                      void onAction(plugin.id, threadId!, action.id).finally(
-                        () =>
-                          setPending((value) => ({
-                            ...value,
-                            [pendingKey]: false,
-                          })),
-                      );
-                    }}
-                  >
-                    {action.label}
-                  </button>
-                ))}
-              </div>
-            )}
+      {visible.map((tip) => {
+        const status = tip.statuses[threadId];
+        const runAction = (actionId: string) =>
+          tip.runAction(threadId, actionId);
+        return tip.component && context ? (
+          <div key={tip.key} className="pointer-events-auto">
+            <PluginMount
+              piece={tip.component}
+              props={{
+                context: { ...context, threadId },
+                threadId,
+                status,
+                runAction,
+              }}
+              isolation={tip.isolation}
+              pluginId={tip.pluginId}
+            />
           </div>
+        ) : (
+          <DefaultSessionTip
+            key={tip.key}
+            name={pluginName(tip.pluginId)}
+            status={status}
+            now={now}
+            onAction={runAction}
+          />
         );
       })}
     </aside>

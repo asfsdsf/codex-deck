@@ -1,252 +1,227 @@
-import type {
-  DeckPluginBeforeFirstMessageJobStatus,
-  DeckPluginInstallInput,
-  DeckPluginRuntimeResponse,
-  DeckPluginSourceResponse,
-  DeckPluginsSnapshot,
-} from "../api/deck-plugin-manifest";
+/**
+ * Client for the plugin HTTP API (api/plugins/http-types.ts). Requests go
+ * through the transport, so they work in local and remote mode, and always
+ * name their Codex home with `?codexHome=` so a home switch mid-request
+ * cannot redirect them.
+ */
+import {
+  PLUGIN_API_BASE,
+  type FirstMessageJobResponse,
+  type FirstMessageStartRequest,
+  type FirstMessageStartResponse,
+  type PluginAssetResponse,
+  type PluginClientModuleResponse,
+  type PluginConfigBody,
+  type PluginEventsResponse,
+  type PluginInstallRequest,
+  type PluginInstallResponse,
+  type PluginJobResponse,
+  type PluginListResponse,
+  type PluginLogsResponse,
+  type PluginSecretsResponse,
+  type PluginServiceCallRequest,
+  type PluginServiceCallResponse,
+  type PluginSourceFileResponse,
+  type PluginSourceResponse,
+} from "../api/plugins/http-types";
+import type { Json } from "../api/plugins/types";
 import { getActiveCodexHomeId } from "./codex-home-scope";
-import { requestJson } from "./transport";
+import { callPluginService, PLUGIN_JOB_WAIT_MS } from "./plugin-host/services";
+import { requestJson as transportRequestJson } from "./transport";
 
-const base = "/api/deck/plugins";
-
-function pluginPath(id: string): string {
-  return `${base}/${encodeURIComponent(id)}`;
-}
-
-function scopedRequest<T>(
+export type PluginRequestJson = <T>(
   url: string,
   init?: RequestInit,
-  homeId = getActiveCodexHomeId(),
-): Promise<T> {
-  return requestJson(
-    `${url}${url.includes("?") ? "&" : "?"}codexHome=${encodeURIComponent(homeId)}`,
-    init,
-  );
+) => Promise<T>;
+
+export interface PluginOkResponse {
+  ok: true;
 }
 
-function post(
-  url: string,
-  input: unknown,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginsSnapshot> {
-  return scopedRequest(
-    url,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
-    homeId,
-  );
+export interface PluginServiceCallOptions {
+  /** The calling client module (caller identity on the server). */
+  pluginId?: string | null;
+  /** Aborting cancels the server job. */
+  signal?: AbortSignal;
 }
 
-export function listDeckPlugins(
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginsSnapshot> {
-  return scopedRequest(base, undefined, homeId);
+/** Every endpoint of the plugin HTTP API, bound to one Codex home. */
+export interface PluginApi {
+  readonly homeId: string;
+  list(): Promise<PluginListResponse>;
+  install(request: PluginInstallRequest): Promise<PluginInstallResponse>;
+  uninstall(pluginId: string): Promise<PluginOkResponse>;
+  setEnabled(pluginId: string, enabled: boolean): Promise<PluginOkResponse>;
+  restart(pluginId: string): Promise<PluginOkResponse>;
+  logs(pluginId: string, after?: number): Promise<PluginLogsResponse>;
+  source(pluginId: string): Promise<PluginSourceResponse>;
+  sourceFile(pluginId: string, path: string): Promise<PluginSourceFileResponse>;
+  getConfig(pluginId: string): Promise<PluginConfigBody>;
+  setConfig(pluginId: string, config: Json | null): Promise<PluginConfigBody>;
+  /** Secret names only; values never reach browsers. */
+  getSecrets(pluginId: string): Promise<PluginSecretsResponse>;
+  /** Set values, or clear them with null. */
+  setSecrets(
+    pluginId: string,
+    secrets: Record<string, string | null>,
+  ): Promise<PluginSecretsResponse>;
+  toggle(
+    pluginId: string,
+    threadId: string,
+    enabled: boolean,
+  ): Promise<PluginOkResponse>;
+  statusAction(
+    pluginId: string,
+    threadId: string,
+    actionId: string,
+  ): Promise<PluginOkResponse>;
+  startServiceCall(
+    service: string,
+    method: string,
+    request: PluginServiceCallRequest,
+    signal?: AbortSignal,
+  ): Promise<PluginServiceCallResponse>;
+  readJob(
+    jobId: string,
+    waitMs?: number,
+    signal?: AbortSignal,
+  ): Promise<PluginJobResponse>;
+  cancelJob(jobId: string): Promise<PluginOkResponse>;
+  /** A service call, long-polling its job when it outlives the server wait. */
+  callService<T = unknown>(
+    service: string,
+    method: string,
+    params?: unknown,
+    options?: PluginServiceCallOptions,
+  ): Promise<T>;
+  events(since?: string, waitMs?: number): Promise<PluginEventsResponse>;
+  client(pluginId: string): Promise<PluginClientModuleResponse>;
+  asset(pluginId: string, path: string): Promise<PluginAssetResponse>;
+  startFirstMessage(
+    request: FirstMessageStartRequest,
+  ): Promise<FirstMessageStartResponse>;
+  readFirstMessage(jobId: string): Promise<FirstMessageJobResponse>;
+  cancelFirstMessage(jobId: string): Promise<FirstMessageJobResponse>;
 }
 
-export function installDeckPlugin(
-  input: DeckPluginInstallInput,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginsSnapshot> {
-  return post(`${base}/install`, input, homeId);
-}
-
-export function setDeckPluginEnabled(
-  id: string,
-  enabled: boolean,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginsSnapshot> {
-  return post(`${pluginPath(id)}/enabled`, { enabled }, homeId);
-}
-
-export function uninstallDeckPlugin(
-  id: string,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginsSnapshot> {
-  return scopedRequest(pluginPath(id), { method: "DELETE" }, homeId);
-}
-
-export function getDeckPluginRuntime(
-  id: string,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginRuntimeResponse> {
-  return scopedRequest(`${pluginPath(id)}/runtime`, undefined, homeId);
-}
-
-export function getDeckPluginSource(
-  id: string,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginSourceResponse> {
-  return scopedRequest(`${pluginPath(id)}/source`, undefined, homeId);
-}
-
-export function getDeckPluginFileUrl(
-  id: string,
+/** `/api/plugins<path>` with this home's `codexHome` parameter. */
+export function pluginApiUrl(
   path: string,
-  homeId = getActiveCodexHomeId(),
+  homeId: string,
+  query: Record<string, string | number | undefined> = {},
 ): string {
-  return `/api/deck-plugin-resource/${encodeURIComponent(homeId)}/${encodeURIComponent(id)}/${path
-    .split("/")
-    .map(encodeURIComponent)
-    .join("/")}`;
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query))
+    if (value !== undefined) params.set(key, String(value));
+  params.set("codexHome", homeId);
+  return `${PLUGIN_API_BASE}${path}?${params.toString()}`;
 }
 
-export function saveDeckPluginState(
-  id: string,
-  state: Record<string, unknown>,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginsSnapshot> {
-  return scopedRequest(
-    `${pluginPath(id)}/state`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ state }),
-    },
-    homeId,
-  );
+function segment(value: string): string {
+  return `/${encodeURIComponent(value)}`;
 }
 
-export function getDeckPluginContributions(
-  homeId = getActiveCodexHomeId(),
-): Promise<
-  import("../api/deck-plugin-manifest").DeckPluginContributionsSnapshot
-> {
-  return scopedRequest(`${base}/contributions`, undefined, homeId);
+function filePath(path: string): string {
+  return path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
 }
-export function setDeckPluginSessionEnabled(
-  id: string,
-  threadId: string,
-  enabled: boolean,
-  homeId = getActiveCodexHomeId(),
-) {
-  return scopedRequest(
-    `${pluginPath(id)}/session`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ threadId, enabled }),
-    },
-    homeId,
-  );
-}
-export async function requestDeckPluginWorker(
-  id: string,
+
+function json(
   method: string,
-  params: unknown,
-  homeId = getActiveCodexHomeId(),
-  service?: string,
-): Promise<unknown> {
-  const { requestId } = await scopedRequest<{ requestId: string }>(
-    `${pluginPath(id)}/${service ? "services" : "worker"}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ method, params, ...(service ? { service } : {}) }),
-    },
-    homeId,
-  );
-  const deadline = Date.now() + 130_000;
-  while (Date.now() < deadline) {
-    const job = await scopedRequest<{
-      done: boolean;
-      result?: unknown;
-      error?: string;
-    }>(
-      `${pluginPath(id)}/worker/${encodeURIComponent(requestId)}`,
-      undefined,
-      homeId,
-    );
-    if (job.done) {
-      if (job.error) throw new Error(job.error);
-      return job.result;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 300));
-  }
-  throw new Error("Plugin request timed out.");
-}
-export function callDeckPluginService(
-  id: string,
-  service: string,
-  method: string,
-  params: unknown,
-  homeId = getActiveCodexHomeId(),
-) {
-  return requestDeckPluginWorker(id, method, params, homeId, service);
-}
-export function getDeckPluginSecretStatus(
-  id: string,
-  homeId = getActiveCodexHomeId(),
-): Promise<Record<string, boolean>> {
-  return scopedRequest(`${pluginPath(id)}/secrets`, undefined, homeId);
-}
-export function setDeckPluginSecrets(
-  id: string,
-  secrets: Record<string, string | null>,
-  homeId = getActiveCodexHomeId(),
-): Promise<Record<string, boolean>> {
-  return scopedRequest(
-    `${pluginPath(id)}/secrets`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(secrets),
-    },
-    homeId,
-  );
+  body: unknown,
+  signal?: AbortSignal,
+): RequestInit {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
+  };
 }
 
-export interface BeforeFirstMessageHookInput {
-  threadId: string;
-  cwd?: string | null;
-  text: string;
-  model?: string | null;
-  effort?: string | null;
-  mode?: string | null;
-  imageCount?: number;
-  audioCount?: number;
+export function createPluginApi(
+  homeId: string = getActiveCodexHomeId(),
+  requestJson: PluginRequestJson = transportRequestJson,
+): PluginApi {
+  const url = (
+    path: string,
+    query?: Record<string, string | number | undefined>,
+  ) => pluginApiUrl(path, homeId, query);
+  const plugin = (pluginId: string, path = "") => `${segment(pluginId)}${path}`;
+
+  const api: PluginApi = {
+    homeId,
+    list: () => requestJson(url("")),
+    install: (request) => requestJson(url("/install"), json("POST", request)),
+    uninstall: (pluginId) =>
+      requestJson(url(plugin(pluginId)), { method: "DELETE" }),
+    setEnabled: (pluginId, enabled) =>
+      requestJson(url(plugin(pluginId, "/enabled")), json("POST", { enabled })),
+    restart: (pluginId) =>
+      requestJson(url(plugin(pluginId, "/restart")), json("POST", {})),
+    logs: (pluginId, after) =>
+      requestJson(url(plugin(pluginId, "/logs"), { after })),
+    source: (pluginId) => requestJson(url(plugin(pluginId, "/source"))),
+    sourceFile: (pluginId, path) =>
+      requestJson(url(plugin(pluginId, "/source"), { path })),
+    getConfig: (pluginId) => requestJson(url(plugin(pluginId, "/config"))),
+    setConfig: (pluginId, config) =>
+      requestJson(url(plugin(pluginId, "/config")), json("PUT", { config })),
+    getSecrets: (pluginId) => requestJson(url(plugin(pluginId, "/secrets"))),
+    setSecrets: (pluginId, secrets) =>
+      requestJson(url(plugin(pluginId, "/secrets")), json("PUT", { secrets })),
+    toggle: (pluginId, threadId, enabled) =>
+      requestJson(
+        url(plugin(pluginId, "/toggle")),
+        json("POST", { threadId, enabled }),
+      ),
+    statusAction: (pluginId, threadId, actionId) =>
+      requestJson(
+        url(plugin(pluginId, "/status-action")),
+        json("POST", { threadId, actionId }),
+      ),
+    startServiceCall: (service, method, request, signal) =>
+      requestJson(
+        url(`/services${segment(service)}${segment(method)}`),
+        json("POST", request, signal),
+      ),
+    readJob: (jobId, waitMs = PLUGIN_JOB_WAIT_MS, signal) =>
+      requestJson(
+        url(`/jobs${segment(jobId)}`, { waitMs }),
+        signal ? { signal } : undefined,
+      ),
+    cancelJob: (jobId) =>
+      requestJson(url(`/jobs${segment(jobId)}`), { method: "DELETE" }),
+    callService: <T>(
+      service: string,
+      method: string,
+      params?: unknown,
+      options: PluginServiceCallOptions = {},
+    ) =>
+      callPluginService<T>(api, {
+        service,
+        method,
+        params,
+        pluginId: options.pluginId ?? null,
+        signal: options.signal,
+      }),
+    events: (since, waitMs) => requestJson(url("/events", { since, waitMs })),
+    client: (pluginId) => requestJson(url(plugin(pluginId, "/client"))),
+    asset: (pluginId, path) =>
+      requestJson(url(plugin(pluginId, `/assets/${filePath(path)}`))),
+    startFirstMessage: (request) =>
+      requestJson(url("/first-message"), json("POST", request)),
+    readFirstMessage: (jobId) =>
+      requestJson(url(`/first-message${segment(jobId)}`)),
+    cancelFirstMessage: (jobId) =>
+      requestJson(
+        url(`/first-message${segment(jobId)}/cancel`),
+        json("POST", {}),
+      ),
+  };
+  return api;
 }
 
-export function startBeforeFirstMessageHooks(
-  input: BeforeFirstMessageHookInput,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginBeforeFirstMessageJobStatus> {
-  return scopedRequest(
-    `${base}/hooks/before-first-message`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
-    homeId,
-  );
-}
-
-export function readBeforeFirstMessageHooks(
-  jobId: string,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginBeforeFirstMessageJobStatus> {
-  return scopedRequest(
-    `${base}/hooks/before-first-message/${encodeURIComponent(jobId)}`,
-    undefined,
-    homeId,
-  );
-}
-
-export function cancelBeforeFirstMessageHooks(
-  jobId: string,
-  homeId = getActiveCodexHomeId(),
-): Promise<DeckPluginBeforeFirstMessageJobStatus> {
-  return scopedRequest(
-    `${base}/hooks/before-first-message/${encodeURIComponent(jobId)}/cancel`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    },
-    homeId,
-  );
+/** The plugin API of a home (the active one by default). */
+export function pluginApi(homeId: string = getActiveCodexHomeId()): PluginApi {
+  return createPluginApi(homeId);
 }

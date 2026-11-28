@@ -5,9 +5,21 @@ import {
   getSlashPaletteCommands,
   parseSlashCommandInvocation,
   parseSlashCommandQuery,
+  pluginSlashCommands,
   SESSION_COMPOSER_SLASH_COMMANDS,
+  withPluginSlashCommands,
   type SlashCommandDefinition,
 } from "../../web/slash-commands";
+import { applyBuiltinClients } from "../helpers/builtin-clients";
+
+// Plugin commands come from the registry: apply every built-in client module.
+const builtinRegistry = await applyBuiltinClients();
+const BUILTIN_PLUGIN_COMMANDS =
+  builtinRegistry.stores.uniqueCommands.getSnapshot();
+const COMPOSER_COMMANDS = withPluginSlashCommands(
+  SESSION_COMPOSER_SLASH_COMMANDS,
+  pluginSlashCommands(BUILTIN_PLUGIN_COMMANDS),
+);
 
 test("diff command aliases preserve multiline prompts in session and bound composers", () => {
   const prompt = "--commit abc123\nExplain the API changes in Korean.";
@@ -57,14 +69,61 @@ test("parseSlashCommandQuery parses query and argument state", () => {
   });
 });
 
-test("getSlashPaletteCommands only returns visible matching commands", () => {
-  const commands = getSlashPaletteCommands(
-    "/re",
-    SESSION_COMPOSER_SLASH_COMMANDS,
+test("built-in client modules register their slash commands", () => {
+  const byName = new Map(
+    BUILTIN_PLUGIN_COMMANDS.map((command) => [command.name, command]),
+  );
+  for (const [name, pluginId, requiresSession, supportsInlineArgs] of [
+    ["/plugins", "codex-deck.manager", false, false],
+    ["/diff", "codex-deck.git", true, false],
+    ["/skills", "codex-deck.skills", true, false],
+    ["/hooks", "codex-deck.hooks", true, false],
+    ["/ps", "codex-deck.process", true, false],
+    ["/warnings", "codex-deck.diagnostics", false, false],
+    ["/debug-config", "codex-deck.diagnostics", false, false],
+    ["/daybreak", "codex-deck.daybreak", true, false],
+    ["/experimental", "codex-deck.experimental", false, false],
+    ["/export", "codex-deck.export", true, true],
+    ["/recap", "codex-deck.recap", true, false],
+    ["/usage", "codex-deck.usage", false, false],
+    ["/memory-insights", "codex-deck.memory", false, false],
+  ] as const) {
+    const command = byName.get(name);
+    assert.ok(command, `${name} should be registered`);
+    assert.equal(command.pluginId, pluginId);
+    assert.equal(command.requiresSession, requiresSession, name);
+    assert.equal(command.supportsInlineArgs, supportsInlineArgs, name);
+  }
+  // Core commands are the app's own; plugin commands never shadow them.
+  assert.equal(
+    SESSION_COMPOSER_SLASH_COMMANDS.some((command) => byName.has(command.name)),
+    false,
   );
   assert.deepEqual(
+    withPluginSlashCommands(
+      [{ name: "/review", description: "Core review" }],
+      [
+        { name: "/review", description: "Plugin review" },
+        { name: "/notes", description: "Plugin notes" },
+      ],
+    ).map((command) => command.description),
+    ["Core review", "Plugin notes"],
+  );
+});
+
+test("disabled built-ins contribute no slash commands", async () => {
+  const registry = await applyBuiltinClients(["codex-deck.manager"]);
+  assert.deepEqual(
+    registry.stores.uniqueCommands.getSnapshot().map((command) => command.name),
+    ["/plugins"],
+  );
+});
+
+test("getSlashPaletteCommands only returns visible matching commands", () => {
+  const commands = getSlashPaletteCommands("/re", COMPOSER_COMMANDS);
+  assert.deepEqual(
     commands.map((command) => command.name),
-    ["/recap", "/remote-control", "/rename", "/resume", "/review"],
+    ["/remote-control", "/rename", "/resume", "/review", "/recap"],
   );
 
   const hiddenAlias = getSlashPaletteCommands(
@@ -92,19 +151,13 @@ test("getSlashPaletteCommands only returns visible matching commands", () => {
     ["/title"],
   );
 
-  const memoryCommands = getSlashPaletteCommands(
-    "/mem",
-    SESSION_COMPOSER_SLASH_COMMANDS,
-  );
+  const memoryCommands = getSlashPaletteCommands("/mem", COMPOSER_COMMANDS);
   assert.deepEqual(
     memoryCommands.map((command) => command.name),
-    ["/memory-insights", "/memories"],
+    ["/memories", "/memory-insights"],
   );
 
-  const hookCommands = getSlashPaletteCommands(
-    "/ho",
-    SESSION_COMPOSER_SLASH_COMMANDS,
-  );
+  const hookCommands = getSlashPaletteCommands("/ho", COMPOSER_COMMANDS);
   assert.deepEqual(
     hookCommands.map((command) => command.name),
     ["/hooks"],
@@ -197,7 +250,7 @@ test("parseSlashCommandInvocation returns null for unknown commands", () => {
 });
 
 test("session composer command list includes toolbar and mode controls", () => {
-  const names = SESSION_COMPOSER_SLASH_COMMANDS.map((command) => command.name);
+  const names = COMPOSER_COMMANDS.map((command) => command.name);
   assert.equal(names.includes("/model"), true);
   assert.equal(names.includes("/plan"), true);
   assert.equal(names.includes("/goal"), true);

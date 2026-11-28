@@ -194,17 +194,20 @@ test("mobile answer controls support both themes, clipboard fallback, and retrie
   );
   const chinese = "第一段的完整翻译。\n\n第二段的完整翻译。";
   let failTranslation = true;
-  await page.route("**/api/translate", async (route) => {
-    await route.fulfill(
-      failTranslation
-        ? {
-            status: 503,
-            json: { error: "Translation temporarily unavailable" },
-          }
-        : { json: { translatedText: chinese } },
-    );
-    failTranslation = false;
-  });
+  await page.route(
+    "**/codex-deck.translation/routes/translate",
+    async (route) => {
+      await route.fulfill(
+        failTranslation
+          ? {
+              status: 503,
+              json: { error: "Translation temporarily unavailable" },
+            }
+          : { json: { translatedText: chinese } },
+      );
+      failTranslation = false;
+    },
+  );
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await ui.selectSession("Review the launch checklist");
@@ -316,7 +319,10 @@ test("long multi-paragraph answers translate through the real API and copy compl
   expect(configured.ok()).toBe(true);
   const chunks: string[] = [];
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/translate")
+    if (
+      new URL(request.url()).pathname ===
+      "/api/plugins/codex-deck.translation/routes/translate"
+    )
       chunks.push(request.postDataJSON().text);
   });
   const ui = new CodexDeckPage(page);
@@ -367,10 +373,13 @@ test("the greeting translates every answer paragraph and copies both Chinese par
     ].join("\n") + "\n",
   );
   const sources: string[] = [];
-  await page.route("**/api/translate", async (route) => {
-    sources.push(route.request().postDataJSON().text);
-    await route.fulfill({ json: { translatedText: chinese } });
-  });
+  await page.route(
+    "**/codex-deck.translation/routes/translate",
+    async (route) => {
+      sources.push(route.request().postDataJSON().text);
+      await route.fulfill({ json: { translatedText: chinese } });
+    },
+  );
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await ui.selectSession("Review the launch checklist");
@@ -462,10 +471,13 @@ test("copy and translation include every explanatory and final paragraph but exc
     ].join("\n") + "\n",
   );
   const sources: string[] = [];
-  await page.route("**/api/translate", async (route) => {
-    sources.push(route.request().postDataJSON().text);
-    await route.fulfill({ json: { translatedText: chinese } });
-  });
+  await page.route(
+    "**/codex-deck.translation/routes/translate",
+    async (route) => {
+      sources.push(route.request().postDataJSON().text);
+      await route.fulfill({ json: { translatedText: chinese } });
+    },
+  );
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await ui.selectSession("Review the launch checklist");

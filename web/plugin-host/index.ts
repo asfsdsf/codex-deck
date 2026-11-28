@@ -1,0 +1,54 @@
+/**
+ * Browser plugin runtime: client modules are imported into the app (no
+ * iframes) and register their UI through `ClientContext`.
+ *
+ * Typical wiring: one registry per Codex home and connection,
+ *
+ *   const registry = createPluginHost({ homeId });
+ *   void registry.start(builtinClientModules);
+ *   <PluginRegistryProvider registry={registry}>...</PluginRegistryProvider>
+ *
+ * and `registry.dispose()` when the home or connection changes.
+ */
+import type { DeckConnection } from "../../plugin-sdk";
+import { getActiveCodexHomeId } from "../codex-home-scope";
+import { createPluginApi } from "../deck-plugins-api";
+import { getTransportConnection, subscribePluginEvents } from "../transport";
+import {
+  PluginClientRegistry,
+  type PluginClientRegistryOptions,
+} from "./registry";
+
+export * from "./contributions";
+export * from "./context";
+export * from "./events";
+export * from "./loader";
+export * from "./mount";
+export * from "./react";
+export * from "./registry";
+export * from "./services";
+export * from "./slot";
+export * from "./state";
+export * from "./store";
+export { PluginToastHost } from "./toasts";
+
+export interface PluginHostOptions extends Partial<
+  Omit<PluginClientRegistryOptions, "homeId" | "connection">
+> {
+  homeId?: string;
+  connection?: DeckConnection;
+}
+
+/** A registry wired to the plugin HTTP API and the active transport. */
+export function createPluginHost(
+  options: PluginHostOptions = {},
+): PluginClientRegistry {
+  const homeId = options.homeId ?? getActiveCodexHomeId();
+  return new PluginClientRegistry({
+    ...options,
+    homeId,
+    api: options.api ?? createPluginApi(homeId),
+    connection: options.connection ?? getTransportConnection(),
+    subscribeEvents: options.subscribeEvents ?? subscribePluginEvents,
+  });
+}

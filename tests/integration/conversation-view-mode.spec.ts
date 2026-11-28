@@ -84,7 +84,7 @@ test("translation buttons and message links keep their actions in both modes", a
     "assistant",
     "Read the [launch file](src/main.ts) for details.",
   );
-  await page.route("**/api/translate", (route) =>
+  await page.route("**/codex-deck.translation/routes/translate", (route) =>
     route.fulfill({ json: { translatedText: "翻译后的消息" } }),
   );
   const ui = new CodexDeckPage(page);

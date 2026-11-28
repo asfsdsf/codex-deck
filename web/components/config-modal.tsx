@@ -1,4 +1,3 @@
-import DeckPluginRuntime from "./deck-plugin-runtime";
 import { LlmProviderSettings } from "./llm-provider-settings";
 import {
   EmptySettingsList,
@@ -7,8 +6,8 @@ import {
   REMOVE_BUTTON,
   SETTINGS_CARD,
 } from "./settings-fields";
-import { pluginViews } from "../plugins/contributions";
-import type { DeckPluginContributionsSnapshot } from "../../api/deck-plugin-manifest";
+import { PluginMount } from "../plugin-host/mount";
+import { useDeckContext, useSettingsPages } from "../plugin-host/react";
 import ProcessRefreshSettings from "./process-refresh-settings";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
@@ -63,8 +62,8 @@ import {
 
 interface ConfigModalProps {
   open: boolean;
-  pluginContributions?: DeckPluginContributionsSnapshot["plugins"];
-  pluginScope?: string;
+  /** A plugin settings page (its id) to show when the modal opens. */
+  pluginPageOnOpen?: string | null;
   addHomeOnOpen?: boolean;
   addProviderOnOpen?: boolean;
   providers?: import("@codex-deck/api").CodexHomeDescriptor[];
@@ -298,9 +297,10 @@ export default function ConfigModal(props: ConfigModalProps) {
     addProviderOnOpen = false,
     onClose,
     onApplied,
-    pluginContributions = [],
-    pluginScope = "main",
+    pluginPageOnOpen = null,
   } = props;
+  const pluginPages = useSettingsPages();
+  const deckContext = useDeckContext();
   const [activeSection, setActiveSection] = useState<ConfigSection>("general");
   const [addingProvider, setAddingProvider] = useState(false);
   const editor = useCodexDeckConfigEditor({ open, addHomeOnOpen, onApplied });
@@ -455,12 +455,27 @@ export default function ConfigModal(props: ConfigModalProps) {
 
   useEffect(() => {
     if (!open) return;
-    setActiveSection(addHomeOnOpen || addProviderOnOpen ? "homes" : "general");
+    setActiveSection(
+      addHomeOnOpen || addProviderOnOpen
+        ? "homes"
+        : pluginPageOnOpen
+          ? `plugin:${pluginPageOnOpen}`
+          : "general",
+    );
     setAddingProvider(addProviderOnOpen);
     setUpdateStatus(null);
     setUpdateError(null);
     setUpdateResult(null);
-  }, [addHomeOnOpen, addProviderOnOpen, open]);
+  }, [addHomeOnOpen, addProviderOnOpen, open, pluginPageOnOpen]);
+  // A settings page whose plugin unloads falls back to the general section.
+  const activePluginPage = activeSection.startsWith("plugin:")
+    ? pluginPages.find((page) => `plugin:${page.id}` === activeSection)
+    : undefined;
+  const missingPluginPage =
+    activeSection.startsWith("plugin:") && !activePluginPage;
+  useEffect(() => {
+    if (missingPluginPage && deckContext) setActiveSection("general");
+  }, [deckContext, missingPluginPage]);
 
   useEffect(() => {
     if (!open || activeSection !== "updates" || updateStatus) {
@@ -687,20 +702,11 @@ export default function ConfigModal(props: ConfigModalProps) {
           >
             {[
               ...SECTIONS,
-              ...pluginContributions
-                .filter((p) => p.contributions.settings)
-                .map((p) => ({
-                  id: `plugin:${p.id}` as ConfigSection,
-                  label: p.contributions.settings!.title,
-                  icon: Package,
-                })),
-              ...pluginViews(pluginContributions, "settings").map(
-                ({ plugin, view }) => ({
-                  id: `plugin:${plugin.id}:${view.id}` as ConfigSection,
-                  label: view.title,
-                  icon: Package,
-                }),
-              ),
+              ...pluginPages.map((page) => ({
+                id: `plugin:${page.id}` as ConfigSection,
+                label: page.title,
+                icon: Package,
+              })),
             ].map((section) => {
               const Icon = section.icon;
               const selected = activeSection === section.id;
@@ -747,33 +753,31 @@ export default function ConfigModal(props: ConfigModalProps) {
                     take priority over this file.
                   </p>
                 ) : null}
-                {pluginContributions
-                  .filter((p) => activeSection === `plugin:${p.id}`)
-                  .map((p) => (
-                    <DeckPluginRuntime
-                      key={`${pluginScope}:${p.id}`}
-                      pluginId={p.id}
-                      homeId={pluginScope}
-                      surface="settings"
-                      context={{ threadId: null, cwd: null }}
-                      onClose={() => setActiveSection("general")}
+                {activePluginPage && deckContext ? (
+                  <section
+                    aria-label={activePluginPage.title}
+                    className="space-y-3"
+                  >
+                    <SectionHeader title={activePluginPage.title} />
+                    {activePluginPage.description ? (
+                      <p className="text-xs leading-5 text-zinc-500">
+                        {activePluginPage.description}
+                      </p>
+                    ) : null}
+                    <PluginMount
+                      key={activePluginPage.key}
+                      piece={activePluginPage.component}
+                      props={{
+                        context: deckContext,
+                        active: open,
+                        close: () => setActiveSection("general"),
+                      }}
+                      isolation={activePluginPage.isolation}
+                      pluginId={activePluginPage.pluginId}
+                      className="min-w-0"
                     />
-                  ))}
-                {pluginViews(pluginContributions, "settings")
-                  .filter(
-                    ({ plugin, view }) =>
-                      activeSection === `plugin:${plugin.id}:${view.id}`,
-                  )
-                  .map(({ plugin, view }) => (
-                    <DeckPluginRuntime
-                      key={`${pluginScope}:${plugin.id}:${view.id}`}
-                      pluginId={plugin.id}
-                      viewId={view.id}
-                      homeId={pluginScope}
-                      context={{ threadId: null, cwd: null }}
-                      onClose={() => setActiveSection("general")}
-                    />
-                  ))}
+                  </section>
+                ) : null}
                 {activeSection === "general" ? (
                   <div>
                     <SectionHeader

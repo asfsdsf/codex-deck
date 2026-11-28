@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { createServer } from "../../api/server";
-import { LlmConversations } from "../../api/llm-conversations";
+import {
+  LlmConversations,
+  providerHttpRequest,
+} from "../../api/llm-conversations";
 import { readChatCompletion } from "../../api/llm-completion";
 import { createTempCodexDir } from "./test-utils";
 
@@ -324,4 +327,61 @@ test("direct chat sends completed rounds, persists isolated history and handles 
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
     await cleanup();
   }
+});
+
+test("provider requests use the daemon proxy and preserve non-streaming payloads", async (t) => {
+  let target = "";
+  let body = "";
+  let authorization = "";
+  const proxy = createHttpServer(async (req, res) => {
+    target = req.url!;
+    authorization = req.headers.authorization!;
+    for await (const chunk of req) body += chunk;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end('{"status":"completed"}');
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => new Promise<void>((resolve) => proxy.close(() => resolve())));
+  const address = proxy.address();
+  assert.ok(address && typeof address === "object");
+  const result = await providerHttpRequest(
+    {
+      url: "http://provider.invalid/v1/responses",
+      headers: {
+        Authorization: "Bearer mock-only",
+        "Content-Type": "application/json",
+      },
+      body: { stream: false, model: "mock" },
+    },
+    {
+      httpProxy: `http://127.0.0.1:${address.port}`,
+      noProxy: "unrelated.test",
+    },
+  );
+  assert.equal(result.status, 200);
+  assert.equal(result.body, '{"status":"completed"}');
+  assert.equal(target, "http://provider.invalid/v1/responses");
+  assert.equal(authorization, "Bearer mock-only");
+  assert.deepEqual(JSON.parse(body), { stream: false, model: "mock" });
+});
+
+test("provider requests reject credentials in URLs and abort without exposing secrets", async () => {
+  assert.throws(
+    () => providerHttpRequest({ url: "https://user:secret@example.test" }),
+    /without credentials/,
+  );
+  const abort = new AbortController();
+  abort.abort();
+  await assert.rejects(
+    providerHttpRequest(
+      {
+        url: "http://provider.invalid/responses",
+        headers: { Authorization: "Bearer mock-never-exposed" },
+      },
+      undefined,
+      abort.signal,
+    ),
+    (error: Error) => !error.message.includes("mock-never-exposed"),
+  );
 });

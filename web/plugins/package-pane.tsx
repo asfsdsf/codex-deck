@@ -1,14 +1,19 @@
 import type { PointerEvent } from "react";
 import { PanelLeftClose, PanelLeftOpen, PanelRightClose } from "lucide-react";
-import type { PaneEntry } from "./pane-entries";
-import type { DeckPluginViewContext } from "../../builtin-plugins/client-types";
-import DeckPluginRuntime from "../components/deck-plugin-runtime";
+import type { DeckContext } from "../../plugin-sdk";
+import type { PluginLayoutEntry } from "../plugin-host/contributions";
+import { PluginMount } from "../plugin-host/mount";
 import PaneMore from "./pane-more";
 
+/**
+ * A side of the app replaced by a package plugin's layout. The shell keeps
+ * the collapse toggle, title, More menu and resize handle; the plugin fills
+ * the rest and receives `{ context, side, active, close }`.
+ */
 export default function PackagePane({
   side,
-  entry,
-  homeId,
+  layout,
+  title,
   context,
   collapsed,
   width,
@@ -18,9 +23,9 @@ export default function PackagePane({
   onResize,
 }: {
   side: "left" | "right";
-  entry: PaneEntry;
-  homeId: string;
-  context: DeckPluginViewContext;
+  layout: PluginLayoutEntry;
+  title: string;
+  context: DeckContext;
   collapsed: boolean;
   width: number;
   onToggle: () => void;
@@ -38,8 +43,8 @@ export default function PackagePane({
   const toggle = `${collapsed ? "Expand" : "Collapse"} ${side} pane`;
   return (
     <aside
-      aria-label={entry.view.title}
-      className={`pane-${side} relative flex min-h-0 shrink-0 flex-col`}
+      aria-label={title}
+      className={`pane-${side} relative flex min-h-0 shrink-0 flex-col bg-[var(--deck-bg)] text-[var(--deck-fg)] ${side === "left" ? "border-r" : "border-l"} border-[var(--deck-border)]`}
       style={{ width }}
     >
       <div
@@ -47,7 +52,7 @@ export default function PackagePane({
       >
         <button
           type="button"
-          className="p-2"
+          className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-[var(--deck-radius)] text-[var(--deck-fg-muted)] hover:bg-[var(--deck-surface-subtle)] hover:text-[var(--deck-fg)]"
           title={toggle}
           aria-label={toggle}
           onClick={onToggle}
@@ -55,23 +60,19 @@ export default function PackagePane({
           <Icon size={16} />
         </button>
         {!collapsed && (
-          <span className="min-w-0 flex-1 truncate text-sm">
-            {entry.view.title}
-          </span>
+          <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
         )}
         <PaneMore side={side} compact onBrowse={onBrowse} onCreate={onCreate} />
       </div>
       {!collapsed && (
         <>
-          <DeckPluginRuntime
-            embedded
-            fillPane
-            key={homeId + ":" + entry.key}
-            homeId={homeId}
-            pluginId={entry.pluginId}
-            viewId={entry.view.id}
-            context={context}
-            onClose={onToggle}
+          <PluginMount
+            key={layout.key}
+            piece={layout.component}
+            props={{ context, side, active: true, close: onToggle }}
+            isolation={layout.isolation}
+            pluginId={layout.pluginId}
+            className="min-h-0 flex-1 overflow-auto"
           />
           <div
             role="separator"

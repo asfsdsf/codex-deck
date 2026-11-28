@@ -1,0 +1,814 @@
+import assert from "node:assert/strict";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { Hono } from "hono";
+import { FirstMessageJobs } from "../../api/plugins/first-message";
+import { PluginHost, type BuiltinPlugin } from "../../api/plugins/host";
+import {
+  pluginSseBatch,
+  registerPluginRoutes,
+  watchPluginClientEvents,
+} from "../../api/plugins/http-routes";
+import type {
+  PluginEventsResponse,
+  PluginListResponse,
+} from "../../api/plugins/http-types";
+import { PluginLogs } from "../../api/plugins/logs";
+import type { PluginDefinition } from "../../api/plugins/types";
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function builtin(
+  id: string,
+  definition: PluginDefinition<any>,
+  overrides: Partial<BuiltinPlugin> = {},
+): BuiltinPlugin {
+  return {
+    manifest: { id, name: id, version: "1.0.0", description: id },
+    definition,
+    canDisable: true,
+    defaultEnabled: true,
+    hasClient: false,
+    ...overrides,
+  };
+}
+
+interface Setup {
+  home: string;
+  deckDir: string;
+  host: PluginHost;
+  app: Hono;
+  call(
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<{ status: number; body: any; text: string }>;
+}
+
+async function setup(
+  t: test.TestContext,
+  builtins: BuiltinPlugin[] = [],
+  options: { callWaitMs?: number } = {},
+): Promise<Setup> {
+  const home = await mkdtemp(join(tmpdir(), "plugins-http-"));
+  const deckDir = join(home, "codex-deck");
+  const host = new PluginHost({
+    home: { id: "main", path: home, label: "Test", isMain: true },
+    deckDir,
+    builtins,
+    watch: false,
+    runnerLock: false,
+    logs: new PluginLogs({ console: false }),
+    timing: { retryBaseMs: 10, retryMaxMs: 50 },
+  });
+  await host.start();
+  const firstMessage = new FirstMessageJobs(host);
+  t.after(async () => {
+    firstMessage.dispose();
+    await host.stop();
+    await rm(home, { recursive: true, force: true });
+  });
+  const app = new Hono();
+  registerPluginRoutes(app, {
+    host,
+    firstMessage,
+    deckDir,
+    homeId: "main",
+    callWaitMs: options.callWaitMs,
+  });
+  return {
+    home,
+    deckDir,
+    host,
+    app,
+    async call(method, path, body) {
+      const response = await app.request(`/api/plugins${path}`, {
+        method,
+        ...(body === undefined
+          ? {}
+          : {
+              body: JSON.stringify(body),
+              headers: { "content-type": "application/json" },
+            }),
+      });
+      const text = await response.text();
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = text;
+      }
+      return { status: response.status, body: parsed, text };
+    },
+  };
+}
+
+function packageFiles(version: string, marker: string) {
+  const files: Record<string, string> = {
+    "plugin.json": JSON.stringify({
+      id: "pkg-demo",
+      name: "Package demo",
+      version,
+      description: "A package plugin used in tests.",
+      server: "server.mjs",
+      client: "client.mjs",
+    }),
+    "server.mjs": `export default {
+  provides: ["pkg-demo"],
+  apply(ctx) {
+    ctx.logger.info("started ${marker}");
+    ctx.provide("pkg-demo", { version: () => "${marker}" }, { expose: ["version"] });
+    ctx.routes.get("/info", (c) => c.json({ marker: "${marker}" }));
+  },
+};
+`,
+    "client.mjs": `export default { apply() {} }; // client ${marker}\n`,
+    "assets/logo.svg": `<svg xmlns="http://www.w3.org/2000/svg"><!-- ${marker} --></svg>`,
+  };
+  return Object.entries(files).map(([path, content]) => ({
+    path,
+    contentBase64: Buffer.from(content).toString("base64"),
+  }));
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("GET / lists plugins with state, runner, cursor and session UI", async (t) => {
+  const s = await setup(t, [
+    builtin("alpha.test", { apply() {} }),
+    builtin("beta.test", null as never, { definition: null, hasClient: true }),
+  ]);
+  await s.host.ui.setToggle("alpha.test", "thread-1", true);
+  await s.host.ui.setStatus("alpha.test", "thread-1", {
+    phase: "waiting",
+    reason: "Retrying soon",
+  });
+  const { status, body } = await s.call("GET", "");
+  assert.equal(status, 200);
+  const list = body as PluginListResponse;
+  assert.equal(list.homeId, "main");
+  assert.match(list.cursor, /:\d+$/);
+  assert.deepEqual(
+    list.plugins.map((plugin) => [plugin.info.id, plugin.state.kind]),
+    [
+      ["alpha.test", "active"],
+      ["beta.test", "active"],
+    ],
+  );
+  assert.equal(list.runner.holder, true);
+  assert.deepEqual(list.packageErrors, []);
+  assert.deepEqual(Object.keys(list.sessionUi).sort(), [
+    "alpha.test",
+    "beta.test",
+  ]);
+  assert.deepEqual(list.sessionUi["alpha.test"].toggles, ["thread-1"]);
+  assert.equal(
+    list.sessionUi["alpha.test"].statuses["thread-1"].reason,
+    "Retrying soon",
+  );
+  assert.deepEqual(list.sessionUi["beta.test"], { toggles: [], statuses: {} });
+});
+
+test("installing a package activates it; reinstalling reloads; uninstalling removes everything", async (t) => {
+  const s = await setup(t);
+  const installed = await s.call("POST", "/install", {
+    files: packageFiles("1.0.0", "v1"),
+  });
+  assert.equal(installed.status, 200, installed.text);
+  assert.equal(installed.body.plugin.info.id, "pkg-demo");
+  assert.equal(installed.body.plugin.info.source, "package");
+  assert.equal(installed.body.plugin.state.kind, "active");
+  assert.equal(installed.body.plugin.hasClient, true);
+
+  const client = await s.call("GET", "/pkg-demo/client");
+  assert.equal(client.status, 200);
+  assert.match(client.body.code, /client v1/);
+  assert.equal(client.body.rev, installed.body.plugin.clientRev);
+  const version = await s.call("POST", "/services/pkg-demo/version", {});
+  assert.deepEqual(version.body, { done: true, result: "v1" });
+  const asset = await s.call("GET", "/pkg-demo/assets/assets/logo.svg");
+  assert.equal(asset.body.mime, "image/svg+xml");
+  assert.match(Buffer.from(asset.body.base64, "base64").toString(), /v1/);
+  const route = await s.call("GET", "/pkg-demo/routes/info");
+  assert.deepEqual(route.body, { marker: "v1" });
+
+  const reinstalled = await s.call("POST", "/install", {
+    files: packageFiles("1.1.0", "v2"),
+  });
+  assert.equal(reinstalled.status, 200, reinstalled.text);
+  assert.equal(reinstalled.body.plugin.info.version, "1.1.0");
+  assert.equal(reinstalled.body.plugin.state.kind, "active");
+  assert.notEqual(reinstalled.body.plugin.clientRev, client.body.rev);
+  assert.match((await s.call("GET", "/pkg-demo/client")).body.code, /v2/);
+  assert.deepEqual(
+    (await s.call("POST", "/services/pkg-demo/version", {})).body,
+    { done: true, result: "v2" },
+  );
+
+  await s.call("PUT", "/pkg-demo/config", { config: { keep: true } });
+  await s.call("PUT", "/pkg-demo/secrets", { secrets: { token: "x" } });
+  const dataDir = join(s.deckDir, "plugin-data", "pkg-demo");
+  assert.ok(await exists(dataDir));
+  const removed = await s.call("DELETE", "/pkg-demo");
+  assert.deepEqual(removed.body, { ok: true });
+  assert.equal(await exists(join(s.deckDir, "plugins", "pkg-demo")), false);
+  assert.equal(await exists(dataDir), false);
+  assert.equal(
+    await exists(join(s.deckDir, "plugin-cache", "pkg-demo")),
+    false,
+  );
+  assert.equal((await s.host.registry.read())["pkg-demo"], undefined);
+  const list = (await s.call("GET", "")).body as PluginListResponse;
+  assert.equal(
+    list.plugins.some((plugin) => plugin.info.id === "pkg-demo"),
+    false,
+  );
+  assert.equal(
+    (await s.call("POST", "/services/pkg-demo/version", {})).status,
+    503,
+  );
+  assert.equal((await s.call("DELETE", "/pkg-demo")).status, 404);
+});
+
+test("install rejects invalid packages and reserved ids", async (t) => {
+  const s = await setup(t, [builtin("codex-deck.core", { apply() {} })]);
+  const traversal = await s.call("POST", "/install", {
+    files: [
+      ...packageFiles("1.0.0", "v1"),
+      { path: "../escape.txt", contentBase64: "" },
+    ],
+  });
+  assert.equal(traversal.status, 400);
+  assert.equal(traversal.body.code, "invalid-input");
+
+  const withManifest = (manifest: Record<string, unknown>) => ({
+    files: [
+      {
+        path: "plugin.json",
+        contentBase64: Buffer.from(
+          JSON.stringify({
+            name: "X",
+            version: "1.0.0",
+            description: "X",
+            ...manifest,
+          }),
+        ).toString("base64"),
+      },
+    ],
+  });
+  assert.equal(
+    (await s.call("POST", "/install", withManifest({ id: "codex-deck.core" })))
+      .status,
+    400,
+  );
+  assert.equal(
+    (await s.call("POST", "/install", withManifest({ id: "events" }))).status,
+    400,
+  );
+  assert.equal(
+    (
+      await s.call(
+        "POST",
+        "/install",
+        withManifest({ id: "ok-id", server: "missing.mjs" }),
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await s.call("POST", "/install", { files: [] })).body.code,
+    "invalid-input",
+  );
+  assert.equal((await s.call("DELETE", "/codex-deck.core")).status, 403);
+});
+
+test("enabled and restart drive the plugin lifecycle", async (t) => {
+  let applies = 0;
+  const s = await setup(t, [
+    builtin("life.test", {
+      apply() {
+        applies += 1;
+      },
+    }),
+    builtin("required.test", { apply() {} }, { canDisable: false }),
+  ]);
+  assert.equal(applies, 1);
+  const state = async () =>
+    ((await s.call("GET", "")).body as PluginListResponse).plugins.find(
+      (plugin) => plugin.info.id === "life.test",
+    )!;
+
+  assert.deepEqual(
+    (await s.call("POST", "/life.test/enabled", { enabled: false })).body,
+    { ok: true },
+  );
+  assert.equal((await state()).state.kind, "disabled");
+  assert.equal((await state()).enabled, false);
+  await s.call("POST", "/life.test/enabled", { enabled: true });
+  assert.equal((await state()).state.kind, "active");
+  assert.equal(applies, 2);
+
+  assert.deepEqual((await s.call("POST", "/life.test/restart")).body, {
+    ok: true,
+  });
+  assert.equal(applies, 3);
+  assert.equal((await state()).state.kind, "active");
+
+  const required = await s.call("POST", "/required.test/enabled", {
+    enabled: false,
+  });
+  assert.equal(required.status, 403);
+  assert.equal(required.body.code, "not-permitted");
+  assert.equal(
+    (await s.call("POST", "/life.test/enabled", { enabled: "no" })).status,
+    400,
+  );
+  assert.equal((await s.call("POST", "/nope/restart")).status, 404);
+});
+
+test("logs are listed after a cursor", async (t) => {
+  const s = await setup(t, [
+    builtin("log.test", {
+      apply(ctx) {
+        ctx.logger.info("hello from apply");
+      },
+    }),
+  ]);
+  const first = await s.call("GET", "/log.test/logs");
+  assert.equal(first.status, 200);
+  assert.ok(
+    first.body.entries.some(
+      (entry: { message: string }) => entry.message === "hello from apply",
+    ),
+  );
+  assert.equal(typeof first.body.cursor, "number");
+  const after = await s.call(
+    "GET",
+    `/log.test/logs?after=${first.body.cursor}`,
+  );
+  assert.deepEqual(after.body.entries, []);
+  assert.equal(after.body.cursor, first.body.cursor);
+});
+
+test("source lists package files and serves text files inside the package only", async (t) => {
+  const s = await setup(t, [builtin("core.test", { apply() {} })]);
+  await s.call("POST", "/install", { files: packageFiles("1.0.0", "v1") });
+  const listing = await s.call("GET", "/pkg-demo/source");
+  assert.equal(listing.status, 200);
+  assert.equal(listing.body.manifest.id, "pkg-demo");
+  const paths = listing.body.files.map((file: { path: string }) => file.path);
+  assert.deepEqual(paths, [
+    "assets/logo.svg",
+    "client.mjs",
+    "plugin.json",
+    "server.mjs",
+  ]);
+  const server = listing.body.files.find(
+    (file: { path: string }) => file.path === "server.mjs",
+  );
+  assert.ok(server.size > 0);
+
+  const file = await s.call("GET", "/pkg-demo/source?path=server.mjs");
+  assert.equal(file.status, 200);
+  assert.equal(file.body.path, "server.mjs");
+  assert.match(file.body.text, /ctx\.provide/);
+
+  for (const path of [
+    "../../plugin-registry.json",
+    "/etc/passwd",
+    "assets/../plugin.json",
+    "missing.txt",
+  ]) {
+    const response = await s.call(
+      "GET",
+      `/pkg-demo/source?path=${encodeURIComponent(path)}`,
+    );
+    assert.equal(response.status, 404, path);
+  }
+  assert.equal((await s.call("GET", "/core.test/source")).status, 404);
+  assert.equal((await s.call("GET", "/core.test/client")).status, 404);
+});
+
+test("config round-trips and restarts the plugin with the new value", async (t) => {
+  const seen: unknown[] = [];
+  const s = await setup(t, [
+    builtin("config.test", {
+      apply(_ctx, config) {
+        seen.push(config ?? null);
+      },
+    }),
+  ]);
+  assert.deepEqual((await s.call("GET", "/config.test/config")).body, {
+    config: null,
+  });
+  const put = await s.call("PUT", "/config.test/config", {
+    config: { mode: "fast", level: 2 },
+  });
+  assert.deepEqual(put.body, { config: { mode: "fast", level: 2 } });
+  assert.deepEqual((await s.call("GET", "/config.test/config")).body, {
+    config: { mode: "fast", level: 2 },
+  });
+  assert.deepEqual(seen, [null, { mode: "fast", level: 2 }]);
+  await s.call("PUT", "/config.test/config", { config: null });
+  assert.deepEqual(seen, [null, { mode: "fast", level: 2 }, null]);
+  assert.equal((await s.call("GET", "/missing/config")).status, 404);
+});
+
+test("secrets are write-only over HTTP", async (t) => {
+  let read: string | undefined;
+  const s = await setup(t, [
+    builtin("secret.test", {
+      provides: ["secret-probe"],
+      apply(ctx) {
+        ctx.provide(
+          "secret-probe",
+          {
+            read: async () => {
+              read = await ctx.secrets.get("apiKey");
+              return true;
+            },
+          },
+          { expose: ["read"] },
+        );
+      },
+    }),
+  ]);
+  const put = await s.call("PUT", "/secret.test/secrets", {
+    secrets: { apiKey: "sk-very-secret", other: "value-2" },
+  });
+  assert.deepEqual(put.body, { names: ["apiKey", "other"] });
+  const get = await s.call("GET", "/secret.test/secrets");
+  assert.deepEqual(get.body, { names: ["apiKey", "other"] });
+  assert.equal(get.text.includes("sk-very-secret"), false);
+  await s.call("POST", "/services/secret-probe/read", {});
+  assert.equal(read, "sk-very-secret");
+
+  const cleared = await s.call("PUT", "/secret.test/secrets", {
+    secrets: { other: null },
+  });
+  assert.deepEqual(cleared.body, { names: ["apiKey"] });
+  assert.equal(
+    (
+      await s.call("PUT", "/secret.test/secrets", {
+        secrets: { "bad name!": "x" },
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await s.call("PUT", "/secret.test/secrets", { secrets: { a: 1 } })).status,
+    400,
+  );
+  assert.equal((await s.call("GET", "/nope/secrets")).status, 404);
+});
+
+test("toggle records the manual action and status actions reach only the owner", async (t) => {
+  const received: Array<{ plugin: string; payload: unknown }> = [];
+  const listener = (plugin: string): PluginDefinition =>
+    ({
+      apply(ctx) {
+        ctx.on("ui/status-action", (payload) => {
+          received.push({ plugin, payload });
+        });
+      },
+    }) as PluginDefinition;
+  const s = await setup(t, [
+    builtin("owner.test", listener("owner.test")),
+    builtin("other.test", listener("other.test")),
+  ]);
+  const cursor = s.host.bus.cursor();
+  const toggled = await s.call("POST", "/owner.test/toggle", {
+    threadId: "thread-9",
+    enabled: true,
+  });
+  assert.deepEqual(toggled.body, { ok: true });
+  assert.equal(await s.host.ui.isOn("owner.test", "thread-9"), true);
+  const events = s.host.bus.recent({ after: cursor }).events;
+  const names = events.map((event) => event.name);
+  assert.deepEqual(names, ["session/manual-action", "plugin/toggle-changed"]);
+  assert.deepEqual(events[0].payload, {
+    threadId: "thread-9",
+    kind: "plugin-toggle",
+  });
+  assert.equal(events[0].client, false);
+  assert.equal(events[1].client, true);
+  const list = (await s.call("GET", "")).body as PluginListResponse;
+  assert.deepEqual(list.sessionUi["owner.test"].toggles, ["thread-9"]);
+
+  const action = await s.call("POST", "/owner.test/status-action", {
+    threadId: "thread-9",
+    actionId: "retry-now",
+  });
+  assert.deepEqual(action.body, { ok: true });
+  await s.host.bus.idle();
+  assert.deepEqual(received, [
+    {
+      plugin: "owner.test",
+      payload: { threadId: "thread-9", actionId: "retry-now" },
+    },
+  ]);
+  assert.equal(
+    (
+      await s.call("POST", "/ghost.test/status-action", {
+        threadId: "t",
+        actionId: "a",
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await s.call("POST", "/ghost.test/toggle", {
+        threadId: "t",
+        enabled: true,
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (await s.call("POST", "/owner.test/toggle", { enabled: true })).status,
+    400,
+  );
+});
+
+test("service calls reach exposed methods only, as a browser caller", async (t) => {
+  const s = await setup(t, [
+    builtin("svc.test", {
+      provides: ["echo"],
+      apply(ctx) {
+        ctx.provide(
+          "echo",
+          (caller) => ({
+            ping: (params: unknown) => ({ params, caller }),
+            hidden: () => "nope",
+            fail: () => {
+              throw Object.assign(new Error("Bad things."), {
+                code: "conflict",
+              });
+            },
+          }),
+          { expose: ["ping", "fail"] },
+        );
+      },
+    }),
+  ]);
+  const ping = await s.call("POST", "/services/echo/ping", {
+    params: { a: 1 },
+    pluginId: "some.plugin",
+  });
+  assert.equal(ping.status, 200);
+  assert.deepEqual(ping.body, {
+    done: true,
+    result: {
+      params: { a: 1 },
+      caller: { kind: "browser", pluginId: "some.plugin" },
+    },
+  });
+  const hidden = await s.call("POST", "/services/echo/hidden", {});
+  assert.equal(hidden.status, 403);
+  assert.equal(hidden.body.code, "not-permitted");
+  const fail = await s.call("POST", "/services/echo/fail", {});
+  assert.equal(fail.status, 409);
+  assert.deepEqual(fail.body, { error: "Bad things.", code: "conflict" });
+  const missing = await s.call("POST", "/services/nothing/ping", {});
+  assert.equal(missing.status, 503);
+});
+
+test("a slow call becomes a job; jobs long-poll and cancel aborts the call", async (t) => {
+  let release: (value: string) => void = () => {};
+  const observed: { signal: AbortSignal | null } = { signal: null };
+  const s = await setup(
+    t,
+    [
+      builtin("slow.test", {
+        provides: ["slow"],
+        apply(ctx) {
+          ctx.provide(
+            "slow",
+            {
+              later: () =>
+                new Promise<string>((resolve) => {
+                  release = resolve;
+                }),
+              forever: (_params: unknown, options: { signal: AbortSignal }) =>
+                new Promise((_resolve, reject) => {
+                  observed.signal = options.signal;
+                  options.signal.addEventListener("abort", () =>
+                    reject(options.signal.reason),
+                  );
+                }),
+            },
+            { expose: ["later", "forever"] },
+          );
+        },
+      }),
+    ],
+    { callWaitMs: 30 },
+  );
+  const started = await s.call("POST", "/services/slow/later", {});
+  assert.equal(started.status, 202);
+  assert.equal(started.body.done, false);
+  const jobId = started.body.jobId as string;
+  assert.deepEqual((await s.call("GET", `/jobs/${jobId}`)).body, {
+    done: false,
+  });
+  setTimeout(() => release("finally"), 30);
+  const polled = await s.call("GET", `/jobs/${jobId}?waitMs=5000`);
+  assert.deepEqual(polled.body, { done: true, result: "finally" });
+
+  const forever = await s.call("POST", "/services/slow/forever", {});
+  assert.equal(forever.status, 202);
+  assert.ok(observed.signal);
+  assert.equal(observed.signal!.aborted, false);
+  const canceled = await s.call("DELETE", `/jobs/${forever.body.jobId}`);
+  assert.deepEqual(canceled.body, { ok: true });
+  assert.equal(observed.signal!.aborted, true);
+  const after = await s.call("GET", `/jobs/${forever.body.jobId}`);
+  assert.equal(after.body.done, true);
+  assert.equal(after.body.code, "canceled");
+  assert.equal((await s.call("GET", "/jobs/unknown-job")).status, 404);
+  assert.equal((await s.call("DELETE", "/jobs/unknown-job")).status, 404);
+});
+
+test("events long-poll returns client events only and resets foreign cursors", async (t) => {
+  const s = await setup(t, [builtin("ev.test", { apply() {} })]);
+  const start = ((await s.call("GET", "")).body as PluginListResponse).cursor;
+  s.host.bus.publish("turn/completed", { threadId: "t" }, { client: false });
+  s.host.ui.toast("ev.test", { level: "info", title: "Hello" });
+  const immediate = (await s.call("GET", `/events?since=${start}`))
+    .body as PluginEventsResponse;
+  assert.deepEqual(
+    immediate.events.map((event) => event.name),
+    ["ui/toast"],
+  );
+  assert.equal(immediate.reset, false);
+  assert.equal(immediate.cursor, s.host.bus.cursor());
+
+  const pending = s.call(
+    "GET",
+    `/events?since=${encodeURIComponent(immediate.cursor)}&waitMs=3000`,
+  );
+  await wait(20);
+  s.host.bus.publish("thread/status-changed", { threadId: "t", status: "x" });
+  await wait(20);
+  s.host.ui.push("ev.test", "topic", { n: 1 });
+  const waited = (await pending).body as PluginEventsResponse;
+  assert.deepEqual(
+    waited.events.map((event) => event.name),
+    ["ui/push"],
+  );
+
+  const quiet = Date.now();
+  const timeout = (
+    await s.call("GET", `/events?since=${waited.cursor}&waitMs=50`)
+  ).body as PluginEventsResponse;
+  assert.ok(Date.now() - quiet >= 40);
+  assert.deepEqual(timeout.events, []);
+  assert.equal(timeout.reset, false);
+
+  const foreign = (await s.call("GET", "/events?since=other-epoch:3"))
+    .body as PluginEventsResponse;
+  assert.equal(foreign.reset, true);
+  assert.deepEqual(foreign.events, []);
+  assert.equal(foreign.cursor, s.host.bus.cursor());
+
+  // The SSE helpers share the same filter.
+  assert.deepEqual(pluginSseBatch(s.host, undefined).events, []);
+  const batches: PluginEventsResponse[] = [];
+  const stop = watchPluginClientEvents(s.host, s.host.bus.cursor(), (batch) =>
+    batches.push(batch),
+  );
+  s.host.bus.publish("item/completed", { threadId: "t" });
+  s.host.ui.toast("ev.test", { level: "success", title: "Done" });
+  await s.host.bus.idle();
+  stop();
+  assert.deepEqual(
+    batches.flatMap((batch) => batch.events.map((event) => event.name)),
+    ["ui/toast"],
+  );
+});
+
+test("plugin routes strip the prefix and answer 503 while the plugin is inactive", async (t) => {
+  const s = await setup(t, [
+    builtin("web.test", {
+      apply(ctx) {
+        ctx.routes.get("/", (c) => c.json({ root: true }));
+        ctx.routes.get("/hello/:name", (c) =>
+          c.json({
+            path: c.req.path,
+            name: c.req.param("name"),
+            q: c.req.query("q"),
+            header: c.req.header("x-test"),
+          }),
+        );
+        ctx.routes.post("/echo", async (c) => c.json(await c.req.json()));
+      },
+    }),
+    builtin("quiet.test", { apply() {} }),
+  ]);
+  const hello = await s.app.request(
+    "/api/plugins/web.test/routes/hello/ada?q=1",
+    { headers: { "x-test": "yes" } },
+  );
+  assert.equal(hello.status, 200);
+  assert.deepEqual(await hello.json(), {
+    path: "/hello/ada",
+    name: "ada",
+    q: "1",
+    header: "yes",
+  });
+  const root = await s.app.request("/api/plugins/web.test/routes");
+  assert.deepEqual(await root.json(), { root: true });
+  const echo = await s.call("POST", "/web.test/routes/echo", { value: 42 });
+  assert.deepEqual(echo.body, { value: 42 });
+  assert.equal((await s.call("GET", "/quiet.test/routes/x")).status, 503);
+  assert.equal((await s.call("GET", "/ghost.test/routes/x")).status, 404);
+
+  await s.call("POST", "/web.test/enabled", { enabled: false });
+  const disabled = await s.call("GET", "/web.test/routes/hello/ada");
+  assert.equal(disabled.status, 503);
+  assert.equal(disabled.body.code, "service-unavailable");
+});
+
+test("first-message endpoints start, read and cancel jobs", async (t) => {
+  let release: () => void = () => {};
+  const s = await setup(t, [
+    builtin("fm.test", {
+      apply(ctx) {
+        ctx.transform(
+          "session/before-first-message",
+          async (draft, meta) => {
+            meta.progress("thinking");
+            await new Promise<void>((resolve) => {
+              release = resolve;
+              meta.signal.addEventListener("abort", () => resolve());
+            });
+            return { ...draft, text: `${draft.text}!` };
+          },
+          { label: "Preparing" },
+        );
+      },
+    }),
+  ]);
+  const request = {
+    threadId: "thread-1",
+    cwd: null,
+    model: null,
+    effort: null,
+    mode: null,
+    text: "hello",
+    imageCount: 0,
+    audioCount: 0,
+  };
+  const started = await s.call("POST", "/first-message", request);
+  assert.equal(started.status, 200);
+  assert.deepEqual(started.body.chain, [
+    { pluginId: "fm.test", label: "Preparing" },
+  ]);
+  const jobId = started.body.jobId as string;
+  await wait(10);
+  const running = await s.call("GET", `/first-message/${jobId}`);
+  assert.equal(running.body.state, "running");
+  assert.equal(running.body.progress, "thinking");
+  release();
+  await wait(10);
+  const done = await s.call("GET", `/first-message/${jobId}`);
+  assert.equal(done.body.state, "done");
+  assert.equal(done.body.result.text, "hello!");
+
+  const second = await s.call("POST", "/first-message", request);
+  const canceled = await s.call(
+    "POST",
+    `/first-message/${second.body.jobId}/cancel`,
+  );
+  assert.equal(canceled.body.state, "canceled");
+  assert.equal((await s.call("GET", "/first-message/nope")).status, 404);
+  assert.equal(
+    (await s.call("POST", "/first-message", { ...request, text: "" })).status,
+    400,
+  );
+});
+
+test("install reads the registry file written by the host", async (t) => {
+  const s = await setup(t);
+  await s.call("POST", "/install", { files: packageFiles("1.0.0", "v1") });
+  await s.call("POST", "/pkg-demo/enabled", { enabled: false });
+  const registry = JSON.parse(
+    await readFile(join(s.deckDir, "plugin-registry.json"), "utf8"),
+  );
+  assert.equal(registry.plugins["pkg-demo"].enabled, false);
+  const list = (await s.call("GET", "")).body as PluginListResponse;
+  const plugin = list.plugins.find((item) => item.info.id === "pkg-demo")!;
+  assert.equal(plugin.state.kind, "disabled");
+  // A disabled package keeps its files and serves its client module.
+  assert.equal((await s.call("GET", "/pkg-demo/client")).status, 200);
+});

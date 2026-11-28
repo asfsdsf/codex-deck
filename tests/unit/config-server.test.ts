@@ -98,6 +98,8 @@ test("config routes save the main home file and apply runtime settings", async (
   const server = createServer({ port: 0, codexDir: mainHome, open: false });
 
   try {
+    // Starts the plugin host, which serves the translation built-in's routes.
+    await server.initialize();
     const initialResponse = await server.app.request("/api/codex-deck/config");
     assert.equal(initialResponse.status, 200);
     const initial = (await initialResponse.json()) as {
@@ -155,11 +157,14 @@ test("config routes save the main home file and apply runtime settings", async (
       503,
     );
 
-    const translateResponse = await server.app.request("/api/translate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: "hello" }),
-    });
+    const translateResponse = await server.app.request(
+      "/api/plugins/codex-deck.translation/routes/translate",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "hello" }),
+      },
+    );
     assert.equal(translateResponse.status, 200);
     assert.deepEqual(await translateResponse.json(), {
       translatedText: "applied",
@@ -212,7 +217,7 @@ test("config routes save the main home file and apply runtime settings", async (
     );
     assert.equal(unmanagedUpdateResponse.status, 503);
   } finally {
-    server.stop();
+    await server.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

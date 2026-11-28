@@ -822,6 +822,15 @@
   min-height: 0;
   overflow: hidden;
 }
+/* A package plugin's pane: fills the dock and scrolls on its own. */
+.right-pane__plugin {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  background: var(--deck-bg);
+  color: var(--deck-fg);
+}
 .right-pane__split-divider {
   position: relative;
   z-index: 4;

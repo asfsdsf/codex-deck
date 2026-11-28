@@ -72,7 +72,7 @@ test("source-free guide loads captured full files, gaps, definitions, references
     if (request.url().includes(`/diff-guides/${app.sessions.alpha}/source?`))
       calls.push(new URL(request.url()));
   });
-  await page.route("**/api/translate", (route) =>
+  await page.route("**/codex-deck.translation/routes/translate", (route) =>
     route.fulfill({ json: { translatedText: "中文翻译" } }),
   );
   const frame = await open(page, app);

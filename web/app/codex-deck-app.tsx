@@ -1,20 +1,42 @@
 import { DECK_BUILTIN_PLUGINS } from "../../builtin-plugins/catalog";
-import { pluginCommands } from "../plugins/contributions";
-import { DeckPluginSlot } from "../plugins/slot";
-import { Puzzle } from "lucide-react";
-import { PaneNavigation } from "../plugins/pane-navigation";
-import DeckPluginRuntime from "../components/deck-plugin-runtime";
 import {
-  cancelBeforeFirstMessageHooks,
-  readBeforeFirstMessageHooks,
-  requestDeckPluginWorker,
-  startBeforeFirstMessageHooks,
-} from "../deck-plugins-api";
-import { useDeckPluginContributions } from "../hooks/use-deck-plugin-contributions";
+  builtinClientModules,
+  PLUGIN_MANAGER_VIEW_KEY,
+} from "../../builtin-plugins/client";
+import { Puzzle } from "lucide-react";
+import { createPluginApi } from "../deck-plugins-api";
+import type { FirstMessageJobResponse } from "../../api/plugins/http-types";
+import type { DeckNavigator } from "../plugin-host/context";
+import type {
+  PluginPaneEntry,
+  SessionUiSnapshot,
+} from "../plugin-host/contributions";
+import { PluginMount } from "../plugin-host/mount";
+import {
+  PluginRegistryProvider,
+  useCommands,
+  useDeckContext,
+  useLayout,
+  usePaneEntries,
+  useReadable,
+  useSessionToggles,
+  useViews,
+} from "../plugin-host/react";
+import type {
+  PluginClientRegistry,
+  PluginReconcileSnapshot,
+} from "../plugin-host/registry";
+import { DeckSlot } from "../plugin-host/slot";
+import type { Readable } from "../plugin-host/store";
+import { PluginToastHost } from "../plugin-host/toasts";
+import { createPluginHost } from "../plugin-host";
+import { setBuiltinShellActions } from "../plugins/builtin-shell";
 import {
   DeckPluginSessionTips,
   buildDeckPluginSessionRowExtensions,
+  describeFirstMessageWait,
   PluginHookWaitingBanner,
+  type FirstMessageWait,
   type PluginHookWaitBannerProps,
 } from "../components/deck-plugin-contributions";
 import type { PlanProposalAction } from "../components/message-block";
@@ -64,6 +86,8 @@ import {
   useCallback,
   useMemo,
   useRef,
+  type ComponentProps,
+  type ComponentType,
   type FormEvent as ReactFormEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -117,9 +141,8 @@ import {
   normalizeSessionSelectionId,
   resolveSessionSelection,
 } from "../session-selection";
-import SessionList, {
-  NewSessionPopover,
-} from "../../builtin-plugins/sessions/client";
+import { NewSessionPopover } from "../../builtin-plugins/sessions/new-session-popover";
+import type SessionListComponent from "../../builtin-plugins/sessions/session-list";
 import SessionDeleteDialog, {
   type SessionDeleteMode,
 } from "../components/session-delete-dialog";
@@ -133,17 +156,15 @@ import {
   DiffSkillInstallDialog,
 } from "../components/diff-guide-viewer";
 import LatestSessionMessageBox from "../components/latest-session-message-box";
-import LeftPaneView from "../../builtin-plugins/left-pane/client";
+import type { LeftPaneProps } from "../../builtin-plugins/left-pane/left-pane";
 import PackagePane from "../plugins/package-pane";
-import RightPaneView from "../../builtin-plugins/right-pane/client";
-import type { RightPaneMode } from "../../builtin-plugins/right-pane/types";
-import {
-  paneEntries,
-  paneEntryKey,
-  initialPanePlugins,
-  activePaneLayout,
-  type PaneEntry,
-} from "../plugins/pane-entries";
+import RightPaneView from "../../builtin-plugins/right-pane/right-pane";
+import type {
+  RightPaneMode,
+  RightPaneProps,
+} from "../../builtin-plugins/right-pane/types";
+import type TerminalViewComponent from "../../builtin-plugins/terminal/terminal-view";
+import type WorkflowViewComponent from "../../builtin-plugins/workflow/workflow-view";
 import ProjectSelector from "../components/project-selector";
 import CodexHomeSelector from "../components/codex-home-selector";
 import { LlmWorkspace } from "../components/llm-workspace";
@@ -219,6 +240,8 @@ import {
 import {
   parseSlashCommandInvocation,
   SESSION_COMPOSER_SLASH_COMMANDS,
+  pluginSlashCommands,
+  withPluginSlashCommands,
   type SlashCommandDefinition,
 } from "../slash-commands";
 import { resolveTerminalComposerContinueText } from "../message-composer-actions";
@@ -424,18 +447,69 @@ import {
   buildRemoteAdminUrl,
 } from "../remote-login";
 
-const TerminalView = lazy(
-  () => import("../../builtin-plugins/terminal/client"),
-);
-const WorkflowView = lazy(
-  () => import("../../builtin-plugins/workflow/client"),
-);
 const ConfigModal = lazy(() => import("../components/config-modal"));
 const DeckPluginsDirectory = lazy(
   () => import("../components/deck-plugins-directory"),
 );
 const MemoriesModal = lazy(() => import("../components/memories-modal"));
 const ReviewModal = lazy(() => import("../components/review-modal"));
+
+type LeftPaneComponent = ComponentType<LeftPaneProps<PluginPaneEntry>>;
+type RightPaneComponent = ComponentType<RightPaneProps>;
+type SessionListProps = ComponentProps<typeof SessionListComponent>;
+type TerminalViewProps = ComponentProps<typeof TerminalViewComponent>;
+type WorkflowViewProps = ComponentProps<typeof WorkflowViewComponent>;
+
+const NO_PANES: readonly PluginPaneEntry[] = [];
+const NOT_LOADED: Readable<boolean> = {
+  subscribe: () => () => {},
+  getSnapshot: () => false,
+};
+const NO_SESSION_UI: Readable<SessionUiSnapshot> = {
+  subscribe: () => () => {},
+  getSnapshot: () => ({}),
+};
+
+/**
+ * Required built-ins and the built-in left layout, applied before the plugin
+ * snapshot arrives so the session list and home selection stay reachable
+ * while it loads (or when it fails). The snapshot then keeps or drops them.
+ */
+function initialBuiltinSnapshot(): PluginReconcileSnapshot {
+  return {
+    plugins: DECK_BUILTIN_PLUGINS.filter(
+      (plugin) =>
+        plugin.hasClient &&
+        (!plugin.canDisable || plugin.manifest.id === "codex-deck.left-pane"),
+    ).map(({ manifest, canDisable }) => ({
+      info: {
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        description: manifest.description,
+        source: "builtin",
+        hash: "builtin",
+      },
+      enabled: true,
+      canDisable,
+      state: { kind: "activating" },
+      provides: [],
+      inject: { required: [], optional: [] },
+      hasClient: true,
+      clientRev: null,
+      lastError: null,
+    })),
+  };
+}
+
+/** A built-in pane or layout rendered with the shell's prop bag. */
+function shellComponent<P>(
+  entry: { source: string; component: unknown } | null | undefined,
+): ComponentType<P> | null {
+  return entry?.source === "builtin"
+    ? (entry.component as ComponentType<P>)
+    : null;
+}
 
 function PanelLoading() {
   return (
@@ -1489,21 +1563,7 @@ export default function CodexDeckApp() {
     useState<NewSessionCwdState>(EMPTY_NEW_SESSION_CWD_STATE);
   const [sendingMessage, setSendingMessage] = useState(false);
   const [firstMessageHookWaitBySession, setFirstMessageHookWaitBySession] =
-    useState<
-      Record<
-        string,
-        {
-          jobId: string | null;
-          homeId: string;
-          pluginName: string;
-          waitingLabel: string;
-          detail?: string;
-          startedAt: number;
-          plugins: Array<{ id: string; name: string; waitingLabel: string }>;
-          completedCount: number;
-        }
-      >
-    >({});
+    useState<Record<string, FirstMessageWait>>({});
   const [stoppingTurn, setStoppingTurn] = useState(false);
   const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
   const [trackedSessionStatuses, setTrackedSessionStatuses] =
@@ -1628,42 +1688,67 @@ export default function CodexDeckApp() {
     threadId: string;
     instructions: string;
   } | null>(null);
-  const pluginContributions = useDeckPluginContributions(
-    selectedCodexHomeId,
-    apiReady && isPageVisible,
-    configScopeKey,
+  // One plugin registry per Codex home and connection. It applies the
+  // built-in and package client modules and holds what they registered.
+  const pluginConnection = remoteConnected ? "remote" : "local";
+  const [pluginRegistry, setPluginRegistry] =
+    useState<PluginClientRegistry | null>(null);
+  useEffect(() => {
+    if (!apiReady) return;
+    const registry = createPluginHost({
+      homeId: selectedCodexHomeId,
+      connection: pluginConnection,
+    });
+    void registry.reconcile(initialBuiltinSnapshot(), builtinClientModules);
+    void registry.start(builtinClientModules);
+    setPluginRegistry(registry);
+    return () => {
+      setPluginRegistry((current) => (current === registry ? null : current));
+      void registry.dispose();
+    };
+  }, [apiReady, selectedCodexHomeId, configScopeKey, pluginConnection]);
+  const pluginSnapshotLoaded = useReadable(
+    pluginRegistry?.snapshotLoaded ?? NOT_LOADED,
   );
-  const paneCatalog =
-    pluginContributions.snapshot?.plugins ?? initialPanePlugins;
-  const leftEntries = useMemo(
-    () => paneEntries(paneCatalog, "pane.left"),
-    [paneCatalog],
+  const deckContext = useDeckContext(pluginRegistry);
+  const pluginDisplayName = useCallback(
+    (pluginId: string) => pluginRegistry?.pluginName(pluginId) ?? pluginId,
+    [pluginRegistry],
   );
-  const rightEntries = useMemo(
-    () => (selectedProvider ? [] : paneEntries(paneCatalog, "pane.right")),
-    [paneCatalog, selectedProvider],
+  const leftEntries = usePaneEntries("left", pluginRegistry);
+  const registeredRightEntries = usePaneEntries("right", pluginRegistry);
+  const rightEntries = selectedProvider ? NO_PANES : registeredRightEntries;
+  const leftLayout = useLayout("left", pluginRegistry);
+  const rightLayout = useLayout("right", pluginRegistry);
+  const LeftPane = shellComponent<LeftPaneProps<PluginPaneEntry>>(
+    leftLayout,
+  ) as LeftPaneComponent | null;
+  const RightPane: RightPaneComponent | null = selectedProvider
+    ? RightPaneView
+    : shellComponent<RightPaneProps>(rightLayout);
+  const SessionListView = shellComponent<SessionListProps>(
+    leftEntries.find((entry) => entry.key === "sessions"),
   );
-  const leftLayout = useMemo(
-    () => activePaneLayout(paneCatalog, "layout.left"),
-    [paneCatalog],
+  const TerminalView = shellComponent<TerminalViewProps>(
+    leftEntries.find((entry) => entry.key === "terminal"),
   );
-  const rightLayout = useMemo(
-    () => activePaneLayout(paneCatalog, "layout.right"),
-    [paneCatalog],
+  const WorkflowView = shellComponent<WorkflowViewProps>(
+    leftEntries.find((entry) => entry.key === "workflow"),
   );
-  const LeftPane = leftLayout?.builtin ? LeftPaneView : null;
-  const RightPane =
-    selectedProvider || rightLayout?.builtin ? RightPaneView : null;
+  const pluginCommands = useCommands(pluginRegistry);
+  const pluginViews = useViews(pluginRegistry);
+  const sessionToggles = useSessionToggles(pluginRegistry);
+  const sessionUi = useReadable(pluginRegistry?.sessionUi ?? NO_SESSION_UI);
   const [leftPluginKey, setLeftPluginKey] = useState<string | null>(null);
   const leftPluginEntry = leftEntries.find(
-    (entry) => entry.key === leftPluginKey,
+    (entry) => entry.key === leftPluginKey && entry.source !== "builtin",
   );
   const terminalEnabled = leftEntries.some((entry) => entry.key === "terminal");
   const workflowEnabled = leftEntries.some((entry) => entry.key === "workflow");
   const filesEnabled =
     !!RightPane && rightEntries.some((entry) => entry.key === "files");
   useEffect(() => {
-    if (!pluginContributions.snapshot) return;
+    if (!pluginSnapshotLoaded) return;
     if (
       (centerView === "terminal" && !terminalEnabled) ||
       (centerView === "workflow" && !workflowEnabled)
@@ -1678,7 +1763,7 @@ export default function CodexDeckApp() {
     )
       setSelectedPaneMode("home");
   }, [
-    pluginContributions.snapshot,
+    pluginSnapshotLoaded,
     centerView,
     terminalEnabled,
     workflowEnabled,
@@ -1690,80 +1775,33 @@ export default function CodexDeckApp() {
     selectedPaneMode,
     rightEntries,
   ]);
+  // A plugin view (ctx.views) open as a dialog, by its registry key.
   const [pluginDialog, setPluginDialog] = useState<{
-    pluginId: string;
-    viewId: string;
-    title: string;
-    threadId: string | null;
-    cwd: string | null;
-    model?: string | null;
+    key: string;
     args?: string;
   } | null>(null);
   const closePluginDialog = useCallback(() => setPluginDialog(null), []);
-  const builtinCommandNames = useMemo(
-    () =>
-      new Set(
-        DECK_BUILTIN_PLUGINS.flatMap((p) =>
-          (p.manifest.contributions?.commands ?? []).map((c) => `/${c.id}`),
-        ),
-      ),
-    [],
-  );
-  const enabledPluginCommands = useMemo(
-    () =>
-      pluginCommands(
-        (pluginContributions.snapshot?.plugins ?? []).map((plugin) =>
-          RightPane
-            ? plugin
-            : {
-                ...plugin,
-                contributions: {
-                  ...plugin.contributions,
-                  commands: plugin.contributions.commands?.filter(
-                    ({ action }) =>
-                      !(
-                        "view" in action &&
-                        plugin.contributions.views?.some(
-                          (v) =>
-                            v.id === action.view && v.slot === "pane.right",
-                        )
-                      ),
-                  ),
-                },
-              },
-        ),
-      ),
-    [pluginContributions.snapshot, RightPane],
-  );
+  const pluginDialogEntry = pluginDialog
+    ? pluginViews.find((view) => view.key === pluginDialog.key)
+    : undefined;
   const sessionSlashCommands = useMemo(
-    () => [
-      ...SESSION_COMPOSER_SLASH_COMMANDS.filter(
-        (command) => !builtinCommandNames.has(command.name),
+    () =>
+      withPluginSlashCommands(
+        SESSION_COMPOSER_SLASH_COMMANDS,
+        pluginSlashCommands(pluginCommands),
       ),
-      ...enabledPluginCommands.filter(
-        (command) =>
-          !SESSION_COMPOSER_SLASH_COMMANDS.some(
-            (core) =>
-              core.name === command.name && !builtinCommandNames.has(core.name),
-          ),
-      ),
-    ],
-    [builtinCommandNames, enabledPluginCommands],
+    [pluginCommands],
   );
   useEffect(() => {
+    // The view's plugin was disabled or unloaded.
     if (
       !selectedProvider &&
       pluginDialog &&
-      pluginContributions.snapshot &&
-      !pluginContributions.snapshot.plugins.some(
-        (p) =>
-          p.id === pluginDialog.pluginId &&
-          !p.workerError &&
-          p.contributions.views?.some((v) => v.id === pluginDialog.viewId),
-      )
+      pluginSnapshotLoaded &&
+      !pluginDialogEntry
     )
       setPluginDialog(null);
-  }, [pluginContributions.snapshot, pluginDialog, selectedProvider]);
+  }, [pluginDialog, pluginDialogEntry, pluginSnapshotLoaded, selectedProvider]);
   const [nativeDialog, setNativeDialog] = useState<{
     kind: "mcp" | "voice-settings" | OrganizationDialogKind;
     model?: string | null;
@@ -1793,6 +1831,8 @@ export default function CodexDeckApp() {
     "settings" | "add-home" | "add-provider" | null
   >(null);
   const showConfigModal = configModalAction !== null;
+  // A plugin settings page to open with the modal (ctx.navigate.settings).
+  const [configPluginPage, setConfigPluginPage] = useState<string | null>(null);
   const [hasOpenedConfigModal, setHasOpenedConfigModal] = useState(false);
   useEffect(() => {
     if (showConfigModal) setHasOpenedConfigModal(true);
@@ -2135,9 +2175,9 @@ export default function CodexDeckApp() {
     for (const control of firstMessageHookControlBySessionRef.current.values()) {
       control.action = "cancel";
       if (control.jobId) {
-        void cancelBeforeFirstMessageHooks(control.jobId, control.homeId).catch(
-          () => {},
-        );
+        void createPluginApi(control.homeId)
+          .cancelFirstMessage(control.jobId)
+          .catch(() => {});
       }
       control.wake();
     }
@@ -3244,15 +3284,8 @@ export default function CodexDeckApp() {
     );
   }, [sessionsWithThreadNames, selectedSession]);
   const openDeckPlugins = useCallback(
-    () =>
-      setPluginDialog({
-        pluginId: "codex-deck.manager",
-        viewId: "plugins",
-        title: "Plugins",
-        threadId: selectedSession,
-        cwd: selectedSessionData?.project ?? null,
-      }),
-    [selectedSession, selectedSessionData?.project],
+    () => setPluginDialog({ key: PLUGIN_MANAGER_VIEW_KEY }),
+    [],
   );
   const sideChatParentId = selectedSession
     ? (sideThreadsById[selectedSession]?.parentThreadId ?? selectedSession)
@@ -3656,22 +3689,14 @@ export default function CodexDeckApp() {
     [showCommandNoticeForDuration],
   );
 
-  const sessionTogglePlugins = useMemo(
-    () =>
-      (pluginContributions.snapshot?.plugins ?? []).filter(
-        (plugin) => plugin.contributions.sessionToggle,
-      ),
-    [pluginContributions.snapshot],
-  );
-  const togglePluginSession = pluginContributions.toggle;
   const getSessionRowExtensions = useCallback(
     (threadId: string) =>
       buildDeckPluginSessionRowExtensions(
-        sessionTogglePlugins,
+        sessionToggles,
         threadId,
-        togglePluginSession,
+        (pluginId, id) => sessionUi[pluginId]?.statuses[id],
       ),
-    [sessionTogglePlugins, togglePluginSession],
+    [sessionToggles, sessionUi],
   );
 
   const recentSessionProjects = useMemo(() => {
@@ -6244,18 +6269,21 @@ export default function CodexDeckApp() {
   );
 
   const selectLeftEntry = useCallback(
-    (entry: PaneEntry) => {
-      setLeftPluginKey(entry.builtin ? null : entry.key);
-      if (!entry.builtin) openLeftPane();
+    (entry: PluginPaneEntry) => {
+      const builtin = entry.source === "builtin";
+      setLeftPluginKey(builtin ? null : entry.key);
+      if (!builtin) openLeftPane();
       else if (entry.key === "workflow") handleSelectWorkflow();
       else if (entry.key === "terminal") handleSelectTerminal();
       else handleSelectCodex();
+      if (pluginRegistry) void entry.open(pluginRegistry.context.getSnapshot());
     },
     [
       openLeftPane,
       handleSelectWorkflow,
       handleSelectTerminal,
       handleSelectCodex,
+      pluginRegistry,
     ],
   );
 
@@ -6267,7 +6295,7 @@ export default function CodexDeckApp() {
       selectedProject ||
       workflowRightPaneProjectPath ||
       terminalCurrentCwd;
-    const draft = `Help me create a Codex Deck plugin for the ${side} pane. Ask what I want it to do, then build an installable plugin folder with plugin.json and an HTML view registered in contributions.views with slot "pane.${side}".`;
+    const draft = `Help me create a Codex Deck plugin for the ${side} pane. Ask what I want it to do, then build an installable plugin folder with plugin.json and a self-contained client.mjs whose default export { apply(ctx) } calls ctx.panes.register("${side}", { id, title, component }) with a { mount(el, props) } component styled with the --deck-* theme tokens.`;
     setLeftPluginKey(null);
     void handleCreateSession(cwd, draft).then((created) => {
       if (created && isMobilePhone) setDiffPaneCollapsed(true);
@@ -7959,9 +7987,9 @@ export default function CodexDeckApp() {
       if (!control || control.action) return;
       control.action = action;
       if (control.jobId) {
-        void cancelBeforeFirstMessageHooks(control.jobId, control.homeId).catch(
-          () => {},
-        );
+        void createPluginApi(control.homeId)
+          .cancelFirstMessage(control.jobId)
+          .catch(() => {});
       }
       control.wake();
     },
@@ -7976,17 +8004,16 @@ export default function CodexDeckApp() {
       const wait = firstMessageHookWaitBySession[sessionId];
       if (!wait) return null;
       return {
-        pluginName: wait.pluginName,
-        waitingLabel: wait.waitingLabel,
-        detail: wait.detail,
-        startedAt: wait.startedAt,
-        plugins: wait.plugins,
-        completedCount: wait.completedCount,
+        ...describeFirstMessageWait(wait, pluginDisplayName),
         onSkip: () => requestFirstMessageHookControl(sessionId, "skip"),
         onCancel: () => requestFirstMessageHookControl(sessionId, "cancel"),
       };
     },
-    [firstMessageHookWaitBySession, requestFirstMessageHookControl],
+    [
+      firstMessageHookWaitBySession,
+      pluginDisplayName,
+      requestFirstMessageHookControl,
+    ],
   );
 
   /**
@@ -8197,20 +8224,9 @@ export default function CodexDeckApp() {
                 (session) => session.id === sessionId,
               )?.project ?? null));
         let finalInput = input;
-        // Set when hooks produced developer context; the server claims it.
+        // Set when a first-message job finished; the server claims its
+        // developer context and base instructions when the message is sent.
         let hookContextJobId: string | null = null;
-        const enabledHookPlugins = (pluginContributions.snapshot?.plugins ?? [])
-          .filter(
-            (plugin) =>
-              Boolean(plugin.contributions.beforeFirstMessage) &&
-              !plugin.workerError,
-          )
-          .sort(
-            (left, right) =>
-              (left.contributions.beforeFirstMessage?.order ?? 0) -
-                (right.contributions.beforeFirstMessage?.order ?? 0) ||
-              left.id.localeCompare(right.id),
-          );
         const targetSessionData =
           sessionId === activeComposerSessionId
             ? activeComposerSessionData
@@ -8228,14 +8244,14 @@ export default function CodexDeckApp() {
           (freshSessionIdsRef.current.has(sessionId) ||
             (confirmedUserCount === 0 &&
               targetSessionData?.display === "(new session)"));
-        const shouldRunFirstMessageHooks =
-          isFirstMessageOfNewSession &&
-          (pluginContributions.snapshot === null ||
-            enabledHookPlugins.length > 0);
 
-        if (shouldRunFirstMessageHooks) {
+        if (isFirstMessageOfNewSession) {
+          // Plugins transform a new session's first message
+          // ("session/before-first-message"); the server runs the chain as a
+          // job that the composer waits for (skip and cancel stop it).
           const hookHomeId = selectedCodexHomeId;
           const hookGeneration = codexHomeGenerationRef.current;
+          const hookApi = createPluginApi(hookHomeId);
           const control = {
             action: null as "skip" | "cancel" | null,
             jobId: null as string | null,
@@ -8252,163 +8268,123 @@ export default function CodexDeckApp() {
               return next;
             });
           };
+          const dropPending = (draft: boolean) => {
+            pendingSendOptionsByIdRef.current.delete(pendingId);
+            removePendingUserMessageById(sessionId, pendingId);
+            if (draft) requestComposerDraft(sessionId, payload.text);
+          };
           try {
-            if (enabledHookPlugins.length > 0) {
-              const firstPlugin = enabledHookPlugins[0];
-              setFirstMessageHookWaitBySession((current) => ({
-                ...current,
-                [sessionId]: {
-                  jobId: null,
-                  homeId: hookHomeId,
-                  pluginName: firstPlugin.name,
-                  waitingLabel:
-                    firstPlugin.contributions.beforeFirstMessage
-                      ?.waitingLabel ?? `Waiting for ${firstPlugin.name}…`,
-                  startedAt: Date.now(),
-                  plugins: enabledHookPlugins.map((plugin) => ({
-                    id: plugin.id,
-                    name: plugin.name,
-                    waitingLabel:
-                      plugin.contributions.beforeFirstMessage?.waitingLabel ??
-                      `Waiting for ${plugin.name}…`,
-                  })),
-                  completedCount: 0,
-                },
-              }));
-            }
             const imageCount = normalizedImages.filter(
               (url) => !isAudioDataUrl(url),
             ).length;
             const audioCount = normalizedImages.length - imageCount;
-            let hookStatus = await startBeforeFirstMessageHooks(
-              {
-                threadId: sessionId,
-                cwd: cwd ?? null,
-                text: normalizedText,
-                model: effectiveModelIdForRequest ?? null,
-                effort: effectiveReasoningEffortForRequest ?? null,
-                mode: modeToUse,
-                imageCount,
-                audioCount,
-              },
-              hookHomeId,
-            );
-            if (hookStatus.jobId) {
-              control.jobId = hookStatus.jobId;
+            const started = await hookApi.startFirstMessage({
+              threadId: sessionId,
+              cwd: cwd ?? null,
+              text: normalizedText,
+              model: effectiveModelIdForRequest ?? null,
+              effort: effectiveReasoningEffortForRequest ?? null,
+              mode: modeToUse,
+              imageCount,
+              audioCount,
+            });
+            const jobId = started.jobId;
+            if (jobId) {
+              control.jobId = jobId;
               if (control.action) {
-                void cancelBeforeFirstMessageHooks(
-                  hookStatus.jobId,
-                  hookHomeId,
-                ).catch(() => {});
+                void hookApi.cancelFirstMessage(jobId).catch(() => {});
               }
-            }
-            const deadline = Date.now() + 135_000;
-            while (
-              !hookStatus.done &&
-              hookStatus.jobId &&
-              !control.action &&
-              codexHomeGenerationRef.current === hookGeneration &&
-              Date.now() < deadline
-            ) {
-              const active =
-                hookStatus.activePlugin ?? hookStatus.plugins[0] ?? null;
-              if (active) {
+              const startedAt = Date.now();
+              let job: FirstMessageJobResponse = {
+                state: "running",
+                step: started.chain[0] ?? null,
+                progress: null,
+                result: null,
+                error: null,
+              };
+              const deadline = Date.now() + 135_000;
+              while (
+                job.state === "running" &&
+                !control.action &&
+                codexHomeGenerationRef.current === hookGeneration &&
+                Date.now() < deadline
+              ) {
+                const { step, progress } = job;
                 setFirstMessageHookWaitBySession((current) => ({
                   ...current,
                   [sessionId]: {
-                    jobId: hookStatus.jobId,
+                    jobId,
                     homeId: hookHomeId,
-                    pluginName: active.name,
-                    waitingLabel: active.waitingLabel,
-                    detail: hookStatus.detail,
-                    startedAt:
-                      current[sessionId]?.startedAt ?? hookStatus.startedAt,
-                    plugins: hookStatus.plugins,
-                    completedCount: hookStatus.completedPlugins.length,
+                    startedAt: current[sessionId]?.startedAt ?? startedAt,
+                    chain: started.chain,
+                    step,
+                    progress,
                   },
                 }));
-              }
-              await new Promise<void>((resolve) => {
-                const timer = window.setTimeout(() => {
-                  control.wake = () => {};
-                  resolve();
-                }, 250);
-                control.wake = () => {
-                  window.clearTimeout(timer);
-                  control.wake = () => {};
-                  resolve();
-                };
-              });
-              if (
-                control.action ||
-                codexHomeGenerationRef.current !== hookGeneration
-              ) {
-                break;
-              }
-              hookStatus = await readBeforeFirstMessageHooks(
-                hookStatus.jobId,
-                hookHomeId,
-              );
-            }
-
-            if (codexHomeGenerationRef.current !== hookGeneration) {
-              pendingSendOptionsByIdRef.current.delete(pendingId);
-              removePendingUserMessageById(sessionId, pendingId);
-              return false;
-            }
-            if (control.action === "cancel") {
-              pendingSendOptionsByIdRef.current.delete(pendingId);
-              removePendingUserMessageById(sessionId, pendingId);
-              requestComposerDraft(sessionId, payload.text);
-              return false;
-            }
-            if (control.action !== "skip") {
-              if (!hookStatus.done) {
-                if (hookStatus.jobId) {
-                  void cancelBeforeFirstMessageHooks(
-                    hookStatus.jobId,
-                    hookHomeId,
-                  ).catch(() => {});
+                await new Promise<void>((resolve) => {
+                  const timer = window.setTimeout(() => {
+                    control.wake = () => {};
+                    resolve();
+                  }, 250);
+                  control.wake = () => {
+                    window.clearTimeout(timer);
+                    control.wake = () => {};
+                    resolve();
+                  };
+                });
+                if (
+                  control.action ||
+                  codexHomeGenerationRef.current !== hookGeneration
+                ) {
+                  break;
                 }
-                pendingSendOptionsByIdRef.current.delete(pendingId);
-                removePendingUserMessageById(sessionId, pendingId);
-                requestComposerDraft(sessionId, payload.text);
-                setInteractionError(
-                  "Timed out waiting for plugin prompt preparation.",
-                );
+                job = await hookApi.readFirstMessage(jobId);
+              }
+
+              if (codexHomeGenerationRef.current !== hookGeneration) {
+                dropPending(false);
                 return false;
               }
-              if (hookStatus.error) {
-                pendingSendOptionsByIdRef.current.delete(pendingId);
-                removePendingUserMessageById(sessionId, pendingId);
-                requestComposerDraft(sessionId, payload.text);
-                setInteractionError(hookStatus.error);
+              if (control.action === "cancel") {
+                dropPending(true);
                 return false;
               }
-              if (
-                (hookStatus.hasContext || hookStatus.hasSystemPrompt) &&
-                hookStatus.jobId
-              ) {
-                hookContextJobId = hookStatus.jobId;
-              }
-              if (
-                hookStatus.changed &&
-                typeof hookStatus.text === "string" &&
-                hookStatus.text.trim()
-              ) {
-                const transformedText = hookStatus.text;
-                finalInput = [
-                  { type: "text", text: transformedText },
-                  ...input.filter((item) => item.type !== "text"),
-                ];
-                setPendingUserMessagesBySession((current) =>
-                  updatePendingUserMessageText(
-                    current,
-                    sessionId,
-                    pendingId,
-                    transformedText,
-                  ),
-                );
+              if (control.action !== "skip") {
+                if (job.state === "running") {
+                  void hookApi.cancelFirstMessage(jobId).catch(() => {});
+                  dropPending(true);
+                  setInteractionError(
+                    "Timed out waiting for plugin prompt preparation.",
+                  );
+                  return false;
+                }
+                if (job.state !== "done") {
+                  dropPending(true);
+                  setInteractionError(
+                    job.error ?? "Plugin prompt preparation was canceled.",
+                  );
+                  return false;
+                }
+                hookContextJobId = jobId;
+                const transformedText = job.result?.text;
+                if (
+                  typeof transformedText === "string" &&
+                  transformedText.trim() &&
+                  transformedText !== normalizedText
+                ) {
+                  finalInput = [
+                    { type: "text", text: transformedText },
+                    ...input.filter((item) => item.type !== "text"),
+                  ];
+                  setPendingUserMessagesBySession((current) =>
+                    updatePendingUserMessageText(
+                      current,
+                      sessionId,
+                      pendingId,
+                      transformedText,
+                    ),
+                  );
+                }
               }
             }
           } finally {
@@ -8533,7 +8509,6 @@ export default function CodexDeckApp() {
       configDefaults,
       getSessionMode,
       models,
-      pluginContributions.snapshot,
       sendingMessage,
       normalizeModeKey,
       notifySessionUnavailable,
@@ -9716,124 +9691,69 @@ export default function CodexDeckApp() {
     ],
   );
 
+  const openPaneForCommand = useCallback(
+    (mode: RightPaneMode, refresh?: () => void) => {
+      const commandSessionId = activeComposerSessionId;
+      const navigation = resolvePaneSlashCommandNavigation({
+        centerView,
+        commandSessionId,
+        paneSessionId: activeComposerSessionId,
+      });
+
+      if (navigation.preserveCenterView) {
+        if (navigation.shouldClearWorkflowTaskSelection) {
+          setSelectedWorkflowTaskId(null);
+        }
+        openRightPane();
+        setSelectedPaneMode(mode);
+        if (refresh && typeof window !== "undefined") {
+          window.setTimeout(() => {
+            refresh();
+          }, 0);
+        }
+        return;
+      }
+
+      if (navigation.shouldSelectCommandSession && commandSessionId) {
+        setSelectedSession(commandSessionId);
+      }
+      setCenterView("session");
+      openRightPane();
+      setSelectedPaneMode(mode);
+      refresh?.();
+    },
+    [activeComposerSessionId, centerView, openRightPane],
+  );
+
   const handleRunSlashCommand = useCallback(
     async (commandName: string, args: string): Promise<boolean> => {
       const normalizedArgs = args.trim();
       const commandSessionId = activeComposerSessionId;
       const commandSessionData = activeComposerSessionData;
-      const openPaneForCommand = (
-        mode: RightPaneMode,
-        refresh?: () => void,
-      ) => {
-        const navigation = resolvePaneSlashCommandNavigation({
-          centerView,
-          commandSessionId,
-          paneSessionId: activeComposerSessionId,
-        });
-
-        if (navigation.preserveCenterView) {
-          if (navigation.shouldClearWorkflowTaskSelection) {
-            setSelectedWorkflowTaskId(null);
-          }
-          openRightPane();
-          setSelectedPaneMode(mode);
-          if (refresh && typeof window !== "undefined") {
-            window.setTimeout(() => {
-              refresh();
-            }, 0);
-          }
-          return;
-        }
-
-        if (navigation.shouldSelectCommandSession && commandSessionId) {
-          setSelectedSession(commandSessionId);
-        }
-        setCenterView("session");
-        openRightPane();
-        setSelectedPaneMode(mode);
-        refresh?.();
-      };
       setInteractionError(null);
-      const pluginCommand = enabledPluginCommands.find(
+      // The app's own commands keep their names; the rest may be a plugin's.
+      const pluginCommand = SESSION_COMPOSER_SLASH_COMMANDS.some(
         (command) => command.name === commandName,
-      );
+      )
+        ? undefined
+        : pluginCommands.find((command) => command.name === commandName);
       if (pluginCommand) {
-        const plugin = pluginContributions.snapshot?.plugins.find(
-          (p) => p.id === pluginCommand.pluginId,
-        );
-        const command = plugin?.contributions.commands?.find(
-          (c) => c.id === pluginCommand.commandId,
-        );
-        if (!command || !plugin) return false;
-        if (command.requiresSession && !commandSessionId) {
+        if (pluginCommand.requiresSession && !commandSessionId) {
           setInteractionError(`Select a session before using ${commandName}.`);
           return false;
         }
-        if ("view" in command.action) {
-          const viewId = command.action.view;
-          const view = plugin.contributions.views?.find((v) => v.id === viewId);
-          if (!view) return false;
-          if (view.slot === "pane.right") {
-            if (!RightPane) {
-              setInteractionError(
-                "Enable the Right pane plugin to open this view.",
-              );
-              return false;
-            }
-            const key = paneEntryKey(plugin, view);
-            openPaneForCommand(
-              key,
-              key === "hooks"
-                ? handleRefreshHooks
-                : key === "skills"
-                  ? handleRefreshSkills
-                  : key === "tasks"
-                    ? handleRefreshTerminalRuns
-                    : undefined,
-            );
-            return true;
-          }
-          if (view.slot === "pane.left") {
-            const entry = leftEntries.find(
-              (e) => e.key === paneEntryKey(plugin, view),
-            );
-            if (!entry) return false;
-            selectLeftEntry(entry);
-            return true;
-          }
-          setPluginDialog({
-            pluginId: plugin.id,
-            viewId,
-            title: view.title,
+        const context = pluginRegistry?.context.getSnapshot();
+        if (!context) return false;
+        // Failures are reported by the registry as toasts.
+        await pluginCommand.run({
+          args: normalizedArgs,
+          context: {
+            ...context,
             threadId: commandSessionId,
             cwd: commandSessionData?.project ?? null,
-            model: selectedModeOption?.model || selectedModelId || null,
-            args: normalizedArgs,
-          });
-          return true;
-        }
-        try {
-          await requestDeckPluginWorker(
-            plugin.id,
-            command.action.method,
-            {
-              threadId: commandSessionId,
-              cwd: commandSessionData?.project ?? null,
-              args: normalizedArgs,
-            },
-            selectedCodexHomeId,
-          );
-          return true;
-        } catch (error) {
-          setInteractionError(
-            error instanceof Error ? error.message : String(error),
-          );
-          return false;
-        }
-      }
-      if (builtinCommandNames.has(commandName)) {
-        setInteractionError("This plugin is disabled or still loading.");
-        return false;
+          },
+        });
+        return true;
       }
 
       if (commandName === "/codex-deck-diff") {
@@ -10607,14 +10527,11 @@ export default function CodexDeckApp() {
       sessionsWithThreadNames,
       ensureSessionExistsForUse,
       openModelSelectorFromCommand,
-      enabledPluginCommands,
-      pluginContributions.snapshot,
+      pluginCommands,
+      pluginRegistry,
+      openPaneForCommand,
       RightPane,
       rightEntries,
-      leftEntries,
-      selectLeftEntry,
-      builtinCommandNames,
-      selectedCodexHomeId,
       hasPlanMode,
       handleTogglePlanMode,
       applyModeSelection,
@@ -10643,6 +10560,90 @@ export default function CodexDeckApp() {
       isMobilePhone,
       threadSummaryById,
     ],
+  );
+
+  // What plugins see through `ctx.context`.
+  useEffect(() => {
+    pluginRegistry?.setContext({
+      threadId: activeComposerSessionId,
+      cwd: activeComposerSessionData?.project ?? null,
+      model: selectedModeOption?.model || selectedModelId || null,
+      theme: resolvedTheme,
+      mobile: isMobilePhone,
+      visible: isPageVisible,
+      connection: pluginConnection,
+    });
+  }, [
+    pluginRegistry,
+    activeComposerSessionId,
+    activeComposerSessionData?.project,
+    selectedModeOption?.model,
+    selectedModelId,
+    resolvedTheme,
+    isMobilePhone,
+    isPageVisible,
+    pluginConnection,
+  ]);
+
+  // `ctx.navigate`: the latest app state behind a stable navigator.
+  const pluginNavigationRef = useRef<DeckNavigator | null>(null);
+  pluginNavigationRef.current = {
+    session: (threadId) => {
+      closePluginDialog();
+      handleSelectSession(threadId);
+    },
+    pane: (side, key) => {
+      if (side === "right") {
+        if (!RightPane) {
+          setInteractionError(
+            "Enable the Right pane plugin to open this view.",
+          );
+          return false;
+        }
+        const entry = rightEntries.find((item) => item.key === key);
+        if (!entry) return false;
+        closePluginDialog();
+        openPaneForCommand(entry.key, () => {
+          if (pluginRegistry)
+            void entry.open(pluginRegistry.context.getSnapshot());
+        });
+        return true;
+      }
+      const entry = leftEntries.find((item) => item.key === key);
+      if (!entry || !LeftPane) return false;
+      closePluginDialog();
+      selectLeftEntry(entry);
+      openLeftPane();
+      return true;
+    },
+    view: (key, args) => setPluginDialog({ key, args }),
+    settings: (id) => {
+      closePluginDialog();
+      setConfigPluginPage(id);
+      setConfigModalAction("settings");
+    },
+  };
+  useEffect(() => {
+    if (!pluginRegistry) return;
+    const navigation = pluginNavigationRef;
+    pluginRegistry.setNavigator({
+      session: (threadId) => navigation.current?.session(threadId),
+      pane: (side, key) => navigation.current?.pane(side, key) ?? false,
+      view: (key, args) => navigation.current?.view(key, args),
+      settings: (id) => navigation.current?.settings(id),
+    });
+    return () => pluginRegistry.setNavigator(null);
+  }, [pluginRegistry]);
+
+  // Built-in panes refresh the shell's data when they open (onOpen).
+  useEffect(
+    () =>
+      setBuiltinShellActions({
+        refreshHooks: handleRefreshHooks,
+        refreshSkills: handleRefreshSkills,
+        refreshTerminalRuns: handleRefreshTerminalRuns,
+      }),
+    [handleRefreshHooks, handleRefreshSkills, handleRefreshTerminalRuns],
   );
 
   // Presets submit through the normal composer path; slash-command presets
@@ -12540,8 +12541,7 @@ export default function CodexDeckApp() {
   const settingsModal = (showConfigModal || hasOpenedConfigModal) && (
     <ConfigModal
       key={configScopeKey}
-      pluginContributions={pluginContributions.snapshot?.plugins ?? []}
-      pluginScope={selectedCodexHomeId}
+      pluginPageOnOpen={configPluginPage}
       open={showConfigModal}
       addHomeOnOpen={configModalAction === "add-home"}
       addProviderOnOpen={configModalAction === "add-provider"}
@@ -12557,7 +12557,10 @@ export default function CodexDeckApp() {
         if (id === selectedCodexHomeId)
           resetHomeBrowsingState(MAIN_CODEX_HOME_ID);
       }}
-      onClose={() => setConfigModalAction(null)}
+      onClose={() => {
+        setConfigModalAction(null);
+        setConfigPluginPage(null);
+      }}
       onApplied={(response) => {
         setCodexHomes(response.homes);
         const selectedHome = response.homes.find(
@@ -12609,21 +12612,15 @@ export default function CodexDeckApp() {
     <>
       <DeckPluginSessionTips
         key={selectedCodexHomeId}
-        plugins={pluginContributions.snapshot?.plugins ?? []}
         threadId={centerView === "session" ? selectedSession : null}
-        serverOffset={pluginContributions.serverOffset}
-        error={pluginContributions.error}
-        onAction={pluginContributions.action}
+        pluginName={pluginDisplayName}
       />
-      {leftLayout && !leftLayout.builtin && (
+      {leftLayout && leftLayout.source !== "builtin" && deckContext && (
         <PackagePane
           side="left"
-          entry={leftLayout}
-          homeId={selectedCodexHomeId}
-          context={{
-            threadId: activeComposerSessionId,
-            cwd: activeComposerSessionData?.project ?? null,
-          }}
+          layout={leftLayout}
+          title={pluginDisplayName(leftLayout.pluginId)}
+          context={deckContext}
           collapsed={sidebarCollapsed}
           width={sidebarCollapsed ? LEFT_PANE_COLLAPSED_WIDTH : leftPaneWidth}
           onToggle={() =>
@@ -12821,159 +12818,158 @@ export default function CodexDeckApp() {
             )
           }
           footer={
-            <DeckPluginSlot
-              plugins={pluginContributions.snapshot?.plugins ?? []}
-              slot="app.sidebar"
-              homeId={selectedCodexHomeId}
-              context={{
-                threadId: activeComposerSessionId,
-                cwd: activeComposerSessionData?.project ?? null,
-              }}
-            />
+            deckContext && <DeckSlot name="app.sidebar" context={deckContext} />
           }
         >
           {leftPluginEntry ? (
-            <DeckPluginRuntime
-              key={selectedCodexHomeId + ":" + leftPluginEntry.key}
-              embedded
-              fillPane
-              homeId={selectedCodexHomeId}
-              pluginId={leftPluginEntry.pluginId}
-              viewId={leftPluginEntry.view.id}
-              context={{
-                threadId: activeComposerSessionId,
-                cwd: activeComposerSessionData?.project ?? null,
-              }}
-              onClose={() => setLeftPluginKey(null)}
-            />
+            deckContext && (
+              <PluginMount
+                key={selectedCodexHomeId + ":" + leftPluginEntry.key}
+                piece={leftPluginEntry.component}
+                props={{
+                  context: deckContext,
+                  active: !sidebarCollapsed,
+                  close: () => setLeftPluginKey(null),
+                }}
+                isolation={leftPluginEntry.isolation}
+                pluginId={leftPluginEntry.pluginId}
+                className="h-full min-h-0 overflow-auto"
+              />
+            )
+          ) : SessionListView ? (
+            <Suspense fallback={<PanelLoading />}>
+              <SessionListView
+                sessions={
+                  centerView === "terminal"
+                    ? terminalListItems
+                    : centerView === "workflow"
+                      ? workflowListItems
+                      : filteredSessions
+                }
+                selectedSession={
+                  centerView === "terminal"
+                    ? selectedTerminalId
+                    : centerView === "workflow"
+                      ? selectedWorkflowKey
+                      : selectedSession
+                }
+                onSelectSession={handleSelectLeftPaneItem}
+                onRequestDeleteSession={handleRequestDeleteLeftPaneItem}
+                enableViewOptions={centerView === "session"}
+                toolbarActions={
+                  centerView === "session" ? (
+                    <NewSessionPopover
+                      cwd={newSessionCwd}
+                      placeholder={newSessionPlaceholder}
+                      onCwdChange={(value) =>
+                        setNewSessionCwdState(
+                          setNewSessionCwdFromUserInput(value),
+                        )
+                      }
+                      onCreate={(cwd) => handleCreateSession(cwd)}
+                      creating={creatingSession}
+                      recentProjects={recentSessionProjects}
+                    />
+                  ) : undefined
+                }
+                pinnedSessionIds={pinnedSessionIds}
+                onTogglePin={
+                  centerView === "session" ? handleToggleSessionPin : undefined
+                }
+                onRenameSession={
+                  centerView === "session" ? handleRenameThread : undefined
+                }
+                onArchiveSession={
+                  centerView === "session"
+                    ? (threadId) => void handleArchiveThread(threadId)
+                    : undefined
+                }
+                onCreateSessionInProject={
+                  centerView === "session"
+                    ? (project) => void handleCreateSession(project)
+                    : undefined
+                }
+                pendingRequests={
+                  centerView === "session" ? pendingRequestCounts : undefined
+                }
+                getRowExtensions={
+                  centerView === "session" && sessionToggles.length
+                    ? getSessionRowExtensions
+                    : undefined
+                }
+                projectOptions={projects}
+                projectFilter={
+                  centerView === "session" ? selectedProject : null
+                }
+                onProjectFilterChange={
+                  centerView === "session"
+                    ? (project) => {
+                        setSelectedProject(project);
+                        setNewSessionCwdState(
+                          clearNewSessionCwdForProjectSelection(),
+                        );
+                      }
+                    : undefined
+                }
+                onCopyText={handleCopySessionListText}
+                copyIdLabel={
+                  centerView === "terminal"
+                    ? "Copy terminal ID"
+                    : centerView === "workflow"
+                      ? "Copy workflow ID"
+                      : "Copy session ID"
+                }
+                onToggleReadReceipt={
+                  centerView === "session" ? handleToggleReadReceipt : undefined
+                }
+                onVisibleSessionIdsChange={
+                  centerView === "session"
+                    ? setVisibleProjectThreadIds
+                    : undefined
+                }
+                loading={
+                  centerView === "terminal"
+                    ? loadingTerminals
+                    : centerView === "workflow"
+                      ? loadingWorkflows
+                      : loading
+                }
+                searchInputRef={sessionListSearchInputRef}
+                emptyLabel={
+                  centerView === "terminal"
+                    ? "No active terminals found"
+                    : centerView === "workflow"
+                      ? "No workflows found"
+                      : "No sessions found"
+                }
+                noMatchLabel={
+                  centerView === "terminal"
+                    ? "No terminals match"
+                    : centerView === "workflow"
+                      ? "No workflows match"
+                      : "No sessions match"
+                }
+                countLabel={
+                  centerView === "terminal"
+                    ? "terminal"
+                    : centerView === "workflow"
+                      ? "workflow"
+                      : "session"
+                }
+                deleteButtonLabel={
+                  centerView === "terminal"
+                    ? "Terminate terminal"
+                    : centerView === "workflow"
+                      ? "Delete workflow"
+                      : "Delete session"
+                }
+                onDeepSearch={
+                  centerView === "session" ? searchSessionContent : undefined
+                }
+              />
+            </Suspense>
           ) : (
-            <SessionList
-              sessions={
-                centerView === "terminal"
-                  ? terminalListItems
-                  : centerView === "workflow"
-                    ? workflowListItems
-                    : filteredSessions
-              }
-              selectedSession={
-                centerView === "terminal"
-                  ? selectedTerminalId
-                  : centerView === "workflow"
-                    ? selectedWorkflowKey
-                    : selectedSession
-              }
-              onSelectSession={handleSelectLeftPaneItem}
-              onRequestDeleteSession={handleRequestDeleteLeftPaneItem}
-              enableViewOptions={centerView === "session"}
-              toolbarActions={
-                centerView === "session" ? (
-                  <NewSessionPopover
-                    cwd={newSessionCwd}
-                    placeholder={newSessionPlaceholder}
-                    onCwdChange={(value) =>
-                      setNewSessionCwdState(
-                        setNewSessionCwdFromUserInput(value),
-                      )
-                    }
-                    onCreate={(cwd) => handleCreateSession(cwd)}
-                    creating={creatingSession}
-                    recentProjects={recentSessionProjects}
-                  />
-                ) : undefined
-              }
-              pinnedSessionIds={pinnedSessionIds}
-              onTogglePin={
-                centerView === "session" ? handleToggleSessionPin : undefined
-              }
-              onRenameSession={
-                centerView === "session" ? handleRenameThread : undefined
-              }
-              onArchiveSession={
-                centerView === "session"
-                  ? (threadId) => void handleArchiveThread(threadId)
-                  : undefined
-              }
-              onCreateSessionInProject={
-                centerView === "session"
-                  ? (project) => void handleCreateSession(project)
-                  : undefined
-              }
-              pendingRequests={
-                centerView === "session" ? pendingRequestCounts : undefined
-              }
-              getRowExtensions={
-                centerView === "session" && sessionTogglePlugins.length
-                  ? getSessionRowExtensions
-                  : undefined
-              }
-              projectOptions={projects}
-              projectFilter={centerView === "session" ? selectedProject : null}
-              onProjectFilterChange={
-                centerView === "session"
-                  ? (project) => {
-                      setSelectedProject(project);
-                      setNewSessionCwdState(
-                        clearNewSessionCwdForProjectSelection(),
-                      );
-                    }
-                  : undefined
-              }
-              onCopyText={handleCopySessionListText}
-              copyIdLabel={
-                centerView === "terminal"
-                  ? "Copy terminal ID"
-                  : centerView === "workflow"
-                    ? "Copy workflow ID"
-                    : "Copy session ID"
-              }
-              onToggleReadReceipt={
-                centerView === "session" ? handleToggleReadReceipt : undefined
-              }
-              onVisibleSessionIdsChange={
-                centerView === "session"
-                  ? setVisibleProjectThreadIds
-                  : undefined
-              }
-              loading={
-                centerView === "terminal"
-                  ? loadingTerminals
-                  : centerView === "workflow"
-                    ? loadingWorkflows
-                    : loading
-              }
-              searchInputRef={sessionListSearchInputRef}
-              emptyLabel={
-                centerView === "terminal"
-                  ? "No active terminals found"
-                  : centerView === "workflow"
-                    ? "No workflows found"
-                    : "No sessions found"
-              }
-              noMatchLabel={
-                centerView === "terminal"
-                  ? "No terminals match"
-                  : centerView === "workflow"
-                    ? "No workflows match"
-                    : "No sessions match"
-              }
-              countLabel={
-                centerView === "terminal"
-                  ? "terminal"
-                  : centerView === "workflow"
-                    ? "workflow"
-                    : "session"
-              }
-              deleteButtonLabel={
-                centerView === "terminal"
-                  ? "Terminate terminal"
-                  : centerView === "workflow"
-                    ? "Delete workflow"
-                    : "Delete session"
-              }
-              onDeepSearch={
-                centerView === "session" ? searchSessionContent : undefined
-              }
-            />
+            <PanelLoading />
           )}
         </LeftPane>
       )}
@@ -12985,15 +12981,9 @@ export default function CodexDeckApp() {
             threadId={activeComposerSessionId}
           />
         )}
-        <DeckPluginSlot
-          plugins={pluginContributions.snapshot?.plugins ?? []}
-          slot="session.toolbar"
-          homeId={selectedCodexHomeId}
-          context={{
-            threadId: activeComposerSessionId,
-            cwd: activeComposerSessionData?.project ?? null,
-          }}
-        />
+        {deckContext && (
+          <DeckSlot name="session.toolbar" context={deckContext} />
+        )}
         <div className="pane-header-center border-b border-zinc-800/60 px-4 py-2">
           <div className="flex min-h-[34px] items-center gap-3">
             {centerView === "terminal" ? (
@@ -13402,7 +13392,6 @@ export default function CodexDeckApp() {
         <Suspense fallback={null}>
           {showMemoriesModal && (
             <MemoriesModal
-              plugins={pluginContributions.snapshot?.plugins ?? []}
               threadId={activeComposerSessionId}
               homeId={selectedCodexHomeId}
               open={showMemoriesModal}
@@ -14460,105 +14449,111 @@ export default function CodexDeckApp() {
             <div className="h-full flex flex-col">
               <div className="relative flex-1 overflow-hidden">
                 <Suspense fallback={<PanelLoading />}>
-                  <WorkflowView
-                    workflow={workflowDetail}
-                    daemonStatus={workflowDaemonStatus}
-                    selectedTaskId={selectedWorkflowTaskId}
-                    latestBoundSessionMessage={
-                      workflowLatestSessionPreview.sessionId ===
-                      workflowComposerSessionId
-                        ? workflowLatestSessionPreview.message
-                        : null
-                    }
-                    latestBoundSessionMessageLoading={
-                      workflowLatestSessionPreviewLoading
-                    }
-                    loading={workflowDetailLoading || loadingWorkflows}
-                    error={workflowDetailError}
-                    logData={workflowLog}
-                    logLoading={workflowLogLoading}
-                    logError={workflowLogError}
-                    actionBusy={workflowActionBusy}
-                    actionLabel={workflowActionLabel}
-                    actionResultLabel={workflowActionResultLabel}
-                    actionResultOutput={workflowActionResultOutput}
-                    stopAllHint={workflowStopHint}
-                    onChatInSession={() => {
-                      void handleChatInWorkflowSession();
-                    }}
-                    onStopAllWorkflowProcesses={() => {
-                      if (!selectedWorkflowKey) {
-                        return;
+                  {WorkflowView && (
+                    <WorkflowView
+                      workflow={workflowDetail}
+                      daemonStatus={workflowDaemonStatus}
+                      selectedTaskId={selectedWorkflowTaskId}
+                      latestBoundSessionMessage={
+                        workflowLatestSessionPreview.sessionId ===
+                        workflowComposerSessionId
+                          ? workflowLatestSessionPreview.message
+                          : null
                       }
-                      void handleWorkflowAction(
-                        "Stopping workflow processes...",
-                        async () => {
-                          if (isGeneratingForWorkflowComposer) {
-                            await handleStopWorkflowComposerConversation();
-                          }
-                          const result =
-                            await stopWorkflowProcessesRequest(
-                              selectedWorkflowKey,
+                      latestBoundSessionMessageLoading={
+                        workflowLatestSessionPreviewLoading
+                      }
+                      loading={workflowDetailLoading || loadingWorkflows}
+                      error={workflowDetailError}
+                      logData={workflowLog}
+                      logLoading={workflowLogLoading}
+                      logError={workflowLogError}
+                      actionBusy={workflowActionBusy}
+                      actionLabel={workflowActionLabel}
+                      actionResultLabel={workflowActionResultLabel}
+                      actionResultOutput={workflowActionResultOutput}
+                      stopAllHint={workflowStopHint}
+                      onChatInSession={() => {
+                        void handleChatInWorkflowSession();
+                      }}
+                      onStopAllWorkflowProcesses={() => {
+                        if (!selectedWorkflowKey) {
+                          return;
+                        }
+                        void handleWorkflowAction(
+                          "Stopping workflow processes...",
+                          async () => {
+                            if (isGeneratingForWorkflowComposer) {
+                              await handleStopWorkflowComposerConversation();
+                            }
+                            const result =
+                              await stopWorkflowProcessesRequest(
+                                selectedWorkflowKey,
+                              );
+                            setWorkflowStopHint(
+                              formatWorkflowStopHint(result.output),
                             );
-                          setWorkflowStopHint(
-                            formatWorkflowStopHint(result.output),
-                          );
-                          return result;
-                        },
-                      );
-                    }}
-                    onOpenSession={(sessionId) => {
-                      handleSelectSession(sessionId);
-                    }}
-                    onSelectTask={setSelectedWorkflowTaskId}
-                    onLaunchTask={(taskId) => {
-                      if (!selectedWorkflowKey) {
-                        return;
-                      }
-                      setSelectedWorkflowTaskId(taskId);
-                      void handleWorkflowAction("Launching task...", () =>
-                        launchWorkflowTaskRequest(selectedWorkflowKey, taskId),
-                      );
-                    }}
-                    onLoadLog={(scope, taskId) => {
-                      if (taskId) {
+                            return result;
+                          },
+                        );
+                      }}
+                      onOpenSession={(sessionId) => {
+                        handleSelectSession(sessionId);
+                      }}
+                      onSelectTask={setSelectedWorkflowTaskId}
+                      onLaunchTask={(taskId) => {
+                        if (!selectedWorkflowKey) {
+                          return;
+                        }
                         setSelectedWorkflowTaskId(taskId);
-                      }
-                      void handleLoadWorkflowLog(scope, taskId);
-                    }}
-                    onStartDaemon={() => {
-                      void handleWorkflowAction("Starting daemon...", () =>
-                        startWorkflowDaemonRequest(),
-                      );
-                    }}
-                    onStopDaemon={() => {
-                      setShowWorkflowDangerConfirm({
-                        action: "daemon-stop",
-                        title: "Stop codex-deck-flow daemon?",
-                        message:
-                          "This stops the shared codex-deck-flow daemon for the current CODEX_HOME.",
-                        onConfirm: () => {
-                          void handleWorkflowAction("Stopping daemon...", () =>
-                            stopWorkflowDaemonRequest(),
-                          );
-                        },
-                      });
-                    }}
-                    onSendControlMessage={(input) => {
-                      if (!selectedWorkflowKey) {
-                        return;
-                      }
-                      void handleWorkflowAction(
-                        "Sending control message...",
-                        () =>
-                          sendWorkflowControlMessageRequest(
+                        void handleWorkflowAction("Launching task...", () =>
+                          launchWorkflowTaskRequest(
                             selectedWorkflowKey,
-                            input,
+                            taskId,
                           ),
-                      );
-                    }}
-                    onFilePathLinkClick={handleFilePathLinkClick}
-                  />
+                        );
+                      }}
+                      onLoadLog={(scope, taskId) => {
+                        if (taskId) {
+                          setSelectedWorkflowTaskId(taskId);
+                        }
+                        void handleLoadWorkflowLog(scope, taskId);
+                      }}
+                      onStartDaemon={() => {
+                        void handleWorkflowAction("Starting daemon...", () =>
+                          startWorkflowDaemonRequest(),
+                        );
+                      }}
+                      onStopDaemon={() => {
+                        setShowWorkflowDangerConfirm({
+                          action: "daemon-stop",
+                          title: "Stop codex-deck-flow daemon?",
+                          message:
+                            "This stops the shared codex-deck-flow daemon for the current CODEX_HOME.",
+                          onConfirm: () => {
+                            void handleWorkflowAction(
+                              "Stopping daemon...",
+                              () => stopWorkflowDaemonRequest(),
+                            );
+                          },
+                        });
+                      }}
+                      onSendControlMessage={(input) => {
+                        if (!selectedWorkflowKey) {
+                          return;
+                        }
+                        void handleWorkflowAction(
+                          "Sending control message...",
+                          () =>
+                            sendWorkflowControlMessageRequest(
+                              selectedWorkflowKey,
+                              input,
+                            ),
+                        );
+                      }}
+                      onFilePathLinkClick={handleFilePathLinkClick}
+                    />
+                  )}
                 </Suspense>
                 {isGeneratingForWorkflowComposer && (
                   <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex items-end justify-between gap-3 px-3">
@@ -14601,7 +14596,7 @@ export default function CodexDeckApp() {
           ) : centerView === "terminal" ? (
             <div className="h-full min-h-0 flex flex-col">
               <div className="relative flex min-h-0 flex-1 flex-col">
-                {selectedTerminalId ? (
+                {selectedTerminalId && TerminalView ? (
                   <div className="min-h-0 flex-1">
                     <Suspense fallback={<PanelLoading />}>
                       <TerminalView
@@ -14873,220 +14868,195 @@ export default function CodexDeckApp() {
             </div>
           )}
         </div>
-        <DeckPluginSlot
-          plugins={pluginContributions.snapshot?.plugins ?? []}
-          slot="session.footer"
-          homeId={selectedCodexHomeId}
-          context={{
-            threadId: activeComposerSessionId,
-            cwd: activeComposerSessionData?.project ?? null,
-          }}
-        />
+        {deckContext && (
+          <DeckSlot name="session.footer" context={deckContext} />
+        )}
       </main>
     </>
   );
+  const rightPackageContext = deckContext && {
+    ...deckContext,
+    threadId:
+      rightPaneTarget?.kind === "session" ? rightPaneTarget.sessionId : null,
+    cwd:
+      rightPaneTarget?.kind === "workflow-project"
+        ? rightPaneTarget.projectPath
+        : (rightPaneSessionData?.project ?? null),
+  };
   return (
-    <div
-      className="app-viewport-height app-viewport-safe-area flex bg-zinc-950 text-zinc-100"
-      data-conversation-view-mode={conversationViewMode || undefined}
-    >
-      {workspace}
-      {!selectedProvider && rightLayout && !rightLayout.builtin && (
-        <PackagePane
-          side="right"
-          entry={rightLayout}
-          homeId={selectedCodexHomeId}
-          context={{
-            threadId:
+    <PluginRegistryProvider registry={pluginRegistry}>
+      <div
+        className="app-viewport-height app-viewport-safe-area flex bg-zinc-950 text-zinc-100"
+        data-conversation-view-mode={conversationViewMode || undefined}
+      >
+        {workspace}
+        {!selectedProvider &&
+          rightLayout &&
+          rightLayout.source !== "builtin" &&
+          rightPackageContext && (
+            <PackagePane
+              side="right"
+              layout={rightLayout}
+              title={pluginDisplayName(rightLayout.pluginId)}
+              context={rightPackageContext}
+              collapsed={diffPaneCollapsed}
+              width={rightPaneWidth}
+              onToggle={() => setDiffPaneCollapsed(true)}
+              onBrowse={openDeckPlugins}
+              onCreate={() => createPanePlugin("right")}
+              onResize={handleRightPaneResizeStart}
+            />
+          )}
+        {RightPane && (
+          <RightPane
+            entries={rightEntries}
+            homeId={selectedCodexHomeId}
+            onBrowsePlugins={openDeckPlugins}
+            onCreatePlugin={
+              selectedProvider ? undefined : () => createPanePlugin("right")
+            }
+            runtimeScopeKey={selectedCodexHomeId}
+            connectionMode={connectionMode}
+            collapsed={diffPaneCollapsed}
+            fileLinkOpenVersion={fileLinkOpenVersion}
+            isMobilePhone={isMobilePhone}
+            mode={selectedProvider ? "home" : selectedPaneMode}
+            sessionId={selectedProvider ? null : rightPaneSessionId}
+            threadId={
               rightPaneTarget?.kind === "session"
                 ? rightPaneTarget.sessionId
-                : null,
-            cwd:
-              rightPaneTarget?.kind === "workflow-project"
-                ? rightPaneTarget.projectPath
-                : (rightPaneSessionData?.project ?? null),
-          }}
-          collapsed={diffPaneCollapsed}
-          width={rightPaneWidth}
-          onToggle={() => setDiffPaneCollapsed(true)}
-          onBrowse={openDeckPlugins}
-          onCreate={() => createPanePlugin("right")}
-          onResize={handleRightPaneResizeStart}
-        />
-      )}
-      {RightPane && (
-        <RightPane
-          entries={rightEntries}
-          homeId={selectedCodexHomeId}
-          onBrowsePlugins={openDeckPlugins}
-          onCreatePlugin={
-            selectedProvider ? undefined : () => createPanePlugin("right")
-          }
-          runtimeScopeKey={selectedCodexHomeId}
-          connectionMode={connectionMode}
-          collapsed={diffPaneCollapsed}
-          fileLinkOpenVersion={fileLinkOpenVersion}
-          isMobilePhone={isMobilePhone}
-          mode={selectedProvider ? "home" : selectedPaneMode}
-          sessionId={selectedProvider ? null : rightPaneSessionId}
-          threadId={
-            rightPaneTarget?.kind === "session"
-              ? rightPaneTarget.sessionId
-              : null
-          }
-          width={rightPaneWidth}
-          loading={loadingSessionDiff}
-          error={sessionDiffError}
-          diffData={sessionDiff}
-          fileTreeNodesData={sessionFileTreeNodes}
-          fileTreeLoadingMore={sessionFileTreeLoadingMore}
-          fileContent={sessionFileContent}
-          fileContentLoading={loadingSessionFileContent}
-          fileContentError={sessionFileContentError}
-          fileContentPage={selectedFileContentPage}
-          selectedFilePath={selectedDiffFilePath}
-          targetLineNumber={selectedFileTargetLine}
-          terminalRuns={terminalRuns}
-          terminalRunsLoading={loadingTerminalRuns}
-          terminalRunsError={terminalRunsError}
-          selectedTerminalRunId={selectedTerminalRunId}
-          terminalRunOutput={terminalRunOutput}
-          terminalRunOutputLoading={loadingTerminalRunOutput}
-          terminalRunOutputError={terminalRunOutputError}
-          hooksData={sessionHooks}
-          hooksLoading={loadingSessionHooks}
-          hooksError={sessionHooksError}
-          selectedHookKey={selectedHookKey}
-          updatingHookKey={updatingHookKey}
-          skillsData={sessionSkills}
-          onSecondaryModeChange={setSecondaryPaneMode}
-          skillsLoading={loadingSessionSkills}
-          skillsError={sessionSkillsError}
-          selectedSkillPath={selectedSkillPath}
-          updatingSkillPath={updatingSkillPath}
-          onToggleCollapsed={() => setDiffPaneCollapsed((current) => !current)}
-          onResizeStart={handleRightPaneResizeStart}
-          onChangeMode={handleChangePaneMode}
-          onSelectFilePath={handleSelectDiffFilePath}
-          onOpenFileTreeDirectory={handleOpenFileTreeDirectory}
-          onLoadMoreFileTreeNodes={handleLoadMoreFileTreeNodes}
-          onRefreshFiles={handleRefreshFiles}
-          onChangeFileContentPage={handleChangeFileContentPage}
-          onSelectTerminalRun={setSelectedTerminalRunId}
-          onRefreshTerminalRuns={handleRefreshTerminalRuns}
-          onSelectHookKey={setSelectedHookKey}
-          onToggleHookEnabled={handleToggleHookEnabled}
-          onTrustHook={handleTrustHook}
-          onTrustAllHooks={handleTrustAllHooks}
-          onRefreshHooks={handleRefreshHooks}
-          onSelectSkillPath={setSelectedSkillPath}
-          onToggleSkillEnabled={handleToggleSkillEnabled}
-          onRefreshSkills={handleRefreshSkills}
-          agentThreads={agentThreads}
-          agentThreadsLoading={loadingAgentThreads}
-          agentThreadsError={agentThreadsError}
-          onRefreshAgentThreads={refreshRightPaneAgentThreads}
-          onOpenAgentThread={(threadId) => handleSelectSession(threadId)}
-          workspacePath={
-            rightPaneTarget?.kind === "session"
-              ? rightPaneSessionData?.project
-              : rightPaneTarget?.kind === "workflow-project"
-                ? rightPaneTarget.projectPath
                 : null
-          }
-          workflowKey={
-            rightPaneTarget?.kind === "workflow-project"
-              ? rightPaneTarget.workflowKey
-              : null
-          }
-        />
-      )}
-      {isTouchResizeOverlayVisible && (
-        <div
-          className="fixed inset-0 z-[70] touch-none"
-          onPointerMove={handleTouchResizeOverlayPointerMove}
-          onPointerUp={handleTouchResizeOverlayPointerUp}
-          onPointerCancel={handleTouchResizeOverlayPointerCancel}
-        />
-      )}
-      <Suspense fallback={null}>{settingsModal}</Suspense>
-      {pluginDialog && (
-        <NativeDialog title={pluginDialog.title} onClose={closePluginDialog}>
-          {selectedProvider ? (
-            <Suspense fallback={<p role="status">Loading plugins...</p>}>
-              <DeckPluginsDirectory
-                homeId={MAIN_CODEX_HOME_ID}
-                cwd={null}
-                threadId={null}
-              />
-            </Suspense>
-          ) : (
-            <PaneNavigation.Provider
-              value={(pluginId, view) => {
-                const entry = [...leftEntries, ...rightEntries].find(
-                  (e) => e.pluginId === pluginId && e.view.id === view.id,
-                );
-                if (entry && view.slot === "pane.left" && LeftPane) {
-                  selectLeftEntry(entry);
-                  openLeftPane();
-                } else if (entry && view.slot === "pane.right" && RightPane) {
-                  openRightPane();
-                  handleChangePaneMode(entry.key);
-                } else if (
-                  view.slot === "layout.left" &&
-                  leftLayout?.pluginId === pluginId &&
-                  leftLayout.view.id === view.id
-                )
-                  openLeftPane();
-                else if (
-                  view.slot === "layout.right" &&
-                  rightLayout?.pluginId === pluginId &&
-                  rightLayout.view.id === view.id
-                )
-                  openRightPane();
-                else return false;
-                closePluginDialog();
-                return true;
-              }}
-            >
-              <DeckPluginRuntime
-                key={`${selectedCodexHomeId}:${pluginDialog.pluginId}:${pluginDialog.viewId}`}
-                pluginId={pluginDialog.pluginId}
-                homeId={selectedCodexHomeId}
-                viewId={pluginDialog.viewId}
-                context={{
-                  threadId: pluginDialog.threadId,
-                  cwd: pluginDialog.cwd,
-                  model: pluginDialog.model,
+            }
+            width={rightPaneWidth}
+            loading={loadingSessionDiff}
+            error={sessionDiffError}
+            diffData={sessionDiff}
+            fileTreeNodesData={sessionFileTreeNodes}
+            fileTreeLoadingMore={sessionFileTreeLoadingMore}
+            fileContent={sessionFileContent}
+            fileContentLoading={loadingSessionFileContent}
+            fileContentError={sessionFileContentError}
+            fileContentPage={selectedFileContentPage}
+            selectedFilePath={selectedDiffFilePath}
+            targetLineNumber={selectedFileTargetLine}
+            terminalRuns={terminalRuns}
+            terminalRunsLoading={loadingTerminalRuns}
+            terminalRunsError={terminalRunsError}
+            selectedTerminalRunId={selectedTerminalRunId}
+            terminalRunOutput={terminalRunOutput}
+            terminalRunOutputLoading={loadingTerminalRunOutput}
+            terminalRunOutputError={terminalRunOutputError}
+            hooksData={sessionHooks}
+            hooksLoading={loadingSessionHooks}
+            hooksError={sessionHooksError}
+            selectedHookKey={selectedHookKey}
+            updatingHookKey={updatingHookKey}
+            skillsData={sessionSkills}
+            onSecondaryModeChange={setSecondaryPaneMode}
+            skillsLoading={loadingSessionSkills}
+            skillsError={sessionSkillsError}
+            selectedSkillPath={selectedSkillPath}
+            updatingSkillPath={updatingSkillPath}
+            onToggleCollapsed={() =>
+              setDiffPaneCollapsed((current) => !current)
+            }
+            onResizeStart={handleRightPaneResizeStart}
+            onChangeMode={handleChangePaneMode}
+            onSelectFilePath={handleSelectDiffFilePath}
+            onOpenFileTreeDirectory={handleOpenFileTreeDirectory}
+            onLoadMoreFileTreeNodes={handleLoadMoreFileTreeNodes}
+            onRefreshFiles={handleRefreshFiles}
+            onChangeFileContentPage={handleChangeFileContentPage}
+            onSelectTerminalRun={setSelectedTerminalRunId}
+            onRefreshTerminalRuns={handleRefreshTerminalRuns}
+            onSelectHookKey={setSelectedHookKey}
+            onToggleHookEnabled={handleToggleHookEnabled}
+            onTrustHook={handleTrustHook}
+            onTrustAllHooks={handleTrustAllHooks}
+            onRefreshHooks={handleRefreshHooks}
+            onSelectSkillPath={setSelectedSkillPath}
+            onToggleSkillEnabled={handleToggleSkillEnabled}
+            onRefreshSkills={handleRefreshSkills}
+            agentThreads={agentThreads}
+            agentThreadsLoading={loadingAgentThreads}
+            agentThreadsError={agentThreadsError}
+            onRefreshAgentThreads={refreshRightPaneAgentThreads}
+            onOpenAgentThread={(threadId) => handleSelectSession(threadId)}
+            workspacePath={
+              rightPaneTarget?.kind === "session"
+                ? rightPaneSessionData?.project
+                : rightPaneTarget?.kind === "workflow-project"
+                  ? rightPaneTarget.projectPath
+                  : null
+            }
+            workflowKey={
+              rightPaneTarget?.kind === "workflow-project"
+                ? rightPaneTarget.workflowKey
+                : null
+            }
+          />
+        )}
+        {isTouchResizeOverlayVisible && (
+          <div
+            className="fixed inset-0 z-[70] touch-none"
+            onPointerMove={handleTouchResizeOverlayPointerMove}
+            onPointerUp={handleTouchResizeOverlayPointerUp}
+            onPointerCancel={handleTouchResizeOverlayPointerCancel}
+          />
+        )}
+        <Suspense fallback={null}>{settingsModal}</Suspense>
+        {pluginDialog && (
+          <NativeDialog
+            title={pluginDialogEntry?.title ?? "Plugins"}
+            onClose={closePluginDialog}
+          >
+            {selectedProvider ? (
+              <Suspense fallback={<p role="status">Loading plugins...</p>}>
+                <DeckPluginsDirectory homeId={MAIN_CODEX_HOME_ID} />
+              </Suspense>
+            ) : pluginDialogEntry && deckContext ? (
+              <PluginMount
+                key={`${selectedCodexHomeId}:${pluginDialogEntry.key}`}
+                piece={pluginDialogEntry.component}
+                props={{
+                  context: deckContext,
                   args: pluginDialog.args,
+                  active: true,
+                  close: closePluginDialog,
                 }}
-                onClose={closePluginDialog}
+                isolation={pluginDialogEntry.isolation}
+                pluginId={pluginDialogEntry.pluginId}
               />
-            </PaneNavigation.Provider>
-          )}
-        </NativeDialog>
-      )}
-      {!selectedProvider && (
-        <>
-          <PetPicker
-            open={showPetPicker}
-            pets={pets}
-            currentPetId={currentPetId}
-            loading={loadingPets}
-            error={petsError}
-            onClose={() => setShowPetPicker(false)}
-            onSelect={(petId) => {
-              void selectPet(petId);
-            }}
-          />
-          <PetCompanion
-            pet={activePet}
-            onClose={() => {
-              void selectPet("disabled");
-            }}
-          />
-        </>
-      )}
-    </div>
+            ) : (
+              <p role="status" className="text-sm text-zinc-400">
+                Loading plugins...
+              </p>
+            )}
+          </NativeDialog>
+        )}
+        <PluginToastHost />
+        {!selectedProvider && (
+          <>
+            <PetPicker
+              open={showPetPicker}
+              pets={pets}
+              currentPetId={currentPetId}
+              loading={loadingPets}
+              error={petsError}
+              onClose={() => setShowPetPicker(false)}
+              onSelect={(petId) => {
+                void selectPet(petId);
+              }}
+            />
+            <PetCompanion
+              pet={activePet}
+              onClose={() => {
+                void selectPet("disabled");
+              }}
+            />
+          </>
+        )}
+      </div>
+    </PluginRegistryProvider>
   );
 }

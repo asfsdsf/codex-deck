@@ -42,13 +42,13 @@ test(
       translationCommand:
         "printf '你好'; while [ ! -f $PROMPT ]; do sleep 0.01; done; printf '世界\\n'",
     });
-    const response = await app.request("/api/translate", {
+    const response = await app.request("/translate", {
       method: "POST",
       body: JSON.stringify({ text: gate, stream: true }),
     });
     const initial = (await response.json()) as TranslateTextProgress;
     assert.equal(initial.done, false);
-    const path = `/api/translations/${initial.translationId}`;
+    const path = `/translations/${initial.translationId}`;
     const readers = await Promise.all(
       [1, 2].map(async () => {
         const stream = await app.request(`${path}/stream`);
@@ -89,13 +89,13 @@ test("streamed command failures are terminal and legacy JSON translations still 
   registerTranslationRoutes(app, {
     translationCommand: "printf partial; echo failed >&2; exit 1",
   });
-  const response = await app.request("/api/translate", {
+  const response = await app.request("/translate", {
     method: "POST",
     body: JSON.stringify({ text: "hello", stream: true }),
   });
   const initial = (await response.json()) as TranslateTextProgress;
   const reader = (
-    await app.request(`/api/translations/${initial.translationId}/stream`)
+    await app.request(`/translations/${initial.translationId}/stream`)
   ).body!.getReader();
   const final = await readProgress(reader, (p) => p.done);
   assert.match(final.error!, /failed/);
@@ -107,7 +107,7 @@ test("streamed command failures are terminal and legacy JSON translations still 
   });
   assert.deepEqual(
     await (
-      await legacy.request("/api/translate", {
+      await legacy.request("/translate", {
         method: "POST",
         body: JSON.stringify({ text: "hello" }),
       })
@@ -125,8 +125,8 @@ for (const stream of [false, true]) {
       translationCommand: "printf '%s' $PROMPT",
     });
     // Submit the whole export, as an already-open/older browser would. Do not
-    // mock /api/translate: its size validation caused the reported regression.
-    const response = await app.request("/api/translate", {
+    // mock /translate: its size validation caused the reported regression.
+    const response = await app.request("/translate", {
       method: "POST",
       body: JSON.stringify({ text, stream, inputLang: "en", outputLang: "zh" }),
     });
@@ -136,7 +136,7 @@ for (const stream of [false, true]) {
       return;
     }
     const initial = (await response.json()) as TranslateTextProgress;
-    const path = `/api/translations/${initial.translationId}`;
+    const path = `/translations/${initial.translationId}`;
     const reader = (await app.request(`${path}/stream`)).body!.getReader();
     try {
       const final = await readProgress(reader, (progress) => progress.done);

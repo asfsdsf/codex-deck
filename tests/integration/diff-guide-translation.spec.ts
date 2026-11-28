@@ -133,20 +133,25 @@ test("embedded guide toggles each description independently, preserves navigatio
   const { original, store } = await publishGuide(app);
   const calls: string[] = [];
   let failNote = true;
-  await page.route("**/api/translate", async (route) => {
-    const body = route.request().postDataJSON();
-    expect(body.inputLang).toBe("en");
-    expect(body.outputLang).toBe("zh");
-    calls.push(body.text);
-    if (body.text === secondNoteBody && failNote) {
-      failNote = false;
-      await route.fulfill({
-        status: 503,
-        json: { error: "Fixture translation unavailable" },
-      });
-    } else
-      await route.fulfill({ json: { translatedText: translated(body.text) } });
-  });
+  await page.route(
+    "**/codex-deck.translation/routes/translate",
+    async (route) => {
+      const body = route.request().postDataJSON();
+      expect(body.inputLang).toBe("en");
+      expect(body.outputLang).toBe("zh");
+      calls.push(body.text);
+      if (body.text === secondNoteBody && failNote) {
+        failNote = false;
+        await route.fulfill({
+          status: 503,
+          json: { error: "Fixture translation unavailable" },
+        });
+      } else
+        await route.fulfill({
+          json: { translatedText: translated(body.text) },
+        });
+    },
+  );
   const frame = await openGuide(page, app);
   const layout = await frame.locator("#guide").evaluate((guide) => {
     const blocks = [
@@ -288,11 +293,14 @@ test("auto translate covers sidebar and each selected step while allowing indivi
 }, testInfo) => {
   const { original, store } = await publishGuide(app);
   const calls: string[] = [];
-  await page.route("**/api/translate", async (route) => {
-    const { text } = route.request().postDataJSON();
-    calls.push(text);
-    await route.fulfill({ json: { translatedText: translated(text) } });
-  });
+  await page.route(
+    "**/codex-deck.translation/routes/translate",
+    async (route) => {
+      const { text } = route.request().postDataJSON();
+      calls.push(text);
+      await route.fulfill({ json: { translatedText: translated(text) } });
+    },
+  );
   const frame = await openGuide(page, app);
   const auto = page.getByRole("button", {
     name: "Auto translate",
@@ -400,20 +408,23 @@ test("auto translation queues large guides and turning it off suppresses delayed
   const releases: (() => Promise<void>)[] = [];
   let delay = true;
   let calls = 0;
-  await page.route("**/api/translate", async (route) => {
-    const { text } = route.request().postDataJSON();
-    calls++;
-    if (!delay) {
-      await route.fulfill({ json: { translatedText: translated(text) } });
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      releases.push(async () => {
+  await page.route(
+    "**/codex-deck.translation/routes/translate",
+    async (route) => {
+      const { text } = route.request().postDataJSON();
+      calls++;
+      if (!delay) {
         await route.fulfill({ json: { translatedText: translated(text) } });
-        resolve();
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        releases.push(async () => {
+          await route.fulfill({ json: { translatedText: translated(text) } });
+          resolve();
+        });
       });
-    });
-  });
+    },
+  );
   const frame = await openGuide(page, app);
   const auto = page.getByRole("button", {
     name: "Auto translate",
@@ -458,12 +469,15 @@ test("mobile controls mirror sidebar state, support keyboard toggling, and wrap 
     if (!localStorage.getItem("codex-deck:theme:v1"))
       localStorage.setItem("codex-deck:theme:v1", "light");
   });
-  await page.route("**/api/translate", async (route) => {
-    const { text } = route.request().postDataJSON();
-    await route.fulfill({
-      json: { translatedText: "这是较长的中文翻译说明。".repeat(8) + text },
-    });
-  });
+  await page.route(
+    "**/codex-deck.translation/routes/translate",
+    async (route) => {
+      const { text } = route.request().postDataJSON();
+      await route.fulfill({
+        json: { translatedText: "这是较长的中文翻译说明。".repeat(8) + text },
+      });
+    },
+  );
   let frame = await openGuide(page, app);
   await expect(frame.locator("#sidebar")).not.toBeVisible();
   const mobile = frame.locator('[data-translation-kind="mobile-step"]');
@@ -578,21 +592,26 @@ test("loading groups survive step changes and stale responses cannot affect refr
   await publishGuide(app);
   const releases: (() => Promise<void>)[] = [];
   let delay = true;
-  await page.route("**/api/translate", async (route) => {
-    const body = route.request().postDataJSON();
-    if (!delay) {
-      await route.fulfill({ json: { translatedText: translated(body.text) } });
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      releases.push(async () => {
+  await page.route(
+    "**/codex-deck.translation/routes/translate",
+    async (route) => {
+      const body = route.request().postDataJSON();
+      if (!delay) {
         await route.fulfill({
           json: { translatedText: translated(body.text) },
         });
-        resolve();
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        releases.push(async () => {
+          await route.fulfill({
+            json: { translatedText: translated(body.text) },
+          });
+          resolve();
+        });
       });
-    });
-  });
+    },
+  );
   const frame = await openGuide(page, app);
   await frame.locator('[data-translation-kind="main"]').click();
   await expect(frame.locator('[data-translation-kind="main"]')).toBeDisabled();

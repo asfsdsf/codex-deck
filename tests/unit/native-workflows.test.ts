@@ -290,16 +290,23 @@ test("usage reads preserve partial capabilities and reset requests retain their 
     }),
   });
   assert.equal(
-    (await app.request("/api/codex/usage?threadId=thread")).status,
+    (
+      await app.request(
+        "/api/plugins/codex-deck.usage/routes/usage?threadId=thread",
+      )
+    ).status,
     200,
   );
   assert.equal(
     (
-      await app.request("/api/codex/usage/reset-credit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      })
+      await app.request(
+        "/api/plugins/codex-deck.usage/routes/usage/reset-credit",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      )
     ).status,
     400,
   );
@@ -364,16 +371,23 @@ test("experimental settings validate advertised keys, quote config paths, and re
     }),
   });
   assert.equal(
-    (await app.request("/api/codex/experimental?threadId=thread")).status,
+    (
+      await app.request(
+        "/api/plugins/codex-deck.experimental/routes/experimental?threadId=thread",
+      )
+    ).status,
     200,
   );
   assert.equal(
     (
-      await app.request("/api/codex/experimental", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ updates: { feature: "true" } }),
-      })
+      await app.request(
+        "/api/plugins/codex-deck.experimental/routes/experimental",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ updates: { feature: "true" } }),
+        },
+      )
     ).status,
     400,
   );

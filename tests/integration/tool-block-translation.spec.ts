@@ -72,20 +72,23 @@ for (const theme of ["dark", "light"] as const) {
       );
       const calls: string[] = [];
       let failNextPlanTranslation = true;
-      await page.route("**/api/translate", async (route) => {
-        const body = route.request().postDataJSON();
-        expect(body.inputLang).toBe("en");
-        expect(body.outputLang).toBe("zh");
-        calls.push(body.text);
-        if (body.text === "Run focused tests" && failNextPlanTranslation) {
-          failNextPlanTranslation = false;
-          await route.fulfill({ status: 503, json: { error: "Try again" } });
-        } else {
-          await route.fulfill({
-            json: { translatedText: translated(body.text) },
-          });
-        }
-      });
+      await page.route(
+        "**/codex-deck.translation/routes/translate",
+        async (route) => {
+          const body = route.request().postDataJSON();
+          expect(body.inputLang).toBe("en");
+          expect(body.outputLang).toBe("zh");
+          calls.push(body.text);
+          if (body.text === "Run focused tests" && failNextPlanTranslation) {
+            failNextPlanTranslation = false;
+            await route.fulfill({ status: 503, json: { error: "Try again" } });
+          } else {
+            await route.fulfill({
+              json: { translatedText: translated(body.text) },
+            });
+          }
+        },
+      );
       const records = [
         responseItemRawLine({
           type: "function_call",
