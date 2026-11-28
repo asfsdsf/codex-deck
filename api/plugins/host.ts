@@ -1,0 +1,1118 @@
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { Hono } from "hono";
+import type { CodexDeckProxyConfig } from "../config";
+import { PluginError, pluginErrorBody, pluginErrorStatus } from "./errors";
+import { PluginEventBus } from "./events";
+import { createProxyFetch, type PluginFetch } from "./fetch";
+import { PackageLoader, type PackageRecord } from "./loader";
+import { RunnerLock } from "./lock";
+import { PluginLogs } from "./logs";
+import { PluginRegistry } from "./registry";
+import { createPluginSecrets } from "./secrets";
+import { ServiceRegistry } from "./services";
+import { createPluginStorage } from "./storage";
+import type {
+  Disposer,
+  Json,
+  PluginContext,
+  PluginDefinition,
+  PluginHomeInfo,
+  PluginInfo,
+  PluginManifest,
+  PluginSnapshot,
+  PluginState,
+} from "./types";
+import { PluginUiStore } from "./ui";
+
+/** A plugin shipped with Codex Deck. `definition` is null for client-only built-ins. */
+export interface BuiltinPlugin {
+  manifest: PluginManifest;
+  definition: PluginDefinition<any> | null;
+  canDisable: boolean;
+  defaultEnabled: boolean;
+  hasClient: boolean;
+  /** Test harnesses run a plugin under package rules; defaults to "builtin". */
+  source?: "builtin" | "package";
+}
+
+export interface PluginHostTiming {
+  activationMs?: number;
+  disposeMs?: number;
+  retryBaseMs?: number;
+  retryMaxMs?: number;
+  maxAttempts?: number;
+  registryPollMs?: number;
+}
+
+export interface PluginHostOptions {
+  home: PluginHomeInfo;
+  /** `<home>/codex-deck` */
+  deckDir: string;
+  builtins: BuiltinPlugin[];
+  /** Load package plugins from `<deckDir>/plugins` (default true). */
+  packages?: boolean;
+  /** Watch package files and poll the registry (default true). */
+  watch?: boolean;
+  /**
+   * Per-home runner lock. `false` skips the lock: the host is the runner unless
+   * `runner` is false (useful for tests and passive hosts).
+   */
+  runnerLock?: { port?: number | null } | false;
+  runner?: boolean;
+  proxy?: () => CodexDeckProxyConfig | undefined;
+  bus?: PluginEventBus;
+  logs?: PluginLogs;
+  now?: () => number;
+  timing?: PluginHostTiming;
+}
+
+interface Entry {
+  id: string;
+  manifest: PluginManifest;
+  source: "builtin" | "package";
+  hash: string;
+  definition: PluginDefinition<any> | null;
+  loadError: string | null;
+  canDisable: boolean;
+  defaultEnabled: boolean;
+  hasClient: boolean;
+  clientRev: string | null;
+  record: PackageRecord | null;
+}
+
+interface Unit {
+  key: string;
+  pluginId: string;
+  entry: Entry;
+  definition: PluginDefinition<any>;
+  inject: { required: string[]; optional: string[] };
+  provides: string[];
+  parent: Unit | null;
+  children: Set<Unit>;
+  state: PluginState;
+  attempts: number;
+  retryAt: number | null;
+  /** Activation generation; registrations from an older generation are rejected. */
+  generation: number;
+  bound: Map<string, symbol | null>;
+  abort: AbortController | null;
+  disposers: Disposer[];
+  routes: Hono | null;
+  activatedOrder: number;
+  config: unknown;
+  hash: string;
+}
+
+const HOST_ID = "codex-deck.host";
+
+function normalizeInject(definition: PluginDefinition<any>) {
+  const inject = definition.inject;
+  if (!inject) return { required: [], optional: [] };
+  if (Array.isArray(inject)) return { required: [...inject], optional: [] };
+  const value = inject as {
+    required?: readonly string[];
+    optional?: readonly string[];
+  };
+  return {
+    required: [...(value.required ?? [])],
+    optional: [...(value.optional ?? [])],
+  };
+}
+
+const message = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+/**
+ * Runs every plugin of one Codex home in this process. Activation follows
+ * `inject`: a plugin starts once its required services exist and restarts
+ * when a provider it uses changes; dependents always stop before providers.
+ */
+export class PluginHost {
+  readonly bus: PluginEventBus;
+  readonly logs: PluginLogs;
+  readonly services: ServiceRegistry;
+  readonly ui: PluginUiStore;
+  readonly registry: PluginRegistry;
+  readonly loader: PackageLoader;
+  readonly bootId = randomUUID();
+  private entries = new Map<string, Entry>();
+  private units = new Map<string, Unit>();
+  private pending: Promise<void> = Promise.resolve();
+  private scheduled = false;
+  private stopped = false;
+  private started = false;
+  private activationCounter = 0;
+  private childCounter = 0;
+  private lock: RunnerLock | null = null;
+  private leaseDispose: Disposer | null = null;
+  private timers = new Set<NodeJS.Timeout>();
+  private cleanup: Disposer[] = [];
+  private fetcher: (signal?: AbortSignal) => PluginFetch;
+  private now: () => number;
+  private timing: Required<PluginHostTiming>;
+  private packageErrors: Array<{ id: string; dir: string; error: string }> = [];
+
+  constructor(private options: PluginHostOptions) {
+    this.now = options.now ?? Date.now;
+    this.timing = {
+      activationMs: 10_000,
+      disposeMs: 5_000,
+      retryBaseMs: 1_000,
+      retryMaxMs: 300_000,
+      maxAttempts: 5,
+      registryPollMs: 5_000,
+      ...options.timing,
+    };
+    this.logs = options.logs ?? new PluginLogs({ now: this.now });
+    this.bus =
+      options.bus ??
+      new PluginEventBus({
+        now: this.now,
+        onListenerError: ({ pluginId, name, mode, error }) =>
+          this.logs.add(
+            pluginId,
+            "error",
+            `${mode} ${name}`,
+            message(error),
+            error,
+          ),
+      });
+    this.services = new ServiceRegistry(
+      ({ pluginId, service, method, error }) =>
+        this.logs.add(
+          pluginId,
+          "error",
+          `service ${service}.${method}`,
+          message(error),
+          error,
+        ),
+    );
+    this.ui = new PluginUiStore(this.dataRoot, this.bus);
+    this.registry = new PluginRegistry(
+      join(options.deckDir, "plugin-registry.json"),
+    );
+    this.loader = new PackageLoader({
+      pluginsDir: join(options.deckDir, "plugins"),
+      cacheDir: join(options.deckDir, "plugin-cache"),
+    });
+    this.fetcher = createProxyFetch(options.proxy ?? (() => undefined));
+  }
+
+  get home(): PluginHomeInfo {
+    return this.options.home;
+  }
+
+  get dataRoot(): string {
+    return join(this.options.deckDir, "plugin-data");
+  }
+
+  get isRunner(): boolean {
+    return this.leaseDispose !== null;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Lifecycle                                                        */
+  /* ---------------------------------------------------------------- */
+
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    await mkdir(this.options.deckDir, { recursive: true });
+    this.cleanup.push(this.services.subscribe(() => this.schedule()));
+    this.cleanup.push(this.registry.subscribe(() => this.schedule()));
+    if (this.options.runnerLock === false)
+      this.setRunner(this.options.runner !== false);
+    else {
+      this.lock = new RunnerLock({
+        file: join(this.options.deckDir, "runner.lock"),
+        port: this.options.runnerLock?.port ?? null,
+        bootId: this.bootId,
+        now: this.now,
+        onChange: (holder) => this.setRunner(holder),
+      });
+      this.lock.start();
+    }
+    await this.serialize(() => this.refreshEntries());
+    if (this.options.watch !== false) {
+      if (this.options.packages !== false)
+        this.cleanup.push(
+          this.loader.watch((ids) => {
+            void this.serialize(() => this.refreshEntries(ids)).catch(() => {});
+          }),
+        );
+      const poll = setInterval(
+        () => this.schedule(),
+        this.timing.registryPollMs,
+      );
+      poll.unref?.();
+      this.cleanup.push(() => clearInterval(poll));
+    }
+    await this.reconcile();
+  }
+
+  async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+    for (const dispose of this.cleanup.splice(0).reverse())
+      await Promise.resolve()
+        .then(dispose)
+        .catch(() => {});
+    await this.serialize(async () => {
+      const units = [...this.units.values()]
+        .filter((unit) => unit.state.kind === "active")
+        .sort((left, right) => right.activatedOrder - left.activatedOrder);
+      for (const unit of units)
+        await this.disposeUnit(unit, { kind: "disabled" });
+    }).catch(() => {});
+    this.leaseDispose?.();
+    this.leaseDispose = null;
+    await this.lock?.stop();
+    this.bus.dispose();
+  }
+
+  /** Re-run activation; calls are serialized and coalesced. */
+  reconcile(): Promise<void> {
+    return this.serialize(() => this.reconcileNow());
+  }
+
+  private schedule(): void {
+    if (this.scheduled || this.stopped || !this.started) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      void this.reconcile().catch(() => {});
+    });
+  }
+
+  private serialize(work: () => Promise<void>): Promise<void> {
+    const next = this.pending
+      .catch(() => {})
+      .then(() => {
+        if (this.stopped && work !== undefined) return work();
+        return work();
+      });
+    this.pending = next.catch(() => {});
+    return next;
+  }
+
+  private setRunner(holder: boolean): void {
+    if (holder && !this.leaseDispose && !this.stopped) {
+      this.leaseDispose = this.services.register(HOST_ID, "lease", {
+        bootId: this.bootId,
+        since: this.now(),
+        pid: process.pid,
+      });
+    } else if (!holder && this.leaseDispose) {
+      this.leaseDispose();
+      this.leaseDispose = null;
+    }
+    this.bus.publish(
+      "runner/changed",
+      { holder, pid: holder ? process.pid : null },
+      { client: true },
+    );
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Entries                                                          */
+  /* ---------------------------------------------------------------- */
+
+  private async refreshEntries(changed?: string[]): Promise<void> {
+    if (!this.entries.size || !changed)
+      for (const builtin of this.options.builtins) {
+        const id = builtin.manifest.id;
+        if (this.entries.has(id)) continue;
+        this.entries.set(id, {
+          id,
+          manifest: builtin.manifest,
+          source: builtin.source ?? "builtin",
+          hash: "builtin",
+          definition: builtin.definition,
+          loadError: null,
+          canDisable: builtin.canDisable,
+          defaultEnabled: builtin.defaultEnabled,
+          hasClient: builtin.hasClient,
+          clientRev: builtin.hasClient
+            ? `builtin:${builtin.manifest.version}`
+            : null,
+          record: null,
+        });
+      }
+    if (this.options.packages !== false) await this.refreshPackages();
+    await this.reconcileNow();
+  }
+
+  private async refreshPackages(): Promise<void> {
+    const { records, errors } = await this.loader.scan();
+    this.packageErrors = errors;
+    const seen = new Set<string>();
+    for (const record of records) {
+      seen.add(record.id);
+      if (this.entries.get(record.id)?.source === "builtin") {
+        this.packageErrors.push({
+          id: record.id,
+          dir: record.dir,
+          error: "A built-in plugin already uses this id.",
+        });
+        continue;
+      }
+      const current = this.entries.get(record.id);
+      if (current && current.hash === record.hash) continue;
+      let definition: PluginDefinition<any> | null = null;
+      let loadError: string | null = null;
+      try {
+        definition = (await this.loader.load(record)).definition;
+      } catch (error) {
+        loadError = message(error);
+        this.logs.add(record.id, "error", "load", loadError, error);
+      }
+      this.entries.set(record.id, {
+        id: record.id,
+        manifest: record.manifest,
+        source: "package",
+        hash: record.hash,
+        definition,
+        loadError,
+        canDisable: true,
+        defaultEnabled: true,
+        hasClient: !!record.manifest.client,
+        clientRev: record.clientRev,
+        record,
+      });
+      const unit = this.units.get(record.id);
+      if (unit) {
+        unit.attempts = 0;
+        unit.retryAt = null;
+      }
+      this.bus.publish(
+        "plugin/state-changed",
+        { pluginId: record.id, state: "activating" },
+        { client: true },
+      );
+    }
+    for (const entry of [...this.entries.values()])
+      if (entry.source === "package" && !seen.has(entry.id)) {
+        this.entries.delete(entry.id);
+        this.bus.publish(
+          "plugin/state-changed",
+          { pluginId: entry.id, state: "disabled" },
+          { client: true },
+        );
+      }
+  }
+
+  private async enabledMap(): Promise<Map<string, boolean>> {
+    let stored: Record<string, { enabled?: boolean }> = {};
+    try {
+      stored = await this.registry.read();
+    } catch (error) {
+      this.logs.add(HOST_ID, "error", "registry", message(error), error);
+    }
+    const result = new Map<string, boolean>();
+    for (const entry of this.entries.values())
+      result.set(
+        entry.id,
+        !entry.canDisable ||
+          (stored[entry.id]?.enabled ?? entry.defaultEnabled),
+      );
+    return result;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Reconcile                                                        */
+  /* ---------------------------------------------------------------- */
+
+  private desiredUnits(enabled: Map<string, boolean>): Set<string> {
+    const desired = new Set<string>();
+    for (const entry of this.entries.values())
+      if (enabled.get(entry.id) && entry.definition && !entry.loadError)
+        desired.add(entry.id);
+    for (const unit of this.units.values())
+      if (unit.parent && unit.parent.state.kind === "active")
+        desired.add(unit.key);
+    return desired;
+  }
+
+  private async reconcileNow(): Promise<void> {
+    if (this.stopped) return;
+    const enabled = await this.enabledMap();
+    let configs: Record<string, { config?: Json }> = {};
+    try {
+      configs = await this.registry.read();
+    } catch {
+      /* reported by enabledMap */
+    }
+    for (let round = 0; round < 32; round++) {
+      const desired = this.desiredUnits(enabled);
+      // 1. Stop units that should not run as they are.
+      const stale = new Set<Unit>();
+      for (const unit of this.units.values()) {
+        if (unit.state.kind !== "active") continue;
+        const entry = this.entries.get(unit.pluginId);
+        const changedConfig =
+          !unit.parent &&
+          JSON.stringify(configs[unit.pluginId]?.config ?? null) !==
+            JSON.stringify(unit.config ?? null);
+        if (
+          !desired.has(unit.key) ||
+          !entry ||
+          entry.hash !== unit.hash ||
+          changedConfig ||
+          [...unit.inject.required, ...unit.inject.optional].some(
+            (name) =>
+              (this.services.tokenOf(name) ?? null) !==
+              (unit.bound.get(name) ?? null),
+          )
+        )
+          stale.add(unit);
+      }
+      if (stale.size) {
+        for (const unit of this.withDependents(stale).sort(
+          (left, right) => right.activatedOrder - left.activatedOrder,
+        ))
+          await this.disposeUnit(
+            unit,
+            desired.has(unit.key)
+              ? { kind: "waiting", missing: [] }
+              : { kind: "disabled" },
+          );
+        for (const unit of [...this.units.values()])
+          if (unit.parent && !desired.has(unit.key))
+            this.units.delete(unit.key);
+        continue;
+      }
+      // 2. Activate units whose required services exist.
+      let progressed = false;
+      for (const key of desired) {
+        const unit = this.unitFor(key, configs);
+        if (!unit || unit.state.kind === "active") continue;
+        if (
+          unit.state.kind === "failed" &&
+          (unit.retryAt === null || this.now() < unit.retryAt)
+        )
+          continue;
+        const missing = unit.inject.required.filter(
+          (name) => !this.services.has(name),
+        );
+        if (missing.length) {
+          if (
+            unit.state.kind !== "waiting" ||
+            unit.state.missing.join() !== missing.join()
+          )
+            this.setState(unit, { kind: "waiting", missing });
+          continue;
+        }
+        await this.activate(unit);
+        progressed = true;
+        break;
+      }
+      // 3. Units no longer desired become disabled.
+      for (const unit of this.units.values())
+        if (
+          !desired.has(unit.key) &&
+          unit.state.kind !== "disabled" &&
+          unit.state.kind !== "active"
+        ) {
+          this.clearRetry(unit);
+          this.setState(unit, { kind: "disabled" });
+        }
+      if (!progressed) return;
+    }
+    this.logs.add(
+      HOST_ID,
+      "warn",
+      "reconcile",
+      "Plugin activation did not settle.",
+    );
+  }
+
+  /** The units in `seed` plus every active unit that (transitively) injects their services. */
+  private withDependents(seed: Set<Unit>): Unit[] {
+    const result = new Set(seed);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      const provided = new Set<string>();
+      for (const unit of result)
+        for (const name of unit.provides) provided.add(name);
+      for (const unit of this.units.values()) {
+        if (result.has(unit) || unit.state.kind !== "active") continue;
+        const parentGone = unit.parent && result.has(unit.parent);
+        const uses = [...unit.inject.required, ...unit.inject.optional].some(
+          (name) => provided.has(name),
+        );
+        if (parentGone || uses) {
+          result.add(unit);
+          grew = true;
+        }
+      }
+    }
+    return [...result];
+  }
+
+  private unitFor(
+    key: string,
+    configs: Record<string, { config?: Json }>,
+  ): Unit | null {
+    const existing = this.units.get(key);
+    if (existing) {
+      if (!existing.parent) {
+        const entry = this.entries.get(key);
+        if (entry?.definition && entry.hash !== existing.hash) {
+          existing.entry = entry;
+          existing.definition = entry.definition;
+          existing.inject = normalizeInject(entry.definition);
+          existing.provides = [...(entry.definition.provides ?? [])];
+          existing.hash = entry.hash;
+          existing.attempts = 0;
+          existing.retryAt = null;
+        }
+        existing.config = configs[key]?.config ?? null;
+      }
+      return existing;
+    }
+    const entry = this.entries.get(key);
+    if (!entry?.definition) return null;
+    const unit: Unit = {
+      key,
+      pluginId: key,
+      entry,
+      definition: entry.definition,
+      inject: normalizeInject(entry.definition),
+      provides: [...(entry.definition.provides ?? [])],
+      parent: null,
+      children: new Set(),
+      state: { kind: "waiting", missing: [] },
+      attempts: 0,
+      retryAt: null,
+      generation: 0,
+      bound: new Map(),
+      abort: null,
+      disposers: [],
+      routes: null,
+      activatedOrder: 0,
+      config: configs[key]?.config ?? null,
+      hash: entry.hash,
+    };
+    this.units.set(key, unit);
+    return unit;
+  }
+
+  private setState(unit: Unit, state: PluginState): void {
+    unit.state = state;
+    if (!unit.parent)
+      this.bus.publish(
+        "plugin/state-changed",
+        { pluginId: unit.pluginId, state: state.kind },
+        { client: true },
+      );
+  }
+
+  private clearRetry(unit: Unit) {
+    unit.retryAt = null;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Activation and disposal                                          */
+  /* ---------------------------------------------------------------- */
+
+  private async activate(unit: Unit): Promise<void> {
+    const generation = ++unit.generation;
+    unit.abort = new AbortController();
+    unit.disposers = [];
+    unit.routes = null;
+    unit.bound = new Map(
+      [...unit.inject.required, ...unit.inject.optional].map((name) => [
+        name,
+        this.services.tokenOf(name),
+      ]),
+    );
+    this.setState(unit, { kind: "activating" });
+    try {
+      const config = unit.definition.config
+        ? unit.definition.config.parse(unit.config ?? undefined)
+        : (unit.config ?? undefined);
+      const ctx = await this.createContext(unit, generation, config);
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new PluginError(
+                "timeout",
+                `apply() did not finish within ${this.timing.activationMs} ms.`,
+              ),
+            ),
+          this.timing.activationMs,
+        );
+      });
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => unit.definition.apply(ctx, config)),
+          timeout,
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (generation !== unit.generation) return;
+      unit.attempts = 0;
+      unit.retryAt = null;
+      unit.activatedOrder = ++this.activationCounter;
+      this.setState(unit, { kind: "active", since: this.now() });
+      this.logs.add(unit.pluginId, "info", "host", `${unit.key} active.`);
+    } catch (error) {
+      this.logs.add(unit.pluginId, "error", "apply", message(error), error);
+      await this.disposeUnit(unit, null);
+      this.fail(unit, message(error));
+    }
+  }
+
+  private fail(unit: Unit, error: string): void {
+    unit.attempts += 1;
+    const exhausted = unit.attempts >= this.timing.maxAttempts;
+    const delay = Math.min(
+      this.timing.retryBaseMs * 2 ** (unit.attempts - 1),
+      this.timing.retryMaxMs,
+    );
+    unit.retryAt = exhausted ? null : this.now() + delay;
+    this.setState(unit, {
+      kind: "failed",
+      error,
+      attempts: unit.attempts,
+      nextRetryAt: unit.retryAt,
+    });
+    if (!exhausted) {
+      const timer = setTimeout(() => {
+        this.timers.delete(timer);
+        this.schedule();
+      }, delay);
+      timer.unref?.();
+      this.timers.add(timer);
+    }
+  }
+
+  /** Stop a unit: children first, then its registrations in reverse order. */
+  private async disposeUnit(
+    unit: Unit,
+    next: PluginState | null,
+  ): Promise<void> {
+    for (const child of [...unit.children].reverse())
+      if (child.state.kind === "active" || child.state.kind === "activating")
+        await this.disposeUnit(child, { kind: "disabled" });
+    unit.generation++;
+    if (unit.state.kind === "active")
+      this.setState(unit, { kind: "disposing" });
+    unit.abort?.abort(new PluginError("canceled", "Plugin stopped."));
+    const disposers = unit.disposers.splice(0).reverse();
+    const deadline = this.now() + this.timing.disposeMs;
+    for (const dispose of disposers) {
+      const remaining = Math.max(0, deadline - this.now());
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve().then(dispose),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, remaining);
+          }),
+        ]);
+      } catch (error) {
+        this.logs.add(unit.pluginId, "warn", "dispose", message(error), error);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    unit.routes = null;
+    unit.abort = null;
+    if (next) this.setState(unit, next);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Context                                                          */
+  /* ---------------------------------------------------------------- */
+
+  private async createContext(
+    unit: Unit,
+    generation: number,
+    config: unknown,
+  ): Promise<PluginContext> {
+    const owner = unit.pluginId;
+    const entry = unit.entry;
+    const signal = unit.abort!.signal;
+    const live = () => generation === unit.generation && !signal.aborted;
+    const track = (dispose: Disposer): Disposer => {
+      if (!live()) {
+        void Promise.resolve()
+          .then(dispose)
+          .catch(() => {});
+        throw new PluginError("canceled", "The plugin is no longer active.");
+      }
+      let done = false;
+      const once: Disposer = async () => {
+        if (done) return;
+        done = true;
+        const index = unit.disposers.indexOf(once);
+        if (index >= 0) unit.disposers.splice(index, 1);
+        await dispose();
+      };
+      unit.disposers.push(once);
+      return once;
+    };
+    const guard = (source: string, fn: () => unknown) =>
+      Promise.resolve()
+        .then(fn)
+        .catch((error) => {
+          if (!live()) return;
+          this.logs.add(owner, "error", source, message(error), error);
+        });
+    const injected = new Set([
+      ...unit.inject.required,
+      ...unit.inject.optional,
+    ]);
+    const caller = { kind: "plugin" as const, pluginId: owner };
+    const dataDir = join(this.dataRoot, owner, "files");
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const info: PluginInfo = {
+      id: owner,
+      name: entry.manifest.name,
+      version: entry.manifest.version,
+      description: entry.manifest.description,
+      source: entry.source,
+      hash: entry.hash,
+    };
+    let routes: Hono | null = null;
+    const ctx: PluginContext = {
+      plugin: info,
+      home: this.options.home,
+      config,
+      signal,
+      dataDir,
+      logger: this.logs.logger(owner),
+      effect: async (setup) => {
+        if (!live())
+          throw new PluginError("canceled", "The plugin is no longer active.");
+        const dispose = await setup();
+        if (typeof dispose === "function") track(dispose);
+      },
+      setTimeout: (fn, ms) => {
+        const timer = setTimeout(() => void guard("timer", fn), ms);
+        timer.unref?.();
+        return track(() => clearTimeout(timer));
+      },
+      setInterval: (fn, ms) => {
+        let running = false;
+        const timer = setInterval(() => {
+          if (running) return;
+          running = true;
+          void guard("interval", fn).finally(() => {
+            running = false;
+          });
+        }, ms);
+        timer.unref?.();
+        return track(() => clearInterval(timer));
+      },
+      on: (
+        name: string,
+        listener: (payload: any, meta: any) => unknown,
+        options?: { threadId?: string },
+      ) => track(this.bus.subscribe(owner, name, listener as never, options)),
+      transform: (name, listener, options) =>
+        track(
+          this.bus.registerTransform(owner, name, listener as never, options),
+        ),
+      veto: (name, listener, options) =>
+        track(this.bus.registerVeto(owner, name, listener as never, options)),
+      emit: (name, payload, options) => {
+        if (!name.startsWith(`${owner}/`))
+          throw new PluginError(
+            "invalid-input",
+            `Plugin events must be named "${owner}/<name>".`,
+          );
+        if (!live()) return;
+        this.bus.publish(name, payload, {
+          threadId: options?.threadId ?? null,
+          client: options?.client ?? false,
+        });
+      },
+      events: {
+        recent: (options) => this.bus.recent({ ...options, forPlugin: owner }),
+      },
+      provide: (name, impl, options) => {
+        if (!unit.provides.includes(name))
+          throw new PluginError(
+            "invalid-input",
+            `${owner} must list "${name}" in provides before providing it.`,
+          );
+        if (
+          entry.source === "package" &&
+          name !== owner &&
+          !name.startsWith(`${owner}.`)
+        )
+          throw new PluginError(
+            "invalid-input",
+            `Package services must be named "${owner}" or "${owner}.<name>".`,
+          );
+        if (!live())
+          throw new PluginError("canceled", "The plugin is no longer active.");
+        return track(this.services.register(owner, name, impl, options));
+      },
+      get: ((name: string) => {
+        if (!injected.has(name))
+          throw new PluginError(
+            "invalid-input",
+            `${unit.key} must inject "${name}" before using it.`,
+          );
+        return this.services.resolve(name, caller);
+      }) as PluginContext["get"],
+      use: ((name: string) => {
+        const service = ctx.get(name);
+        if (!service)
+          throw new PluginError(
+            "service-unavailable",
+            `Service ${name} is not available.`,
+          );
+        return service;
+      }) as PluginContext["use"],
+      child: (definition) => this.addChild(unit, definition, track),
+      get routes() {
+        if (!routes) {
+          routes = new Hono();
+          routes.onError((error, c) => {
+            if (live())
+              hostLogs.add(
+                owner,
+                "error",
+                `route ${c.req.method} ${c.req.path}`,
+                message(error),
+                error,
+              );
+            return c.json(
+              pluginErrorBody(error),
+              pluginErrorStatus(error) as 400,
+            );
+          });
+          unit.routes = routes;
+        }
+        return routes;
+      },
+      storage: createPluginStorage(join(this.dataRoot, owner, "kv")),
+      secrets: createPluginSecrets(join(this.dataRoot, owner, "secrets.json")),
+      http: { fetch: this.fetcher(signal) },
+      ui: this.ui.forPlugin(owner),
+    };
+    const hostLogs = this.logs;
+    return ctx;
+  }
+
+  private addChild(
+    parent: Unit,
+    definition: PluginDefinition<void>,
+    track: (dispose: Disposer) => Disposer,
+  ): Disposer {
+    if (!definition || typeof definition.apply !== "function")
+      throw new PluginError(
+        "invalid-input",
+        "A child plugin needs an apply function.",
+      );
+    const key = `${parent.key}#${++this.childCounter}`;
+    const child: Unit = {
+      key,
+      pluginId: parent.pluginId,
+      entry: parent.entry,
+      definition,
+      inject: normalizeInject(definition),
+      provides: [...(definition.provides ?? [])],
+      parent,
+      children: new Set(),
+      state: { kind: "waiting", missing: [] },
+      attempts: 0,
+      retryAt: null,
+      generation: 0,
+      bound: new Map(),
+      abort: null,
+      disposers: [],
+      routes: null,
+      activatedOrder: 0,
+      config: undefined,
+      hash: parent.hash,
+    };
+    parent.children.add(child);
+    this.units.set(key, child);
+    this.schedule();
+    return track(async () => {
+      parent.children.delete(child);
+      if (child.state.kind === "active")
+        await this.disposeUnit(child, { kind: "disabled" });
+      this.units.delete(key);
+    });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Management                                                       */
+  /* ---------------------------------------------------------------- */
+
+  has(id: string): boolean {
+    return this.entries.has(id);
+  }
+
+  async setEnabled(id: string, enabled: boolean): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry) throw new PluginError("not-found", `Unknown plugin ${id}.`);
+    if (!enabled && !entry.canDisable)
+      throw new PluginError(
+        "not-permitted",
+        `${entry.manifest.name} is required.`,
+      );
+    await this.registry.setEnabled(id, enabled);
+    const unit = this.units.get(id);
+    if (unit) {
+      unit.attempts = 0;
+      unit.retryAt = null;
+    }
+    await this.reconcile();
+    if (!enabled) await this.ui.clearStatuses(id).catch(() => {});
+  }
+
+  async setConfig(id: string, config: Json | null): Promise<void> {
+    if (!this.entries.has(id))
+      throw new PluginError("not-found", `Unknown plugin ${id}.`);
+    await this.registry.setConfig(id, config);
+    this.bus.publish(
+      "plugin/config-changed",
+      { pluginId: id },
+      { client: true },
+    );
+    await this.reconcile();
+  }
+
+  async getConfig(id: string): Promise<Json | null> {
+    if (!this.entries.has(id))
+      throw new PluginError("not-found", `Unknown plugin ${id}.`);
+    return (await this.registry.getConfig(id)) ?? null;
+  }
+
+  /** Manual restart; also resets the failure backoff. */
+  async restart(id: string): Promise<void> {
+    const unit = this.units.get(id);
+    if (!this.entries.has(id))
+      throw new PluginError("not-found", `Unknown plugin ${id}.`);
+    await this.serialize(async () => {
+      if (unit) {
+        if (unit.state.kind === "active")
+          for (const affected of this.withDependents(new Set([unit])).sort(
+            (left, right) => right.activatedOrder - left.activatedOrder,
+          ))
+            await this.disposeUnit(affected, { kind: "waiting", missing: [] });
+        unit.attempts = 0;
+        unit.retryAt = null;
+        if (unit.state.kind === "failed")
+          this.setState(unit, { kind: "waiting", missing: [] });
+      }
+      await this.refreshEntries([id]);
+    });
+  }
+
+  /** Stop the plugin whose code raised an unattributed error (see attribute()). */
+  async failPlugin(id: string, error: unknown): Promise<void> {
+    const unit = this.units.get(id);
+    if (!unit) return;
+    this.logs.add(id, "error", "process", message(error), error);
+    await this.serialize(async () => {
+      await this.disposeUnit(unit, null);
+      this.fail(unit, message(error));
+    });
+  }
+
+  /** The package plugin whose snapshot code appears in an error's stack, if any. */
+  attribute(error: unknown): string | null {
+    const stack = error instanceof Error ? (error.stack ?? "") : "";
+    const match = /plugin-cache[\\/]([^\\/]+)[\\/]/.exec(stack);
+    return match && this.entries.has(match[1]) ? match[1] : null;
+  }
+
+  /** Dispatch a request to a plugin's routes (path already relative to /routes). */
+  async fetchRoute(id: string, request: Request): Promise<Response> {
+    const unit = this.units.get(id);
+    if (!unit || unit.state.kind !== "active" || !unit.routes)
+      return Response.json(
+        {
+          error: `Plugin ${id} has no active routes.`,
+          code: "service-unavailable",
+          state: unit?.state.kind ?? "disabled",
+        },
+        { status: unit ? 503 : 404 },
+      );
+    return unit.routes.fetch(request);
+  }
+
+  entry(
+    id: string,
+  ): {
+    manifest: PluginManifest;
+    record: PackageRecord | null;
+    source: "builtin" | "package";
+  } | null {
+    const entry = this.entries.get(id);
+    return entry
+      ? { manifest: entry.manifest, record: entry.record, source: entry.source }
+      : null;
+  }
+
+  async snapshot(): Promise<{
+    plugins: PluginSnapshot[];
+    packageErrors: Array<{ id: string; dir: string; error: string }>;
+    runner: { holder: boolean; pid: number | null };
+  }> {
+    const enabled = await this.enabledMap();
+    const plugins: PluginSnapshot[] = [];
+    for (const entry of this.entries.values()) {
+      const unit = this.units.get(entry.id);
+      const isEnabled = enabled.get(entry.id) ?? false;
+      let state: PluginState;
+      if (!isEnabled) state = { kind: "disabled" };
+      else if (entry.loadError)
+        state = {
+          kind: "failed",
+          error: entry.loadError,
+          attempts: 0,
+          nextRetryAt: null,
+        };
+      else if (!entry.definition) state = { kind: "active", since: 0 };
+      else state = unit?.state ?? { kind: "waiting", missing: [] };
+      const definition = entry.definition;
+      plugins.push({
+        info: {
+          id: entry.id,
+          name: entry.manifest.name,
+          version: entry.manifest.version,
+          description: entry.manifest.description,
+          source: entry.source,
+          hash: entry.hash,
+        },
+        enabled: isEnabled,
+        canDisable: entry.canDisable,
+        state,
+        provides: [...(definition?.provides ?? [])],
+        inject: definition
+          ? normalizeInject(definition)
+          : { required: [], optional: [] },
+        hasClient: entry.hasClient,
+        clientRev: entry.clientRev,
+        lastError: this.logs.lastError(entry.id),
+      });
+    }
+    plugins.sort((left, right) => left.info.id.localeCompare(right.info.id));
+    let runnerPid: number | null = null;
+    if (this.lock)
+      runnerPid = (await this.lock.holder().catch(() => null))?.pid ?? null;
+    else runnerPid = process.pid;
+    return {
+      plugins,
+      packageErrors: this.packageErrors,
+      runner: { holder: this.isRunner, pid: runnerPid },
+    };
+  }
+}
