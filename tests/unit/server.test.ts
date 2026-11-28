@@ -15,6 +15,7 @@ import {
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { zstdCompressSync } from "node:zlib";
 import {
   CodexAppServerRpcError,
   __TEST_ONLY__ as appServerTestOnly,
@@ -295,6 +296,94 @@ test("server routes return sessions/projects/conversation/context and fix dangli
       (fix.body as { danglingTurnIds?: string[] }).danglingTurnIds,
       ["turn-1"],
     );
+  } finally {
+    server.stop();
+    await cleanup();
+  }
+});
+
+test("deep search skips sessions whose only match is a hidden answer", async () => {
+  const { rootDir, sessionsDir, cleanup } = await createTempCodexDir(
+    "server-deep-search-moderation",
+  );
+  const server = createServer({ port: 13002, codexDir: rootDir, open: false });
+  const hidden = {
+    moderated: true,
+    display: {
+      version: 1,
+      mode: "hide",
+      replacement: { kind: "wellbeingPromptHelpline" },
+    },
+  };
+  const sessionLines = (
+    id: string,
+    userText: string,
+    answerText: string,
+    moderation?: unknown,
+  ) => [
+    sessionMetaLine(id, "/repo/app", Date.now()),
+    responseItemMessageLine("user", userText),
+    eventMsgLine({ type: "task_started", turn_id: "turn1" }),
+    eventMsgLine({
+      type: "item_completed",
+      turn_id: "turn1",
+      item: {
+        type: "AgentMessage",
+        id: "answer",
+        phase: "final_answer",
+        content: [{ type: "Text", text: answerText }],
+        ...(moderation ? { moderation } : {}),
+      },
+    }),
+    responseItemMessageLine("assistant", answerText),
+    eventMsgLine({ type: "task_complete", turn_id: "turn1" }),
+  ];
+  const plainHiddenId = "32345678-1234-1234-1234-1234567890ab";
+  const compressedHiddenId = "42345678-1234-1234-1234-1234567890ab";
+  const visibleId = "52345678-1234-1234-1234-1234567890ab";
+
+  try {
+    await writeSessionFile(
+      sessionsDir,
+      `${plainHiddenId}.jsonl`,
+      sessionLines(plainHiddenId, "plain visible", "secret bravo", hidden),
+    );
+    await writeFile(
+      join(sessionsDir, `${compressedHiddenId}.jsonl.zst`),
+      zstdCompressSync(
+        sessionLines(
+          compressedHiddenId,
+          "compressed visible",
+          "secret bravo",
+          hidden,
+        ).join("\n") + "\n",
+      ),
+    );
+    await writeFile(
+      join(sessionsDir, `${visibleId}.jsonl.zst`),
+      zstdCompressSync(
+        sessionLines(visibleId, "secret bravo asked", "fine").join("\n") + "\n",
+      ),
+    );
+    await loadStorage();
+
+    const search = async (query: string) => {
+      const response = await requestJson(
+        server,
+        `/api/sessions/search?query=${encodeURIComponent(query)}`,
+      );
+      assert.equal(response.status, 200);
+      const body = response.body as {
+        sessionIds: string[];
+        moderatedSessionIds?: unknown;
+      };
+      assert.equal(body.moderatedSessionIds, undefined);
+      return [...body.sessionIds].sort();
+    };
+
+    assert.deepEqual(await search("SECRET BRAVO"), [visibleId]);
+    assert.deepEqual(await search("plain visible"), [plainHiddenId]);
+    assert.deepEqual(await search("compressed visible"), [compressedHiddenId]);
   } finally {
     server.stop();
     await cleanup();
