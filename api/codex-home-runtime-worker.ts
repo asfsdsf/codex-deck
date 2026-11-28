@@ -11,6 +11,16 @@ interface RuntimeApp {
   fetch(request: Request): Response | Promise<Response>;
 }
 
+export interface CodexHomeRuntimeWorkerOptions {
+  /**
+   * Runs once when the IPC channel to the parent daemon closes (the daemon
+   * exited, crashed or was killed). Nothing is left to serve, so the runtime
+   * should release its watchers and subprocesses and exit instead of being
+   * orphaned.
+   */
+  onDisconnect?: () => void | Promise<void>;
+}
+
 interface ActiveRuntimeRequest {
   controller: AbortController;
   reader: ReadableStreamDefaultReader<Uint8Array> | null;
@@ -110,6 +120,7 @@ function responseCanHaveBody(method: string, response: Response): boolean {
 
 export async function startCodexHomeRuntimeWorker(
   app: RuntimeApp,
+  options: CodexHomeRuntimeWorkerOptions = {},
 ): Promise<void> {
   const activeRequests = new Map<string, ActiveRuntimeRequest>();
 
@@ -213,12 +224,27 @@ export async function startCodexHomeRuntimeWorker(
     void handleRequest(value);
   });
 
-  process.once("disconnect", () => {
+  const handleDisconnect = () => {
     for (const activeRequest of activeRequests.values()) {
       abortActiveRequest(activeRequest);
     }
     activeRequests.clear();
-  });
+    void Promise.resolve()
+      .then(() => options.onDisconnect?.())
+      .catch((error: unknown) => {
+        console.error(
+          `Codex home runtime disconnect handler failed: ${toErrorMessage(error)}`,
+        );
+      });
+  };
+
+  // The parent may have died while this runtime was still initializing, in
+  // which case the "disconnect" event has already fired.
+  if (process.send && !process.connected) {
+    handleDisconnect();
+    return;
+  }
+  process.once("disconnect", handleDisconnect);
 
   await sendRuntimeMessage({ type: "codex-home-runtime-ready" });
 }

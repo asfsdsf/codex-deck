@@ -37,6 +37,16 @@ interface RuntimeHandle {
   pendingRequests: Map<string, PendingRuntimeRequest>;
 }
 
+export interface CodexHomeRuntimeManagerOptions {
+  /** How long a runtime gets to exit after SIGTERM before it is SIGKILLed. */
+  stopTimeoutMs?: number;
+}
+
+/** Matches the grace period a runtime child allows its own shutdown. */
+const DEFAULT_RUNTIME_STOP_TIMEOUT_MS = 5_000;
+/** SIGKILL cannot be caught, so its exit event should follow almost at once. */
+const RUNTIME_KILL_WAIT_MS = 1_000;
+
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -61,6 +71,60 @@ async function hasPackagePlugins(homePath: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+function hasExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (hasExited(child)) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const onExit = () => {
+      clearTimeout(timeout);
+      resolve(true);
+    };
+    const timeout = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(hasExited(child));
+    }, timeoutMs);
+    child.once("exit", onExit);
+  });
+}
+
+function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
+  try {
+    child.kill(signal);
+  } catch (error) {
+    console.error(
+      `Could not send ${signal} to Codex home runtime ${child.pid ?? "unknown"}:`,
+      toErrorMessage(error),
+    );
+  }
+}
+
+/** SIGTERM, wait for the child to exit, then SIGKILL if it would not. */
+async function terminateChild(
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<void> {
+  // No pid means the process was never spawned, so there is nothing to stop.
+  if (child.pid === undefined || hasExited(child)) {
+    return;
+  }
+  const exited = waitForExit(child, timeoutMs);
+  signalChild(child, "SIGTERM");
+  if (await exited) {
+    return;
+  }
+  console.error(
+    `Codex home runtime ${child.pid ?? "unknown"} did not exit within ${timeoutMs} ms of SIGTERM; sending SIGKILL.`,
+  );
+  const killed = waitForExit(child, RUNTIME_KILL_WAIT_MS);
+  signalChild(child, "SIGKILL");
+  await killed;
 }
 
 function runtimeErrorResponse(error: unknown): Response {
@@ -103,16 +167,23 @@ function sendRuntimeMessage(
 export class CodexHomeRuntimeManager {
   private readonly homesById: Map<string, ResolvedCodexHome>;
   private readonly runtimes = new Map<string, Promise<RuntimeHandle>>();
+  /** Every forked child that has not exited yet, including ones starting up. */
+  private readonly children = new Set<ChildProcess>();
+  private readonly stopTimeoutMs: number;
   private nextRequestId = 0;
   private backgroundTimer: ReturnType<typeof setInterval> | undefined;
   private backgroundActive = false;
+  private stopped = false;
 
   public constructor(
     homes: ResolvedCodexHome[],
     private readonly entryPath: string,
     private readonly mainCodexHome?: string,
+    options: CodexHomeRuntimeManagerOptions = {},
   ) {
     this.homesById = new Map(homes.map((home) => [home.id, home]));
+    this.stopTimeoutMs =
+      options.stopTimeoutMs ?? DEFAULT_RUNTIME_STOP_TIMEOUT_MS;
   }
 
   public getHome(homeId: string): ResolvedCodexHome | null {
@@ -136,13 +207,17 @@ export class CodexHomeRuntimeManager {
       }
     }
 
-    await Promise.all(
-      Array.from(changedHomeIds, (homeId) => this.stopRuntime(homeId)),
+    // stopRuntime() forgets each runtime synchronously; switch to the new
+    // homes before waiting for the old children to exit so a request that
+    // arrives meanwhile starts a runtime with the new settings.
+    const stopped = Array.from(changedHomeIds, (homeId) =>
+      this.stopRuntime(homeId),
     );
     this.homesById.clear();
     for (const [homeId, home] of nextHomesById) {
       this.homesById.set(homeId, home);
     }
+    await Promise.all(stopped);
   }
 
   /** Package plugins must run even if no browser has opened their home. */
@@ -256,7 +331,12 @@ export class CodexHomeRuntimeManager {
     return responsePromise;
   }
 
-  public stop(): void {
+  /**
+   * Stop every runtime, including ones still starting up, and resolve once
+   * they have all exited (each is SIGKILLed if SIGTERM does not do it).
+   */
+  public async stop(): Promise<void> {
+    this.stopped = true;
     this.backgroundActive = false;
     clearInterval(this.backgroundTimer);
     this.backgroundTimer = undefined;
@@ -267,16 +347,23 @@ export class CodexHomeRuntimeManager {
             runtime,
             new Error("Codex home runtime stopped"),
           );
-          if (!runtime.child.killed) {
-            runtime.child.kill("SIGTERM");
-          }
         })
         .catch(() => {});
     }
     this.runtimes.clear();
+    await Promise.all(
+      Array.from(this.children, (child) =>
+        terminateChild(child, this.stopTimeoutMs),
+      ),
+    );
   }
 
   private getOrStartRuntime(home: ResolvedCodexHome): Promise<RuntimeHandle> {
+    if (this.stopped) {
+      return Promise.reject(
+        new Error("Codex home runtime manager has stopped"),
+      );
+    }
     const existing = this.runtimes.get(home.id);
     if (existing) {
       return existing;
@@ -427,35 +514,45 @@ export class CodexHomeRuntimeManager {
     }
   }
 
-  private async stopRuntime(
+  /**
+   * Forget a home's runtime at once (the next request starts a fresh one),
+   * then terminate it and resolve once the child has exited.
+   */
+  private async stopRuntime(homeId: string): Promise<void> {
+    const runtimePromise = this.runtimes.get(homeId);
+    if (!runtimePromise) {
+      return;
+    }
+    this.runtimes.delete(homeId);
+    let runtime: RuntimeHandle;
+    try {
+      runtime = await runtimePromise;
+    } catch {
+      // A runtime that failed to start has already been terminated.
+      return;
+    }
+    this.failPendingRequests(
+      runtime,
+      new Error(`Codex home runtime ${homeId} stopped`),
+    );
+    await terminateChild(runtime.child, this.stopTimeoutMs);
+  }
+
+  /** Drop a home's runtime after its child exited on its own. */
+  private async forgetExitedRuntime(
     homeId: string,
-    expectedChild?: ChildProcess,
-    terminate = true,
+    child: ChildProcess,
   ): Promise<void> {
     const runtimePromise = this.runtimes.get(homeId);
     if (!runtimePromise) {
       return;
     }
-    try {
-      const runtime = await runtimePromise;
-      if (
-        this.runtimes.get(homeId) !== runtimePromise ||
-        (expectedChild && runtime.child !== expectedChild)
-      ) {
-        return;
-      }
+    const runtime = await runtimePromise.catch(() => null);
+    if (
+      runtime?.child === child &&
+      this.runtimes.get(homeId) === runtimePromise
+    ) {
       this.runtimes.delete(homeId);
-      this.failPendingRequests(
-        runtime,
-        new Error(`Codex home runtime ${homeId} exited`),
-      );
-      if (terminate && !runtime.child.killed) {
-        runtime.child.kill("SIGTERM");
-      }
-    } catch {
-      if (this.runtimes.get(homeId) === runtimePromise) {
-        this.runtimes.delete(homeId);
-      }
     }
   }
 
@@ -483,6 +580,9 @@ export class CodexHomeRuntimeManager {
         execArgv: process.execArgv,
         stdio: ["ignore", "inherit", "inherit", "ipc"],
       });
+      if (child.pid !== undefined) {
+        this.children.add(child);
+      }
       const runtime: RuntimeHandle = {
         child,
         pendingRequests: new Map(),
@@ -503,9 +603,7 @@ export class CodexHomeRuntimeManager {
         settled = true;
         cleanupStartup();
         child.removeListener("message", handleMessage);
-        if (!child.killed) {
-          child.kill("SIGTERM");
-        }
+        void terminateChild(child, this.stopTimeoutMs);
         reject(error);
       };
       const handleMessage = (value: unknown) => {
@@ -540,8 +638,19 @@ export class CodexHomeRuntimeManager {
       };
 
       child.on("message", handleMessage);
+      // Kill and IPC failures after startup surface here; without a listener
+      // they would be thrown as an uncaught "error" event.
+      child.on("error", (error) => {
+        if (settled) {
+          console.error(
+            `Codex home runtime ${home.id} error:`,
+            toErrorMessage(error),
+          );
+        }
+      });
       child.once("error", fail);
       child.once("exit", (code, signal) => {
+        this.children.delete(child);
         if (!settled) {
           fail(
             new Error(
@@ -556,7 +665,7 @@ export class CodexHomeRuntimeManager {
             `Codex home runtime ${home.id} exited (${code ?? signal ?? "unknown"})`,
           ),
         );
-        void this.stopRuntime(home.id, child, false);
+        void this.forgetExitedRuntime(home.id, child);
       });
     });
   }
