@@ -626,6 +626,9 @@ interface ConnectionFailureNotice {
   turnId: string | null;
   message: string;
   detail: string | null;
+  /** Codex is retrying the response; the turn is still running. */
+  willRetry: boolean;
+  receivedAt: number;
 }
 
 interface WorkflowCreateChatSnapshot {
@@ -5058,6 +5061,8 @@ export default function CodexDeckApp() {
           message: event.error?.message || "Reconnecting...",
           detail:
             event.error?.additionalDetails ?? event.error?.message ?? null,
+          willRetry: true,
+          receivedAt: Date.now(),
         });
         setPendingTurn({
           sessionId: event.threadId,
@@ -5073,6 +5078,8 @@ export default function CodexDeckApp() {
           message: event.error?.message || "Codex turn failed.",
           detail:
             event.error?.additionalDetails ?? event.error?.message ?? null,
+          willRetry: false,
+          receivedAt: Date.now(),
         });
       } else {
         setConnectionFailureNotice((current) =>
@@ -11006,6 +11013,27 @@ export default function CodexDeckApp() {
     selectedSession && connectionFailureNotice?.sessionId === selectedSession
       ? connectionFailureNotice
       : null;
+  const selectedSessionTurnError = useMemo(
+    () =>
+      selectedSessionConnectionFailureNotice
+        ? {
+            message: selectedSessionConnectionFailureNotice.message,
+            detail: selectedSessionConnectionFailureNotice.detail,
+            retrying: selectedSessionConnectionFailureNotice.willRetry,
+            receivedAt: selectedSessionConnectionFailureNotice.receivedAt,
+            onDismiss: selectedSessionConnectionFailureNotice.willRetry
+              ? undefined
+              : () =>
+                  clearConnectionFailureNoticeForSession(
+                    selectedSessionConnectionFailureNotice.sessionId,
+                  ),
+          }
+        : null,
+    [
+      selectedSessionConnectionFailureNotice,
+      clearConnectionFailureNoticeForSession,
+    ],
+  );
   const isSendingLocked = sendingMessage;
   const isGeneratingForWorkflowComposer =
     !!workflowComposerSessionId &&
@@ -14754,11 +14782,11 @@ export default function CodexDeckApp() {
                       : null
                   }
                   latestButtonBottomOffsetPx={
-                    (isGeneratingForSelectedSession && showFixDangling) ||
-                    selectedSessionConnectionFailureNotice
+                    isGeneratingForSelectedSession && showFixDangling
                       ? 56
                       : undefined
                   }
+                  turnError={selectedSessionTurnError}
                   onPlanAction={handlePlanProposalAction}
                   onFilePathLinkClick={handleFilePathLinkClick}
                   onMessageHistoryChange={handleMessageHistoryChange}
@@ -14773,51 +14801,26 @@ export default function CodexDeckApp() {
                   turnActionsRunning={isGeneratingForSelectedSession}
                   onTurnAction={handleTurnAction}
                 />
-                {(isGeneratingForSelectedSession ||
-                  selectedSessionConnectionFailureNotice) && (
+                {isGeneratingForSelectedSession && (
                   <div
                     data-conversation-chrome
                     className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex items-end justify-between gap-3 px-3"
                   >
-                    <div
-                      className={
-                        selectedSessionConnectionFailureNotice
-                          ? "inline-flex max-w-[min(34rem,calc(100vw-1.5rem))] items-center gap-2 rounded border border-amber-500/45 bg-amber-950/82 px-2.5 py-1.5 text-sm text-amber-100 shadow-lg"
-                          : "inline-flex items-center gap-2 rounded border border-zinc-700/55 bg-zinc-900/72 px-2.5 py-1.5 text-sm text-zinc-200 shadow-lg"
-                      }
-                      title={
-                        [
-                          selectedSessionConnectionFailureNotice?.message,
-                          selectedSessionConnectionFailureNotice?.detail,
-                        ]
-                          .filter(Boolean)
-                          .join("\n") || undefined
-                      }
-                    >
-                      {selectedSessionConnectionFailureNotice ? (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-amber-300" />
-                      ) : (
-                        <span className="thinking-dot" />
-                      )}
-                      {selectedSessionConnectionFailureNotice ? (
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate">
-                            {selectedSessionConnectionFailureNotice.message}
-                          </span>
-                          {selectedSessionConnectionFailureNotice.detail &&
-                            selectedSessionConnectionFailureNotice.detail !==
-                              selectedSessionConnectionFailureNotice.message && (
-                              <span className="mt-0.5 block truncate text-xs text-amber-200/85">
-                                {selectedSessionConnectionFailureNotice.detail}
-                              </span>
-                            )}
+                    {selectedSessionConnectionFailureNotice?.willRetry ? (
+                      <div className="inline-flex max-w-[min(20rem,calc(100%-7rem))] items-center gap-2 rounded border border-amber-500/45 bg-amber-950/82 px-2.5 py-1.5 text-sm text-amber-100 shadow-lg">
+                        <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-300" />
+                        <span className="truncate">
+                          {selectedSessionConnectionFailureNotice.message}
                         </span>
-                      ) : (
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center gap-2 rounded border border-zinc-700/55 bg-zinc-900/72 px-2.5 py-1.5 text-sm text-zinc-200 shadow-lg">
+                        <span className="thinking-dot" />
                         <span className="thinking-label truncate">
                           Working...
                         </span>
-                      )}
-                    </div>
+                      </div>
+                    )}
                     {showFixDangling && (
                       <div className="pointer-events-auto flex items-center gap-2">
                         <button

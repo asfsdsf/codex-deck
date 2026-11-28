@@ -1,0 +1,91 @@
+import type { ConversationMessage } from "@codex-deck/api";
+
+/** Details past this size start collapsed so they do not bury the transcript. */
+const LONG_DETAIL_CHARS = 600;
+const LONG_DETAIL_LINES = 8;
+
+function normalizeComparableText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function getMessageText(message: ConversationMessage): string {
+  const content = message.message?.content;
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  return content
+    .filter((block) => block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text ?? "")
+    .join("\n");
+}
+
+/**
+ * The part of a turn error's details worth showing next to its message:
+ * null when the details only repeat the message. JSON is pretty-printed.
+ */
+export function formatTurnErrorDetail(
+  message: string,
+  detail: string | null | undefined,
+): string | null {
+  const trimmed = detail?.trim() ?? "";
+  if (
+    !trimmed ||
+    normalizeComparableText(trimmed) === normalizeComparableText(message)
+  ) {
+    return null;
+  }
+  if (/^[[{]/.test(trimmed)) {
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2);
+    } catch {
+      // Not JSON after all; show it as written.
+    }
+  }
+  return trimmed;
+}
+
+export function isLongTurnErrorDetail(detail: string): boolean {
+  return (
+    detail.length > LONG_DETAIL_CHARS ||
+    detail.split("\n").length > LONG_DETAIL_LINES
+  );
+}
+
+export function getTurnErrorCopyText(
+  message: string,
+  detail: string | null | undefined,
+): string {
+  return [message.trim(), formatTurnErrorDetail(message, detail)]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/**
+ * Whether the latest turn of the transcript already shows this error, which
+ * happens when Codex writes the error event to the session file.
+ */
+export function isTurnErrorInTranscript(
+  messages: ConversationMessage[],
+  errorMessage: string,
+): boolean {
+  const target = normalizeComparableText(errorMessage);
+  if (!target) {
+    return false;
+  }
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.type === "user") {
+      return false;
+    }
+    if (
+      message.type === "system_error" &&
+      normalizeComparableText(getMessageText(message)) === target
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
