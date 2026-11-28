@@ -254,6 +254,21 @@ test("manual actions change the revision and record manualActionAt", async (t) =
   assert.equal((await sessions.state("thread-2")).revision, other.revision);
 });
 
+test("a plugin toggle changes the revision but is not recorded as a manual action", async (t) => {
+  const w = await world(t);
+  const h = await w.boot();
+  const sessions = h.service<SessionsService>("sessions", CALLER);
+  const before = await sessions.state(THREAD);
+  h.publish("session/manual-action", {
+    threadId: THREAD,
+    kind: "plugin-toggle",
+  });
+  await h.flush();
+  const after = await sessions.state(THREAD);
+  assert.notEqual(after.revision, before.revision);
+  assert.equal(after.manualActionAt, 0);
+});
+
 test("list, turns and lastTurnEnd read history without plugin-only access", async (t) => {
   const w = await world(t);
   const h = await w.boot();

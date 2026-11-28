@@ -38,6 +38,9 @@ import {
 } from "./util";
 
 /** Events after which a decision based on an older state must not act. */
+/** Manual-action kind the toggle route uses (PLUGIN_TOGGLE_ACTION in http-routes.ts). */
+const PLUGIN_TOGGLE_KIND = "plugin-toggle";
+
 const REVISION_EVENTS = [
   "session/manual-action",
   "plugin/toggle-changed",
@@ -202,7 +205,12 @@ export class CoreSessions {
           enabled?: unknown;
         };
         if (typeof value?.threadId !== "string") return;
-        if (name === "session/manual-action")
+        // A plugin toggle invalidates pending submissions (revision) but is not
+        // user work on the thread, so it must not hide an earlier failure.
+        if (
+          name === "session/manual-action" &&
+          value.kind !== PLUGIN_TOGGLE_KIND
+        )
           await ctx.storage.set<StoredManualAction>(manualKey(value.threadId), {
             threadId: value.threadId,
             kind: typeof value.kind === "string" ? value.kind : "unknown",
