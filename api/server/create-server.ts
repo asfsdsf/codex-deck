@@ -6252,8 +6252,9 @@ export function createServer(options: ServerOptions) {
       if (httpServer) {
         httpServer.close();
       }
-      homeRuntimeManager?.stop();
-      return pluginsStopped;
+      // Resolves once every forked Codex home runtime has exited.
+      const runtimesStopped = homeRuntimeManager?.stop();
+      return Promise.all([pluginsStopped, runtimesStopped]).then(() => {});
     },
   };
 }

@@ -24,6 +24,23 @@ import { buildCodexHomeRegistry } from "./codex-home-registry";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+function toErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// A stray rejected promise must not take down the daemon and every browser
+// connected to it.
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled promise rejection:", reason);
+});
+// After an uncaught exception the process state is unknown. Exit and let the
+// launchd/systemd unit restart the daemon; forked Codex home runtimes notice
+// the closed IPC channel and shut themselves down.
+process.on("uncaughtException", (error) => {
+  console.error("Uncaught exception:", error);
+  process.exit(1);
+});
+
 function getVersion(): string {
   try {
     const pkgPath = join(__dirname, "..", "package.json");
@@ -210,37 +227,78 @@ const server = createServer({
     : opts.proxy,
 });
 
+// A runtime child gets the same grace period its parent waits before sending
+// SIGKILL. The daemon waits longer so its runtime children can finish theirs.
+const SHUTDOWN_TIMEOUT_MS = isRuntimeChild ? 5_000 : 10_000;
+
 let shuttingDown = false;
-const shutdown = async () => {
+const shutdown = async (exitCode: number) => {
   if (shuttingDown) return;
   shuttingDown = true;
-  await server.stop();
-  process.exit(0);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const stopped = await Promise.race([
+    Promise.resolve()
+      .then(() => server.stop())
+      .then(
+        () => true,
+        (error: unknown) => {
+          console.error(`Failed to stop server: ${toErrorMessage(error)}`);
+          return true;
+        },
+      ),
+    new Promise<false>((resolve) => {
+      timeout = setTimeout(() => resolve(false), SHUTDOWN_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timeout);
+  if (!stopped) {
+    console.error(
+      `Server did not stop within ${SHUTDOWN_TIMEOUT_MS} ms; exiting anyway.`,
+    );
+  }
+  process.exit(exitCode);
 };
 process.on("SIGINT", () => {
   console.log("\nShutting down...");
-  void shutdown();
+  void shutdown(0);
 });
 process.on("SIGTERM", () => {
-  void shutdown();
+  void shutdown(0);
 });
 
 const startup = isRuntimeChild
   ? server.initialize().then(() =>
-      startCodexHomeRuntimeWorker({
-        fetch: (request) => server.app.fetch(request),
-      }),
+      startCodexHomeRuntimeWorker(
+        {
+          fetch: (request) => server.app.fetch(request),
+        },
+        {
+          onDisconnect: () => {
+            console.error(
+              `Codex home runtime for ${opts.dir} lost its parent daemon; shutting down.`,
+            );
+            return shutdown(0);
+          },
+        },
+      ),
     )
   : server.start().then(() => {});
 
 startup.catch((err) => {
-  const message = err instanceof Error ? err.message : String(err);
-  if (isRuntimeChild && process.send) {
-    process.send({
-      type: "codex-home-runtime-startup-error",
-      error: message,
-    });
+  const message = toErrorMessage(err);
+  if (isRuntimeChild && process.send && process.connected) {
+    process.send(
+      {
+        type: "codex-home-runtime-startup-error",
+        error: message,
+      },
+      undefined,
+      undefined,
+      () => {},
+    );
   }
   console.error(`Failed to start server: ${message}`);
-  process.exit(1);
+  // initialize() may already have started watchers, plugin workers and
+  // background Codex home runtimes; release them before exiting.
+  void shutdown(1);
 });

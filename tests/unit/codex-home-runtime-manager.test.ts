@@ -1,10 +1,95 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexHomeRuntimeManager } from "../../api/codex-home-runtime-manager";
 import type { ResolvedCodexHome } from "../../api/codex-home-registry";
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function killIfAlive(pid: number | null): void {
+  if (pid !== null && isProcessAlive(pid)) {
+    process.kill(pid, "SIGKILL");
+  }
+}
+
+async function waitForFile(path: string, timeoutMs = 10_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return await readFile(path, "utf8");
+    } catch (error) {
+      if (Date.now() > deadline) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+}
+
+/** A runtime fixture that answers every request with its pid. */
+function pidRuntimeSource(onSigterm: string): string {
+  return [
+    'process.on("message", (message) => {',
+    '  if (message?.type !== "codex-home-runtime-request") return;',
+    "  process.send?.({",
+    '    type: "codex-home-runtime-response-start",',
+    "    requestId: message.requestId,",
+    "    status: 200,",
+    '    statusText: "OK",',
+    '    headers: [["content-type", "application/json"]],',
+    "    hasBody: true,",
+    "  });",
+    "  process.send?.({",
+    '    type: "codex-home-runtime-response-chunk",',
+    "    requestId: message.requestId,",
+    "    chunkBase64: Buffer.from(JSON.stringify({ pid: process.pid })).toString(",
+    '      "base64",',
+    "    ),",
+    "  });",
+    "  process.send?.({",
+    '    type: "codex-home-runtime-response-end",',
+    "    requestId: message.requestId,",
+    "  });",
+    "});",
+    // Stand-in for file watchers and subprocesses that keep a runtime alive.
+    "setInterval(() => {}, 1000);",
+    `process.on("SIGTERM", () => { ${onSigterm} });`,
+    // Never outlive the test process.
+    'process.on("disconnect", () => process.exit(0));',
+    'process.send?.({ type: "codex-home-runtime-ready" });',
+  ].join("\n");
+}
+
+function runtimeHome(root: string): ResolvedCodexHome {
+  return {
+    id: "work",
+    label: "Work",
+    path: join(root, "home"),
+    isMain: false,
+    available: true,
+    unavailableReason: null,
+  };
+}
+
+async function fetchRuntimePid(
+  manager: CodexHomeRuntimeManager,
+): Promise<number> {
+  const response = await manager.fetch(
+    "work",
+    new Request("http://codex-deck.test/api/pid"),
+  );
+  assert.equal(response.status, 200);
+  return ((await response.json()) as { pid: number }).pid;
+}
 
 test("additional Codex home runtime proxies requests to an isolated child", async () => {
   const root = await mkdtemp(join(tmpdir(), "codex-deck-runtime-"));
@@ -151,6 +236,8 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
         translationCommand: "translate-updated",
       },
     ]);
+    // updateHomes() resolves only after the replaced runtime has exited.
+    assert.equal(isProcessAlive(initial.pid), false);
     const updatedResponse = await manager.fetch(
       "work",
       new Request("http://codex-deck.test/api/echo?codexHome=work"),
@@ -225,7 +312,7 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
     abortController.abort();
     assert.equal((await reader.read()).done, true);
   } finally {
-    manager.stop();
+    await manager.stop();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -299,9 +386,117 @@ test("enabled backend plugins start their Codex home without a browser request",
   );
   const manager = new CodexHomeRuntimeManager([home], entryPath);
   t.after(async () => {
-    manager.stop();
+    await manager.stop();
     await rm(root, { recursive: true, force: true });
   });
   await manager.startBackgroundHomes();
   assert.equal(await readFile(marker, "utf8"), home.path);
+});
+
+test("stop waits for runtimes to exit after SIGTERM", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-runtime-stop-"));
+  const entryPath = join(root, "runtime.mjs");
+  // Exit a little after SIGTERM, like a runtime closing its own server.
+  await writeFile(
+    entryPath,
+    pidRuntimeSource("setTimeout(() => process.exit(0), 150);"),
+  );
+  const manager = new CodexHomeRuntimeManager([runtimeHome(root)], entryPath);
+  let pid: number | null = null;
+  t.after(async () => {
+    killIfAlive(pid);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  pid = await fetchRuntimePid(manager);
+  assert.equal(isProcessAlive(pid), true);
+  await manager.stop();
+  assert.equal(isProcessAlive(pid), false);
+
+  // A stopped manager does not fork new runtimes.
+  const late = await manager.fetch(
+    "work",
+    new Request("http://codex-deck.test/api/pid"),
+  );
+  assert.equal(late.status, 502);
+});
+
+test("stop SIGKILLs a runtime that ignores SIGTERM", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-runtime-kill-"));
+  const entryPath = join(root, "runtime.mjs");
+  await writeFile(entryPath, pidRuntimeSource("/* ignored */"));
+  const manager = new CodexHomeRuntimeManager(
+    [runtimeHome(root)],
+    entryPath,
+    undefined,
+    { stopTimeoutMs: 200 },
+  );
+  let pid: number | null = null;
+  t.after(async () => {
+    killIfAlive(pid);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  pid = await fetchRuntimePid(manager);
+  const startedAt = Date.now();
+  await manager.stop();
+  assert.ok(Date.now() - startedAt >= 150, "SIGTERM grace period was skipped");
+  assert.equal(isProcessAlive(pid), false);
+});
+
+test("updateHomes SIGKILLs a replaced runtime that ignores SIGTERM", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-runtime-replace-"));
+  const entryPath = join(root, "runtime.mjs");
+  await writeFile(entryPath, pidRuntimeSource("/* ignored */"));
+  const home = runtimeHome(root);
+  const manager = new CodexHomeRuntimeManager([home], entryPath, undefined, {
+    stopTimeoutMs: 200,
+  });
+  const pids: number[] = [];
+  t.after(async () => {
+    await manager.stop();
+    for (const pid of pids) {
+      killIfAlive(pid);
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+
+  pids.push(await fetchRuntimePid(manager));
+  await manager.updateHomes([{ ...home, translationCommand: "changed" }]);
+  assert.equal(isProcessAlive(pids[0]!), false);
+  pids.push(await fetchRuntimePid(manager));
+  assert.notEqual(pids[1], pids[0]);
+});
+
+test("stop terminates a runtime that is still starting", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-runtime-starting-"));
+  const entryPath = join(root, "runtime.mjs");
+  const pidPath = join(root, "pid.txt");
+  // Never reports ready, like a runtime still building its session index.
+  await writeFile(
+    entryPath,
+    [
+      'import { writeFileSync } from "node:fs";',
+      `writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
+      'process.on("message", () => {});',
+      "setInterval(() => {}, 1000);",
+      'process.on("disconnect", () => process.exit(0));',
+    ].join("\n"),
+  );
+  const manager = new CodexHomeRuntimeManager([runtimeHome(root)], entryPath);
+  let pid: number | null = null;
+  t.after(async () => {
+    killIfAlive(pid);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const pending = manager.fetch(
+    "work",
+    new Request("http://codex-deck.test/api/pid"),
+  );
+  pid = Number(await waitForFile(pidPath));
+  await manager.stop();
+  assert.equal(isProcessAlive(pid), false);
+  const response = await pending;
+  assert.equal(response.status, 502);
 });
