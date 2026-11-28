@@ -250,6 +250,16 @@
   --app-markdown-link-color: var(--color-cyan-400);
   --app-search-match-accent: var(--color-amber-400);
   --app-search-active-accent: var(--color-cyan-400);
+  --app-search-match-background: color-mix(
+    in srgb,
+    var(--app-search-match-accent) 32%,
+    transparent
+  );
+  --app-search-active-background: color-mix(
+    in srgb,
+    var(--app-search-active-accent) 45%,
+    transparent
+  );
   --app-page-control-foreground: var(--color-zinc-50);
   --app-artifact-preview-backdrop: radial-gradient(
     circle at top,
@@ -475,6 +485,18 @@
   --app-select-option-foreground: var(--color-zinc-100);
   --app-command-syntax-color: var(--color-zinc-200);
   --app-markdown-code-background: rgba(0, 0, 0, 0.06);
+  /* Light text needs a paler tint: a yellow wash for matches and a light
+     accent for the active one, both keeping dark text readable. */
+  --app-search-match-background: color-mix(
+    in srgb,
+    var(--color-amber-500) 42%,
+    transparent
+  );
+  --app-search-active-background: color-mix(
+    in srgb,
+    var(--app-search-active-accent) 24%,
+    transparent
+  );
   --app-artifact-preview-backdrop: radial-gradient(
     circle at top,
     rgba(0, 0, 0, 0.04),
@@ -664,35 +686,16 @@ code {
   font-weight: 600;
 }
 
-.conversation-search-match {
-  border-radius: 0.35rem;
-  background: color-mix(
-    in srgb,
-    var(--app-search-match-accent) 28%,
-    transparent
-  );
-  box-shadow: 0 0 0 1px
-    color-mix(in srgb, var(--app-search-match-accent) 20%, transparent);
-  color: inherit;
-  padding: 0 0.05rem;
-  transition:
-    background-color 160ms ease,
-    box-shadow 160ms ease,
-    transform 160ms ease;
+/* Conversation search paints matches with the CSS Custom Highlight API
+   (web/conversation-search-dom.ts), so React-owned text is never split. */
+::highlight(conversation-search) {
+  background-color: var(--app-search-match-background);
 }
 
-.conversation-search-match-active {
-  background: color-mix(
-    in srgb,
-    var(--app-search-active-accent) 38%,
-    transparent
-  );
-  box-shadow:
-    0 0 0 1px
-      color-mix(in srgb, var(--app-search-active-accent) 45%, transparent),
-    0 0 0 0.4rem
-      color-mix(in srgb, var(--app-search-active-accent) 12%, transparent);
-  transform: scale(1.05);
+::highlight(conversation-search-active) {
+  background-color: var(--app-search-active-background);
+  text-decoration: underline 2px var(--app-search-active-accent);
+  text-underline-offset: 2px;
 }
 
 .patch-syntax-markdown .hljs-strong {

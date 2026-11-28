@@ -667,7 +667,10 @@ function GoalInternalContextRenderer(props: {
   const previewText = getGoalPreview(content);
 
   return (
-    <div className={expanded ? "w-full" : "self-start max-w-full"}>
+    <div
+      data-search-collapsed={expanded ? undefined : ""}
+      className={expanded ? "w-full" : "self-start max-w-full"}
+    >
       <div className="max-w-full overflow-hidden rounded-lg border border-emerald-500/25 bg-emerald-500/10">
         <div
           className={`${expanded ? "flex" : "inline-flex max-w-full"} items-center gap-1.5 px-2.5 py-1.5`}
@@ -2357,6 +2360,7 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
           }
         >
           <div
+            data-search-collapsed={agentsExpanded ? undefined : ""}
             className={`overflow-hidden rounded-2xl border border-zinc-700/70 bg-zinc-900/80 ${
               agentsExpanded ? "w-full" : "inline-block max-w-full"
             }`}
@@ -2661,6 +2665,7 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
             }
           >
             <div
+              data-search-collapsed={skillExpanded ? undefined : ""}
               className={`overflow-hidden rounded-2xl border border-zinc-700/70 bg-zinc-900/80 ${
                 skillExpanded ? "w-full" : "inline-block max-w-full"
               }`}
@@ -4588,13 +4593,23 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
     }
   }, [forceExpanded]);
 
-  const wrapSearchableBlock = (contentNode: JSX.Element): JSX.Element => {
+  // Conversation search counts a block from its rendered text only while it
+  // is expanded; a collapsed block shows just a preview.
+  const wrapSearchableBlock = (
+    contentNode: JSX.Element,
+    collapsed = false,
+  ): JSX.Element => {
     if (blockIndex === null || blockIndex < 0) {
       return contentNode;
     }
 
     return (
-      <div data-search-block-index={String(blockIndex)}>{contentNode}</div>
+      <div
+        data-search-block-index={String(blockIndex)}
+        data-search-collapsed={collapsed ? "" : undefined}
+      >
+        {contentNode}
+      </div>
     );
   };
 
@@ -4727,6 +4742,7 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
           </pre>
         )}
       </div>,
+      !expanded,
     );
   }
 
@@ -4787,6 +4803,7 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
           )}
         </div>
       </div>,
+      !expanded,
     );
   }
 
@@ -4847,6 +4864,7 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
           )}
         </div>
       </div>,
+      !expanded,
     );
   }
 
@@ -5017,6 +5035,7 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
           )}
         </div>
       </div>,
+      hasDetails && !isExpanded,
     );
   }
 
@@ -5219,6 +5238,7 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
           )}
         </div>
       </div>,
+      hasContent && !expanded,
     );
   }
 

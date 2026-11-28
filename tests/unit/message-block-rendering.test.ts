@@ -1050,3 +1050,38 @@ test("MessageBlock renders generated images with prompt and status", () => {
   assert.match(html, /src="data:image\/png;base64,aW1hZ2U="/);
   assert.match(html, /bg-zinc-900/);
 });
+
+test("MessageBlock marks collapsed blocks so conversation search keeps their estimated matches", () => {
+  const html = renderMessageBlock({
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Visible answer" },
+        { type: "thinking", thinking: "Hidden thinking" },
+        {
+          type: "tool_use",
+          id: "shell-1",
+          name: "exec_command",
+          input: { cmd: "echo visible" },
+        },
+        {
+          type: "tool_result",
+          tool_use_id: "shell-1",
+          content: "collapsed output",
+        },
+      ],
+    },
+  });
+  const blockAttributes = Array.from(
+    html.matchAll(/<div data-search-block-index="(\d+)"([^>]*)>/g),
+    ([, index, rest]) => [index, rest.includes("data-search-collapsed")],
+  );
+
+  assert.deepEqual(blockAttributes, [
+    ["0", false],
+    ["1", true],
+    ["2", false],
+    ["3", true],
+  ]);
+});

@@ -66,7 +66,6 @@ import {
   USER_INPUT_OTHER_OPTION_LABEL,
   type UserInputAnswerDraft,
 } from "../utils";
-import { getSearchableToolUseText } from "../message-block-utils";
 import { normalizeToolUse } from "../tool-use-normalization";
 import {
   getCollapsedViewportLine,
@@ -76,8 +75,30 @@ import {
 import { mergeDisplayConversationMessages } from "../conversation-message-merge";
 import { computeRailScrollDelta } from "../rail-scroll-utils";
 import { shouldToggleCollapsedSegmentFromContentClick } from "../segment-toggle-click";
-import { findConversationSearchMatches } from "../conversation-search";
-import { getAnswerRestriction } from "../../api/conversation-item-metadata";
+import {
+  countConversationSearchMatches,
+  findConversationSearchAnchor,
+  getConversationSearchMatchIndex,
+  getConversationSearchTotal,
+  normalizeConversationSearchQuery,
+  resolveConversationSearchPosition,
+  stepConversationSearchPosition,
+  type ConversationSearchDirection,
+  type ConversationSearchPosition,
+} from "../conversation-search";
+import {
+  buildConversationSearchUnits,
+  type ConversationSearchUnit,
+} from "../conversation-search-units";
+import {
+  clearConversationSearchHighlights,
+  collectConversationSearchMessageRoots,
+  createConversationSearchRange,
+  createConversationSearchScanCache,
+  scanConversationSearchUnit,
+  setConversationSearchHighlights,
+  type ConversationSearchDomMatch,
+} from "../conversation-search-dom";
 import { isVisibleConversationMessage } from "../../api/conversation-pagination";
 import {
   deriveAiTerminalStepStatesByMessageKey,
@@ -102,6 +123,7 @@ import {
 } from "../conversation-turn-actions";
 import {
   captureConversationScrollAnchor,
+  getTopVisibleMessageNumber,
   restoreConversationScrollAnchor,
   type ConversationScrollAnchor,
 } from "../conversation-scroll-position";
@@ -110,9 +132,8 @@ const SCROLL_THRESHOLD_PX = 1;
 const USER_INPUT_POLL_INTERVAL_MS = 1200;
 const APPROVAL_POLL_INTERVAL_MS = 1200;
 const MESSAGES_PER_PAGE = 100;
-const SEARCH_MATCH_SELECTOR = "[data-conversation-search-match]";
 
-type SearchDirection = "next" | "previous";
+type SearchDirection = ConversationSearchDirection;
 
 export interface SessionSearchStatus {
   totalMatches: number;
@@ -133,15 +154,6 @@ interface PagedMessageEntry {
   timestampAlignment: string;
   group: "default" | "important";
   pendingUserMessage: PendingUserMessage | null;
-}
-
-interface ConversationSearchMatchTarget {
-  entryKey: string;
-  page: number;
-  pageMatchIndex: number;
-  targetMatchIndex: number;
-  forcePrimaryExpanded: boolean;
-  forceBlockIndex: number | null;
 }
 
 export interface TurnLifecycleEvent {
@@ -173,37 +185,13 @@ function getConversationEntryKey(
   );
 }
 
-function formatSearchableReasoningText(text: string): string {
-  return sanitizeText(text)
-    .trim()
-    .replace(/^\*\*(.*?)\*\*$/s, "$1")
-    .trim();
-}
-
-function stringifySearchableContent(value: unknown): string {
-  if (typeof value === "string") {
-    return sanitizeText(value).trim();
-  }
-
-  if (
-    value !== undefined &&
-    (typeof value === "object" ||
-      typeof value === "number" ||
-      typeof value === "boolean")
-  ) {
-    try {
-      return sanitizeText(JSON.stringify(value, null, 2) ?? "").trim();
-    } catch {
-      return sanitizeText(String(value)).trim();
-    }
-  }
-
-  return "";
+interface SearchScrollTarget {
+  getBoundingClientRect(): DOMRect;
 }
 
 function scrollSearchMatchWithinAncestor(
   ancestor: HTMLElement,
-  target: HTMLElement,
+  target: SearchScrollTarget,
 ): void {
   const ancestorRect = ancestor.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
@@ -227,9 +215,10 @@ function scrollSearchMatchWithinAncestor(
 
 function scrollSearchMatchWithinNestedContainers(
   container: HTMLElement,
-  target: HTMLElement,
+  startElement: HTMLElement | null,
+  target: SearchScrollTarget,
 ): void {
-  let currentAncestor = target.parentElement;
+  let currentAncestor = startElement;
 
   while (currentAncestor && currentAncestor !== container) {
     if (
@@ -359,156 +348,6 @@ interface SessionViewProps {
     message: ConversationMessage,
     action: ConversationTurnAction,
   ) => void;
-}
-
-function clearConversationSearchHighlights(root: ParentNode): void {
-  const matches = Array.from(
-    root.querySelectorAll<HTMLElement>(SEARCH_MATCH_SELECTOR),
-  );
-
-  for (const match of matches) {
-    const parent = match.parentNode;
-    if (!parent) {
-      continue;
-    }
-
-    while (match.firstChild) {
-      parent.insertBefore(match.firstChild, match);
-    }
-    parent.removeChild(match);
-    parent.normalize();
-  }
-}
-
-function collectSearchableTextNodes(root: HTMLElement): Text[] {
-  const textNodes: Text[] = [];
-  const documentRef = root.ownerDocument;
-
-  if (!documentRef) {
-    return textNodes;
-  }
-
-  const walker = documentRef.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      if (!(node instanceof Text)) {
-        return NodeFilter.FILTER_REJECT;
-      }
-
-      if (node.nodeValue?.length === 0) {
-        return NodeFilter.FILTER_REJECT;
-      }
-
-      const parentElement = node.parentElement;
-      if (!parentElement) {
-        return NodeFilter.FILTER_REJECT;
-      }
-
-      if (parentElement.closest("script, style, textarea, input")) {
-        return NodeFilter.FILTER_REJECT;
-      }
-
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
-
-  let current = walker.nextNode();
-  while (current) {
-    if (current instanceof Text) {
-      textNodes.push(current);
-    }
-    current = walker.nextNode();
-  }
-
-  return textNodes;
-}
-
-function wrapConversationSearchSegments(
-  textNodes: readonly Text[],
-  matches: ReturnType<typeof findConversationSearchMatches>,
-): HTMLElement[][] {
-  const wrappedByMatchIndex: HTMLElement[][] = matches.map(() => []);
-  const segmentsByNodeIndex = new Map<
-    number,
-    { start: number; end: number; matchIndex: number }[]
-  >();
-
-  matches.forEach((match, matchIndex) => {
-    for (
-      let nodeIndex = match.startFragmentIndex;
-      nodeIndex <= match.endFragmentIndex;
-      nodeIndex++
-    ) {
-      const textNode = textNodes[nodeIndex];
-      if (!textNode) {
-        continue;
-      }
-
-      const start =
-        nodeIndex === match.startFragmentIndex ? match.startOffset : 0;
-      const end =
-        nodeIndex === match.endFragmentIndex
-          ? match.endOffset
-          : textNode.data.length;
-
-      if (start >= end) {
-        continue;
-      }
-
-      const nodeSegments = segmentsByNodeIndex.get(nodeIndex) ?? [];
-      nodeSegments.push({ start, end, matchIndex });
-      segmentsByNodeIndex.set(nodeIndex, nodeSegments);
-    }
-  });
-
-  for (let nodeIndex = 0; nodeIndex < textNodes.length; nodeIndex++) {
-    const originalTextNode = textNodes[nodeIndex];
-    const nodeSegments = segmentsByNodeIndex.get(nodeIndex);
-    if (!originalTextNode || !nodeSegments || nodeSegments.length === 0) {
-      continue;
-    }
-
-    const documentRef = originalTextNode.ownerDocument;
-    if (!documentRef) {
-      continue;
-    }
-
-    const sortedSegments = [...nodeSegments].sort(
-      (left, right) => right.start - left.start,
-    );
-    let workingTextNode = originalTextNode;
-
-    for (const segment of sortedSegments) {
-      if (segment.end < workingTextNode.data.length) {
-        workingTextNode.splitText(segment.end);
-      }
-
-      let middleNode = workingTextNode;
-      if (segment.start > 0) {
-        middleNode = workingTextNode.splitText(segment.start);
-      }
-
-      const highlight = documentRef.createElement("mark");
-      highlight.dataset.conversationSearchMatch = String(segment.matchIndex);
-      highlight.className = "conversation-search-match";
-      middleNode.parentNode?.insertBefore(highlight, middleNode);
-      highlight.appendChild(middleNode);
-      wrappedByMatchIndex[segment.matchIndex]?.push(highlight);
-    }
-  }
-
-  return wrappedByMatchIndex;
-}
-
-function updateConversationSearchMatchFocus(
-  matchGroups: readonly HTMLElement[][],
-  activeMatchIndex: number | null,
-): void {
-  matchGroups.forEach((matchGroup, matchIndex) => {
-    const isActive = activeMatchIndex === matchIndex;
-    for (const segment of matchGroup) {
-      segment.classList.toggle("conversation-search-match-active", isActive);
-    }
-  });
 }
 
 function areUserInputRequestsEqual(
@@ -879,9 +718,12 @@ const SessionView = memo(
         null,
       );
       const messageJumpToStartRef = useRef(false);
-      const [activeSearchMatchIndex, setActiveSearchMatchIndex] = useState<
-        number | null
-      >(null);
+      const [searchPosition, setSearchPosition] =
+        useState<ConversationSearchPosition | null>(null);
+      // Bumped when a rendered unit's match count differs from what we knew.
+      const [searchDomRevision, setSearchDomRevision] = useState(0);
+      // Bumped for every navigation, even one that keeps the same match.
+      const [searchFollowRequest, setSearchFollowRequest] = useState(0);
       const [collapsedDefaultSegmentKeys, setCollapsedDefaultSegmentKeys] =
         useState<Record<string, boolean>>({});
       const pendingApprovalByItemId = useMemo(
@@ -944,13 +786,45 @@ const SessionView = memo(
       );
       const railAlignmentEpochRef = useRef(0);
       const railCollapsedByDefaultRef = useRef(railCollapsedByDefault);
-      const searchMatchGroupsRef = useRef<HTMLElement[][]>([]);
-      const conversationSearchMatchCountRef = useRef(0);
       const onConversationSearchStatusChangeRef = useRef(
         onConversationSearchStatusChange,
       );
       const shouldFollowActiveSearchMatchRef = useRef(false);
-      const lastNormalizedConversationSearchQueryRef = useRef("");
+      // Matches are counted per unit (message part). A unit's rendered count
+      // replaces the data estimate once it has been seen fully rendered, and
+      // is kept while its page is unmounted so the total stays stable.
+      const searchDomCountsRef = useRef<{
+        query: string;
+        counts: Map<string, { text: string; count: number }>;
+      }>({ query: "", counts: new Map() });
+      const searchDomMatchesRef = useRef<
+        Map<string, ConversationSearchDomMatch[]>
+      >(new Map());
+      const searchViewRef = useRef<{
+        query: string;
+        units: ConversationSearchUnit[];
+        unitsByKey: Map<string, ConversationSearchUnit>;
+        counts: { key: string; count: number; messageNumber: number }[];
+        position: ConversationSearchPosition | null;
+      }>({
+        query: "",
+        units: [],
+        unitsByKey: new Map(),
+        counts: [],
+        position: null,
+      });
+      const searchDirectionRef = useRef<SearchDirection>("next");
+      const searchIndexRef = useRef<number | null>(null);
+      // Whether the active match was scrolled to since it became active.
+      const searchRevealedRef = useRef(false);
+      const searchAnchorQueryRef = useRef("");
+      const searchFollowIncompleteRef = useRef<{
+        key: string | null;
+        ready: boolean;
+      }>({ key: null, ready: false });
+      const searchHighlightOwnerRef = useRef(
+        `session-view:${Math.random().toString(36).slice(2)}`,
+      );
 
       useEffect(() => {
         onConversationActivityRef.current = onConversationActivity;
@@ -1177,7 +1051,7 @@ const SessionView = memo(
         setCollapsedDefaultSegmentKeys({});
         setCurrentPage(1);
         setMessageJumpTarget(null);
-        setActiveSearchMatchIndex(null);
+        setSearchPosition(null);
         submittingRequestIdsRef.current.clear();
         offsetRef.current = 0;
         historyStartSequenceRef.current = undefined;
@@ -1196,7 +1070,12 @@ const SessionView = memo(
         railButtonRefsRef.current.clear();
         collapsedDefaultSegmentKeysRef.current = {};
         isScrollingProgrammaticallyRef.current = false;
-        searchMatchGroupsRef.current = [];
+        shouldFollowActiveSearchMatchRef.current = false;
+        searchRevealedRef.current = false;
+        searchIndexRef.current = null;
+        searchAnchorQueryRef.current = "";
+        searchDomCountsRef.current = { query: "", counts: new Map() };
+        searchDomMatchesRef.current = new Map();
         if (containerRef.current) {
           containerRef.current.style.overflowAnchor = "none";
         }
@@ -1704,28 +1583,29 @@ const SessionView = memo(
 
       const navigateConversationSearchMatch = useCallback(
         (direction: SearchDirection) => {
+          const { counts, position } = searchViewRef.current;
+          if (getConversationSearchTotal(counts) === 0) {
+            return;
+          }
+
           answerResizeSpaceCleanupRef.current?.();
           setMessageJumpTarget(null);
           setAutoScroll(false);
+          // An active match that was never scrolled to (it became active as
+          // history loaded, or its message changed) is shown first instead
+          // of being skipped.
+          const nextPosition =
+            position && !searchRevealedRef.current
+              ? position
+              : stepConversationSearchPosition(counts, position, direction);
+          searchDirectionRef.current = direction;
+          searchRevealedRef.current = true;
+          searchFollowIncompleteRef.current = { key: null, ready: false };
           shouldFollowActiveSearchMatchRef.current = true;
-          setActiveSearchMatchIndex((currentIndex) => {
-            const matchCount = conversationSearchMatchCountRef.current;
-            if (matchCount === 0) {
-              return null;
-            }
-
-            if (currentIndex === null) {
-              return direction === "previous" ? matchCount - 1 : 0;
-            }
-
-            if (direction === "previous") {
-              return (currentIndex - 1 + matchCount) % matchCount;
-            }
-
-            return (currentIndex + 1) % matchCount;
-          });
+          setSearchPosition(nextPosition);
+          setSearchFollowRequest((request) => request + 1);
         },
-        [],
+        [setAutoScroll],
       );
 
       useImperativeHandle(
@@ -2378,143 +2258,92 @@ const SessionView = memo(
           onTurnAction?.(sessionId, message, action),
         [onTurnAction, sessionId],
       );
-      const conversationSearchMatches = useMemo<
-        ConversationSearchMatchTarget[]
-      >(() => {
-        const normalizedQuery = conversationSearchQuery.trim();
-        if (!conversationSearchOpen || normalizedQuery.length === 0) {
-          return [];
-        }
-
-        const matches: ConversationSearchMatchTarget[] = [];
-        const pageMatchCounts = new Map<number, number>();
-        const targetMatchCounts = new Map<string, number>();
-
-        const appendSearchableText = (
-          entry: PagedMessageEntry,
-          text: string,
-          options?: {
-            forcePrimaryExpanded?: boolean;
-            forceBlockIndex?: number | null;
-          },
-        ) => {
-          const normalizedText = sanitizeText(text).trim();
-          if (normalizedText.length === 0) {
-            return;
-          }
-
-          const fragmentMatches = findConversationSearchMatches(
-            [normalizedText],
-            normalizedQuery,
-          );
-          for (const _match of fragmentMatches) {
-            const pageMatchIndex = pageMatchCounts.get(entry.page) ?? 0;
-            const targetKey = `${entry.entryKey}:${options?.forcePrimaryExpanded === true ? "primary" : "content"}:${options?.forceBlockIndex ?? "none"}`;
-            const targetMatchIndex = targetMatchCounts.get(targetKey) ?? 0;
-            matches.push({
-              entryKey: entry.entryKey,
-              page: entry.page,
-              pageMatchIndex,
-              targetMatchIndex,
-              forcePrimaryExpanded: options?.forcePrimaryExpanded === true,
-              forceBlockIndex: options?.forceBlockIndex ?? null,
-            });
-            pageMatchCounts.set(entry.page, pageMatchIndex + 1);
-            targetMatchCounts.set(targetKey, targetMatchIndex + 1);
-          }
-        };
-
-        for (const entry of visibleMessageEntries) {
-          if (getAnswerRestriction(entry.message.moderation)) continue;
-          const content = entry.message.message?.content;
-
-          if (typeof content === "string") {
-            appendSearchableText(entry, content, {
-              forcePrimaryExpanded: true,
-            });
-            continue;
-          }
-
-          if (!Array.isArray(content)) {
-            continue;
-          }
-
-          for (let blockIndex = 0; blockIndex < content.length; blockIndex++) {
-            const block = content[blockIndex];
-
-            if (block.type === "image") {
-              continue;
-            }
-
-            if (
-              block.type === "tool_result" &&
-              block.tool_use_id &&
-              suppressedRequestUserInputResultIds.has(block.tool_use_id) &&
-              block.is_error !== true
-            ) {
-              continue;
-            }
-
-            if (block.type === "text") {
-              appendSearchableText(entry, block.text ?? "", {
-                forcePrimaryExpanded: true,
-              });
-              continue;
-            }
-
-            if (block.type === "thinking") {
-              appendSearchableText(entry, block.thinking ?? "", {
-                forceBlockIndex: blockIndex,
-              });
-              continue;
-            }
-
-            if (
-              block.type === "reasoning" ||
-              block.type === "agent_reasoning"
-            ) {
-              appendSearchableText(
-                entry,
-                formatSearchableReasoningText(block.text ?? ""),
-                {
-                  forceBlockIndex: blockIndex,
-                },
-              );
-              continue;
-            }
-
-            if (block.type === "tool_use") {
-              appendSearchableText(entry, getSearchableToolUseText(block), {
-                forceBlockIndex: blockIndex,
-              });
-              continue;
-            }
-
-            if (block.type === "tool_result") {
-              appendSearchableText(
-                entry,
-                stringifySearchableContent(block.content),
-                {
-                  forceBlockIndex: blockIndex,
-                },
-              );
-            }
-          }
-        }
-
-        return matches;
+      const normalizedSearchQuery = conversationSearchOpen
+        ? normalizeConversationSearchQuery(conversationSearchQuery)
+        : "";
+      const conversationSearchUnits = useMemo(
+        () =>
+          conversationSearchOpen
+            ? buildConversationSearchUnits(
+                visibleMessageEntries.map((entry) => ({
+                  entryKey: entry.entryKey,
+                  page: entry.page,
+                  messageNumber: entry.visibleIndex + 1,
+                  message: entry.message,
+                })),
+                { suppressedResultIds: suppressedRequestUserInputResultIds },
+              )
+            : [],
+        [
+          conversationSearchOpen,
+          suppressedRequestUserInputResultIds,
+          visibleMessageEntries,
+        ],
+      );
+      const conversationSearchDataCounts = useMemo(
+        () =>
+          conversationSearchUnits.map((unit) =>
+            countConversationSearchMatches(
+              unit.foldedText,
+              normalizedSearchQuery,
+            ),
+          ),
+        [conversationSearchUnits, normalizedSearchQuery],
+      );
+      const conversationSearchUnitCounts = useMemo(() => {
+        const observed =
+          searchDomCountsRef.current.query === normalizedSearchQuery
+            ? searchDomCountsRef.current.counts
+            : null;
+        return conversationSearchUnits.map((unit, index) => {
+          const rendered = observed?.get(unit.key);
+          return {
+            key: unit.key,
+            messageNumber: unit.messageNumber,
+            count:
+              rendered && rendered.text === unit.text
+                ? rendered.count
+                : conversationSearchDataCounts[index],
+          };
+        });
+        // searchDomRevision marks a change in the rendered counts read above.
       }, [
-        conversationSearchOpen,
-        conversationSearchQuery,
-        suppressedRequestUserInputResultIds,
-        visibleMessageEntries,
+        conversationSearchUnits,
+        conversationSearchDataCounts,
+        normalizedSearchQuery,
+        searchDomRevision,
       ]);
-      conversationSearchMatchCountRef.current =
-        conversationSearchMatches.length;
-      const activeSearchMatch =
-        activeSearchMatchIndex === null
-          ? null
-          : (conversationSearchMatches[activeSearchMatchIndex] ?? null);
+      const conversationSearchUnitsByKey = useMemo(
+        () => new Map(conversationSearchUnits.map((unit) => [unit.key, unit])),
+        [conversationSearchUnits],
+      );
+      const totalSearchMatches = useMemo(
+        () => getConversationSearchTotal(conversationSearchUnitCounts),
+        [conversationSearchUnitCounts],
+      );
+      const resolvedSearchPosition = useMemo(
+        () =>
+          resolveConversationSearchPosition(
+            conversationSearchUnitCounts,
+            searchPosition,
+            {
+              direction: searchDirectionRef.current,
+              fallbackIndex: searchIndexRef.current,
+            },
+          ),
+        [conversationSearchUnitCounts, searchPosition],
+      );
+      const activeSearchIndex = getConversationSearchMatchIndex(
+        conversationSearchUnitCounts,
+        resolvedSearchPosition,
+      );
+      const activeSearchUnit = resolvedSearchPosition
+        ? (conversationSearchUnitsByKey.get(resolvedSearchPosition.unitKey) ??
+          null)
+        : null;
+      const activeSearchEntryKey = activeSearchUnit?.entryKey ?? null;
+      const activeSearchBlockIndex = activeSearchUnit?.blockIndex ?? null;
+      const activeSearchPage = activeSearchUnit?.page ?? null;
       const handlePlanAction = useCallback(
         (action: PlanProposalAction, markdown: string) =>
           onPlanAction?.(sessionId, action, markdown) ?? Promise.resolve(false),
@@ -2680,8 +2509,7 @@ const SessionView = memo(
             timestampText,
             timestampAlignment,
           } = entry;
-          const isActiveSearchEntry =
-            activeSearchMatch?.entryKey === entry.entryKey;
+          const isActiveSearchEntry = activeSearchEntryKey === entry.entryKey;
           const aiTerminalMessageKey =
             getAiTerminalMessageKey(message) ?? entry.entryKey;
           const aiTerminalContext =
@@ -2715,7 +2543,9 @@ const SessionView = memo(
                 data-conversation-message={entry.visibleIndex + 1}
                 data-message-hover
               >
-                <MessageBlock message={message} userTone="pending" />
+                <div data-search-message>
+                  <MessageBlock message={message} userTone="pending" />
+                </div>
                 {pendingMessage.steered &&
                 pendingMessage.status !== "queued" ? (
                   <div className="mt-1 text-right text-[11px] text-zinc-500">
@@ -2797,64 +2627,69 @@ const SessionView = memo(
               data-conversation-message={entry.visibleIndex + 1}
               data-message-hover
             >
-              <MessageBlock
-                message={message}
-                sessionId={sessionId}
-                aiTerminalContext={aiTerminalContext}
-                isAgentsBootstrap={message === agentsBootstrapMessage}
-                searchForcePrimaryExpanded={
-                  isActiveSearchEntry &&
-                  activeSearchMatch?.forcePrimaryExpanded === true
-                }
-                searchForceBlockIndex={
-                  isActiveSearchEntry
-                    ? (activeSearchMatch?.forceBlockIndex ?? null)
-                    : null
-                }
-                fallbackToolMap={toolMapByCallId}
-                fallbackToolInputMap={toolInputMapByCallId}
-                fallbackToolTimestampMap={toolTimestampMapByCallId}
-                onPlanAction={onPlanAction ? handlePlanAction : undefined}
-                onFilePathLinkClick={onFilePathLinkClick}
-                onEditMessage={handleEditMessage}
-                turnActionRole={
-                  onTurnAction ? getMessageTurnRole(message, turnPrompts) : null
-                }
-                turnActionBusy={
-                  !turnActionsRunning
-                    ? "idle"
-                    : messageTurnId(message) === inProgressTurnId
-                      ? "turn"
-                      : "thread"
-                }
-                onTurnAction={onTurnAction ? handleTurnAction : undefined}
-                pendingUserInputRequests={
-                  usesUserInputState ? answerableUserInputRequests : undefined
-                }
-                selectedUserInputAnswers={
-                  usesUserInputState ? selectedUserInputAnswers : undefined
-                }
-                submittingUserInputRequestIds={
-                  usesUserInputState ? submittingUserInputRequestIds : undefined
-                }
-                onSelectUserInputOption={
-                  usesUserInputState ? handleSelectUserInputOption : undefined
-                }
-                onChangeUserInputOtherText={
-                  usesUserInputState
-                    ? handleChangeUserInputOtherText
-                    : undefined
-                }
-                onSubmitUserInputAnswers={
-                  usesUserInputState ? handleSubmitUserInputAnswers : undefined
-                }
-                resolvedUserInputAnswersByItemId={
-                  resolvedUserInputAnswersByItemId
-                }
-                suppressedRequestUserInputResultIds={
-                  suppressedRequestUserInputResultIds
-                }
-              />
+              <div data-search-message>
+                <MessageBlock
+                  message={message}
+                  sessionId={sessionId}
+                  aiTerminalContext={aiTerminalContext}
+                  isAgentsBootstrap={message === agentsBootstrapMessage}
+                  searchForcePrimaryExpanded={
+                    isActiveSearchEntry && activeSearchBlockIndex === null
+                  }
+                  searchForceBlockIndex={
+                    isActiveSearchEntry ? activeSearchBlockIndex : null
+                  }
+                  fallbackToolMap={toolMapByCallId}
+                  fallbackToolInputMap={toolInputMapByCallId}
+                  fallbackToolTimestampMap={toolTimestampMapByCallId}
+                  onPlanAction={onPlanAction ? handlePlanAction : undefined}
+                  onFilePathLinkClick={onFilePathLinkClick}
+                  onEditMessage={handleEditMessage}
+                  turnActionRole={
+                    onTurnAction
+                      ? getMessageTurnRole(message, turnPrompts)
+                      : null
+                  }
+                  turnActionBusy={
+                    !turnActionsRunning
+                      ? "idle"
+                      : messageTurnId(message) === inProgressTurnId
+                        ? "turn"
+                        : "thread"
+                  }
+                  onTurnAction={onTurnAction ? handleTurnAction : undefined}
+                  pendingUserInputRequests={
+                    usesUserInputState ? answerableUserInputRequests : undefined
+                  }
+                  selectedUserInputAnswers={
+                    usesUserInputState ? selectedUserInputAnswers : undefined
+                  }
+                  submittingUserInputRequestIds={
+                    usesUserInputState
+                      ? submittingUserInputRequestIds
+                      : undefined
+                  }
+                  onSelectUserInputOption={
+                    usesUserInputState ? handleSelectUserInputOption : undefined
+                  }
+                  onChangeUserInputOtherText={
+                    usesUserInputState
+                      ? handleChangeUserInputOtherText
+                      : undefined
+                  }
+                  onSubmitUserInputAnswers={
+                    usesUserInputState
+                      ? handleSubmitUserInputAnswers
+                      : undefined
+                  }
+                  resolvedUserInputAnswersByItemId={
+                    resolvedUserInputAnswersByItemId
+                  }
+                  suppressedRequestUserInputResultIds={
+                    suppressedRequestUserInputResultIds
+                  }
+                />
+              </div>
               {taskCompletion && (
                 <TaskAnswerActions
                   key={`${sessionId}:${taskCompletion.sequence ?? taskCompletion.uuid ?? taskCompletion.turnId}`}
@@ -2874,7 +2709,8 @@ const SessionView = memo(
           );
         },
         [
-          activeSearchMatch,
+          activeSearchBlockIndex,
+          activeSearchEntryKey,
           aiTerminalTerminalId,
           agentsBootstrapMessage,
           completedTaskAnswers,
@@ -3041,57 +2877,97 @@ const SessionView = memo(
         scrollToBottom,
       ]);
 
-      useEffect(() => {
-        const normalizedQuery = conversationSearchQuery.trim();
-        const queryChanged =
-          normalizedQuery !== lastNormalizedConversationSearchQueryRef.current;
-        lastNormalizedConversationSearchQueryRef.current = normalizedQuery;
+      const renderedVirtualPagesRef = useRef(virtualPages);
+      const searchIncompleteRegionsRef = useRef<Map<string, HTMLElement>>(
+        new Map(),
+      );
+      const searchMutationObserverRef = useRef<MutationObserver | null>(null);
 
-        if (!conversationSearchOpen || normalizedQuery.length === 0) {
-          shouldFollowActiveSearchMatchRef.current = false;
-          setActiveSearchMatchIndex(null);
+      useLayoutEffect(() => {
+        renderedVirtualPagesRef.current = virtualPages;
+        searchViewRef.current = {
+          query: normalizedSearchQuery,
+          units: conversationSearchUnits,
+          unitsByKey: conversationSearchUnitsByKey,
+          counts: conversationSearchUnitCounts,
+          position: resolvedSearchPosition,
+        };
+        if (activeSearchIndex !== null) {
+          searchIndexRef.current = activeSearchIndex;
+        }
+      });
+
+      // Store the occurrence the counts resolved to, so the active match stays
+      // on the same text while messages stream in or older history loads.
+      useLayoutEffect(() => {
+        if (resolvedSearchPosition === searchPosition) {
           return;
         }
-
-        if (conversationSearchMatches.length === 0) {
+        if (resolvedSearchPosition === null) {
           shouldFollowActiveSearchMatchRef.current = false;
-          setActiveSearchMatchIndex(null);
-          return;
         }
-
-        if (queryChanged) {
-          shouldFollowActiveSearchMatchRef.current = true;
+        if (!shouldFollowActiveSearchMatchRef.current) {
+          searchRevealedRef.current = false;
         }
+        setSearchPosition(resolvedSearchPosition);
+      }, [resolvedSearchPosition, searchPosition]);
 
-        setActiveSearchMatchIndex((currentIndex) => {
+      // A new query (or reopening the search) starts at the first match at or
+      // after the reading position, like a browser find.
+      useLayoutEffect(() => {
+        const findAnchor = () => {
+          const container = containerRef.current;
+          return findConversationSearchAnchor(
+            conversationSearchUnitCounts,
+            container ? getTopVisibleMessageNumber(container) : null,
+          );
+        };
+        if (normalizedSearchQuery === searchAnchorQueryRef.current) {
           if (
-            currentIndex === null ||
-            currentIndex >= conversationSearchMatches.length
+            normalizedSearchQuery.length > 0 &&
+            searchPosition === null &&
+            totalSearchMatches > 0
           ) {
-            return 0;
+            // Matches arrived after the query, for example while history
+            // loads. Select one without moving the reader.
+            searchRevealedRef.current = false;
+            setSearchPosition(findAnchor());
           }
+          return;
+        }
 
-          return currentIndex;
-        });
+        searchAnchorQueryRef.current = normalizedSearchQuery;
+        searchDirectionRef.current = "next";
+        searchFollowIncompleteRef.current = { key: null, ready: false };
+        const anchor = normalizedSearchQuery.length > 0 ? findAnchor() : null;
+        shouldFollowActiveSearchMatchRef.current = anchor !== null;
+        searchRevealedRef.current = anchor !== null;
+        setSearchPosition(anchor);
+        if (anchor) {
+          setSearchFollowRequest((request) => request + 1);
+        }
       }, [
-        conversationSearchMatches.length,
-        conversationSearchOpen,
-        conversationSearchQuery,
+        conversationSearchUnitCounts,
+        normalizedSearchQuery,
+        searchPosition,
+        totalSearchMatches,
       ]);
 
+      // Mount the active match's page and expand its collapsed group. Its
+      // block is expanded by MessageBlock through the search force props.
       useEffect(() => {
-        if (!activeSearchMatch) {
+        if (
+          activeSearchEntryKey === null ||
+          activeSearchPage === null ||
+          !shouldFollowActiveSearchMatchRef.current
+        ) {
           return;
         }
 
-        if (!shouldFollowActiveSearchMatchRef.current) {
-          return;
-        }
-
-        if (!chunksByPage.has(activeSearchMatch.page)) {
+        if (!chunksByPage.has(activeSearchPage)) {
           setAutoScroll(false);
-          setCurrentPage(activeSearchMatch.page);
-          pageVirtualizer.scrollToIndex(activeSearchMatch.page - 1, {
+          setCurrentPage(activeSearchPage);
+          pageVirtualizer.scrollToIndex(activeSearchPage - 1, {
             align: "start",
           });
           programmaticScrollTopRef.current =
@@ -3099,177 +2975,297 @@ const SessionView = memo(
           return;
         }
 
-        const segmentKey = pagedEntrySegmentKeys.get(
-          activeSearchMatch.entryKey,
-        );
+        const segmentKey = pagedEntrySegmentKeys.get(activeSearchEntryKey);
         if (segmentKey) {
           expandDefaultSegmentForSearch(segmentKey);
         }
       }, [
-        activeSearchMatch,
-        expandDefaultSegmentForSearch,
+        activeSearchEntryKey,
+        activeSearchPage,
+        searchFollowRequest,
         chunksByPage,
+        expandDefaultSegmentForSearch,
         pageVirtualizer,
         pagedEntrySegmentKeys,
+        setAutoScroll,
       ]);
 
-      useLayoutEffect(() => {
-        const contentNode = contentRef.current;
-        if (!contentNode) {
-          searchMatchGroupsRef.current = [];
+      const followActiveSearchMatch = useCallback(() => {
+        if (!shouldFollowActiveSearchMatchRef.current) {
           return;
         }
 
-        clearConversationSearchHighlights(contentNode);
-        searchMatchGroupsRef.current = [];
-
-        const normalizedQuery = conversationSearchQuery.trim();
-        if (!conversationSearchOpen || normalizedQuery.length === 0) {
-          return;
-        }
-
-        const textNodes = collectSearchableTextNodes(contentNode);
-        const matches = findConversationSearchMatches(
-          textNodes.map((node) => node.data),
-          normalizedQuery,
-        );
-        const matchGroups = wrapConversationSearchSegments(textNodes, matches);
-        searchMatchGroupsRef.current = matchGroups;
-
-        return () => {
-          clearConversationSearchHighlights(contentNode);
-          searchMatchGroupsRef.current = [];
-        };
-      }, [
-        conversationSearchOpen,
-        conversationSearchQuery,
-        messages,
-        pendingUserMessages,
-        pagedMessageChunks,
-        collapsedDefaultSegmentKeys,
-        summary,
-      ]);
-
-      useEffect(() => {
-        onConversationSearchStatusChangeRef.current?.({
-          totalMatches: conversationSearchMatches.length,
-          activeMatchIndex: activeSearchMatchIndex,
-        });
-      }, [activeSearchMatchIndex, conversationSearchMatches.length]);
-
-      useLayoutEffect(() => {
         const container = containerRef.current;
-        const matchGroups = searchMatchGroupsRef.current;
-        if (!container || matchGroups.length === 0) {
+        const virtualizer = pageVirtualizerRef.current;
+        const { position, unitsByKey } = searchViewRef.current;
+        const unit = position ? unitsByKey.get(position.unitKey) : undefined;
+        // A position set in this commit is read after the next render.
+        if (!position || !unit || !container || !virtualizer) {
           return;
         }
 
-        if (!activeSearchMatch) {
-          updateConversationSearchMatchFocus(matchGroups, null);
-          return;
-        }
-
-        if (shouldFollowActiveSearchMatchRef.current) {
-          // A newly mounted neighbor can replace an estimated height. Wait for
-          // its measured offsets to paint before centering the search result.
-          for (const page of container.querySelectorAll<HTMLDivElement>(
-            "[data-conversation-page]",
-          )) {
-            pageVirtualizer.measureElement(page);
-          }
-          const renderedPage = virtualPages.find(
-            (page) => page.index === activeSearchMatch.page - 1,
-          );
-          const measuredPage = pageVirtualizer
-            .getVirtualItems()
-            .find((page) => page.index === activeSearchMatch.page - 1);
-          if (
-            !renderedPage ||
-            !measuredPage ||
-            renderedPage.start !== measuredPage.start ||
-            renderedPage.size !== measuredPage.size
-          ) {
-            return;
-          }
-        }
-
-        const contentNode = contentRef.current;
-        const entryRoot =
-          contentNode &&
-          Array.from(
-            contentNode.querySelectorAll<HTMLElement>("[data-search-entry]"),
-          ).find(
-            (node) =>
-              node.getAttribute("data-search-entry") ===
-              activeSearchMatch.entryKey,
-          );
-        const scopedRoot =
-          entryRoot && activeSearchMatch.forceBlockIndex !== null
-            ? (entryRoot.querySelector<HTMLElement>(
-                `[data-search-block-index="${activeSearchMatch.forceBlockIndex}"]`,
-              ) ?? entryRoot)
-            : entryRoot;
-
-        const scopedMatches = scopedRoot
-          ? Array.from(
-              scopedRoot.querySelectorAll<HTMLElement>(SEARCH_MATCH_SELECTOR),
-            )
-          : [];
-        const uniqueMatchIndexes = Array.from(
-          new Set(
-            scopedMatches
-              .map((node) =>
-                Number.parseInt(
-                  node.dataset.conversationSearchMatch ?? "-1",
-                  10,
-                ),
-              )
-              .filter((value) => Number.isFinite(value) && value >= 0),
-          ),
+        const matches = searchDomMatchesRef.current.get(unit.key);
+        const incompleteRegion = searchIncompleteRegionsRef.current.get(
+          unit.key,
         );
-        const activePageMatchIndex =
-          uniqueMatchIndexes[activeSearchMatch.targetMatchIndex] ?? null;
+        if (!matches && !incompleteRegion) {
+          // The unit is not rendered yet.
+          return;
+        }
 
-        updateConversationSearchMatchFocus(matchGroups, activePageMatchIndex);
-
+        // A newly mounted neighbor can replace an estimated height. Wait for
+        // its measured offsets to paint before centering the search result.
+        for (const page of container.querySelectorAll<HTMLDivElement>(
+          "[data-conversation-page]",
+        )) {
+          virtualizer.measureElement(page);
+        }
+        const renderedPage = renderedVirtualPagesRef.current.find(
+          (page) => page.index === unit.page - 1,
+        );
+        const measuredPage = virtualizer
+          .getVirtualItems()
+          .find((page) => page.index === unit.page - 1);
         if (
-          activePageMatchIndex === null ||
-          !shouldFollowActiveSearchMatchRef.current
+          !renderedPage ||
+          !measuredPage ||
+          renderedPage.start !== measuredPage.start ||
+          renderedPage.size !== measuredPage.size
         ) {
           return;
         }
 
-        const activeMatch = matchGroups[activePageMatchIndex]?.[0];
-        if (!activeMatch) {
-          return;
+        let target: SearchScrollTarget;
+        let startElement: HTMLElement | null;
+        if (matches) {
+          const match = matches[position.ordinal];
+          const range = match ? createConversationSearchRange(match) : null;
+          if (!match || !range) {
+            // The rendered count changed; the position resolves next render.
+            return;
+          }
+          target = range;
+          startElement = match.startContainer.parentElement;
+        } else {
+          // Still collapsed after the forced expansion had a chance to apply
+          // (a collapse the search does not control). Show the part itself.
+          const pending = searchFollowIncompleteRef.current;
+          if (pending.key !== unit.key) {
+            searchFollowIncompleteRef.current = { key: unit.key, ready: false };
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                if (searchFollowIncompleteRef.current.key === unit.key) {
+                  searchFollowIncompleteRef.current.ready = true;
+                  followActiveSearchMatch();
+                }
+              });
+            });
+            return;
+          }
+          if (!pending.ready || !incompleteRegion) {
+            return;
+          }
+          target = incompleteRegion;
+          startElement = incompleteRegion.parentElement;
         }
 
-        scrollSearchMatchWithinNestedContainers(container, activeMatch);
-
+        scrollSearchMatchWithinNestedContainers(
+          container,
+          startElement,
+          target,
+        );
         const containerRect = container.getBoundingClientRect();
-        const matchRect = activeMatch.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const offsetFromTop =
+          targetRect.height > container.clientHeight * 0.8
+            ? container.clientHeight * 0.1
+            : container.clientHeight / 2 - targetRect.height / 2;
         const targetScrollTop =
           container.scrollTop +
-          (matchRect.top - containerRect.top) -
-          container.clientHeight / 2 +
-          matchRect.height / 2;
+          (targetRect.top - containerRect.top) -
+          offsetFromTop;
 
         setAutoScroll(false);
         isScrollingProgrammaticallyRef.current = true;
         // Replace the page jump's pending alignment with the match position.
-        pageVirtualizer.scrollToOffset(Math.max(targetScrollTop, 0));
+        virtualizer.scrollToOffset(Math.max(targetScrollTop, 0));
         programmaticScrollTopRef.current = container.scrollTop;
         requestAnimationFrame(() => {
           isScrollingProgrammaticallyRef.current = false;
         });
         shouldFollowActiveSearchMatchRef.current = false;
+      }, [setAutoScroll]);
+
+      // A pass over the rendered units: their matches become the highlights
+      // and, once a unit is fully rendered, its count replaces the estimate.
+      // With `changedEntryKeys`, only those messages are scanned again.
+      const runConversationSearchScan = useCallback(
+        (changedEntryKeys: ReadonlySet<string> | null = null) => {
+          const owner = searchHighlightOwnerRef.current;
+          const pages = pagesRef.current;
+          const view = searchViewRef.current;
+          if (!pages || view.query.length === 0) {
+            searchDomMatchesRef.current = new Map();
+            searchIncompleteRegionsRef.current = new Map();
+            clearConversationSearchHighlights(owner);
+            return;
+          }
+
+          if (searchDomCountsRef.current.query !== view.query) {
+            searchDomCountsRef.current = {
+              query: view.query,
+              counts: new Map(),
+            };
+            changedEntryKeys = null;
+          }
+          const renderedCounts = searchDomCountsRef.current.counts;
+          const previousMatches = searchDomMatchesRef.current;
+          const previousIncomplete = searchIncompleteRegionsRef.current;
+          const roots = collectConversationSearchMessageRoots(pages);
+          const cache = createConversationSearchScanCache();
+          const matchesByUnit = new Map<string, ConversationSearchDomMatch[]>();
+          const incompleteRegions = new Map<string, HTMLElement>();
+          const allMatches: ConversationSearchDomMatch[] = [];
+          let countsChanged = false;
+
+          view.units.forEach((unit, index) => {
+            if (changedEntryKeys && !changedEntryKeys.has(unit.entryKey)) {
+              const kept = previousMatches.get(unit.key);
+              if (kept) {
+                matchesByUnit.set(unit.key, kept);
+                for (const match of kept) {
+                  allMatches.push(match);
+                }
+              }
+              const keptRegion = previousIncomplete.get(unit.key);
+              if (keptRegion) {
+                incompleteRegions.set(unit.key, keptRegion);
+              }
+              return;
+            }
+
+            const root = roots.get(unit.entryKey);
+            const scan = root
+              ? scanConversationSearchUnit(root, unit, view.query, cache)
+              : null;
+            if (!scan) {
+              return;
+            }
+            if (!scan.complete) {
+              incompleteRegions.set(unit.key, scan.region);
+              return;
+            }
+            matchesByUnit.set(unit.key, scan.matches);
+            for (const match of scan.matches) {
+              allMatches.push(match);
+            }
+            renderedCounts.set(unit.key, {
+              text: unit.text,
+              count: scan.matches.length,
+            });
+            if (view.counts[index]?.count !== scan.matches.length) {
+              countsChanged = true;
+            }
+          });
+
+          searchDomMatchesRef.current = matchesByUnit;
+          searchIncompleteRegionsRef.current = incompleteRegions;
+          const activeMatch = view.position
+            ? (matchesByUnit.get(view.position.unitKey)?.[
+                view.position.ordinal
+              ] ?? null)
+            : null;
+          setConversationSearchHighlights(owner, allMatches, activeMatch);
+          if (countsChanged) {
+            setSearchDomRevision((revision) => revision + 1);
+          }
+          followActiveSearchMatch();
+        },
+        [followActiveSearchMatch],
+      );
+
+      useLayoutEffect(() => {
+        runConversationSearchScan();
+        // This commit's mutations are already scanned.
+        searchMutationObserverRef.current?.takeRecords();
       }, [
-        activeSearchMatch,
-        pagedMessageChunks,
-        collapsedDefaultSegmentKeys,
-        pageVirtualizer,
-        virtualPages,
+        runConversationSearchScan,
+        normalizedSearchQuery,
+        conversationSearchUnits,
+        resolvedSearchPosition,
+        searchFollowRequest,
+        loading,
       ]);
+
+      useLayoutEffect(() => {
+        if (shouldFollowActiveSearchMatchRef.current) {
+          followActiveSearchMatch();
+        }
+      }, [followActiveSearchMatch, virtualPages]);
+
+      // Children change the DOM without rendering this view (a block being
+      // expanded, a translation, streamed text); rescan the changed messages.
+      const conversationSearchActive = normalizedSearchQuery.length > 0;
+      useEffect(() => {
+        const pages = pagesRef.current;
+        if (
+          !conversationSearchActive ||
+          !pages ||
+          typeof MutationObserver === "undefined"
+        ) {
+          return;
+        }
+
+        const observer = new MutationObserver((records) => {
+          const changedEntryKeys = new Set<string>();
+          for (const record of records) {
+            const target =
+              record.target instanceof Element
+                ? record.target
+                : record.target.parentElement;
+            const entryKey = target
+              ?.closest("[data-search-entry]")
+              ?.getAttribute("data-search-entry");
+            if (!target || !pages.contains(target) || !entryKey) {
+              // Messages were added, removed or regrouped.
+              runConversationSearchScan();
+              return;
+            }
+            changedEntryKeys.add(entryKey);
+          }
+          if (changedEntryKeys.size > 0) {
+            runConversationSearchScan(changedEntryKeys);
+          }
+        });
+        observer.observe(pages, {
+          attributeFilter: ["open", "hidden", "data-search-collapsed"],
+          attributes: true,
+          characterData: true,
+          childList: true,
+          subtree: true,
+        });
+        searchMutationObserverRef.current = observer;
+        return () => {
+          observer.disconnect();
+          if (searchMutationObserverRef.current === observer) {
+            searchMutationObserverRef.current = null;
+          }
+        };
+      }, [conversationSearchActive, loading, runConversationSearchScan]);
+
+      useEffect(() => {
+        const owner = searchHighlightOwnerRef.current;
+        return () => {
+          clearConversationSearchHighlights(owner);
+        };
+      }, []);
+
+      useEffect(() => {
+        onConversationSearchStatusChangeRef.current?.({
+          totalMatches: totalSearchMatches,
+          activeMatchIndex: activeSearchIndex,
+        });
+      }, [activeSearchIndex, totalSearchMatches]);
 
       const hasSessionShortcut =
         workflowShortcut !== null ||
