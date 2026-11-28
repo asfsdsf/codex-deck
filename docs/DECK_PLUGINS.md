@@ -40,8 +40,9 @@ use the test kit.
 the core services, the plugin manager, the session list, the left and right
 panes, Terminal, Workflow, Files, Git, Tasks, Skills, Hooks, Process,
 Diagnostics, Daybreak, experimental settings, transcript export, recaps,
-usage, translation and memory insights. Built-ins and installed packages use
-the same server context and the same client context. A built-in differs only
+usage, translation, memory insights, and computer and browser use. Built-ins
+and installed packages use the same server context and the same client
+context. A built-in differs only
 in where its code comes from (bundled with Codex Deck), in its client pieces
 (React components instead of mountables), and in being allowed to provide
 services under any name. Core, the plugin manager and Sessions are required;
@@ -745,7 +746,7 @@ turned into jobs reject with a `PluginServiceError` that also has `code`).
 | View     | `views.register({ id, title, description?, component })`                                                 | A dialog opened with `navigate.view(id, args)`. Receives `ViewProps`.                                                                       |
 | Pane     | `panes.register(side, { id, title, description?, icon?, order?, component, requiresSession?, onOpen? })` | `"left"`: a left-pane navigation entry. `"right"`: a right-pane tool. Panes stay mounted while hidden (`active` is false).                  |
 | Layout   | `layouts.register(side, { component, priority? })`                                                       | Replaces a whole side of the app; the highest priority wins (ties: packages, then the newest). Receives `{ context, side, active, close }`. |
-| Settings | `settings.register({ id?, title, description?, order?, component })`                                     | A section of **Settings**; `navigate.settings()` opens it. Receives `ViewProps`.                                                            |
+| Settings | `settings.register({ id?, title, description?, icon?, order?, component })`                              | A section of **Settings**, listed with `icon` (default: a package); `navigate.settings()` opens it. Receives `ViewProps`.                   |
 | Command  | `commands.register({ id, title, description, run, supportsInlineArgs?, requiresSession? })`              | `/<id>` in the composer; `run({ args, context })`. The app's own commands keep their names; among plugins the first registration wins.      |
 | Toggle   | `session.toggle({ label, icon?, indicator? })`                                                           | A per-session switch; see below.                                                                                                            |
 | Tip      | `session.tip({ component? })`                                                                            | This plugin's status for the selected session; see below.                                                                                   |

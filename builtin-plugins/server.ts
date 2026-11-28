@@ -1,6 +1,8 @@
 import type { Hono } from "hono";
 import type { PluginContext, PluginDefinition } from "../api/plugins/types";
 import type { CodexFacadeService } from "../api/plugins/core/types";
+import { browserUseServer } from "./browser-use/server";
+import { computerUseServer } from "./computer-use/server";
 import { registerFeatureRoutes as daybreak } from "./daybreak/server";
 import { registerFeatureRoutes as diagnostics } from "./diagnostics/server";
 import { registerFeatureRoutes as experimental } from "./experimental/server";
@@ -73,6 +75,8 @@ export function builtinServerDefinitions(
         registerMemoryInsightRoutes(ctx.routes, codexOf(ctx));
       },
     },
+    "codex-deck.computer-use": computerUseServer(),
+    "codex-deck.browser-use": browserUseServer(),
     ...(options.panes ? paneServerDefinitions(options.panes) : {}),
   };
 }

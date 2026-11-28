@@ -134,6 +134,8 @@ import {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_MODEL_LIMIT = 200;
+/** A bare TOML key, so `mcp_servers.<name>` stays a two-segment key path. */
+const MCP_SERVER_CONFIG_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const MODELS_CACHE_TTL_MS = 30_000;
 const PROVIDER_MODELS_REQUEST_TIMEOUT_MS = 10_000;
 const COLLABORATION_MODES_CACHE_TTL_MS = 30_000;
@@ -1522,6 +1524,46 @@ export class CodexAppServerClient {
     this.mcpUpdates = [];
     this.notifyNativeState("mcp");
     this.notifyNativeState("diagnostics");
+  }
+  /** The `[mcp_servers]` tables of the effective home config, by name. */
+  public async readMcpServerConfigs(): Promise<
+    Record<string, Record<string, unknown>>
+  > {
+    const result = asRecord(
+      await this.request("config/read", { includeLayers: false }),
+    );
+    const servers = asRecord(asRecord(result?.config)?.mcp_servers) ?? {};
+    const entries: Record<string, Record<string, unknown>> = {};
+    for (const [name, value] of Object.entries(servers)) {
+      const entry = asRecord(value);
+      if (entry) entries[name] = entry;
+    }
+    return entries;
+  }
+  /**
+   * Writes (or, with `null`, removes) `[mcp_servers.<name>]` in the user
+   * config.toml through Codex's own editor, then reloads MCP servers.
+   */
+  public async writeMcpServerConfig(
+    name: string,
+    value: Record<string, unknown> | null,
+  ): Promise<void> {
+    if (!MCP_SERVER_CONFIG_NAME.test(name)) {
+      throw new Error(`Invalid MCP server name: ${name}`);
+    }
+    const result = asRecord(
+      await this.request("config/value/write", {
+        keyPath: `mcp_servers.${name}`,
+        value,
+        mergeStrategy: "replace",
+      }),
+    );
+    if (!asTrimmedString(result?.status)) {
+      throw new CodexAppServerTransportError(
+        "Invalid config/value/write response from codex app-server",
+      );
+    }
+    await this.reloadMcpServers();
   }
 
   public async listModels(
@@ -7695,6 +7737,11 @@ export interface CodexAppServerClientFacade {
     environmentId?: string | null,
   ) => Promise<{ authorizationUrl: string; loginId?: string }>;
   reloadMcpServers?: () => Promise<void>;
+  readMcpServerConfigs?: () => Promise<Record<string, Record<string, unknown>>>;
+  writeMcpServerConfig?: (
+    name: string,
+    value: Record<string, unknown> | null,
+  ) => Promise<void>;
   getExtensions?: () => CodexExtensions;
   restartAppServer?: () => Promise<boolean>;
   listModels: (limit?: number) => Promise<CodexModelOption[]>;
@@ -7910,6 +7957,9 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
     loginMcpServer: (name, id, environmentId) =>
       client!.loginMcpServer(name, id, environmentId),
     reloadMcpServers: () => client!.reloadMcpServers(),
+    readMcpServerConfigs: () => client!.readMcpServerConfigs(),
+    writeMcpServerConfig: (name, value) =>
+      client!.writeMcpServerConfig(name, value),
     getExtensions: () => client!.getExtensions(),
     organization: () => client!.organization,
     readMemorySettings: (cwd?: string | null) =>

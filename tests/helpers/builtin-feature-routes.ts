@@ -24,10 +24,14 @@ export function registerBuiltinPluginRoutes(
     const ctx = {
       routes,
       signal: new AbortController().signal,
+      home: { id: "main", path: "/codex-home", label: "Main", isMain: true },
       use: (name: string) => {
         if (name !== "codex") throw new Error(`Unexpected service ${name}.`);
         return getClient();
       },
+      get: (name: string) => (name === "codex" ? getClient() : undefined),
+      // Built-ins that only provide services (no routes) still register them.
+      provide: () => () => {},
     } as unknown as PluginContext;
     void definition.apply(ctx, undefined);
     app.route(`${PLUGIN_API_BASE}/${id}/routes`, routes);

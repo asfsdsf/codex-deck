@@ -8,8 +8,16 @@ import {
 } from "./settings-fields";
 import { PluginMount } from "../plugin-host/mount";
 import { useDeckContext, useSettingsPages } from "../plugin-host/react";
+import { resolvePluginIcon } from "../plugins/plugin-icon";
 import ProcessRefreshSettings from "./process-refresh-settings";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import type {
   CodexDeckConfigWriteResponse,
   CodexDeckUpdateMethod,
@@ -98,7 +106,7 @@ const ADD_BUTTON_CLASS =
 const SECTIONS: Array<{
   id: ConfigSection;
   label: string;
-  icon: typeof ServerCog;
+  icon: ComponentType<{ className?: string }>;
 }> = [
   { id: "general", label: "General", icon: ServerCog },
   { id: "hover", label: "Floating tip", icon: Eye },
@@ -705,7 +713,7 @@ export default function ConfigModal(props: ConfigModalProps) {
               ...pluginPages.map((page) => ({
                 id: `plugin:${page.id}` as ConfigSection,
                 label: page.title,
-                icon: Package,
+                icon: page.icon ? resolvePluginIcon(page.icon) : Package,
               })),
             ].map((section) => {
               const Icon = section.icon;

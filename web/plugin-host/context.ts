@@ -348,6 +348,7 @@ export function createClientContext(
               registration.description,
               "settings description",
             ),
+            icon: registration.icon ?? null,
             order: order(registration.order, "settings order"),
             component: requirePiece(
               registration.component,

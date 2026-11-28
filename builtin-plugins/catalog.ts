@@ -4,6 +4,7 @@ import { diagnosticsPlugin } from "./diagnostics/manifest";
 import { experimentalPlugin } from "./experimental/manifest";
 import { exportPlugin } from "./export/manifest";
 import { managerPlugin } from "./manager/manifest";
+import { browserUsePlugin, computerUsePlugin } from "./kimi/manifests";
 import { memoryPlugin } from "./memory/manifest";
 import { panePlugins } from "./panes/manifests";
 import { recapPlugin } from "./recap/manifest";
@@ -23,6 +24,8 @@ export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   usagePlugin,
   translationPlugin,
   memoryPlugin,
+  computerUsePlugin,
+  browserUsePlugin,
 ];
 
 for (const plugin of DECK_BUILTIN_PLUGINS) {

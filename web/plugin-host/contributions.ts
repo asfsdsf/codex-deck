@@ -71,6 +71,7 @@ export interface PluginSettingsEntry extends PluginEntryBase {
   id: string;
   title: string;
   description: string | null;
+  icon: IconSpec | null;
   order: number;
   component: UiPiece<ViewProps>;
   isolation: UiIsolation;

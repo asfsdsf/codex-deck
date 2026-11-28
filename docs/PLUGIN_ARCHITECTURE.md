@@ -153,6 +153,7 @@ runner events.
 | `codex-deck.diagnostics`, `.daybreak`, `.experimental`, `.recap`, `.usage`, `.memory` | routes over the `codex` facade                                                     | views and commands (Memory also fills the `memory.settings` slot) |
 | `codex-deck.translation`                                                              | translation routes                                                                 | none                                                              |
 | `codex-deck.export`                                                                   | none                                                                               | transcript export                                                 |
+| `codex-deck.computer-use`, `.browser-use`                                             | a service of the same name over KimiCU.app's CLI (`builtin-plugins/kimi/`)         | settings pages ([computer use](COMPUTER_USE.md))                  |
 
 The core gets its dependencies (`CoreDeps` in `api/plugins/core/types.ts`)
 from the server: session reads, sends and compaction with a `validate` hook

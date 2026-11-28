@@ -26,6 +26,8 @@ export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.recap": () => import("./recap/client"),
   "codex-deck.usage": () => import("./usage/client"),
   "codex-deck.memory": () => import("./memory/client"),
+  "codex-deck.computer-use": () => import("./computer-use/client"),
+  "codex-deck.browser-use": () => import("./browser-use/client"),
 };
 
 /** The plugin manager's view key, opened by the app's Plugins buttons. */

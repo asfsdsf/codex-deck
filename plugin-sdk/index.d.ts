@@ -251,6 +251,8 @@ export interface SettingsRegistration extends PieceOptions {
   id?: string;
   title: string;
   description?: string;
+  /** Shown beside the title in the Settings navigation; defaults to a package. */
+  icon?: IconSpec;
   order?: number;
   component: UiPiece<ViewProps>;
 }
