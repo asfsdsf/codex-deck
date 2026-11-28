@@ -578,6 +578,8 @@ export interface DeckPluginSession {
     error: { message: string; additionalDetails: string | null } | null;
     userText: string;
     assistantText?: string;
+    /** The turn compacted the conversation (it holds a contextCompaction item). */
+    compaction?: boolean;
     completedAt: number | null;
   }>;
 }

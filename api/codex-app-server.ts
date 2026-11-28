@@ -3505,6 +3505,9 @@ export class CodexAppServerClient {
         )
           .map((item) => (typeof item?.text === "string" ? item.text : ""))
           .join("\n"),
+        compaction: items.some(
+          (item) => asRecord(item)?.type === "contextCompaction",
+        ),
         completedAt: Number.isFinite(timestamp) ? timestamp : null,
       };
     });

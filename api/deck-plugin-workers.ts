@@ -28,9 +28,26 @@ type Intent = {
   requestId: string;
   threadId: string;
   expectedTurnId: string;
+  /** Compaction intents have no text; message intents saved before custom messages sent "continue". */
+  action?: "message" | "compact";
+  text?: string;
   turnId?: string | null;
   phase: "intent" | "accepted" | "ambiguous";
 };
+const MAX_GUARDED_MESSAGE_LENGTH = 128_000;
+/**
+ * Whether history shows this intent's submission as the turn right after its failed turn.
+ * A compaction turn has no user text (its contextCompaction item appears only once it
+ * succeeds); a manual turn always has some.
+ */
+const submittedBy = (
+  intent: Intent,
+  turn: DeckPluginSession["turns"][number] | undefined,
+) =>
+  !!turn &&
+  (intent.action === "compact"
+    ? turn.compaction === true || !turn.userText.trim()
+    : turn.userText.trim() === (intent.text ?? "continue").trim());
 type Worker = {
   child: ChildProcess;
   plugin: DeckPluginSummary;
@@ -52,6 +69,11 @@ export interface DeckPluginWorkerHost {
   sendMessage: (
     id: string,
     text: string,
+    validate: () => void,
+  ) => Promise<{ turnId: string | null }>;
+  /** Start compacting the thread; `validate` runs immediately before the request. */
+  compactThread?: (
+    id: string,
     validate: () => void,
   ) => Promise<{ turnId: string | null }>;
   changed: () => void;
@@ -686,8 +708,8 @@ export class DeckPluginWorkers {
       (turn) => turn.id === intent.expectedTurnId,
     );
     const next = index >= 0 ? state.turns[index + 1] : undefined;
-    if (next?.userText === "continue") {
-      intent.turnId = next.id;
+    if (submittedBy(intent, next)) {
+      intent.turnId = next!.id;
       intent.phase = "accepted";
       await this.storage.change<Record<string, Intent>>(
         id,
@@ -720,8 +742,24 @@ export class DeckPluginWorkers {
       duplicate?.requestId ?? requestId,
     );
     if (previous) return previous;
-    if (params.text !== "continue")
-      throw new Error("Guarded submissions currently accept exactly continue.");
+    const action = params.action ?? "message";
+    if (action !== "message" && action !== "compact")
+      throw new Error(
+        'Guarded submission action must be "message" or "compact".',
+      );
+    const compactThread = this.host.compactThread;
+    if (action === "compact" && !compactThread)
+      throw new Error("Thread compaction is unavailable.");
+    const message = params.text;
+    if (
+      action === "message" &&
+      (typeof message !== "string" ||
+        !message.trim() ||
+        message.length > MAX_GUARDED_MESSAGE_LENGTH)
+    )
+      throw new Error(
+        "Guarded submissions require a nonempty message of at most 128,000 characters.",
+      );
     const state = await this.session(threadId);
     const ui = await this.storage.read(id, "ui", emptyUi());
     const last = state.turns.at(-1);
@@ -755,6 +793,9 @@ export class DeckPluginWorkers {
       requestId,
       threadId,
       expectedTurnId,
+      ...(action === "compact"
+        ? { action }
+        : { action, text: message as string }),
       phase: "intent",
     };
     await this.storage.change<Record<string, Intent>>(
@@ -765,11 +806,10 @@ export class DeckPluginWorkers {
     );
     try {
       validate();
-      const result = await this.host.sendMessage(
-        threadId,
-        "continue",
-        validate,
-      );
+      const result =
+        action === "compact"
+          ? await compactThread!(threadId, validate)
+          : await this.host.sendMessage(threadId, message as string, validate);
       intent.phase = "accepted";
       intent.turnId = result.turnId;
     } catch {

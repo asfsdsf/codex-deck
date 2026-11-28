@@ -480,6 +480,145 @@ test("ambiguous submissions persist and reconcile actual history across manager 
   assert.equal(sends, 1);
 });
 
+test("guarded submissions send a custom message and reconcile only against that text", async (t) => {
+  const sent: string[] = [];
+  const f = await fixture(t, permissions, {
+    sendMessage: async (_id, text, validate) => {
+      validate();
+      sent.push(text);
+      throw new Error("connection lost after acceptance");
+    },
+  });
+  await f.manager.setSessionEnabled("example.worker", "s", true);
+  const current = (await f.rpc("sessions.get", {
+    threadId: "s",
+  })) as DeckPluginSession;
+  const base = {
+    threadId: "s",
+    expectedTurnId: "failed",
+    expiresAt: Date.now() + 60_000,
+    revision: current.revision,
+  };
+  for (const text of ["", "   ", 42, "x".repeat(128_001)]) {
+    await assert.rejects(
+      f.rpc("sessions.submit", { ...base, text, requestId: "invalid" }),
+      /nonempty message/,
+    );
+  }
+  const message = "Retry the last failing test, then summarize the result.";
+  assert.equal(
+    (
+      (await f.rpc("sessions.submit", {
+        ...base,
+        text: message,
+        requestId: "custom",
+      })) as { phase: string }
+    ).phase,
+    "ambiguous",
+  );
+  assert.deepEqual(sent, [message]);
+  // A different user message after the failed turn is not this submission.
+  f.state.turns.push({
+    id: "manual",
+    status: "completed",
+    userText: "continue",
+    error: null,
+    completedAt: Date.now(),
+  });
+  const unmatched = (await f.rpc("sessions.submission", {
+    requestId: "custom",
+  })) as { phase: string };
+  assert.equal(unmatched.phase, "ambiguous");
+  f.state.turns[1] = { ...f.state.turns[1]!, id: "actual", userText: message };
+  const reconciled = (await f.rpc("sessions.submission", {
+    requestId: "custom",
+  })) as { phase: string; turnId: string };
+  assert.equal(reconciled.phase, "accepted");
+  assert.equal(reconciled.turnId, "actual");
+  assert.deepEqual(sent, [message]);
+});
+
+test("guarded compaction uses the same guards and reconciles against a compaction turn", async (t) => {
+  const compacted: string[] = [];
+  let fail = false;
+  const f = await fixture(t, permissions, {
+    compactThread: async (id, validate) => {
+      validate();
+      compacted.push(id);
+      if (fail) throw new Error("connection lost after acceptance");
+      return { turnId: null };
+    },
+  });
+  const current = (await f.rpc("sessions.get", {
+    threadId: "s",
+  })) as DeckPluginSession;
+  const params = {
+    threadId: "s",
+    action: "compact",
+    expectedTurnId: "failed",
+    expiresAt: Date.now() + 60_000,
+    revision: current.revision,
+  };
+  await assert.rejects(
+    f.rpc("sessions.submit", { ...params, requestId: "disabled" }),
+    /no longer permits/,
+  );
+  await assert.rejects(
+    f.rpc("sessions.submit", {
+      ...params,
+      action: "delete",
+      requestId: "bad",
+    }),
+    /must be "message" or "compact"/,
+  );
+  await f.manager.setSessionEnabled("example.worker", "s", true);
+  const enabled = (await f.rpc("sessions.get", {
+    threadId: "s",
+  })) as DeckPluginSession;
+  fail = true;
+  const result = (await f.rpc("sessions.submit", {
+    ...params,
+    revision: enabled.revision,
+    requestId: "compact",
+  })) as { phase: string };
+  assert.equal(result.phase, "ambiguous");
+  assert.deepEqual(compacted, ["s"]);
+  assert.equal(f.sends(), 0);
+  // An ordinary message after the failed turn is not the compaction.
+  f.state.turns.push({
+    id: "manual",
+    status: "completed",
+    userText: "hello",
+    error: null,
+    completedAt: Date.now(),
+  });
+  const unmatched = (await f.rpc("sessions.submission", {
+    requestId: "compact",
+  })) as { phase: string };
+  assert.equal(unmatched.phase, "ambiguous");
+  // A turn without user text is the compaction, even before (or without, if it
+  // failed) its contextCompaction item.
+  f.state.turns[1] = {
+    ...f.state.turns[1]!,
+    id: "compacted",
+    userText: "",
+    status: "failed",
+  };
+  const reconciled = (await f.rpc("sessions.submission", {
+    requestId: "compact",
+  })) as { phase: string; turnId: string };
+  assert.equal(reconciled.phase, "accepted");
+  assert.equal(reconciled.turnId, "compacted");
+  // One submission per failed turn, whichever action is requested next.
+  const again = (await f.rpc("sessions.submit", {
+    ...params,
+    revision: enabled.revision,
+    requestId: "again",
+  })) as { requestId: string };
+  assert.equal(again.requestId, "compact");
+  assert.deepEqual(compacted, ["s"]);
+});
+
 test("status contributions use server timestamps, broadcast changes, and stay isolated by home", async (t) => {
   const first = await fixture(t);
   const second = await fixture(t);

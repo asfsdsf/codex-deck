@@ -288,10 +288,13 @@ export class LlmConversations {
         return { status: 404 };
       throw error;
     }
+    // Blank instructions let a plugin send its whole prompt as the only message.
     const request = completionRequest(
       provider,
       [
-        { role: "system", content: instructions },
+        ...(instructions.trim()
+          ? [{ role: "system", content: instructions }]
+          : []),
         { role: "user", content: prompt },
       ],
       false,

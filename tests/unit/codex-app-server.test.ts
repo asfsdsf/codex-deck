@@ -67,12 +67,22 @@ test("plugin session reads expose home and paths and only final assistant answer
             },
           ],
         },
+        {
+          id: "compact",
+          status: "completed",
+          completedAt: 1_800_000_001,
+          items: [{ type: "contextCompaction", id: "item-1" }],
+        },
       ],
     },
   });
   internals.listThreadQueue = async () => ({ supported: true, items: [] });
   try {
     const state = await client.readPluginSession("target");
+    assert.deepEqual(
+      state.turns.map((turn) => turn.compaction),
+      [false, true],
+    );
     assert.equal(state.codexHome, "/target-home");
     assert.equal(state.path, "/target-home/sessions/target.jsonl");
     assert.equal(state.cwd, "/workspace");

@@ -5369,6 +5369,15 @@ export function createServer(options: ServerOptions) {
         beforeSubmit,
         inheritModelSettings: true,
       }),
+    compactThread: async (id, beforeSubmit) => {
+      const client = getCodexAppServerClient();
+      if (!client.compactThread)
+        throw new Error("Thread compaction is unavailable.");
+      beforeSubmit();
+      await client.compactThread(id);
+      // The compaction turn is identified later from history.
+      return { turnId: null };
+    },
     changed: pluginChanged,
     services: pluginServices,
     builtinError: (id) => builtinRuntime?.error(id),
