@@ -20,7 +20,7 @@ test("workspace saves compare original contents, serialize concurrent callers, a
       onChanged: (path) => changes.push(path),
     });
     const save = (content: string) =>
-      app.request("/api/sessions/thread/file-content", {
+      app.request("/sessions/thread/file-content", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -58,7 +58,7 @@ test("workspace editor rejects symlink escapes, git metadata, binary files and u
       onChanged: () => assert.fail("No change should be emitted"),
     });
     const save = (path: string, scope = "sessions") =>
-      app.request(`/api/${scope}/thread/file-content`, {
+      app.request(`/${scope}/thread/file-content`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -98,7 +98,7 @@ test("file and folder uploads create new workspace files without overwriting or 
       onChanged: (path) => events.push(path),
     });
     const upload = (path: string) =>
-      app.request("/api/sessions/thread/file-upload", {
+      app.request("/sessions/thread/file-upload", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

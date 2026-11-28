@@ -4,16 +4,26 @@ import type { CodexFacadeService } from "../api/plugins/core/types";
 import { registerFeatureRoutes as daybreak } from "./daybreak/server";
 import { registerFeatureRoutes as diagnostics } from "./diagnostics/server";
 import { registerFeatureRoutes as experimental } from "./experimental/server";
+import { filesServer } from "./files/server";
+import { gitServer } from "./git/server";
+import { hooksServer } from "./hooks/server";
 import { registerMemoryInsightRoutes } from "./memory/server";
 import { registerFeatureRoutes as recap } from "./recap/server";
-import type { BuiltinCodexRouteOptions } from "./server-context";
+import type {
+  BuiltinCodexRouteOptions,
+  PaneServerDeps,
+} from "./server-context";
+import { terminalServer } from "./terminal/server";
 import { registerTranslationRoutes } from "./translation/server";
 import { registerFeatureRoutes as usage } from "./usage/server";
+import { workflowServer } from "./workflow/server";
 
 export interface BuiltinServerOptions {
   /** Subscribe the server to app-server events before a route reads live state. */
   subscribe?: () => void;
   getTranslationCommand?: () => string | undefined;
+  /** Backends of the pane built-ins; without them those built-ins are client-only. */
+  panes?: PaneServerDeps;
 }
 
 /** The core `codex` facade of a plugin context. */
@@ -63,5 +73,19 @@ export function builtinServerDefinitions(
         registerMemoryInsightRoutes(ctx.routes, codexOf(ctx));
       },
     },
+    ...(options.panes ? paneServerDefinitions(options.panes) : {}),
+  };
+}
+
+/** The pane built-ins whose backends run as plugins. */
+function paneServerDefinitions(
+  deps: PaneServerDeps,
+): Record<string, PluginDefinition> {
+  return {
+    "codex-deck.terminal": terminalServer(deps),
+    "codex-deck.workflow": workflowServer(deps),
+    "codex-deck.git": gitServer(deps),
+    "codex-deck.files": filesServer(deps),
+    "codex-deck.hooks": hooksServer(deps),
   };
 }

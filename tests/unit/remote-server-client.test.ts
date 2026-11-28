@@ -314,7 +314,7 @@ test("RemoteServerClient proxy requests include the internal access token", asyn
     requestId: "request-a",
     body: {
       method: "GET",
-      path: "/api/workflows",
+      path: "/api/plugins/codex-deck.workflow/routes/workflows",
     },
   });
 
@@ -404,13 +404,24 @@ test("RemoteServerClient proxies plugin long polls but not plugin SSE routes", a
   assert.equal((await proxy(events)).ok, true);
   const routes = "/api/plugins/codex-deck.recap/routes/threads/a/recap";
   assert.equal((await proxy(routes)).ok, true);
+  // Pane built-ins: remote browsers poll terminal output and workflow state.
+  const paneReads = [
+    "/api/plugins/codex-deck.terminal/routes/terminals",
+    "/api/plugins/codex-deck.terminal/routes/terminals/t1/events?fromSeq=4&waitMs=25000",
+    "/api/plugins/codex-deck.workflow/routes/workflows/daemon-status",
+    "/api/plugins/codex-deck.hooks/routes/threads/a/hook-runs",
+  ];
+  for (const path of paneReads) assert.equal((await proxy(path)).ok, true);
   for (const path of [
     "/api/plugins/codex-deck.translation/routes/translations/a/stream",
     "/api/plugins/stream",
+    "/api/plugins/codex-deck.terminal/routes/terminals/stream",
+    "/api/plugins/codex-deck.terminal/routes/terminals/t1/stream?fromSeq=0&clientId=c",
+    "/api/plugins/codex-deck.workflow/routes/workflows/stream",
   ]) {
     const response = await proxy(path);
     assert.equal(response.ok, false);
     assert.match(response.error ?? "", /Stream endpoints/);
   }
-  assert.deepEqual(fetched, [events, routes]);
+  assert.deepEqual(fetched, [events, routes, ...paneReads]);
 });

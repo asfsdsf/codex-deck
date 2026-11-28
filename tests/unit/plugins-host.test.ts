@@ -124,7 +124,16 @@ test("a failing apply is retried with backoff and stops after the attempt limit"
     { timing: { retryBaseMs: 5, retryMaxMs: 5, maxAttempts: 3 } },
   );
   t.after(() => h.dispose());
-  for (let index = 0; index < 50 && attempts < 3; index++) await wait(10);
+  // Wait (generously, the machine may be loaded) until retries are exhausted.
+  const exhausted = async () => {
+    const snapshot = await h.host.snapshot();
+    const state = snapshot.plugins.find(
+      (plugin) => plugin.info.id === h.pluginId,
+    )!.state;
+    return state.kind === "failed" && state.nextRetryAt === null;
+  };
+  for (let index = 0; index < 500 && !(await exhausted()); index++)
+    await wait(10);
   await wait(30);
   assert.equal(attempts, 3);
   const snapshot = await h.host.snapshot();

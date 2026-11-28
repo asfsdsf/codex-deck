@@ -1041,16 +1041,26 @@ export class PluginHost {
   /** Dispatch a request to a plugin's routes (path already relative to /routes). */
   async fetchRoute(id: string, request: Request): Promise<Response> {
     const unit = this.units.get(id);
+    // `new Response`, not `Response.json`: once @hono/node-server replaced the
+    // global Response, the static helper builds an instance of the original
+    // class, which the HTTP layer would not recognise as a response.
     if (!unit || unit.state.kind !== "active" || !unit.routes)
-      return Response.json(
-        {
+      return new Response(
+        JSON.stringify({
           error: `Plugin ${id} has no active routes.`,
           code: "service-unavailable",
           state: unit?.state.kind ?? "disabled",
+        }),
+        {
+          status: unit ? 503 : 404,
+          headers: { "Content-Type": "application/json" },
         },
-        { status: unit ? 503 : 404 },
       );
-    return unit.routes.fetch(request);
+    // Requests still running when the plugin stops (streams, long polls) end.
+    const signal = unit.abort
+      ? AbortSignal.any([request.signal, unit.abort.signal])
+      : request.signal;
+    return unit.routes.fetch(new Request(request, { signal }));
   }
 
   entry(id: string): {

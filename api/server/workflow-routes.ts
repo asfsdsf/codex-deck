@@ -51,11 +51,36 @@ interface WorkflowRouteDependencies {
   workflowRouteUnavailable: (headers: Headers) => boolean;
 }
 
+/** Workflow summaries, optionally only those of one project root. */
+export async function listProjectWorkflows(
+  project?: string | null,
+): Promise<WorkflowSummary[]> {
+  const workflows = await listWorkflows();
+  return project
+    ? workflows.filter((workflow) => workflow.projectRoot === project)
+    : workflows;
+}
+
+export { getWorkflowDetail };
+
+/** Call `listener` with the key of every workflow whose files changed. */
+export function watchWorkflowChanges(
+  listener: (workflowKey: string) => void,
+): () => void {
+  const handle = (workflowKey: string) => listener(workflowKey);
+  onWorkflowChange(handle);
+  return () => offWorkflowChange(handle);
+}
+
+/**
+ * The workflow API, relative to where it is mounted (the Workflow built-in
+ * serves it at /api/plugins/codex-deck.workflow/routes).
+ */
 export function registerWorkflowRoutes(
   app: Hono,
   { workflowRouteUnavailable }: WorkflowRouteDependencies,
 ): void {
-  app.get("/api/workflows", async (c) => {
+  app.get("/workflows", async (c) => {
     try {
       if (workflowRouteUnavailable(c.req.raw.headers)) {
         return c.json(
@@ -64,10 +89,7 @@ export function registerWorkflowRoutes(
         );
       }
       const project = c.req.query("project")?.trim() || null;
-      const workflows = await listWorkflows();
-      const filtered = project
-        ? workflows.filter((workflow) => workflow.projectRoot === project)
-        : workflows;
+      const filtered = await listProjectWorkflows(project);
       return c.json({ workflows: filtered } satisfies {
         workflows: WorkflowSummary[];
       });
@@ -79,7 +101,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.get("/api/workflows/stream", async (c) => {
+  app.get("/workflows/stream", async (c) => {
     if (workflowRouteUnavailable(c.req.raw.headers)) {
       return c.json(
         { error: "Workflow pane is unavailable in remote mode." },
@@ -172,7 +194,7 @@ export function registerWorkflowRoutes(
     });
   });
 
-  app.get("/api/workflows/daemon-status", async (c) => {
+  app.get("/workflows/daemon-status", async (c) => {
     try {
       if (workflowRouteUnavailable(c.req.raw.headers)) {
         return c.json(
@@ -191,7 +213,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.get("/api/workflows/by-session/:sessionId", async (c) => {
+  app.get("/workflows/by-session/:sessionId", async (c) => {
     const sessionId = c.req.param("sessionId")?.trim();
     if (!sessionId) {
       return c.json({ error: "session id is required" }, 400);
@@ -214,7 +236,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/session-roles", async (c) => {
+  app.post("/workflows/session-roles", async (c) => {
     try {
       if (workflowRouteUnavailable(c.req.raw.headers)) {
         return c.json(
@@ -243,7 +265,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.get("/api/workflows/:key", async (c) => {
+  app.get("/workflows/:key", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -269,7 +291,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.get("/api/workflows/:key/log", async (c) => {
+  app.get("/workflows/:key/log", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -311,7 +333,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.delete("/api/workflows/:key", async (c) => {
+  app.delete("/workflows/:key", async (c) => {
     const key = c.req.param("key")?.trim();
     const deleteSessions = c.req.query("deleteSessions") === "true";
     if (!key) {
@@ -340,7 +362,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/create", async (c) => {
+  app.post("/workflows/create", async (c) => {
     try {
       if (workflowRouteUnavailable(c.req.raw.headers)) {
         return c.json(
@@ -389,7 +411,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/daemon-start", async (c) => {
+  app.post("/workflows/daemon-start", async (c) => {
     try {
       if (workflowRouteUnavailable(c.req.raw.headers)) {
         return c.json(
@@ -408,7 +430,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/daemon-stop", async (c) => {
+  app.post("/workflows/daemon-stop", async (c) => {
     try {
       if (workflowRouteUnavailable(c.req.raw.headers)) {
         return c.json(
@@ -427,7 +449,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/:key/validate", async (c) => {
+  app.post("/workflows/:key/validate", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -453,7 +475,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/:key/reconcile", async (c) => {
+  app.post("/workflows/:key/reconcile", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -479,7 +501,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/:key/trigger", async (c) => {
+  app.post("/workflows/:key/trigger", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -505,7 +527,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/:key/stop-processes", async (c) => {
+  app.post("/workflows/:key/stop-processes", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -531,7 +553,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/:key/launch-task", async (c) => {
+  app.post("/workflows/:key/launch-task", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -565,7 +587,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/:key/merge-preview", async (c) => {
+  app.post("/workflows/:key/merge-preview", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -591,7 +613,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/:key/merge-apply", async (c) => {
+  app.post("/workflows/:key/merge-apply", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -617,7 +639,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/:key/bound-session", async (c) => {
+  app.post("/workflows/:key/bound-session", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -657,7 +679,7 @@ export function registerWorkflowRoutes(
     }
   });
 
-  app.post("/api/workflows/:key/control-message", async (c) => {
+  app.post("/workflows/:key/control-message", async (c) => {
     const key = c.req.param("key")?.trim();
     if (!key) {
       return c.json({ error: "workflow key is required" }, 400);

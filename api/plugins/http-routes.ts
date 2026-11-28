@@ -91,6 +91,18 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * A Response from either class: @hono/node-server replaces the global
+ * Response, and plugin routes may still build one of the original class
+ * (for example with `Response.json`).
+ */
+function isResponse(value: unknown): value is Response {
+  return (
+    value instanceof Response ||
+    Object.prototype.toString.call(value) === "[object Response]"
+  );
+}
+
 function tooLarge(maxBytes: number): PluginError {
   return new PluginError(
     "invalid-input",
@@ -281,7 +293,7 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
       try {
         current = hostOf();
         const value = await handler(c, current);
-        return value instanceof Response
+        return isResponse(value)
           ? value
           : c.json(value as Record<string, unknown>);
       } catch (error) {

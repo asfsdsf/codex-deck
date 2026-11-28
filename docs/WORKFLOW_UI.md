@@ -1,9 +1,16 @@
 # Workflow UI Command Mapping
 
 The **Workflow** built-in plugin contributes the left pane's Workflow entry and
-the workflow board. Enable it for the current Codex home in **Plugins**.
-Disabling it hides the board and stops its browser subscriptions. Running workflows
-continue on the daemon.
+the workflow board, and serves the workflow API under
+`/api/plugins/codex-deck.workflow/routes/workflows` (formerly `/api/workflows`).
+Enable it for the current Codex home in **Plugins**. Disabling it hides the
+board, stops its browser subscriptions and removes those routes (they answer
+503). Running workflows continue on the daemon.
+
+While enabled it also provides the read-only `workflow` service (`list`, `get`)
+and publishes `workflow/changed` when a workflow's files change. Browsers may
+call the service in local mode; in remote mode it is for plugins only, like the
+direct workflow routes.
 
 This document records the current button-to-command mapping for the Workflow pane in the codex-deck web UI.
 

@@ -1,4 +1,11 @@
 import type { CodexBackgroundTerminal } from "@codex-deck/api";
+import {
+  FILES_ROUTES,
+  GIT_ROUTES,
+  HOOKS_ROUTES,
+  TERMINAL_ROUTES,
+  WORKFLOW_ROUTES,
+} from "../builtin-plugins/panes/routes";
 import type { CodexOperationalNotification } from "@codex-deck/api";
 import type { CodexHookRun } from "@codex-deck/api";
 import type { CodexMemoryStatus, CodexThreadMemory } from "@codex-deck/api";
@@ -742,7 +749,9 @@ export async function listWorkflows(
     params.set("project", project);
   }
   const path =
-    params.size > 0 ? `/api/workflows?${params.toString()}` : "/api/workflows";
+    params.size > 0
+      ? `${WORKFLOW_ROUTES}/workflows?${params.toString()}`
+      : `${WORKFLOW_ROUTES}/workflows`;
   const response = await requestJson<{ workflows: WorkflowSummary[] }>(path);
   return Array.isArray(response.workflows) ? response.workflows : [];
 }
@@ -751,7 +760,7 @@ export async function getWorkflowDetail(
   key: string,
 ): Promise<WorkflowDetailResponse> {
   return requestJson<WorkflowDetailResponse>(
-    `/api/workflows/${encodeURIComponent(key)}`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}`,
   );
 }
 
@@ -763,7 +772,7 @@ export async function getWorkflowBySession(
     homeScopedCacheKey(normalizedSessionId),
     async () => {
       const response = await requestJson<WorkflowSessionLookupResult>(
-        `/api/workflows/by-session/${encodeURIComponent(normalizedSessionId)}`,
+        `${WORKFLOW_ROUTES}/workflows/by-session/${encodeURIComponent(normalizedSessionId)}`,
       );
       return response.match ?? null;
     },
@@ -780,7 +789,7 @@ export async function getWorkflowSessionRoles(
   const cacheKey = homeScopedCacheKey(normalizedSessionIds.join("|"));
   return workflowSessionRolesLoader.getOrLoad(cacheKey, async () => {
     const response = await requestJson<WorkflowSessionRolesResponse>(
-      "/api/workflows/session-roles",
+      `${WORKFLOW_ROUTES}/workflows/session-roles`,
       {
         method: "POST",
         headers: {
@@ -802,13 +811,13 @@ export async function getWorkflowLog(
     params.set("taskId", options.taskId);
   }
   return requestJson<WorkflowLogResponse>(
-    `/api/workflows/${encodeURIComponent(key)}/log?${params.toString()}`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/log?${params.toString()}`,
   );
 }
 
 export async function getWorkflowDaemonStatus(): Promise<WorkflowDaemonStatusResponse> {
   return requestJson<WorkflowDaemonStatusResponse>(
-    "/api/workflows/daemon-status",
+    `${WORKFLOW_ROUTES}/workflows/daemon-status`,
   );
 }
 
@@ -817,7 +826,7 @@ export async function createWorkflow(
 ): Promise<WorkflowCreateResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowCreateResponse>(
     null,
-    "/api/workflows/create",
+    `${WORKFLOW_ROUTES}/workflows/create`,
     {
       method: "POST",
       headers: {
@@ -835,7 +844,7 @@ export async function deleteWorkflow(
   const query = options?.deleteSessions ? "?deleteSessions=true" : "";
   return requestJsonAndNotifyWorkflow<DeleteWorkflowResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}${query}`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}${query}`,
     { method: "DELETE" },
   );
 }
@@ -845,7 +854,7 @@ export async function validateWorkflow(
 ): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}/validate`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/validate`,
     { method: "POST" },
   );
 }
@@ -855,7 +864,7 @@ export async function reconcileWorkflow(
 ): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}/reconcile`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/reconcile`,
     { method: "POST" },
   );
 }
@@ -865,7 +874,7 @@ export async function triggerWorkflow(
 ): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}/trigger`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/trigger`,
     { method: "POST" },
   );
 }
@@ -875,7 +884,7 @@ export async function stopWorkflowProcesses(
 ): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}/stop-processes`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/stop-processes`,
     { method: "POST" },
   );
 }
@@ -886,7 +895,7 @@ export async function launchWorkflowTask(
 ): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}/launch-task`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/launch-task`,
     {
       method: "POST",
       headers: {
@@ -902,7 +911,7 @@ export async function previewWorkflowMerge(
 ): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}/merge-preview`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/merge-preview`,
     { method: "POST" },
   );
 }
@@ -912,7 +921,7 @@ export async function applyWorkflowMerge(
 ): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}/merge-apply`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/merge-apply`,
     { method: "POST" },
   );
 }
@@ -923,7 +932,7 @@ export async function bindWorkflowSession(
 ): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}/bound-session`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/bound-session`,
     {
       method: "POST",
       headers: {
@@ -940,7 +949,7 @@ export async function sendWorkflowControlMessage(
 ): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     key,
-    `/api/workflows/${encodeURIComponent(key)}/control-message`,
+    `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(key)}/control-message`,
     {
       method: "POST",
       headers: {
@@ -954,7 +963,7 @@ export async function sendWorkflowControlMessage(
 export async function startWorkflowDaemon(): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     null,
-    "/api/workflows/daemon-start",
+    `${WORKFLOW_ROUTES}/workflows/daemon-start`,
     {
       method: "POST",
     },
@@ -964,7 +973,7 @@ export async function startWorkflowDaemon(): Promise<WorkflowActionResponse> {
 export async function stopWorkflowDaemon(): Promise<WorkflowActionResponse> {
   return requestJsonAndNotifyWorkflow<WorkflowActionResponse>(
     null,
-    "/api/workflows/daemon-stop",
+    `${WORKFLOW_ROUTES}/workflows/daemon-stop`,
     {
       method: "POST",
     },
@@ -1696,7 +1705,7 @@ export async function getSessionGitStatus(
   includeGraph = true,
 ): Promise<SessionGitStatusResponse> {
   return requestJson<SessionGitStatusResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/git/status${!includeGraph ? "?graph=none" : currentBranchOnly ? "?graph=current" : ""}`,
+    `${GIT_ROUTES}/sessions/${encodeURIComponent(sessionId)}/git/status${!includeGraph ? "?graph=none" : currentBranchOnly ? "?graph=current" : ""}`,
   );
 }
 
@@ -1706,7 +1715,7 @@ export async function applySessionGitAction(
 ): Promise<{ ok: boolean; status: SessionGitStatusResponse }> {
   return requestJsonAndNotifyConversation(
     sessionId,
-    `/api/sessions/${encodeURIComponent(sessionId)}/git/action`,
+    `${GIT_ROUTES}/sessions/${encodeURIComponent(sessionId)}/git/action`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1733,7 +1742,7 @@ export async function getWorkflowProjectGitStatus(
   includeGraph = true,
 ): Promise<SessionGitStatusResponse> {
   return requestJson<SessionGitStatusResponse>(
-    `/api/workflow-project/${encodeURIComponent(workflowKey)}/git/status${!includeGraph ? "?graph=none" : currentBranchOnly ? "?graph=current" : ""}`,
+    `${GIT_ROUTES}/workflow-project/${encodeURIComponent(workflowKey)}/git/status${!includeGraph ? "?graph=none" : currentBranchOnly ? "?graph=current" : ""}`,
   );
 }
 
@@ -1743,7 +1752,7 @@ export async function applyWorkflowProjectGitAction(
 ): Promise<{ ok: boolean; status: SessionGitStatusResponse }> {
   return requestJsonAndNotifyWorkflow(
     workflowKey,
-    `/api/workflow-project/${encodeURIComponent(workflowKey)}/git/action`,
+    `${GIT_ROUTES}/workflow-project/${encodeURIComponent(workflowKey)}/git/action`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1760,9 +1769,9 @@ export interface GitProjectScope {
 
 function gitRouteBase(scope: GitProjectScope): string {
   if (scope.threadId)
-    return `/api/sessions/${encodeURIComponent(scope.threadId)}/git`;
+    return `${GIT_ROUTES}/sessions/${encodeURIComponent(scope.threadId)}/git`;
   if (scope.workflowKey)
-    return `/api/workflow-project/${encodeURIComponent(scope.workflowKey)}/git`;
+    return `${GIT_ROUTES}/workflow-project/${encodeURIComponent(scope.workflowKey)}/git`;
   throw new Error("Select a project to inspect its Git history.");
 }
 
@@ -1829,7 +1838,7 @@ export async function getSessionHooks(
   sessionId: string,
 ): Promise<SessionHooksResponse> {
   return requestJson<SessionHooksResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/hooks`,
+    `${HOOKS_ROUTES}/sessions/${encodeURIComponent(sessionId)}/hooks`,
   );
 }
 
@@ -1838,7 +1847,7 @@ export async function setSessionHookState(
   input: SessionHooksConfigWriteRequest,
 ): Promise<SessionHooksConfigWriteResponse> {
   return requestJson<SessionHooksConfigWriteResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/hooks/config`,
+    `${HOOKS_ROUTES}/sessions/${encodeURIComponent(sessionId)}/hooks/config`,
     {
       method: "POST",
       headers: {
@@ -1877,7 +1886,9 @@ export async function cleanSessionBackgroundTerminalRuns(
 }
 
 export async function listActiveTerminals(): Promise<TerminalSummary[]> {
-  const response = await requestJson<TerminalListResponse>("/api/terminals");
+  const response = await requestJson<TerminalListResponse>(
+    `${TERMINAL_ROUTES}/terminals`,
+  );
   return response.terminals;
 }
 
@@ -1886,7 +1897,7 @@ export async function bindTerminalSession(
   input: TerminalBindSessionRequest,
 ): Promise<TerminalBindingResponse> {
   return requestJson<TerminalBindingResponse>(
-    `/api/terminals/${encodeURIComponent(terminalId)}/binding`,
+    `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(terminalId)}/binding`,
     {
       method: "POST",
       headers: {
@@ -1907,7 +1918,7 @@ export async function getTerminalSessionRoles(
   const cacheKey = homeScopedCacheKey(normalizedSessionIds.join("|"));
   return terminalSessionRolesLoader.getOrLoad(cacheKey, async () => {
     const response = await requestJson<TerminalSessionRolesResponse>(
-      "/api/terminals/session-roles",
+      `${TERMINAL_ROUTES}/terminals/session-roles`,
       {
         method: "POST",
         headers: {
@@ -1923,7 +1934,7 @@ export async function getTerminalSessionRoles(
 export async function createTerminal(
   input: CreateTerminalRequest,
 ): Promise<TerminalSnapshotResponse> {
-  return requestJson<TerminalSnapshotResponse>("/api/terminals", {
+  return requestJson<TerminalSnapshotResponse>(`${TERMINAL_ROUTES}/terminals`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1937,7 +1948,7 @@ export async function persistTerminalMessageAction(
   input: TerminalPersistMessageActionRequest,
 ): Promise<TerminalPersistMessageActionResponse> {
   return requestJson<TerminalPersistMessageActionResponse>(
-    `/api/terminals/${encodeURIComponent(terminalId)}/message-action`,
+    `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(terminalId)}/message-action`,
     {
       method: "POST",
       headers: {
@@ -1953,7 +1964,7 @@ export async function sendTerminalChatAction(
   input: TerminalChatActionRequest,
 ): Promise<TerminalChatActionResponse> {
   return requestJson<TerminalChatActionResponse>(
-    `/api/terminals/${encodeURIComponent(terminalId)}/chat-action`,
+    `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(terminalId)}/chat-action`,
     {
       method: "POST",
       headers: {
@@ -1970,7 +1981,7 @@ export async function deleteTerminal(
 ): Promise<DeleteTerminalResponse> {
   const query = options?.deleteBoundSession ? "?deleteBoundSession=true" : "";
   return requestJson<DeleteTerminalResponse>(
-    `/api/terminals/${encodeURIComponent(terminalId)}${query}`,
+    `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(terminalId)}${query}`,
     {
       method: "DELETE",
     },
@@ -1984,7 +1995,7 @@ export async function sendTerminalInput(
 ): Promise<TerminalInputResponse> {
   const params = clientId ? `?clientId=${encodeURIComponent(clientId)}` : "";
   return requestJson<TerminalInputResponse>(
-    `/api/terminals/${encodeURIComponent(terminalId)}/input${params}`,
+    `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(terminalId)}/input${params}`,
     {
       method: "POST",
       headers: {
@@ -2002,7 +2013,7 @@ export async function resizeTerminal(
 ): Promise<TerminalCommandResponse> {
   const params = clientId ? `?clientId=${encodeURIComponent(clientId)}` : "";
   return requestJson<TerminalCommandResponse>(
-    `/api/terminals/${encodeURIComponent(terminalId)}/resize${params}`,
+    `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(terminalId)}/resize${params}`,
     {
       method: "POST",
       headers: {
@@ -2026,7 +2037,7 @@ export async function restartTerminal(
     params.set("source", source);
   }
   return requestJson<TerminalSnapshotResponse>(
-    `/api/terminals/${encodeURIComponent(terminalId)}/restart${
+    `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(terminalId)}/restart${
       params.size > 0 ? `?${params.toString()}` : ""
     }`,
     {
@@ -2040,7 +2051,7 @@ export async function claimTerminalWrite(
   clientId: string,
 ): Promise<TerminalCommandResponse> {
   return requestJson<TerminalCommandResponse>(
-    `/api/terminals/${encodeURIComponent(terminalId)}/claim-write`,
+    `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(terminalId)}/claim-write`,
     {
       method: "POST",
       headers: {
@@ -2056,7 +2067,7 @@ export async function releaseTerminalWrite(
   clientId: string,
 ): Promise<TerminalCommandResponse> {
   return requestJson<TerminalCommandResponse>(
-    `/api/terminals/${encodeURIComponent(terminalId)}/release-write`,
+    `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(terminalId)}/release-write`,
     {
       method: "POST",
       headers: {
@@ -2158,7 +2169,7 @@ export async function saveWorkspaceFile(
   const key = scope.threadId ?? scope.workflowKey;
   if (!key) throw new Error("No workspace selected.");
   return requestJson(
-    `/api/${scope.threadId ? "sessions" : "workflow-project"}/${encodeURIComponent(key)}/file-content`,
+    `${FILES_ROUTES}/${scope.threadId ? "sessions" : "workflow-project"}/${encodeURIComponent(key)}/file-content`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -2175,7 +2186,7 @@ export async function uploadWorkspaceFile(
   const key = scope.threadId ?? scope.workflowKey;
   if (!key) throw new Error("No workspace selected.");
   return requestJson<{ saved: boolean }>(
-    `/api/${scope.threadId ? "sessions" : "workflow-project"}/${encodeURIComponent(key)}/file-upload`,
+    `${FILES_ROUTES}/${scope.threadId ? "sessions" : "workflow-project"}/${encodeURIComponent(key)}/file-upload`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2216,7 +2227,7 @@ export async function getWorkflowProjectHooks(
   workflowKey: string,
 ): Promise<SessionHooksResponse> {
   return requestJson<SessionHooksResponse>(
-    `/api/workflow-project/${encodeURIComponent(workflowKey)}/hooks`,
+    `${HOOKS_ROUTES}/workflow-project/${encodeURIComponent(workflowKey)}/hooks`,
   );
 }
 
@@ -2225,7 +2236,7 @@ export async function setWorkflowProjectHookState(
   input: SessionHooksConfigWriteRequest,
 ): Promise<SessionHooksConfigWriteResponse> {
   return requestJson<SessionHooksConfigWriteResponse>(
-    `/api/workflow-project/${encodeURIComponent(workflowKey)}/hooks/config`,
+    `${HOOKS_ROUTES}/workflow-project/${encodeURIComponent(workflowKey)}/hooks/config`,
     {
       method: "POST",
       headers: {
@@ -2285,7 +2296,7 @@ export function getCodexHookRuns(
   threadId: string,
 ): Promise<{ runs: CodexHookRun[] }> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/hook-runs`,
+    `${HOOKS_ROUTES}/threads/${encodeURIComponent(threadId)}/hook-runs`,
   );
 }
 

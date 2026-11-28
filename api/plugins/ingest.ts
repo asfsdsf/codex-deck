@@ -257,21 +257,8 @@ export function createPluginIngest(
             event.threadId,
           );
           return;
-        case "workspace_files_changed":
-          if (!event.projectPath) return;
-          publish(
-            "workspace/files-changed",
-            { cwd: event.projectPath },
-            event.threadId || null,
-          );
-          return;
-        case "hook_run":
-          publish(
-            "hooks/run",
-            { threadId: event.threadId || null, event: event.run.eventName },
-            event.threadId || null,
-          );
-          return;
+        // workspace/files-changed, terminal/changed, workflow/changed and
+        // hooks/run come from their built-ins (builtin-plugins/*/server.ts).
         default:
           return;
       }

@@ -24,7 +24,11 @@ export function registerWorkspaceFileRoutes(
       key: string,
     ) => Promise<string | null | undefined>;
     workflowRouteUnavailable: (headers: Headers) => boolean;
-    onChanged: (projectPath: string, key: string) => void;
+    onChanged: (
+      projectPath: string,
+      key: string,
+      scope: "sessions" | "workflow-project",
+    ) => void;
   },
 ) {
   // Serialize compare-and-save for the same file across tabs and devices.
@@ -33,7 +37,7 @@ export function registerWorkspaceFileRoutes(
     ["sessions", options.resolveSessionProjectPath],
     ["workflow-project", options.resolveWorkflowProjectPath],
   ] as const) {
-    app.post(`/api/${scope}/:id/file-upload`, async (c) => {
+    app.post(`/${scope}/:id/file-upload`, async (c) => {
       if (
         scope === "workflow-project" &&
         options.workflowRouteUnavailable(c.req.raw.headers)
@@ -100,7 +104,7 @@ export function registerWorkspaceFileRoutes(
         } finally {
           await handle.close();
         }
-        options.onChanged(project, key);
+        options.onChanged(project, key, scope);
         return c.json({ saved: true });
       } catch (error) {
         const exists = (error as NodeJS.ErrnoException).code === "EEXIST";
@@ -114,7 +118,7 @@ export function registerWorkspaceFileRoutes(
         );
       }
     });
-    app.put(`/api/${scope}/:id/file-content`, async (c) => {
+    app.put(`/${scope}/:id/file-content`, async (c) => {
       if (
         scope === "workflow-project" &&
         options.workflowRouteUnavailable(c.req.raw.headers)
@@ -186,7 +190,7 @@ export function registerWorkspaceFileRoutes(
             } finally {
               await unlink(temporary).catch(() => {});
             }
-            options.onChanged(project, key);
+            options.onChanged(project, key, scope);
             return "saved";
           });
         writes.set(path, save);

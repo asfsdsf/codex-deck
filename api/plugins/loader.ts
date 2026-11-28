@@ -685,6 +685,9 @@ export class PackageLoader {
 
     const watcher = watch(this.pluginsDir, {
       ignoreInitial: true,
+      // Never what keeps the process alive: a directory chokidar is still
+      // adding when it closes can leave its fs.watch behind.
+      persistent: false,
       ignored: (path: string) =>
         !!segmentsOf(path)?.some((segment) =>
           PLUGIN_PACKAGE_IGNORED_NAMES.has(segment),

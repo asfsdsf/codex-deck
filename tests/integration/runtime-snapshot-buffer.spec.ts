@@ -145,7 +145,7 @@ for (const panel of ["hooks", "notices"]) {
       });
       const endpoint =
         panel === "hooks"
-          ? "**/api/codex/threads/thread/hook-runs"
+          ? "**/api/plugins/codex-deck.hooks/routes/threads/thread/hook-runs"
           : "**/api/codex/notifications?threadId=thread";
       await page.route(endpoint, async (route) => {
         requested();

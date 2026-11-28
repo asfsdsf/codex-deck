@@ -6,7 +6,6 @@ import { registerWorkspaceRoutes } from "./workspace-routes";
 import { registerRealtimeVoiceRoutes } from "./realtime-voice-routes";
 import { registerBackgroundTerminalRoutes } from "./background-terminal-routes";
 import { registerOperationalNotificationRoutes } from "./operational-notification-routes";
-import { registerHookRunRoutes } from "./hook-run-routes";
 import { serviceTierAvailable } from "../service-tiers";
 import { registerReviewRoutes } from "./review-routes";
 import { registerExtensionRoutes } from "./extension-routes";
@@ -37,8 +36,6 @@ import { DECK_BUILTIN_PLUGINS } from "../../builtin-plugins/catalog";
 import { builtinServerDefinitions } from "../../builtin-plugins/server";
 import { codexProxyEnvironment } from "../codex-proxy";
 import { registerThreadHistoryRoutes } from "./thread-history-routes";
-import { registerGitWorkspaceRoutes } from "./git-workspace-routes";
-import { registerWorkspaceFileRoutes } from "./workspace-file-routes";
 import { sideConversationItems } from "../session-origins";
 import { getAnswerRestriction } from "../conversation-item-metadata";
 import { Hono } from "hono";
@@ -205,7 +202,6 @@ import {
 } from "../local-terminal";
 import { INTERNAL_REMOTE_PROXY_ACCESS_HEADER } from "../remote/internal-proxy";
 import { RemoteServerClient } from "../remote/remote-server-client";
-import { registerTerminalRoutes } from "./terminal-routes";
 import { registerDiffGuideRoutes } from "./diff-guide-routes";
 import { registerSystemRoutes } from "./system-routes";
 import { registerSettingsRoutes } from "./settings-routes";
@@ -224,8 +220,6 @@ import {
   resolveCodexPetAsset,
   selectCodexPet,
 } from "../pets";
-import { registerWorkflowRoutes } from "./workflow-routes";
-import { registerHooksRoutes } from "./hooks-routes";
 import {
   applyIdeContextForSend,
   registerIdeContextRoutes,
@@ -2266,6 +2260,24 @@ export function createServer(options: ServerOptions) {
   const pluginServerDefinitions = builtinServerDefinitions({
     subscribe: () => ensureAppServerEventSourceSubscribed(),
     getTranslationCommand: () => runtimeTranslationCommand,
+    panes: {
+      resolveSessionProjectPath,
+      resolveWorkflowProjectPath,
+      workflowRouteUnavailable,
+      emitAppServerEvent: (event) => emitAppServerEvent(event),
+      onAppServerEvent: (listener) => {
+        appServerEventListeners.add(listener);
+        return () => {
+          appServerEventListeners.delete(listener);
+        };
+      },
+      publish: (name, payload, publishOptions) => {
+        pluginHost.bus.publish(name, payload, {
+          threadId: publishOptions?.threadId ?? null,
+          client: false,
+        });
+      },
+    },
   });
   const coreDeps: CoreDeps<ResolvedCodexHome> = {
     readSession: (threadId) =>
@@ -2910,31 +2922,6 @@ export function createServer(options: ServerOptions) {
     const projects = await getProjects();
     return c.json(projects);
   });
-  registerWorkflowRoutes(app, { workflowRouteUnavailable });
-  registerGitWorkspaceRoutes(app, {
-    resolveSessionProjectPath,
-    resolveWorkflowProjectPath,
-    workflowRouteUnavailable,
-    onChanged: (projectPath, threadId) =>
-      emitAppServerEvent({
-        type: "workspace_files_changed",
-        projectPath,
-        threadId,
-        revision: randomUUID(),
-      }),
-  });
-  registerWorkspaceFileRoutes(app, {
-    resolveSessionProjectPath,
-    resolveWorkflowProjectPath,
-    workflowRouteUnavailable,
-    onChanged: (projectPath, threadId) =>
-      emitAppServerEvent({
-        type: "workspace_files_changed",
-        projectPath,
-        threadId,
-        revision: randomUUID(),
-      }),
-  });
   registerSystemRoutes(app);
   const hoverSettingsRoutes = registerConversationHoverSettingsRoutes(
     app,
@@ -2992,13 +2979,7 @@ export function createServer(options: ServerOptions) {
   });
   registerDaemonUpdateRoutes(app, daemonUpdater);
   registerSettingsRoutes(app);
-  registerTerminalRoutes(app);
   const diffGuides = registerDiffGuideRoutes(app);
-  registerHooksRoutes(app, {
-    workflowRouteUnavailable,
-    resolveSessionProjectPath,
-    resolveWorkflowProjectPath,
-  });
 
   app.get("/api/sessions/stream", async (c) => {
     return streamSSE(c, async (stream) => {
@@ -5506,7 +5487,6 @@ export function createServer(options: ServerOptions) {
     subscribe: ensureAppServerEventSourceSubscribed,
   });
   registerOperationalNotificationRoutes(app);
-  registerHookRunRoutes(app);
   registerNativeWorkflowRoutes(app, {
     subscribe: ensureAppServerEventSourceSubscribed,
   });

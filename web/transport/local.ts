@@ -31,6 +31,10 @@ import {
   getActiveCodexHomeId,
 } from "../codex-home-scope";
 
+import {
+  TERMINAL_ROUTES,
+  WORKFLOW_ROUTES,
+} from "../../builtin-plugins/panes/routes";
 import { subscribeLocalConversation } from "./local-conversation";
 import type { ConversationHoverSettings } from "../../api/conversation-hover-settings";
 import {
@@ -487,7 +491,7 @@ export function createLocalTransport(): WebTransport {
         try {
           const response = await requestLocalJson<{
             workflows: WorkflowSummary[];
-          }>("/api/workflows");
+          }>(`${WORKFLOW_ROUTES}/workflows`);
           const nextWorkflows = Array.isArray(response.workflows)
             ? response.workflows
             : [];
@@ -538,7 +542,7 @@ export function createLocalTransport(): WebTransport {
       const subscription = createWakeablePollingSubscription(async () => {
         try {
           const response = await requestLocalJson<WorkflowDaemonStatusResponse>(
-            "/api/workflows/daemon-status",
+            `${WORKFLOW_ROUTES}/workflows/daemon-status`,
           );
           const nextPayload = JSON.stringify(response);
           if (nextPayload === previousPayload) {
@@ -569,7 +573,7 @@ export function createLocalTransport(): WebTransport {
       const subscription = createWakeablePollingSubscription(async () => {
         try {
           const response = await requestLocalJson<WorkflowDetailResponse>(
-            `/api/workflows/${encodeURIComponent(workflowKey)}`,
+            `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(workflowKey)}`,
           );
           const nextPayload = JSON.stringify(response);
           if (nextPayload === previousPayload) {
@@ -645,7 +649,7 @@ export function createLocalTransport(): WebTransport {
             params.set("clientId", options.clientId.trim());
           }
           return addCodexHomeToApiUrl(
-            `/api/terminals/${encodeURIComponent(options.terminalId)}/stream?${params.toString()}`,
+            `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(options.terminalId)}/stream?${params.toString()}`,
           );
         },
         configure: (eventSource) => {
