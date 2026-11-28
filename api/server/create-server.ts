@@ -2566,14 +2566,17 @@ export function createServer(options: ServerOptions) {
     }
 
     try {
-      const result = await searchSessionContent({
-        query,
-        searchRoot: join(getCodexDir(), "sessions"),
-        sessionFiles: getSessionSearchFileEntries(),
-        signal: c.req.raw.signal,
-      });
+      const [result, sessions] = await Promise.all([
+        searchSessionContent({
+          query,
+          searchRoot: join(getCodexDir(), "sessions"),
+          sessionFiles: getSessionSearchFileEntries(),
+          signal: c.req.raw.signal,
+        }),
+        getSessions(),
+      ]);
       const activeSessionIds = new Set(
-        (await getSessions())
+        sessions
           .filter(
             (session) =>
               c.req.query("includeAttachedThreads") === "true" ||
@@ -2581,27 +2584,33 @@ export function createServer(options: ServerOptions) {
           )
           .map((session) => session.id),
       );
+      const moderatedSessionIds = new Set(result.moderatedSessionIds);
       const sessionIds: string[] = [];
       const match = query.toLocaleLowerCase();
       for (const sessionId of result.sessionIds) {
         if (!activeSessionIds.has(sessionId)) continue;
-        const messages = await getConversation(sessionId);
-        if (
-          messages.some((message) => getAnswerRestriction(message.moderation))
-        ) {
-          const found = messages.some(
-            (message) =>
-              !getAnswerRestriction(message.moderation) &&
-              JSON.stringify(message.message?.content ?? "")
-                .toLocaleLowerCase()
-                .includes(match),
-          );
-          if (!found) continue;
+        // Parsing a whole conversation is expensive, so only rollouts that
+        // carry moderation metadata get the hidden-answer check.
+        if (moderatedSessionIds.has(sessionId)) {
+          const messages = await getConversation(sessionId);
+          if (
+            messages.some((message) => getAnswerRestriction(message.moderation))
+          ) {
+            const found = messages.some(
+              (message) =>
+                !getAnswerRestriction(message.moderation) &&
+                JSON.stringify(message.message?.content ?? "")
+                  .toLocaleLowerCase()
+                  .includes(match),
+            );
+            if (!found) continue;
+          }
         }
         sessionIds.push(sessionId);
       }
       return c.json({
-        ...result,
+        query: result.query,
+        command: result.command,
         sessionIds,
       } satisfies SessionContentSearchResponse);
     } catch (error) {

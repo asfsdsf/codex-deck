@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { zstdCompressSync } from "node:zlib";
 import {
   buildSessionSearchArgs,
+  createRolloutContentMatcher,
   detectSessionSearchCommand,
   searchSessionContent,
   SessionSearchCommandUnavailableError,
 } from "../../api/session-content-search";
 import type { SessionContentSearchCommand } from "../../api/storage";
+import { zstdFrame } from "./test-utils";
 
 test("detectSessionSearchCommand follows rg, ag, ack, grep priority", async () => {
   const pathValue = ["/first", "/second"].join(delimiter);
@@ -68,6 +71,7 @@ test("searchSessionContent maps command paths to indexed session ids", async () 
   await mkdir(nestedDir, { recursive: true });
 
   try {
+    const executedQueries: string[] = [];
     let executedCommand: SessionContentSearchCommand | null = null;
     const result = await searchSessionContent(
       {
@@ -84,12 +88,16 @@ test("searchSessionContent maps command paths to indexed session ids", async () 
         executeSearchProcess: async (command, args, cwd) => {
           executedCommand = command;
           assert.equal(cwd, searchRoot);
-          assert.equal(args[args.indexOf("--") + 1], "literal text");
+          const query = args[args.indexOf("--") + 1];
+          executedQueries.push(query);
           return {
             exitCode: 0,
-            stdout: ["./2026/07/27/second.jsonl", firstPath, secondPath].join(
-              "\n",
-            ),
+            stdout:
+              query === "literal text"
+                ? ["./2026/07/27/second.jsonl", firstPath, secondPath].join(
+                    "\n",
+                  )
+                : firstPath,
             stderr: "",
           };
         },
@@ -97,10 +105,12 @@ test("searchSessionContent maps command paths to indexed session ids", async () 
     );
 
     assert.equal(executedCommand, "rg");
+    assert.deepEqual(executedQueries.sort(), ['"moderation"', "literal text"]);
     assert.deepEqual(result, {
       query: "literal text",
       command: "rg",
       sessionIds: ["session-2", "session-1"],
+      moderatedSessionIds: ["session-1"],
     });
   } finally {
     await rm(searchRoot, { recursive: true, force: true });
@@ -114,5 +124,117 @@ test("searchSessionContent reports unavailable command tooling", async () => {
       { pathValue: "/missing", isExecutable: async () => false },
     ),
     SessionSearchCommandUnavailableError,
+  );
+});
+
+test("createRolloutContentMatcher matches literals case-insensitively", () => {
+  const matches = (query: string, text: string) =>
+    createRolloutContentMatcher(query)(Buffer.from(text));
+
+  assert.equal(matches("Needle", '{"text":"a NEEDLE here"}'), true);
+  assert.equal(matches("needle", '{"text":"a needl here"}'), false);
+  assert.equal(matches("a.b*(c)", "xx A.B*(C) yy"), true);
+  assert.equal(matches("a.b*(c)", "xx aXb*(c) yy"), false);
+  assert.equal(matches("needle 中文", "say NEEDLE 中文 now"), true);
+  assert.equal(matches("ÉCOLE", "the école path"), true);
+  // ASCII queries must not match through non-ASCII case folding.
+  assert.equal(matches("k", "\u212a"), false);
+});
+
+test("searchSessionContent scans compressed and out-of-root rollouts in-process", async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), "session-content-search-"));
+  const searchRoot = join(rootDir, "sessions");
+  const archivedRoot = join(rootDir, "archived_sessions");
+  const dayDir = join(searchRoot, "2026", "07", "27");
+  await mkdir(dayDir, { recursive: true });
+  await mkdir(archivedRoot, { recursive: true });
+  const line = (text: string, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ type: "response_item", payload: { text, ...extra } }) +
+    "\n";
+
+  const plainPath = join(dayDir, "plain.jsonl");
+  const nativePath = join(dayDir, "native.jsonl.zst");
+  const rawFramePath = join(dayDir, "raw-frame.jsonl.zst");
+  const compressedSinceIndexPath = join(dayDir, "since-index.jsonl");
+  const moderatedPath = join(dayDir, "moderated.jsonl.zst");
+  const archivedPath = join(archivedRoot, "archived.jsonl");
+  const corruptPath = join(dayDir, "corrupt.jsonl.zst");
+  const missingPath = join(dayDir, "missing.jsonl.zst");
+
+  try {
+    await writeFile(plainPath, line("plain Needle"));
+    await writeFile(nativePath, zstdCompressSync(line("native NEEDLE")));
+    await writeFile(rawFramePath, zstdFrame(line("raw frame needle")));
+    await writeFile(
+      `${compressedSinceIndexPath}.zst`,
+      zstdCompressSync(line("needle compressed after indexing")),
+    );
+    await writeFile(
+      moderatedPath,
+      zstdCompressSync(
+        line("needle hidden", { moderation: { moderated: true } }),
+      ),
+    );
+    await writeFile(archivedPath, line("archived needle"));
+    await writeFile(corruptPath, Buffer.from("not zstd needle"));
+    await writeFile(join(dayDir, "unrelated.jsonl.zst"), zstdCompressSync(""));
+
+    const result = await searchSessionContent(
+      {
+        query: "needle",
+        searchRoot,
+        sessionFiles: [
+          { sessionId: "plain", filePath: plainPath },
+          { sessionId: "native", filePath: nativePath },
+          { sessionId: "raw-frame", filePath: rawFramePath },
+          { sessionId: "since-index", filePath: compressedSinceIndexPath },
+          { sessionId: "moderated", filePath: moderatedPath },
+          { sessionId: "archived", filePath: archivedPath },
+          { sessionId: "corrupt", filePath: corruptPath },
+          { sessionId: "missing", filePath: missingPath },
+        ],
+      },
+      {
+        pathValue: "/tools",
+        isExecutable: async (filePath) => filePath.endsWith("/rg"),
+        // Stand in for rg: report plain files under the root that match.
+        executeSearchProcess: async (_command, args) => {
+          const query = args[args.indexOf("--") + 1];
+          return {
+            exitCode: 0,
+            stdout: query === "needle" ? "./2026/07/27/plain.jsonl\n" : "",
+            stderr: "",
+          };
+        },
+      },
+    );
+
+    assert.deepEqual(result.sessionIds, [
+      "plain",
+      "native",
+      "raw-frame",
+      "since-index",
+      "moderated",
+      "archived",
+    ]);
+    assert.deepEqual(result.moderatedSessionIds, ["moderated"]);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("searchSessionContent stops when the request is aborted", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    searchSessionContent(
+      {
+        query: "needle",
+        searchRoot: "/missing",
+        sessionFiles: [{ sessionId: "a", filePath: "/missing/a.jsonl.zst" }],
+        signal: controller.signal,
+      },
+      { pathValue: "/tools", isExecutable: async () => true },
+    ),
   );
 });
