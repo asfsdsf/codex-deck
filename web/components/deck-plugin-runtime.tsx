@@ -10,6 +10,10 @@ import {
   callDeckPluginService,
 } from "../deck-plugins-api";
 import BuiltinPluginView from "../plugins/builtin-plugin-view";
+import {
+  UnsavedChangesScope,
+  useUnsavedChangesGuard,
+} from "../hooks/use-unsaved-changes";
 
 const CHANNEL = "codex-deck-plugin";
 const MAX_BRIDGE_MESSAGE_BYTES = 64 * 1024;
@@ -75,6 +79,9 @@ export default function DeckPluginRuntime({
   const [pluginState, setPluginState] = useState<Record<string, unknown>>({});
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // Built-in views report unsaved edits here. Sandboxed iframes cannot: the
+  // bridge has no dirty-state message, so their edits are not guarded.
+  const unsaved = useUnsavedChangesGuard();
 
   contextRef.current = context;
   stateRef.current = pluginState;
@@ -331,7 +338,7 @@ export default function DeckPluginRuntime({
             <button
               type="button"
               className="rounded border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
-              onClick={onClose}
+              onClick={() => unsaved.requestLeave(onClose)}
             >
               Close plugin
             </button>
@@ -350,12 +357,14 @@ export default function DeckPluginRuntime({
         </p>
       )}
       {runtime?.source === "builtin" ? (
-        <BuiltinPluginView
-          pluginId={pluginId}
-          viewId={viewId}
-          homeId={homeId}
-          context={context}
-        />
+        <UnsavedChangesScope scope={unsaved.scope}>
+          <BuiltinPluginView
+            pluginId={pluginId}
+            viewId={viewId}
+            homeId={homeId}
+            context={context}
+          />
+        </UnsavedChangesScope>
       ) : (
         runtime && (
           <iframe
@@ -416,6 +425,7 @@ export default function DeckPluginRuntime({
           />
         )
       )}
+      {unsaved.dialog}
     </section>
   );
 }

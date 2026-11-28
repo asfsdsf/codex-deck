@@ -53,6 +53,10 @@ import {
 import { useCodexDeckConfigEditor } from "../hooks/use-codex-deck-config-editor";
 import { usePageVisibility } from "../hooks/use-page-visibility";
 import {
+  UnsavedChangesScope,
+  useUnsavedChangesGuard,
+} from "../hooks/use-unsaved-changes";
+import {
   CONVERSATION_HOVER_FIELDS,
   DEFAULT_CONVERSATION_HOVER_SETTINGS,
 } from "../../api/conversation-hover-settings";
@@ -339,6 +343,40 @@ export default function ConfigModal(props: ConfigModalProps) {
   const disabled = loading || saving || applyingUpdate;
   const hasBlockingValidation =
     activeSection !== "advanced" && validation.count > 0;
+  // The config draft is shared by every built-in section and kept while the
+  // modal is hidden, so only closing or reloading can drop it. Section-local
+  // editors (provider forms, plugin views) report through `unsaved.scope` and
+  // are dropped by switching sections too.
+  const unsaved = useUnsavedChangesGuard(isDirty);
+  const closeBusy = saving || applyingUpdate;
+  const discardDrafts = () => {
+    editor.discard();
+    setAddingProvider(false);
+  };
+  const requestClose = () =>
+    unsaved.requestLeave(onClose, { busy: closeBusy, discard: discardDrafts });
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+  const requestReload = () =>
+    unsaved.requestLeave(editor.reload, {
+      discard: () => setAddingProvider(false),
+      message:
+        "Reloading replaces your unsaved changes with the saved settings.",
+    });
+  const requestSection = (section: ConfigSection) => {
+    if (section === activeSection) return;
+    unsaved.requestLeave(() => setActiveSection(section), {
+      hasUnsavedChanges: unsaved.hasNestedUnsavedChanges,
+      discard: () => setAddingProvider(false),
+      message:
+        "Leaving this section discards the changes you have not saved here.",
+    });
+  };
+  const cancelUnsavedPrompt = unsaved.cancel;
+  useEffect(() => {
+    if (!open) cancelUnsavedPrompt();
+  }, [cancelUnsavedPrompt, open]);
+
   const updateBusy = Boolean(
     loadingUpdateStatus ||
     checkingUpdate ||
@@ -466,11 +504,11 @@ export default function ConfigModal(props: ConfigModalProps) {
         return;
       }
       event.preventDefault();
-      onClose();
+      requestCloseRef.current();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [applyingUpdate, onClose, open, saving]);
+  }, [applyingUpdate, open, saving]);
 
   const updateRemote = (
     property: keyof EditableRemoteConfig,
@@ -587,16 +625,12 @@ export default function ConfigModal(props: ConfigModalProps) {
     return null;
   }
 
-  return (
+  const modal = (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 sm:items-center sm:p-4"
       onClick={(event) => {
-        if (
-          event.target === event.currentTarget &&
-          !saving &&
-          !applyingUpdate
-        ) {
-          onClose();
+        if (event.target === event.currentTarget) {
+          requestClose();
         }
       }}
     >
@@ -621,7 +655,7 @@ export default function ConfigModal(props: ConfigModalProps) {
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              onClick={editor.reload}
+              onClick={requestReload}
               disabled={disabled}
               className="h-8 w-8 rounded border border-zinc-700 bg-zinc-900 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
               title="Reload settings"
@@ -635,8 +669,8 @@ export default function ConfigModal(props: ConfigModalProps) {
             </button>
             <button
               type="button"
-              onClick={onClose}
-              disabled={saving || applyingUpdate}
+              onClick={requestClose}
+              disabled={closeBusy}
               className="h-8 w-8 rounded text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
               title="Close settings"
               aria-label="Close settings"
@@ -678,7 +712,7 @@ export default function ConfigModal(props: ConfigModalProps) {
                 <button
                   key={section.id}
                   type="button"
-                  onClick={() => setActiveSection(section.id)}
+                  onClick={() => requestSection(section.id)}
                   aria-current={selected ? "page" : undefined}
                   className={`flex h-9 shrink-0 items-center gap-2 rounded px-2.5 text-left text-xs font-medium transition-colors sm:w-full ${
                     selected
@@ -1589,8 +1623,8 @@ export default function ConfigModal(props: ConfigModalProps) {
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
-              disabled={saving || applyingUpdate}
+              onClick={requestClose}
+              disabled={closeBusy}
               className="h-8 rounded border border-zinc-700 bg-zinc-900 px-3 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Cancel
@@ -1616,6 +1650,11 @@ export default function ConfigModal(props: ConfigModalProps) {
           </div>
         </footer>
       </div>
+      {unsaved.dialog}
     </div>
+  );
+  // Section editors (provider forms, plugin views) report into `unsaved`.
+  return (
+    <UnsavedChangesScope scope={unsaved.scope}>{modal}</UnsavedChangesScope>
   );
 }

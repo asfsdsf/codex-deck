@@ -6,6 +6,8 @@ import type {
 } from "@codex-deck/api";
 import { requestJson } from "../transport";
 import { REASONING_EFFORTS } from "../reasoning-efforts";
+import { useUnsavedChangesGuard } from "../hooks/use-unsaved-changes";
+import { hasChangedValues } from "../unsaved-changes";
 import {
   EmptySettingsList,
   Field,
@@ -42,6 +44,20 @@ function ProviderForm({
     existing &&
     URL.canParse(url) &&
     new URL(url).origin === new URL(existing.url).origin;
+  // The other fields are uncontrolled, so compare them on each change.
+  const [fieldsChanged, setFieldsChanged] = useState(false);
+  const readFields = (form: HTMLFormElement) => {
+    const data = new FormData(form);
+    return Object.fromEntries(
+      ["label", "model", "reasoningEffort", "apiKey"].map((name) => [
+        name,
+        String(data.get(name) ?? ""),
+      ]),
+    );
+  };
+  const unsaved = useUnsavedChangesGuard(
+    !saving && (fieldsChanged || clearKey || url !== (existing?.url ?? "")),
+  );
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -70,7 +86,20 @@ function ProviderForm({
     }
   }
   return (
-    <form onSubmit={save} className="space-y-3">
+    <form
+      onSubmit={save}
+      onChange={(event) =>
+        setFieldsChanged(
+          hasChangedValues(readFields(event.currentTarget), {
+            label: existing?.label ?? "",
+            model: existing?.model ?? "",
+            reasoningEffort: existing?.reasoningEffort ?? "",
+            apiKey: "",
+          }),
+        )
+      }
+      className="space-y-3"
+    >
       <fieldset disabled={saving} className="grid min-w-0 gap-3 sm:grid-cols-2">
         <Field label="Provider name">
           <input
@@ -170,12 +199,13 @@ function ProviderForm({
         <button
           type="button"
           disabled={saving}
-          onClick={onClose}
+          onClick={() => unsaved.requestLeave(onClose)}
           className={BUTTON}
         >
           Cancel
         </button>
       </div>
+      {unsaved.dialog}
     </form>
   );
 }
