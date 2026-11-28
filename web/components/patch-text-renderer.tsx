@@ -281,7 +281,10 @@ function getPatchSyntaxClassName(language: string | null): string {
     : "patch-syntax";
 }
 
-function highlightPatchCode(code: string, language: string | null): string {
+export function highlightPatchCode(
+  code: string,
+  language: string | null,
+): string {
   if (!code.length) {
     return "&nbsp;";
   }

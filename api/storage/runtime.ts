@@ -1061,17 +1061,40 @@ export interface SessionDiffResponse {
   unavailableReason: string | null;
 }
 
+/** One side's `git diff --numstat` reading; binary changes have no counts. */
+export type SessionGitLineCounts =
+  | { additions: number; deletions: number }
+  | { binary: true };
+
 export interface SessionGitChange {
+  /** Repository-root-relative path (Git porcelain paths ignore the cwd). */
   path: string;
+  /** Source path of a rename or copy. */
+  originalPath?: string;
   indexStatus: string;
   worktreeStatus: string;
   untracked: boolean;
+  /** Index against HEAD; absent when Git has no numstat row on that side. */
+  stagedCounts?: SessionGitLineCounts;
+  /** Worktree against the index; absent for untracked files. */
+  unstagedCounts?: SessionGitLineCounts;
 }
 
 export interface SessionGitStatusResponse {
   sessionId: string;
   projectPath: string | null;
+  /** Repository root, or null outside a Git checkout. */
+  root?: string | null;
+  /** The project directory relative to the root, with a trailing slash. */
+  prefix?: string;
   branch: string;
+  /** The checked-out commit, or null on an unborn branch. */
+  head?: string | null;
+  detached?: boolean;
+  /** An unfinished merge or rebase in the checkout. */
+  operation?: "merge" | "rebase" | null;
+  /** Local branch names for the checkout menu, current first. */
+  branches?: string[];
   upstream: string | null;
   ahead: number;
   behind: number;
@@ -1080,10 +1103,62 @@ export interface SessionGitStatusResponse {
   unavailableReason: string | null;
 }
 
+export interface SessionGitGraphEntry {
+  hash: string;
+  hashFull: string;
+  parents: string[];
+  subject: string;
+  author: string;
+  /** `%ai` author date, e.g. `2026-01-01 10:00:00 +0800`. */
+  date: string;
+  /** Branch, remote and `tag: name` decorations; `HEAD` marks the checkout. */
+  refs: string[];
+  /** Raw `%B` message, including the subject line. */
+  message: string;
+}
+
+export interface SessionGitGraphBranch {
+  ref: string;
+  name: string;
+  hashFull: string;
+}
+
+export interface SessionGitGraphResponse {
+  sessionId: string;
+  projectPath: string | null;
+  isRepo: boolean;
+  root: string | null;
+  entries: SessionGitGraphEntry[];
+  branches: SessionGitGraphBranch[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  /** True when too many branches forced a linear list without lanes. */
+  linear: boolean;
+}
+
+export interface SessionGitPatchResponse {
+  sessionId: string;
+  diff: string;
+  /** Full content of an untracked file, which Git has no diff for. */
+  untrackedContent?: string;
+  truncated: boolean;
+}
+
 export interface SessionGitActionRequest {
-  action: "stage" | "unstage" | "commit";
+  action:
+    | "stage"
+    | "unstage"
+    | "commit"
+    | "discard"
+    | "checkout"
+    | "pull"
+    | "push"
+    | "revert"
+    | "cherry-pick";
   paths?: string[];
   message?: string;
+  branch?: string;
+  hash?: string;
 }
 
 export interface SessionTerminalRunSummary {

@@ -1,612 +1,356 @@
-import { useState, useRef, useCallback, useEffect } from "react";
+// The Git page, adapted from dsh-better-sidebar's ChangesTab.tsx (MIT, see
+// web/components/deepseek/LICENSE.better-sidebar): two lenses on "what
+// changed?" — Git (repository truth: changes, commit box, history) and Session
+// (the files Codex changed in its last turn) — previewed in one shared,
+// resizable bottom pane. Commits open their details and diff there.
 import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  FileDiff,
-  GitBranch,
-  MoreHorizontal,
-  Sparkles,
-  X,
-} from "lucide-react";
-import type {
-  SessionDiffFile,
-  SessionDiffResponse,
-  SessionGitStatusResponse,
-  SessionGitActionRequest,
-} from "@codex-deck/api";
-import {
-  applySessionGitAction,
-  applyWorkflowProjectGitAction,
-  getSessionDiff,
-  getWorkflowProjectDiff,
-  getSessionGitStatus,
-  getWorkflowProjectGitStatus,
-} from "../../web/api";
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { SessionDiffResponse } from "@codex-deck/api";
+import { getSessionDiff, type GitProjectScope } from "../../web/api";
 import { subscribeCodexRuntimeEvents } from "../../web/codex-runtime-events";
+import { FileTypeIcon } from "../../web/components/deepseek/FileTypeIcon";
 import { RightPaneIcon } from "../../web/components/deepseek/right-pane-icons";
-import GitHistory from "../../web/components/git-history";
-import { PatchTextRenderer } from "../../web/components/patch-text-renderer";
-import EmptyState from "../right-pane/empty-state";
-import { useDismissMenu } from "../right-pane/use-dismiss-menu";
 import type { RightPaneToolProps } from "../right-pane/types";
-function statusIconTone(status: string): string {
-  const normalized = status.toLowerCase();
-  if (normalized.startsWith("a") || normalized.includes("add")) {
-    return "text-emerald-300";
+import { statusOfXY } from "./change-tree";
+import { parseUnifiedDiff } from "./diff-parse";
+import type { SelectedCommit } from "./git-graph";
+import GitLens from "./git-lens";
+import {
+  IconButton,
+  Notice,
+  PlusMinus,
+  StatusBadge,
+  errorText,
+} from "./git-ui";
+import PreviewPane, {
+  clampPaneHeight,
+  previewKey,
+  type PreviewTab,
+  type PreviewTarget,
+} from "./preview-pane";
+
+const PANE_HEIGHT_KEY = "codex-deck:git-preview-height";
+const PANE_HEIGHT_DEFAULT = 300;
+
+function readPaneHeight(): number {
+  try {
+    const stored = Number(window.localStorage.getItem(PANE_HEIGHT_KEY));
+    return Number.isFinite(stored) && stored > 0 ? stored : PANE_HEIGHT_DEFAULT;
+  } catch {
+    return PANE_HEIGHT_DEFAULT;
   }
-  if (normalized.startsWith("d") || normalized.includes("delete")) {
-    return "text-rose-300";
-  }
-  if (
-    normalized.startsWith("r") ||
-    normalized.includes("rename") ||
-    normalized.includes("move")
-  ) {
-    return "text-sky-300";
-  }
-  return "text-amber-300";
 }
-function DiffStatusIcon(props: { status: string }) {
-  return <FileDiff className={`h-3.5 w-3.5 ${statusIconTone(props.status)}`} />;
-}
 
-function renderDiffContent(file: SessionDiffFile | null) {
-  if (!file) {
-    return <EmptyState text="Select a file to inspect its diff." />;
-  }
-
-  if (!file.diff.trim()) {
-    return <EmptyState text="No patch text is available for this file." />;
-  }
-
+function SessionLens(props: {
+  visible: boolean;
+  threadId: string | null;
+  sessionId: string | null;
+  refreshTick: number;
+  selectedPath: string | null;
+  onPreview: (file: SessionDiffResponse["files"][number]) => void;
+}) {
+  const { visible, threadId, sessionId, refreshTick } = props;
+  const [diff, setDiff] = useState<SessionDiffResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!visible) return;
+    if (!threadId || threadId !== sessionId) {
+      setDiff(null);
+      setError(
+        "Session changes are available when this pane is linked to a Codex thread.",
+      );
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    getSessionDiff(threadId, "last-turn")
+      .then((result) => {
+        if (!cancelled) setDiff(result);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) {
+          setDiff(null);
+          setError(errorText(reason));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, threadId, sessionId, refreshTick]);
+  const files = diff?.files ?? [];
   return (
-    <div className="overflow-auto h-full">
-      <div className="min-w-max text-[11px]">
-        <PatchTextRenderer
-          raw={file.diff}
-          filePathHint={file.path}
-          maxHeightClassName="max-h-none"
-        />
-      </div>
+    <div className="right-pane-git__session" aria-busy={loading}>
+      {error ? (
+        <Notice page>{error}</Notice>
+      ) : loading && !diff ? (
+        <Notice page kind="loading" role="status">
+          Loading session changes…
+        </Notice>
+      ) : diff?.unavailableReason ? (
+        <Notice page>{diff.unavailableReason}</Notice>
+      ) : files.length === 0 ? (
+        <Notice page>No file changes in the last turn</Notice>
+      ) : (
+        <div className="right-pane-git__session-list">
+          {files.map((file) => {
+            const parsed = parseUnifiedDiff(file.diff)[0];
+            const status = statusOfXY(`${file.status.slice(0, 1)} `);
+            return (
+              <button
+                key={file.path}
+                type="button"
+                className="right-pane-git__op-row"
+                data-selected={props.selectedPath === file.path || undefined}
+                aria-current={props.selectedPath === file.path || undefined}
+                title={file.path}
+                onClick={() => props.onPreview(file)}
+              >
+                <FileTypeIcon path={file.path} size={14} />
+                <StatusBadge tone={status?.tone ?? "modified"}>
+                  {status?.letter ?? file.status.slice(0, 1)}
+                </StatusBadge>
+                <span className="right-pane-git__file-path">{file.path}</span>
+                {parsed ? (
+                  <PlusMinus
+                    additions={parsed.additions}
+                    deletions={parsed.deletions}
+                  />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
+
 export default function GitView(props: RightPaneToolProps) {
   const {
     sessionId,
-    diffData,
-    fileTreeNodesData,
-    selectedFilePath,
+    threadId,
+    workflowKey,
+    onChangeMode,
     onSelectFilePath,
+    fileTreeNodesData,
   } = props;
   const isGitMode = props.mode === "git";
-  const [isGitSessionView, setIsGitSessionView] = useState(false);
-  const [isGitChangesExpanded, setIsGitChangesExpanded] = useState(true);
-  const [isGitSectionExpanded, setIsGitSectionExpanded] = useState(true);
-  const [isGraphExpanded, setIsGraphExpanded] = useState(true);
-  const [gitBranchFilter, setGitBranchFilter] = useState("all");
-  const [gitActionsOpen, setGitActionsOpen] = useState(false);
-  const gitMenuRef = useRef<HTMLDivElement>(null);
-  const [gitSessionDiff, setGitSessionDiff] =
-    useState<SessionDiffResponse | null>(null);
-  const [gitSessionDiffError, setGitSessionDiffError] = useState<string | null>(
-    null,
+  const lensId = useId();
+  const scope = useMemo<GitProjectScope>(
+    () => ({
+      threadId: threadId ?? null,
+      workflowKey: threadId ? null : (workflowKey ?? null),
+    }),
+    [threadId, workflowKey],
   );
-  const [gitSessionDiffLoading, setGitSessionDiffLoading] = useState(false);
-  const [gitStatus, setGitStatus] = useState<SessionGitStatusResponse | null>(
-    null,
+  const scopeKey = threadId
+    ? `thread:${threadId}`
+    : `workflow:${workflowKey ?? ""}`;
+  const [lens, setLens] = useState<"git" | "session">("git");
+  const [target, setTarget] = useState<PreviewTarget | null>(null);
+  const [bottomTab, setBottomTab] = useState<PreviewTab | null>(null);
+  const [paneHeight, setPaneHeight] = useState(readPaneHeight);
+  const [workspaceTick, setWorkspaceTick] = useState(0);
+  const [statusTick, setStatusTick] = useState(0);
+  const [sessionTick, setSessionTick] = useState(0);
+  const onStatusChanged = useCallback(
+    () => setStatusTick((value) => value + 1),
+    [],
   );
-  const [gitWorkingDiff, setGitWorkingDiff] =
-    useState<SessionDiffResponse | null>(null);
-  const [gitStatusLoading, setGitStatusLoading] = useState(false);
-  const [gitStatusError, setGitStatusError] = useState<string | null>(null);
-  const [gitActionLoading, setGitActionLoading] = useState(false);
-  const [gitActionError, setGitActionError] = useState<string | null>(null);
-  const [gitCommitMessage, setGitCommitMessage] = useState("");
-  const [gitRefreshVersion, setGitRefreshVersion] = useState(0);
-  useDismissMenu(gitMenuRef, setGitActionsOpen);
+
   useEffect(
     () =>
       subscribeCodexRuntimeEvents((event) => {
         if (
-          isGitMode &&
-          (!event ||
-            (event.type === "workspace_files_changed" &&
-              event.projectPath === props.workspacePath))
+          !event ||
+          (event.type === "workspace_files_changed" &&
+            event.projectPath === props.workspacePath)
         )
-          setGitRefreshVersion((value) => value + 1);
+          setWorkspaceTick((value) => value + 1);
       }),
-    [isGitMode, props.workspacePath],
+    [props.workspacePath],
   );
+  // The app re-reads the file tree when the session's files change. The first
+  // tree is not a change: the Git page reads its own state when it opens.
+  const seenTree = useRef(fileTreeNodesData);
   useEffect(() => {
-    if (!isGitMode || !isGitSessionView) return;
-    if (!props.threadId || props.threadId !== sessionId) {
-      setGitSessionDiff({
-        sessionId: sessionId ?? "",
-        mode: "last-turn",
-        projectPath: diffData?.projectPath ?? null,
-        turnId: null,
-        files: [],
-        unavailableReason:
-          "Session changes are available when this pane is linked to a Codex thread.",
-      });
-      setGitSessionDiffError(null);
-      setGitSessionDiffLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setGitSessionDiffLoading(true);
-    setGitSessionDiffError(null);
-    void getSessionDiff(props.threadId, "last-turn")
-      .then((result) => {
-        if (!cancelled) setGitSessionDiff(result);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setGitSessionDiff(null);
-          setGitSessionDiffError(
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setGitSessionDiffLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    diffData?.projectPath,
-    isGitMode,
-    isGitSessionView,
-    props.threadId,
-    sessionId,
-  ]);
-
+    if (seenTree.current === fileTreeNodesData) return;
+    seenTree.current = fileTreeNodesData;
+    setWorkspaceTick((value) => value + 1);
+  }, [fileTreeNodesData]);
   useEffect(() => {
-    if (!isGitMode) return;
-    if (!props.threadId && !props.workflowKey) {
-      setGitStatus(null);
-      setGitStatusError("Select a project to inspect its Git status.");
-      setGitStatusLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setGitStatusLoading(true);
-    setGitStatusError(null);
-    const statusRequest = props.threadId
-      ? getSessionGitStatus(
-          props.threadId,
-          gitBranchFilter === "current",
-          isGitMode,
-        )
-      : getWorkflowProjectGitStatus(
-          props.workflowKey as string,
-          gitBranchFilter === "current",
-          isGitMode,
-        );
-    const diffRequest = props.threadId
-      ? getSessionDiff(props.threadId, "working-tree")
-      : getWorkflowProjectDiff(props.workflowKey as string, "working-tree");
-    void Promise.all([statusRequest, diffRequest])
-      .then(([status, gitDiff]) => {
-        if (cancelled) return;
-        setGitStatus(status);
-        setGitWorkingDiff(gitDiff);
-        setGitStatusError(status.unavailableReason);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setGitStatus(null);
-          setGitWorkingDiff(null);
-          setGitStatusError(
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setGitStatusLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    gitRefreshVersion,
-    gitBranchFilter,
-    isGitMode,
-    fileTreeNodesData,
-    props.threadId,
-    props.workflowKey,
-  ]);
+    setTarget(null);
+  }, [scopeKey]);
 
-  const runGitAction = useCallback(
-    async (request: SessionGitActionRequest) => {
-      setGitActionLoading(true);
-      setGitActionError(null);
-      try {
-        const result = props.threadId
-          ? await applySessionGitAction(props.threadId, request)
-          : props.workflowKey
-            ? await applyWorkflowProjectGitAction(props.workflowKey, request)
-            : null;
-        if (!result) return;
-        setGitStatus(result.status);
-        const diff = props.threadId
-          ? await getSessionDiff(props.threadId, "working-tree")
-          : await getWorkflowProjectDiff(
-              props.workflowKey as string,
-              "working-tree",
-            );
-        setGitWorkingDiff(diff);
-        if (request.action === "commit") setGitCommitMessage("");
-        setGitRefreshVersion((value) => value + 1);
-      } catch (error) {
-        setGitActionError(
-          error instanceof Error ? error.message : String(error),
-        );
-      } finally {
-        setGitActionLoading(false);
-      }
+  const previewFile = useCallback(
+    (file: {
+      path: string;
+      staged: boolean;
+      untracked: boolean;
+      projectPath: string | null;
+    }) => {
+      setTarget({ kind: "worktree", ...file });
+      setBottomTab("diff");
     },
-    [props.threadId, props.workflowKey],
+    [],
   );
-  const displayDiffFiles =
-    (isGitSessionView ? gitSessionDiff : (gitWorkingDiff ?? diffData))?.files ??
-    [];
-  if (!isGitMode) return null;
+  const previewCommit = useCallback((commit: SelectedCommit, tab?: "diff") => {
+    setTarget({ kind: "commit", commit });
+    // The first commit of the page lands on its details; afterwards the
+    // pane keeps whichever tab the user chose.
+    setBottomTab((current) => tab ?? current ?? "details");
+  }, []);
+  const clearCommit = useCallback(() => {
+    setTarget((current) => (current?.kind === "commit" ? null : current));
+  }, []);
+  const openFile = useCallback(
+    (projectPath: string) => {
+      onChangeMode("files");
+      onSelectFilePath(projectPath);
+    },
+    [onChangeMode, onSelectFilePath],
+  );
+
+  const selectedFileKey =
+    target?.kind === "worktree"
+      ? `${target.staged ? "s" : "u"}:${target.path}`
+      : null;
+  const selectedCommit =
+    target?.kind === "commit" ? target.commit.entry.hashFull : null;
+
   return (
-    <>
-      <div className="right-pane__subtabs" role="tablist" aria-label="Git view">
-        <button
-          type="button"
-          role="tab"
-          className="right-pane__subtab"
-          aria-selected={!isGitSessionView}
-          onClick={() => setIsGitSessionView(false)}
-        >
-          Git
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="right-pane__subtab"
-          aria-selected={isGitSessionView}
-          onClick={() => setIsGitSessionView(true)}
-        >
-          Session
-        </button>
-      </div>
-      {isGitSessionView ? (
-        gitSessionDiffLoading ? (
-          <EmptyState text="Loading session changes…" />
-        ) : gitSessionDiffError ? (
-          <EmptyState text={gitSessionDiffError} />
-        ) : gitSessionDiff?.unavailableReason ? (
-          <EmptyState text={gitSessionDiff.unavailableReason} />
-        ) : (gitSessionDiff?.files.length ?? 0) === 0 ? (
-          <EmptyState text="No session changes." />
-        ) : (
-          <div className="right-pane__diff-list">
-            {gitSessionDiff?.files.map((file) => (
-              <button
-                key={file.path}
-                type="button"
-                className="right-pane__diff-row"
-                aria-current={file.path === selectedFilePath}
-                onClick={() => onSelectFilePath(file.path)}
-              >
-                <DiffStatusIcon status={file.status} />
-                <span className="right-pane__tree-name">{file.path}</span>
-              </button>
-            ))}
-          </div>
-        )
-      ) : gitStatusLoading && !gitStatus ? (
-        <EmptyState text="Loading Git changes…" />
-      ) : gitStatusError ? (
-        <EmptyState text={gitStatusError} />
-      ) : (
+    <div className="right-pane-git" hidden={!isGitMode} data-git-lens={lens}>
+      <div className="right-pane__subtabs right-pane-git__head">
         <div
-          className="right-pane-inspector right-pane-inspector--git"
-          data-changes-open={isGitSectionExpanded}
+          className="right-pane-git__lens-tabs"
+          role="tablist"
+          aria-label="Git view"
         >
-          <div className="right-pane__git-toolbar">
+          {(["git", "session"] as const).map((value) => (
             <button
+              key={value}
+              id={`${lensId}-${value}`}
               type="button"
-              className="right-pane__disclosure"
-              aria-label="Changes"
-              aria-expanded={isGitSectionExpanded}
-              onClick={() => setIsGitSectionExpanded(!isGitSectionExpanded)}
-            >
-              {isGitSectionExpanded ? <ChevronDown /> : <ChevronRight />}
-              <span>Changes</span>
-            </button>
-            <button
-              type="button"
-              className="right-pane__icon-button right-pane__commit-action"
-              disabled={
-                gitActionLoading ||
-                !gitCommitMessage.trim() ||
-                !gitStatus?.changes.some(
-                  (change) =>
-                    change.indexStatus !== " " && change.indexStatus !== "?",
+              role="tab"
+              aria-selected={lens === value}
+              aria-controls={`${lensId}-${value}-panel`}
+              tabIndex={lens === value ? 0 : -1}
+              className="right-pane__subtab"
+              onClick={() => setLens(value)}
+              onKeyDown={(event) => {
+                if (
+                  !["ArrowLeft", "ArrowRight", "Home", "End"].includes(
+                    event.key,
+                  )
                 )
-              }
-              onClick={() =>
-                void runGitAction({
-                  action: "commit",
-                  message: gitCommitMessage,
-                })
-              }
-              aria-label="Commit"
-              title="Commit staged changes"
-            >
-              <Check aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="right-pane__icon-button"
-              disabled={gitStatusLoading || gitActionLoading}
-              onClick={() => setGitRefreshVersion((version) => version + 1)}
-              aria-label="Refresh"
-              title="Refresh Git changes"
-            >
-              <RightPaneIcon name="refresh" />
-            </button>
-            <div className="right-pane__menu-anchor" ref={gitMenuRef}>
-              <button
-                type="button"
-                className="right-pane__icon-button"
-                aria-label="More Actions"
-                title="More Actions"
-                aria-haspopup="menu"
-                aria-expanded={gitActionsOpen}
-                onClick={() => setGitActionsOpen(!gitActionsOpen)}
-              >
-                <MoreHorizontal />
-              </button>
-              {gitActionsOpen ? (
-                <div className="right-pane__menu" role="menu">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={gitActionLoading || !gitStatus?.changes.length}
-                    onClick={() => {
-                      setGitActionsOpen(false);
-                      void runGitAction({
-                        action: "stage",
-                        paths:
-                          gitStatus?.changes.map((change) => change.path) ?? [],
-                      });
-                    }}
-                  >
-                    Stage all changes
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={
-                      gitActionLoading ||
-                      !gitStatus?.changes.some(
-                        (change) =>
-                          change.indexStatus.trim() && !change.untracked,
-                      )
-                    }
-                    onClick={() => {
-                      setGitActionsOpen(false);
-                      void runGitAction({
-                        action: "unstage",
-                        paths:
-                          gitStatus?.changes
-                            .filter(
-                              (change) =>
-                                change.indexStatus.trim() && !change.untracked,
-                            )
-                            .map((change) => change.path) ?? [],
-                      });
-                    }}
-                  >
-                    Unstage all changes
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          </div>
-          <form
-            className="right-pane__commit-form"
-            onKeyDown={(event) => {
-              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  return;
                 event.preventDefault();
-                if (gitCommitMessage.trim() && !gitActionLoading)
-                  void runGitAction({
-                    action: "commit",
-                    message: gitCommitMessage,
-                  });
-              }
-            }}
-            onSubmit={(event) => {
-              event.preventDefault();
-              void runGitAction({
-                action: "commit",
-                message: gitCommitMessage,
-              });
-            }}
-          >
-            <input
-              value={gitCommitMessage}
-              onChange={(event) => setGitCommitMessage(event.target.value)}
-              placeholder={
-                'Message (Cmd+Enter to commit on "' +
-                (gitStatus?.branch || "current branch") +
-                '")'
-              }
-              aria-label="Commit message"
-            />
-            <button
-              type="button"
-              className="right-pane__icon-button"
-              aria-label="Generate commit message"
-              title="Generate commit message"
-              disabled
+                const next =
+                  event.key === "Home"
+                    ? "git"
+                    : event.key === "End"
+                      ? "session"
+                      : value === "git"
+                        ? "session"
+                        : "git";
+                setLens(next);
+                document.getElementById(`${lensId}-${next}`)?.focus();
+              }}
             >
-              <Sparkles aria-hidden="true" />
+              {value === "git" ? "Git" : "Session"}
             </button>
-          </form>
-          {gitActionError ? (
-            <div className="right-pane__git-error" role="alert">
-              {gitActionError}
-            </div>
-          ) : null}
-          <div className="right-pane__section-heading">
-            <button
-              type="button"
-              className="right-pane__icon-button"
-              aria-label="Collapse changed files"
-              aria-expanded={isGitChangesExpanded}
-              onClick={() => setIsGitChangesExpanded((expanded) => !expanded)}
-            >
-              {isGitChangesExpanded ? (
-                <ChevronDown aria-hidden="true" />
-              ) : (
-                <ChevronRight aria-hidden="true" />
-              )}
-            </button>
-            <span>Changes</span>
-            <span className="right-pane__count">
-              {gitStatus?.changes.length ?? 0}
-            </span>
-            <button
-              type="button"
-              className="right-pane__count ml-auto"
-              disabled={gitActionLoading || !gitStatus?.changes.length}
-              onClick={() =>
-                void runGitAction({
-                  action: "stage",
-                  paths: gitStatus?.changes.map((change) => change.path) ?? [],
-                })
-              }
-            >
-              Stage all
-            </button>
-          </div>
-          {isGitChangesExpanded ? (
-            <div className="right-pane__git-changes">
-              {gitStatus?.changes.length ? (
-                gitStatus.changes.map((change) => {
-                  const path = change.path;
-                  const staged =
-                    change.indexStatus !== " " && change.indexStatus !== "?";
-                  const selected = path === selectedFilePath;
-                  const file = displayDiffFiles.find(
-                    (entry) => entry.path === path,
-                  );
-                  return (
-                    <div className="right-pane__git-change" key={path}>
-                      <div className="right-pane__git-file-row">
-                        <button
-                          type="button"
-                          className="right-pane__git-file"
-                          aria-current={selected}
-                          title={path}
-                          onClick={() => onSelectFilePath(path)}
-                        >
-                          <FileDiff
-                            aria-hidden="true"
-                            className={statusIconTone(
-                              change.untracked
-                                ? "A"
-                                : staged
-                                  ? change.indexStatus
-                                  : change.worktreeStatus,
-                            )}
-                          />
-                          <span className="right-pane__tree-name">{path}</span>
-                          <span className="right-pane__git-status">
-                            {change.untracked
-                              ? "U"
-                              : change.indexStatus.trim() +
-                                change.worktreeStatus.trim()}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className="right-pane__git-stage"
-                          disabled={gitActionLoading}
-                          aria-label={
-                            staged ? "Unstage " + path : "Stage " + path
-                          }
-                          title={staged ? "Unstage" : "Stage"}
-                          onClick={() =>
-                            void runGitAction({
-                              action: staged ? "unstage" : "stage",
-                              paths: [path],
-                            })
-                          }
-                        >
-                          {staged ? (
-                            <X aria-hidden="true" />
-                          ) : (
-                            <RightPaneIcon name="new-tab" />
-                          )}
-                        </button>
-                      </div>
-                      {selected && file ? (
-                        <div className="right-pane__git-file-preview">
-                          {renderDiffContent(file)}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })
-              ) : (
-                <div className="right-pane__git-empty">No changes</div>
-              )}
-            </div>
-          ) : null}
-          <button
-            type="button"
-            className="right-pane__section-heading right-pane__graph-heading"
-            aria-expanded={isGraphExpanded}
-            onClick={() => setIsGraphExpanded(!isGraphExpanded)}
-          >
-            {isGraphExpanded ? <ChevronDown /> : <ChevronRight />}
-            <span>Graph</span>
-          </button>
-          {isGraphExpanded ? (
-            <div
-              className="right-pane__graph-area"
-              role="region"
-              aria-label="Graph"
-            >
-              <div className="right-pane__graph-filter">
-                <select
-                  aria-label="Branch filter"
-                  value={gitBranchFilter}
-                  onChange={(event) => setGitBranchFilter(event.target.value)}
-                >
-                  <option value="all">All branches</option>
-                  <option value="current">Current branch</option>
-                </select>
-              </div>
-              {gitStatus?.graph.length ? (
-                <GitHistory lines={gitStatus.graph} />
-              ) : (
-                <div className="right-pane__git-empty">No commits yet.</div>
-              )}
-            </div>
-          ) : null}
-          <div className="right-pane__branch-footer">
-            <GitBranch aria-hidden="true" />
-            <span>{gitStatus?.branch || "No branch"}</span>
-            <span className="right-pane__count">
-              {gitStatus?.upstream
-                ? gitStatus.ahead + " ahead · " + gitStatus.behind + " behind"
-                : "No upstream"}
-            </span>
-          </div>
+          ))}
         </div>
-      )}
-    </>
+        {lens === "session" ? (
+          <IconButton
+            className="right-pane-git__head-action"
+            label="Refresh"
+            icon={<RightPaneIcon name="refresh" />}
+            onClick={() => setSessionTick((value) => value + 1)}
+          />
+        ) : null}
+      </div>
+      <div
+        className="right-pane-git__lens"
+        id={`${lensId}-git-panel`}
+        role="tabpanel"
+        aria-labelledby={`${lensId}-git`}
+        hidden={lens !== "git"}
+      >
+        {sessionId ? (
+          <GitLens
+            scope={scope}
+            scopeKey={scopeKey}
+            visible={isGitMode && lens === "git"}
+            refreshTick={workspaceTick}
+            selectedFileKey={selectedFileKey}
+            selectedCommit={selectedCommit}
+            onPreviewFile={previewFile}
+            onPreviewCommit={previewCommit}
+            onClearCommit={clearCommit}
+            onOpenFile={openFile}
+            onStatusChanged={onStatusChanged}
+          />
+        ) : null}
+      </div>
+      <div
+        className="right-pane-git__lens"
+        id={`${lensId}-session-panel`}
+        role="tabpanel"
+        aria-labelledby={`${lensId}-session`}
+        hidden={lens !== "session"}
+      >
+        <SessionLens
+          visible={isGitMode && lens === "session"}
+          threadId={threadId}
+          sessionId={sessionId}
+          refreshTick={sessionTick + workspaceTick}
+          selectedPath={target?.kind === "session" ? target.path : null}
+          onPreview={(file) => {
+            setTarget({
+              kind: "session",
+              path: file.path,
+              status: file.status,
+              diff: file.diff,
+              projectPath: file.path,
+            });
+            setBottomTab("diff");
+          }}
+        />
+      </div>
+      {target ? (
+        <PreviewPane
+          key={previewKey(target)}
+          target={target}
+          scope={scope}
+          height={paneHeight}
+          onHeightCommit={(height) => {
+            const next = clampPaneHeight(height);
+            setPaneHeight(next);
+            try {
+              window.localStorage.setItem(PANE_HEIGHT_KEY, String(next));
+            } catch {
+              // Private windows may refuse storage; the height still applies.
+            }
+          }}
+          activeTab={bottomTab ?? "diff"}
+          onSelectTab={setBottomTab}
+          onClose={() => setTarget(null)}
+          onOpenFile={openFile}
+          refreshTick={workspaceTick + statusTick}
+        />
+      ) : null}
+    </div>
   );
 }

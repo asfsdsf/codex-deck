@@ -274,3 +274,15 @@ test("capability panes do not show configuration from a previous session", () =>
     /previous-workspace-command/,
   );
 });
+
+test("Git page shows the Git and Session lenses and hides when another tab is active", () => {
+  const html = renderDiffPane({ mode: "git" });
+
+  assert.match(html, /aria-label="Git view"/);
+  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>Git</);
+  assert.match(html, />Session</);
+  assert.match(html, /data-git-root=""/);
+
+  const hidden = renderDiffPane({ mode: "files" });
+  assert.doesNotMatch(hidden, /aria-label="Git view"/);
+});

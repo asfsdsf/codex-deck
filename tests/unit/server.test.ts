@@ -5820,6 +5820,235 @@ test("workspace Git routes report branch and staging state and validate Git acti
   }
 });
 
+test("workspace Git routes page the commit graph, read patches and run history actions", async () => {
+  const { rootDir, sessionsDir, cleanup } =
+    await createTempCodexDir("server-git-graph");
+  const server = createServer({ port: 13190, codexDir: rootDir, open: false });
+  const repoDir = await mkdtemp(join(tmpdir(), "server-git-graph-repo-"));
+  const git = (args: string[]) =>
+    execFileSync("git", args, { cwd: repoDir, encoding: "utf-8" }).trim();
+  const base = `/api/sessions/${SESSION_ID}/git`;
+
+  try {
+    runGit(repoDir, ["init"]);
+    runGit(repoDir, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+    runGit(repoDir, ["config", "user.email", "test@example.com"]);
+    runGit(repoDir, ["config", "user.name", "Test User"]);
+    runGit(repoDir, ["config", "commit.gpgsign", "false"]);
+    runGit(repoDir, ["config", "tag.gpgsign", "false"]);
+    await writeFile(join(repoDir, "a.txt"), "one\n", "utf-8");
+    runGit(repoDir, ["add", "a.txt"]);
+    runGit(repoDir, ["commit", "-m", "first commit"]);
+    runGit(repoDir, ["checkout", "-b", "feature"]);
+    await writeFile(join(repoDir, "b.txt"), "bee\n", "utf-8");
+    runGit(repoDir, ["add", "b.txt"]);
+    runGit(repoDir, ["commit", "-m", "feature work", "-m", "Body line"]);
+    const featureCommit = git(["rev-parse", "HEAD"]);
+    runGit(repoDir, ["checkout", "main"]);
+    await writeFile(join(repoDir, "a.txt"), "one\ntwo\n", "utf-8");
+    runGit(repoDir, ["commit", "-am", "second on main"]);
+    const secondCommit = git(["rev-parse", "HEAD"]);
+    runGit(repoDir, ["merge", "--no-ff", "feature", "-m", "merge feature"]);
+    runGit(repoDir, ["tag", "-a", "v2", "-m", "annotated"]);
+    await writeFile(join(repoDir, "a.txt"), "one\ntwo\nthree\n", "utf-8");
+    await writeFile(join(repoDir, "staged.txt"), "s\n", "utf-8");
+    runGit(repoDir, ["add", "staged.txt"]);
+    await writeFile(join(repoDir, "new.txt"), "fresh\n", "utf-8");
+    await writeSessionFile(sessionsDir, `${SESSION_ID}.jsonl`, [
+      sessionMetaLine(SESSION_ID, repoDir, Date.now()),
+      responseItemMessageLine("user", "show history"),
+    ]);
+    await loadStorage();
+
+    const status = await requestJson(server, `${base}/status?graph=none`);
+    assert.equal(status.status, 200);
+    const statusBody = status.body as {
+      head: string;
+      branch: string;
+      branches: string[];
+      graph: string[];
+      changes: Array<{
+        path: string;
+        untracked: boolean;
+        stagedCounts?: unknown;
+        unstagedCounts?: unknown;
+      }>;
+    };
+    assert.match(statusBody.head, /^[a-f0-9]{40}$/);
+    assert.equal(statusBody.branch, "main");
+    assert.deepEqual(statusBody.branches.slice(0, 1), ["main"]);
+    assert.ok(statusBody.branches.includes("feature"));
+    assert.deepEqual(statusBody.graph, []);
+    const byPath = new Map(statusBody.changes.map((c) => [c.path, c]));
+    assert.deepEqual(byPath.get("a.txt")?.unstagedCounts, {
+      additions: 1,
+      deletions: 0,
+    });
+    assert.deepEqual(byPath.get("staged.txt")?.stagedCounts, {
+      additions: 1,
+      deletions: 0,
+    });
+    assert.equal(byPath.get("new.txt")?.untracked, true);
+    assert.equal(byPath.get("new.txt")?.unstagedCounts, undefined);
+
+    type GraphBody = {
+      entries: Array<{
+        hashFull: string;
+        subject: string;
+        message: string;
+        parents: string[];
+        refs: string[];
+      }>;
+      branches: Array<{ ref: string; name: string }>;
+      hasMore: boolean;
+      nextCursor: string | null;
+      linear: boolean;
+    };
+    const graph = await requestJson(server, `${base}/graph`);
+    assert.equal(graph.status, 200);
+    const graphBody = graph.body as GraphBody;
+    assert.equal(graphBody.linear, false);
+    assert.equal(graphBody.hasMore, false);
+    assert.equal(graphBody.entries[0]?.subject, "merge feature");
+    assert.equal(graphBody.entries[0]?.parents.length, 2);
+    assert.deepEqual(graphBody.entries[0]?.refs, ["HEAD", "main", "tag: v2"]);
+    assert.match(
+      graphBody.entries.find((entry) => entry.subject === "feature work")
+        ?.message ?? "",
+      /Body line/,
+    );
+    assert.deepEqual(graphBody.branches.map((branch) => branch.name).sort(), [
+      "feature",
+      "main",
+    ]);
+
+    const firstPage = (await requestJson(server, `${base}/graph?count=1`))
+      .body as GraphBody;
+    assert.equal(firstPage.entries.length, 1);
+    assert.equal(firstPage.hasMore, true);
+    assert.ok(firstPage.nextCursor);
+    const secondPage = (
+      await requestJson(
+        server,
+        `${base}/graph?count=1&cursor=${firstPage.nextCursor}`,
+      )
+    ).body as GraphBody;
+    assert.equal(secondPage.entries.length, 1);
+    assert.notEqual(
+      secondPage.entries[0]?.hashFull,
+      firstPage.entries[0]?.hashFull,
+    );
+
+    const featureOnly = (
+      await requestJson(
+        server,
+        `${base}/graph?branch=${encodeURIComponent("refs/heads/feature")}`,
+      )
+    ).body as GraphBody;
+    assert.deepEqual(
+      featureOnly.entries.map((entry) => entry.subject),
+      ["feature work", "first commit"],
+    );
+    assert.equal(
+      (await requestJson(server, `${base}/graph?branch=feature`)).status,
+      400,
+    );
+
+    const patch = await requestJson(
+      server,
+      `${base}/commit?hash=${featureCommit}`,
+    );
+    assert.equal(patch.status, 200);
+    assert.match((patch.body as { diff: string }).diff, /\+\+\+ b\/b\.txt/);
+    assert.equal(
+      (await requestJson(server, `${base}/commit?hash=--output=x`)).status,
+      400,
+    );
+
+    const fileDiff = async (path: string, staged: boolean) =>
+      requestJson(
+        server,
+        `${base}/file-diff?path=${encodeURIComponent(path)}&staged=${staged ? 1 : 0}`,
+      );
+    assert.match(
+      ((await fileDiff("a.txt", false)).body as { diff: string }).diff,
+      /^\+three$/m,
+    );
+    assert.match(
+      ((await fileDiff("staged.txt", true)).body as { diff: string }).diff,
+      /^\+s$/m,
+    );
+    const untracked = (await fileDiff("new.txt", false)).body as {
+      diff: string;
+    };
+    assert.match(untracked.diff, /new file mode/);
+    assert.match(untracked.diff, /^\+fresh$/m);
+    assert.equal((await fileDiff("../outside.txt", false)).status, 409);
+
+    const action = (body: unknown) =>
+      requestJson(server, `${base}/action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    assert.equal(
+      (await action({ action: "discard", paths: ["new.txt"] })).status,
+      400,
+    );
+    assert.equal(
+      (await action({ action: "discard", paths: ["a.txt"] })).status,
+      200,
+    );
+    assert.equal(await readFile(join(repoDir, "a.txt"), "utf-8"), "one\ntwo\n");
+    const unstaged = await action({ action: "unstage", paths: ["staged.txt"] });
+    assert.equal(unstaged.status, 200);
+    assert.equal(
+      (
+        unstaged.body as {
+          status: { changes: Array<{ path: string; untracked: boolean }> };
+        }
+      ).status.changes.find((change) => change.path === "staged.txt")
+        ?.untracked,
+      true,
+    );
+    assert.equal(
+      (await action({ action: "checkout", branch: "missing" })).status,
+      400,
+    );
+    assert.equal(
+      (await action({ action: "checkout", branch: "feature" })).status,
+      200,
+    );
+    assert.equal(git(["branch", "--show-current"]), "feature");
+    assert.equal(
+      (await action({ action: "checkout", branch: "main" })).status,
+      200,
+    );
+
+    const before = (await requestJson(server, `${base}/graph?count=1`))
+      .body as GraphBody;
+    assert.equal(
+      (await action({ action: "revert", hash: secondCommit })).status,
+      200,
+    );
+    assert.match(git(["log", "-1", "--pretty=%s"]), /^Revert "second on main"/);
+    const stale = await requestJson(
+      server,
+      `${base}/graph?count=1&cursor=${before.nextCursor}`,
+    );
+    assert.equal(stale.status, 409);
+    assert.match((stale.body as { error: string }).error, /changed; refresh/);
+    assert.equal(
+      (await action({ action: "revert", hash: "deadbeef" })).status,
+      400,
+    );
+  } finally {
+    server.stop();
+    await rm(repoDir, { recursive: true, force: true });
+    await cleanup();
+  }
+});
+
 test("session diff last-turn mode falls back to changes since last user input", async () => {
   const { rootDir, sessionsDir, cleanup } = await createTempCodexDir(
     "server-last-turn-fallback",

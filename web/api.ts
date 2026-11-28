@@ -58,6 +58,8 @@ import type {
   SessionFileContentResponse,
   SessionFileSearchResponse,
   SessionGitActionRequest,
+  SessionGitGraphResponse,
+  SessionGitPatchResponse,
   SessionGitStatusResponse,
   SessionFileTreeResponse,
   SessionFileTreeNodesResponse,
@@ -1747,6 +1749,54 @@ export async function applyWorkflowProjectGitAction(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(action),
     },
+  );
+}
+
+/** A Git page's project: a Codex thread's, or a workflow project's. */
+export interface GitProjectScope {
+  threadId?: string | null;
+  workflowKey?: string | null;
+}
+
+function gitRouteBase(scope: GitProjectScope): string {
+  if (scope.threadId)
+    return `/api/sessions/${encodeURIComponent(scope.threadId)}/git`;
+  if (scope.workflowKey)
+    return `/api/workflow-project/${encodeURIComponent(scope.workflowKey)}/git`;
+  throw new Error("Select a project to inspect its Git history.");
+}
+
+export async function getGitGraph(
+  scope: GitProjectScope,
+  options: { branch?: string; cursor?: string | null; count?: number } = {},
+): Promise<SessionGitGraphResponse> {
+  const params = new URLSearchParams();
+  if (options.branch) params.set("branch", options.branch);
+  if (options.cursor) params.set("cursor", options.cursor);
+  if (options.count) params.set("count", String(options.count));
+  const query = params.toString();
+  return requestJson<SessionGitGraphResponse>(
+    `${gitRouteBase(scope)}/graph${query ? `?${query}` : ""}`,
+  );
+}
+
+export async function getGitCommitPatch(
+  scope: GitProjectScope,
+  hash: string,
+): Promise<SessionGitPatchResponse> {
+  return requestJson<SessionGitPatchResponse>(
+    `${gitRouteBase(scope)}/commit?${new URLSearchParams({ hash }).toString()}`,
+  );
+}
+
+export async function getGitFilePatch(
+  scope: GitProjectScope,
+  path: string,
+  staged: boolean,
+): Promise<SessionGitPatchResponse> {
+  const params = new URLSearchParams({ path, staged: staged ? "1" : "0" });
+  return requestJson<SessionGitPatchResponse>(
+    `${gitRouteBase(scope)}/file-diff?${params.toString()}`,
   );
 }
 
