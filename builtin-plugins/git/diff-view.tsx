@@ -15,7 +15,13 @@ const LARGE_FILE_ROWS = 1000;
 /** Files after this many rendered rows start folded. */
 const TOTAL_ROWS_BUDGET = 5000;
 
-const DiffRows = memo(function DiffRows({ file }: { file: DiffFile }) {
+const DiffRows = memo(function DiffRows({
+  file,
+  hideLineNumbers,
+}: {
+  file: DiffFile;
+  hideLineNumbers?: boolean;
+}) {
   const language = detectPatchLanguageFromPath(file.path).highlight;
   return (
     <div className="right-pane-git__diff-rows">
@@ -45,7 +51,11 @@ const DiffRows = memo(function DiffRows({ file }: { file: DiffFile }) {
             data-kind={row.kind}
           >
             <span className="right-pane-git__line-no">
-              {row.kind === "del" ? row.oldLine : row.newLine}
+              {hideLineNumbers
+                ? null
+                : row.kind === "del"
+                  ? row.oldLine
+                  : row.newLine}
             </span>
             <span className="right-pane-git__sign">
               {row.kind === "add" ? "+" : row.kind === "del" ? "−" : " "}
@@ -67,10 +77,12 @@ function FileBlock({
   file,
   initiallyOpen,
   single,
+  hideLineNumbers,
 }: {
   file: DiffFile;
   initiallyOpen: boolean;
   single: boolean;
+  hideLineNumbers?: boolean;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
   const empty = file.rows.length === 0;
@@ -115,7 +127,9 @@ function FileBlock({
           )}
         </button>
       )}
-      {open && !empty ? <DiffRows file={file} /> : null}
+      {open && !empty ? (
+        <DiffRows file={file} hideLineNumbers={hideLineNumbers} />
+      ) : null}
       {single && !open && !empty ? (
         <button
           type="button"
@@ -141,9 +155,12 @@ function FileBlock({
 export default function DiffFiles({
   diff,
   truncated,
+  hideLineNumbers,
 }: {
   diff: string;
   truncated?: boolean;
+  /** The hunks' line numbers are placeholders (patches without them). */
+  hideLineNumbers?: boolean;
 }) {
   const files = useMemo(() => parseUnifiedDiff(diff), [diff]);
   const initial = useMemo(() => {
@@ -174,6 +191,7 @@ export default function DiffFiles({
           file={file}
           initiallyOpen={initial[index] ?? false}
           single={files.length === 1}
+          hideLineNumbers={hideLineNumbers}
         />
       ))}
     </div>

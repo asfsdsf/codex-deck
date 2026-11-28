@@ -27,6 +27,8 @@ import type {
   PluginReconcileSnapshot,
 } from "../plugin-host/registry";
 import { DeckSlot } from "../plugin-host/slot";
+import type { DeckContext } from "../../plugin-sdk";
+import type { TurnEndAnchor } from "../turn-end-anchors";
 import type { Readable } from "../plugin-host/store";
 import { PluginToastHost } from "../plugin-host/toasts";
 import { createPluginHost } from "../plugin-host";
@@ -80,6 +82,7 @@ import ServiceTierSelect from "../components/service-tier-select";
 import { serviceTierOverride } from "../../api/service-tiers";
 import {
   lazy,
+  memo,
   Suspense,
   useState,
   useEffect,
@@ -510,6 +513,23 @@ function shellComponent<P>(
     ? (entry.component as ComponentType<P>)
     : null;
 }
+
+/** The `session.turn-end` slot of one ended turn in the conversation. */
+const TurnEndSlot = memo(function TurnEndSlot({
+  context,
+  threadId,
+  turnId,
+  status,
+}: {
+  context: DeckContext;
+  threadId: string;
+} & TurnEndAnchor) {
+  const props = useMemo(
+    () => ({ threadId, turnId, status }),
+    [threadId, turnId, status],
+  );
+  return <DeckSlot name="session.turn-end" context={context} props={props} />;
+});
 
 function PanelLoading() {
   return (
@@ -1711,6 +1731,18 @@ export default function CodexDeckApp() {
     pluginRegistry?.snapshotLoaded ?? NOT_LOADED,
   );
   const deckContext = useDeckContext(pluginRegistry);
+  const renderTurnEnd = useCallback(
+    (turn: TurnEndAnchor) =>
+      deckContext && selectedSession ? (
+        <TurnEndSlot
+          context={deckContext}
+          threadId={selectedSession}
+          turnId={turn.turnId}
+          status={turn.status}
+        />
+      ) : null,
+    [deckContext, selectedSession],
+  );
   const pluginDisplayName = useCallback(
     (pluginId: string) => pluginRegistry?.pluginName(pluginId) ?? pluginId,
     [pluginRegistry],
@@ -14795,6 +14827,7 @@ export default function CodexDeckApp() {
                   onRejectAiTerminalStep={handleRejectAiTerminalStep}
                   turnActionsRunning={isGeneratingForSelectedSession}
                   onTurnAction={handleTurnAction}
+                  renderTurnEnd={renderTurnEnd}
                 />
                 {isGeneratingForSelectedSession && (
                   <div

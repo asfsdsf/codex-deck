@@ -24,6 +24,7 @@ export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.experimental": () => import("./experimental/client"),
   "codex-deck.export": () => import("./export/client"),
   "codex-deck.recap": () => import("./recap/client"),
+  "codex-deck.turn-changes": () => import("./turn-changes/client"),
   "codex-deck.usage": () => import("./usage/client"),
   "codex-deck.memory": () => import("./memory/client"),
 };

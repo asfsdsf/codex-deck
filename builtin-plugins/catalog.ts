@@ -8,6 +8,7 @@ import { memoryPlugin } from "./memory/manifest";
 import { panePlugins } from "./panes/manifests";
 import { recapPlugin } from "./recap/manifest";
 import { translationPlugin } from "./translation/manifest";
+import { turnChangesPlugin } from "./turn-changes/manifest";
 import type { BuiltinPluginMeta } from "./types";
 import { usagePlugin } from "./usage/manifest";
 
@@ -20,6 +21,7 @@ export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   experimentalPlugin,
   exportPlugin,
   recapPlugin,
+  turnChangesPlugin,
   usagePlugin,
   translationPlugin,
   memoryPlugin,

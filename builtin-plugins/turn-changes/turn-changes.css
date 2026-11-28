@@ -1,0 +1,211 @@
+/* Turn changes: the "Edited N files" card after a turn and its right pane. */
+
+.turn-changes-card {
+  --turn-changes-add: #1cb785;
+  --turn-changes-del: #f06363;
+  --turn-changes-hover: rgb(255 255 255 / 5%);
+  margin-top: 10px;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--deck-border);
+  border-radius: 12px;
+  background: var(--deck-bg);
+  color: var(--deck-fg);
+  font-size: 13px;
+  line-height: 18px;
+}
+[data-theme="light"] .turn-changes-card {
+  --turn-changes-add: #0f9466;
+  --turn-changes-del: #d93f3f;
+  --turn-changes-hover: rgb(0 0 0 / 4%);
+}
+
+.turn-changes-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 10px 12px;
+  background: var(--deck-surface-subtle);
+}
+
+.turn-changes-card__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--deck-border);
+  background: var(--deck-bg);
+  color: var(--deck-fg-muted);
+}
+
+.turn-changes-card__title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.turn-changes-card__label {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.turn-changes-counts {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  font-family: var(--deck-font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.turn-changes-counts__add {
+  color: var(--turn-changes-add);
+}
+.turn-changes-counts__del {
+  color: var(--turn-changes-del);
+}
+
+.turn-changes-card__view {
+  flex: none;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--deck-border);
+  border-radius: 8px;
+  background: var(--deck-bg);
+  color: var(--deck-fg);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.turn-changes-card__view:hover,
+.turn-changes-card__file:hover,
+.turn-changes-card__more:hover {
+  background: var(--turn-changes-hover);
+}
+.turn-changes-card__view:focus-visible,
+.turn-changes-card__file:focus-visible,
+.turn-changes-card__more:focus-visible {
+  outline: 2px solid var(--deck-accent);
+  outline-offset: -2px;
+}
+
+.turn-changes-card__files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.turn-changes-card__files > li + li,
+.turn-changes-card__files,
+.turn-changes-card__more {
+  border-top: 1px solid var(--deck-border);
+}
+
+.turn-changes-card__file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--deck-fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.turn-changes-card__file-icon {
+  display: inline-flex;
+  flex: none;
+}
+
+.turn-changes-card__file-name {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-changes-card__file-dir {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--deck-fg-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.turn-changes-card__tag {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--deck-border);
+  border-radius: 999px;
+  color: var(--deck-fg-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.turn-changes-card__more {
+  display: block;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 0;
+  background: transparent;
+  color: var(--deck-fg-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* Right pane */
+
+.turn-changes-pane__picker {
+  flex: 1;
+  min-width: 0;
+  min-height: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--right-pane-border);
+  border-radius: 6px;
+  background: var(--right-pane-surface);
+  color: var(--right-pane-primary);
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.turn-changes-pane__picker:focus-visible {
+  outline: 2px solid var(--deck-accent);
+  outline-offset: 1px;
+}
+
+.turn-changes-pane__flash {
+  animation: turn-changes-flash 1.4s ease-out;
+}
+@keyframes turn-changes-flash {
+  from {
+    box-shadow: inset 3px 0 0 var(--deck-accent);
+    background: color-mix(in srgb, var(--deck-accent) 12%, transparent);
+  }
+  to {
+    box-shadow: inset 3px 0 0 transparent;
+    background: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .turn-changes-pane__flash {
+    animation: none;
+  }
+}

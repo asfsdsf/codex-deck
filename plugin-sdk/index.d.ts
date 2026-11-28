@@ -13,8 +13,9 @@
  *
  * `PluginServiceMap` already lists the host's `lease`, the core services
  * (`sessions`, `codexSessions`, `chat`, `systemPrompt`, `codex`) and the pane
- * services (`files`, `git`, `terminal`, `workflow`, `hooks`), so `ctx.use`,
- * `ctx.get` and `ctx.services.call` are typed for them.
+ * services (`files`, `git`, `terminal`, `workflow`, `hooks`) and
+ * `codex-deck.turn-changes`, so `ctx.use`, `ctx.get` and `ctx.services.call`
+ * are typed for them.
  */
 import type { ComponentType } from "react";
 import type {
@@ -84,6 +85,14 @@ export type {
   WorkspaceFileContent,
   WorkspaceListing,
 } from "../builtin-plugins/panes/service-types";
+/* The Turn changes built-in's service. */
+export type {
+  TurnChangesDiff,
+  TurnChangesService,
+  TurnChangesSummary,
+  TurnFileDiff,
+  TurnFileSummary,
+} from "../builtin-plugins/turn-changes/types";
 export type {
   CodexHookRun,
   SessionGitGraphResponse,
@@ -183,6 +192,12 @@ export interface ViewProps {
 export interface DeckSlotPropsMap {
   "session.toolbar": Record<never, never>;
   "session.footer": Record<never, never>;
+  /** After the last message of each turn that ended, in the conversation. */
+  "session.turn-end": {
+    threadId: string;
+    turnId: string;
+    status: "completed" | "interrupted";
+  };
   "app.sidebar": Record<never, never>;
   "memory.settings": Record<never, never>;
 }

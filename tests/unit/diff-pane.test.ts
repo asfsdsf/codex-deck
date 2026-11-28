@@ -25,6 +25,12 @@ test("built-in right panes register with their ids, titles, order and icons", ()
     [
       { key: "files", title: "Files", order: 10, pluginId: "codex-deck.files" },
       { key: "git", title: "Git", order: 20, pluginId: "codex-deck.git" },
+      {
+        key: "changes",
+        title: "Changes",
+        order: 21,
+        pluginId: "codex-deck.turn-changes",
+      },
       { key: "tasks", title: "Tasks", order: 30, pluginId: "codex-deck.tasks" },
       {
         key: "skills",

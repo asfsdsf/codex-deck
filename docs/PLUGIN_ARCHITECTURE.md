@@ -152,6 +152,7 @@ runner events.
 | `codex-deck.tasks`, `.skills`, `.process`                                             | none                                                                               | right-pane tools                                                  |
 | `codex-deck.diagnostics`, `.daybreak`, `.experimental`, `.recap`, `.usage`, `.memory` | routes over the `codex` facade                                                     | views and commands (Memory also fills the `memory.settings` slot) |
 | `codex-deck.translation`                                                              | translation routes                                                                 | none                                                              |
+| `codex-deck.turn-changes`                                                             | the `codex-deck.turn-changes` service over `sessions.items` (per-session cache)    | the `session.turn-end` file card and the Changes right pane       |
 | `codex-deck.export`                                                                   | none                                                                               | transcript export                                                 |
 
 The core gets its dependencies (`CoreDeps` in `api/plugins/core/types.ts`)
