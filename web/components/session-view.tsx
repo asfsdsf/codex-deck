@@ -42,6 +42,8 @@ import {
   isUserInputToolName,
 } from "../user-input";
 import ScrollToBottomButton from "./scroll-to-bottom-button";
+import TurnErrorCard, { type TurnErrorCardProps } from "./turn-error-card";
+import { isTurnErrorInTranscript } from "../turn-error-notice";
 import ConversationPager from "./conversation-pager";
 import ConversationNavigator from "./conversation-navigator";
 import ConversationMessageHover from "./conversation-message-hover";
@@ -259,6 +261,8 @@ interface SessionViewProps {
   projectPath?: string | null;
   pendingUserMessages?: PendingUserMessage[];
   pluginHookWait?: Omit<PluginHookWaitBannerProps, "variant"> | null;
+  /** The latest Codex turn error, shown after the transcript. */
+  turnError?: Omit<TurnErrorCardProps, "messageInTranscript"> | null;
   onForceSendPendingUserMessage?: (
     sessionId: string,
     pendingId: string,
@@ -621,6 +625,7 @@ const SessionView = memo(
         projectPath,
         pendingUserMessages = [],
         pluginHookWait = null,
+        turnError = null,
         onForceSendPendingUserMessage,
         onCancelPendingUserMessage,
         onEditPendingUserMessage,
@@ -1946,6 +1951,17 @@ const SessionView = memo(
         () => visibleConversationMessages.map((entry) => entry.message),
         [visibleConversationMessages],
       );
+      const turnErrorMessage = turnError?.message ?? null;
+      const turnErrorInTranscript = useMemo(
+        () =>
+          turnErrorMessage !== null &&
+          isTurnErrorInTranscript(messages, turnErrorMessage),
+        [messages, turnErrorMessage],
+      );
+      // Follow the card to the bottom when it appears or its text changes.
+      const turnErrorKey = turnError
+        ? `${turnError.retrying}:${turnError.message}:${turnError.detail ?? ""}`
+        : null;
       const completedTaskAnswers = useMemo(
         () => getCompletedTaskAnswers(messages),
         [messages],
@@ -2868,6 +2884,7 @@ const SessionView = memo(
         pendingUserInputRequests,
         pendingApprovalRequests,
         approvalErrors,
+        turnErrorKey,
         autoScroll,
         isLatestPage,
         pagesHeight,
@@ -3700,6 +3717,12 @@ const SessionView = memo(
                 ))}
               </div>
               <div ref={pendingUserInputRef}>
+                {turnError ? (
+                  <TurnErrorCard
+                    {...turnError}
+                    messageInTranscript={turnErrorInTranscript}
+                  />
+                ) : null}
                 {pluginHookWait ? (
                   <PluginHookWaitingBanner
                     {...pluginHookWait}
