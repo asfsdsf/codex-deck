@@ -2393,7 +2393,9 @@ export class CodexAppServerClient {
     if (
       source?.historyMode === "paginated" &&
       source.ephemeral !== true &&
-      Object.hasOwn(source, "attachedToThreadId")
+      // Not Object.hasOwn: the web typecheck (ES2021 lib) reaches this file
+      // through the plugin SDK's service types.
+      Object.prototype.hasOwnProperty.call(source, "attachedToThreadId")
     ) {
       try {
         thread = await this.forkThread(threadId, { attachToSource: true });
@@ -5831,22 +5833,6 @@ function asFiniteNumber(value: unknown): number | null {
   if (typeof value === "string" && value.trim()) {
     const parsed = Number(value);
     if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return null;
-}
-
-function asNonNegativeNumber(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-    return value;
-  }
-  if (typeof value === "bigint" && value >= 0n) {
-    return Number(value);
-  }
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed) && parsed >= 0) {
       return parsed;
     }
   }

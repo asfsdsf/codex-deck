@@ -1,0 +1,9 @@
+{
+  "id": "turn-notes",
+  "name": "Turn notes",
+  "version": "1.0.0",
+  "description": "Keep a short note of every turn that ends in the sessions where you turn it on.",
+  "author": "Codex Deck examples",
+  "server": "server.mjs",
+  "client": "client.mjs"
+}

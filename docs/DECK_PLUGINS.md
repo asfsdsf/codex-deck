@@ -1,336 +1,1097 @@
 # Codex Deck plugins
 
-Open **Plugins** from the sidebar or enter `/plugins`. Codex plugins continue to use the Codex marketplace. Codex Deck plugins are folders of reviewed local files. The plugin API evolves directly during development; manifests do not declare an API version.
+This guide is for plugin authors. It describes the plugin platform as it is
+implemented; [the architecture document](PLUGIN_ARCHITECTURE.md) explains how
+the pieces fit together inside Codex Deck.
 
-Deck also ships built-in plugins, marked **Built-in** in this list. Diagnostics,
-Daybreak selection, experimental settings, transcript export, conversation
-recaps, usage, translation and memory insights are optional. Disable them per
-Codex home to remove their views, commands, routes and services. The plugin
-manager is required and cannot be disabled. Built-ins cannot be uninstalled;
-they update with Deck. Their code lives in `builtin-plugins/`, with shared
-metadata in `catalog.ts` and separate server/browser composition modules.
+Open **Plugins** from the sidebar or enter `/plugins` to manage plugins. The
+same window lists Codex CLI marketplace plugins; those keep using the Codex
+marketplace and are not covered here.
 
-The [composition design](PLUGIN_ARCHITECTURE.md) describes ownership and
-lifecycle. New installed plugins can provide services, consume existing
-services, add commands and contribute views without editing the application.
+Two complete examples live in [`examples/deck-plugins/`](../examples/deck-plugins/):
+[Turn notes](../examples/deck-plugins/turn-notes/) (server and client: a
+service, an event listener, a right pane, a settings page, a session toggle
+and a status tip) and [Session context](../examples/deck-plugins/session-context/)
+(a server-only first-message transform). Both have `node --test` suites that
+use the test kit.
 
-## Package and permissions
+- [Principles](#principles)
+- [Quick start](#quick-start)
+- [Package layout and `plugin.json`](#package-layout-and-pluginjson)
+- [Server definition](#server-definition)
+- [The plugin context (`ctx`)](#the-plugin-context-ctx)
+- [Events](#events)
+- [Services](#services)
+- [Guarded submissions](#guarded-submissions)
+- [The runner lease and passive processes](#the-runner-lease-and-passive-processes)
+- [Storage, secrets and `dataDir`](#storage-secrets-and-datadir)
+- [Errors](#errors)
+- [Lifecycle](#lifecycle)
+- [Client modules](#client-modules)
+- [First-message transforms](#first-message-transforms)
+- [HTTP endpoints](#http-endpoints)
+- [Testing](#testing)
+- [Installing, updating and uninstalling](#installing-updating-and-uninstalling)
+- [Known limitations](#known-limitations)
 
-```json
-{
-  "schemaVersion": 1,
-  "id": "example.assistant",
-  "name": "Assistant",
-  "version": "1.0.0",
-  "description": "An optional background assistant.",
-  "capabilities": [
-    "backend.execute",
-    "worker.request",
-    "sessions.events",
-    "sessions.read",
-    "sessions.submit",
-    "data.read",
-    "data.write",
-    "secrets.read",
-    "secrets.write",
-    "http.request"
-  ],
-  "entrypoints": { "settings": "settings.html", "backend": "worker.mjs" },
-  "contributions": { "settings": { "title": "Assistant" } }
-}
-```
+## Principles
 
-Declare at least one entrypoint or contributed view: `panel` and `settings` refer to HTML files, and `backend` refers to a `.js`, `.mjs`, or `.cjs` Node.js entrypoint. Every declared entrypoint must exist. `backend` requires `backend.execute`. `settings` contributions require a settings entrypoint. The [Release Notes example](../examples/deck-plugins/release-notes/) demonstrates a panel without a worker.
+**Everything is a plugin.** Codex Deck's own features are built-in plugins:
+the core services, the plugin manager, the session list, the left and right
+panes, Terminal, Workflow, Files, Git, Tasks, Skills, Hooks, Process,
+Diagnostics, Daybreak, experimental settings, transcript export, recaps,
+usage, translation and memory insights. Built-ins and installed packages use
+the same server context and the same client context. A built-in differs only
+in where its code comes from (bundled with Codex Deck), in its client pieces
+(React components instead of mountables), and in being allowed to provide
+services under any name. Core, the plugin manager and Sessions are required;
+every other built-in can be disabled per Codex home.
 
-Capabilities are checked at each host operation:
+**Plugins are trusted, in-process code.** A server module is imported into the
+Codex Deck process that serves the Codex home and runs with the daemon user's
+filesystem, process and network access. A client module is imported into the
+Codex Deck page and runs with the page's access to your sessions. There is no
+iframe, worker process or sandbox. Install only plugins whose files you have
+reviewed.
 
-| Capability                      | Access                                                                               |
-| ------------------------------- | ------------------------------------------------------------------------------------ |
-| `context.read`                  | Panel's selected thread and project path                                             |
-| `state.read`, `state.write`     | Browser-visible JSON state, at most 64 KiB                                           |
-| `backend.execute`               | Execute trusted local code in a separate Node.js process                             |
-| `worker.request`                | Send UI requests to this plugin's worker                                             |
-| `sessions.events`               | Receive thread lifecycle, interaction and manual-action events                       |
-| `sessions.read`                 | Read current thread history and live state                                           |
-| `sessions.transform`            | Transform the first user message of a new session before it is sent to Codex         |
-| `codex.homes.read`              | List configured Codex homes, including paths and availability                        |
-| `codex.sessions.manage`         | Create and manage persistent plugin-owned, read-only Codex sessions in a chosen home |
-| `data.read`, `data.write`       | Private persistent worker data, at most 4 MiB                                        |
-| `secrets.read`, `secrets.write` | Worker reads and writes secret values; browser reads presence only                   |
-| `status.write`                  | Publish per-session status and optional actions                                      |
-| `http.request`                  | Non-streaming HTTP POST through the daemon's configured proxy                        |
-| `services.call`                 | Invoke explicitly declared shared services from a worker or browser view             |
-| `services.provide`              | Provide JSON RPC services in this plugin's namespace from its worker                 |
+**Edge guards instead of capabilities.** A manifest declares no permissions.
+Instead, the platform guards the places where a plugin acts on things it does
+not own:
 
-A backend worker is **trusted local code**, with the daemon user's filesystem and network permissions. Host RPC capability checks constrain host operations; they do not sandbox Node.js itself. Package review explicitly shows the executable backend permission and source, including worker modules. Review the entire package before installing or updating.
+- A plugin can act on a user session only through
+  [guarded submissions](#guarded-submissions): the session toggle, the runner
+  lease, an idle session whose failed last turn is the expected one, a
+  matching revision, a deadline and a veto chain.
+- `codexSessions` sends messages only to read-only Codex threads the calling
+  plugin created; `codex` (the app-server facade) has no method that starts,
+  steers, compacts or interrupts a turn.
+- Browsers may call only the service methods a provider lists in `expose`;
+  methods that act (for example `submitGuarded`) refuse browser callers.
+- Package services and events live in the package's own namespace, and a
+  plugin may use only the services it declares in `inject`.
 
-Choose **Import plugin folder**, review the source, confirm trust, and install. Updates keep the same ID and require a different package version and renewed source review. Enable, disable, uninstall, source inspection and panel opening are available in plugin details. Settings contributions appear as individual panes in **Settings**. Session-row toggles persist per Codex home and are shared by connected browsers.
+## Quick start
 
-### Session-row toggles
-
-`contributions.sessionToggle` adds a per-session switch to the session list:
-
-```json
-"sessionToggle": { "label": "Auto recovery", "icon": "redo", "indicator": "trailing" }
-```
-
-The switch is a checkbox item in each row's actions menu (the `…` button or a right-click on the row). While it is on, the row shows `icon`: `"trailing"` (the default) places it beside the row's time, `"leading"` places it in the status slot when the session is not running, waiting or unread, and `"none"` shows nothing on the row. The row's hover card always lists the switch with its state and, while on, the plugin's published status for that session. `icon` is one of `bell`, `bookmark`, `bot`, `brain`, `clock`, `eye`, `flag`, `redo`, `refresh`, `shield`, `sparkles`, `star`, `wrench` or `zap`; other lowercase names fall back to a generic plugin icon.
-
-Packages are limited to 8 MiB and 256 files; manifests to 128 KiB; a Codex home to 64 installed plugins. Paths cannot escape the package, use reserved directories, or contain symbolic links. Installed worker trees are checked before execution. Bundle dependencies into the package or use relative imports; `node_modules` is not an installable package directory. The `codex-deck.` ID prefix is reserved.
-
-## Browser bridge
-
-Panels and settings run in sandboxed iframes with an opaque origin and restrictive CSP. Relative scripts, CSS, images and other package assets can load; arbitrary browser networking, parent DOM access and browser storage are unavailable. The bridge checks iframe source, capabilities, message size (64 KiB), and request rate (60 per minute).
-
-Requests use `parent.postMessage({ channel: "codex-deck-plugin", type: "request", requestId, method, params }, "*")`. Responses have the same channel and request ID, and either `result` or `error`. The host sends `initialize` with plugin identity, capabilities, permitted context/state, and `theme` (`light` or `dark`). Subsequent theme changes send `{ type: "theme", theme }`.
-
-| Method          | Params                                            | Result                                        |
-| --------------- | ------------------------------------------------- | --------------------------------------------- |
-| `getContext`    | none                                              | `{ threadId, cwd }`                           |
-| `getState`      | none                                              | Browser-visible saved state                   |
-| `setState`      | `{ state }`                                       | Saved state                                   |
-| `workerRequest` | `{ method, params }`                              | Worker-defined result                         |
-| `getSecrets`    | none                                              | Secret names mapped to booleans, never values |
-| `setSecrets`    | `{ apiKey: "replacement" }` or `{ apiKey: null }` | Updated presence map                          |
-| `callService`   | `{ service, method, params }`                     | Service-defined JSON result                   |
-
-Secret inputs should use password fields. Leave an input blank to retain the configured value; explicitly send `null` to clear it. Never save credentials in browser-visible state or return them from a worker-defined UI operation.
-
-## Worker protocol
-
-The daemon starts enabled workers on initialization, including additional Codex-home runtimes, and reconciles installs, enablement, updates, uninstall and unexpected exits. Browser connections do not own workers. Workers use Node's IPC channel (`process.on("message")`, `process.send`) and receive:
-
-- `{ type: "initialize", plugin: { id, version } }`; reply `{ type: "ready" }` after initialization.
-- `{ type: "event", event }` for lifecycle and settings events.
-- `{ type: "request", requestId, method, params }` for UI operations. Reply `{ type: "response", requestId, result }` or `{ type: "response", requestId, error }`.
-- A `host.shutdown` request before stopping a ready worker. Its `params.cancel` is true for disable, update or uninstall, and false for daemon shutdown (preserve pending work for restart). Persist cancellation and reply promptly. Submission permission is revoked immediately; private data/status writes remain available during the short shutdown grace period. SIGTERM/SIGKILL follow if needed. Exit on IPC disconnect to avoid orphaned workers.
-
-Workers call host RPC using `{ type: "request", requestId, method, params }`; responses use the same response envelope. Host methods:
-
-| Method                     | Params / result                                                                                                                                                                                                                                                                                                                                                                                             |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `data.get`                 | Read this plugin's private JSON object                                                                                                                                                                                                                                                                                                                                                                      |
-| `data.set`                 | `{ data }`; atomically replace private data                                                                                                                                                                                                                                                                                                                                                                 |
-| `secrets.get`              | Read this worker's secret object                                                                                                                                                                                                                                                                                                                                                                            |
-| `secrets.set`              | `{ secrets: { name: valueOrNull } }`; replace/clear selected keys                                                                                                                                                                                                                                                                                                                                           |
-| `sessions.list`            | Map of thread IDs to this plugin's persisted toggle values                                                                                                                                                                                                                                                                                                                                                  |
-| `sessions.get`             | `{ threadId }`; fresh turns (each with `userText`, `assistantText`, and `compaction` when the turn compacted the conversation), `cwd`, session file `path`, `codexHome`, active turn, pending interactions, queue state, manual-action timestamp, and revision                                                                                                                                              |
-| `sessions.submit`          | `{ threadId, action?, text, requestId, expectedTurnId, revision, expiresAt }`; only while the session is enabled for this plugin and `expectedTurnId` is still its latest failed turn. `action` `"message"` (default) sends `text` (nonempty, at most 128,000 characters); `"compact"` compacts the thread instead and takes no `text`. At most one submission per failed turn; returns `{ phase, turnId }` |
-| `sessions.submission`      | `{ requestId }`; reconcile a guarded submission against history (the next turn must carry the submitted text; for `"compact"`, it must be a compaction turn or have no user text) and return it, or null                                                                                                                                                                                                    |
-| `status.set`               | `{ threadId, status }`; `null` clears status                                                                                                                                                                                                                                                                                                                                                                |
-| `http.request`             | `{ url, headers, body }`; returns `{ status, body }`                                                                                                                                                                                                                                                                                                                                                        |
-| `codex.homes.list`         | Configured homes as `{ id, label, path, available, unavailableReason }[]`                                                                                                                                                                                                                                                                                                                                   |
-| `codex.sessions.ensure`    | `{ key, homeId, cwd }`; idempotently create/reuse a plugin-owned thread, returning `{ sessionId, threadId, homeId, homePath }`                                                                                                                                                                                                                                                                              |
-| `codex.sessions.submit`    | `{ sessionId, requestId, text, outputSchema? }`; persist submission intent and return `{ phase, turnId, ... }`                                                                                                                                                                                                                                                                                              |
-| `codex.sessions.get`       | `{ sessionId, requestId? }`; return the reference, fresh `session` state and reconciled `submission` (or null)                                                                                                                                                                                                                                                                                              |
-| `codex.sessions.interrupt` | `{ sessionId, requestId }`; interrupt only the active turn matching that plugin's submission                                                                                                                                                                                                                                                                                                                |
-
-HTTP requests use `curl`, available on the supported daemon platforms, with inherited/configured HTTP(S)/NO_PROXY environment, a 120-second timeout and 4 MiB response limit. They do not follow redirects or expose provider stderr in errors. Worker shutdown aborts requests. API keys remain in separate server files with mode `0600`, under directories created with mode `0700`.
-
-Published status belongs to the contributing plugin and is scoped to its Codex home. Optional actions require `worker.request`; bind action IDs to their operation context and reject stale actions.
-
-Lifecycle events preserve `terminalStatus`, error details, `turnId`, and server timestamps. The host also publishes `manual_action` and `session_toggle` events, and stores manual-action timestamps so workers can detect actions missed during a restart.
-
-The host validates session operations against current state and scopes them to their owning Codex home.
-
-Plugin-owned Codex sessions use the chosen home's authentication, provider, default model, reasoning effort and proxy. They run with read-only filesystem permissions, no approval prompts, and no MCP or Deck dynamic tools. The host retains a separate connection per selected home and closes those connections on daemon shutdown. Creation is serialized and keyed by plugin ID, canonical home path and the plugin's `key`; the mapping survives restarts and plugin updates. A changed home path cannot silently redirect an existing reference. Cross-home operations work from additional-home plugin runtimes as well as the main runtime.
-
-Call `codex.sessions.ensure` before submitting to a saved session reference. A new Codex thread has empty history until its first message and may disappear if the app-server exits before then. `ensure` recreates a missing unused thread under the same `sessionId` and returns its refreshed `threadId`. Once any submission intent is recorded, the host preserves the original thread for reconciliation and never replaces it automatically.
-
-The plugin-owned session API can submit messages only to threads created by that plugin. Reuse a request ID to reconcile its intent against history rather than resending an ambiguous request, and wait for the matching turn before interpreting its output. On plugin disable, update or uninstall, the host attempts to interrupt its active owned turn.
-
-## Storage and synchronization
-
-Everything is scoped to the selected Codex home:
+A package is a folder whose name is the plugin id:
 
 ```text
-<home>/codex-deck/plugins/<id>/                 reviewed package files
-<home>/codex-deck/plugins.json                 installation and enablement registry
-<home>/codex-deck/plugin-data/<id>.json         browser-visible state
-<home>/codex-deck/plugin-backend/<id>/data.json private worker state
-<home>/codex-deck/plugin-backend/<id>/ui.json   session toggles and public status
-<home>/codex-deck/plugin-backend/<id>/secrets.json
-<home>/codex-deck/plugin-backend/<id>/submissions.json
-<home>/codex-deck/plugin-backend/<id>/codexsessions.json
+hello-deck/
+  plugin.json
+  server.mjs
+  client.mjs
 ```
-
-Internal session lifecycle checkpoints use the reserved `codex-deck.lifecycle` private namespace. Updates preserve plugin state and secrets; uninstall removes the plugin's private data as well as package and browser state.
-
-`GET /api/deck/plugins/contributions` returns the full contribution snapshot and `serverTime`. Registry, toggle and worker status changes broadcast `native_state_changed` with scope `deck-plugins` through existing local SSE and encrypted remote session deltas. Browsers fetch fresh snapshots on notifications and every reconnect, including returning from a hidden tab. Worker UI calls start with `POST /api/deck/plugins/:id/worker` returning a `requestId`, then poll `GET /api/deck/plugins/:id/worker/:requestId` for `{ done, result?, error? }`. Jobs expire after five minutes; short polling keeps long connection tests within existing remote relay timeouts. Browser bridge requests pin their original Codex home even if the user switches homes while a call is pending. Local and remote modes use the same plugin endpoints; no new unencrypted remote payload or direct browser-to-cli connection is introduced.
-
-### First-message transform hooks
-
-Backend plugins with `sessions.transform` can declare `contributions.beforeFirstMessage`:
 
 ```json
 {
-  "contributions": {
-    "beforeFirstMessage": {
-      "method": "session.beforeFirstMessage",
-      "waitingLabel": "Selecting and injecting relevant prompts…",
-      "order": 10
-    }
-  }
+  "id": "hello-deck",
+  "name": "Hello Deck",
+  "version": "1.0.0",
+  "description": "Says hello when a turn fails.",
+  "server": "server.mjs",
+  "client": "client.mjs"
 }
 ```
-
-When a user sends the first message of a new Codex session, the browser starts `POST /api/deck/plugins/hooks/before-first-message` and polls `GET /api/deck/plugins/hooks/before-first-message/:jobId` (with `POST .../cancel` to skip or cancel). Enabled hook plugins run sequentially by `order`, then `id`. Each worker receives `{ hookJobId, threadId, cwd, text, originalText, model, effort, mode, imageCount, audioCount, contextSupported, systemPromptSupported }` and returns `{ text?, context?, baseInstructions?, changed?, skipped?, summary?, appliedItems? }`. While running, the worker may publish progress via `status.set` and listen for `{ type: "hook_canceled", hookJobId, threadId }` events to abort in-flight work.
-
-A hook can change what the model sees in three ways:
-
-- `text` replaces the user's message. The new text is what the conversation shows.
-- `context` (a string of at most 64 KiB) adds **developer-level context**. Hosts that accept it send `contextSupported: true`; a plugin can fall back to `text` when it is absent. Context leaves the user's message unchanged. Codex Deck passes it to `turn/start` as Codex `additionalContext` with kind `application`, keyed by plugin ID. Codex records it as a developer message, `<plugin-id>…</plugin-id>`, before the user's message.
-- `baseInstructions` (a nonempty string of at most 512 KiB) **replaces the session's system prompt**. Hosts that accept it send `systemPromptSupported: true`. If several hooks return one, the last wins.
-
-Codex fixes a thread's system prompt when the thread starts, and a new session's thread already exists when its first message is sent. When a job sets `baseInstructions`, the send route therefore starts a replacement thread with it (same working directory, model and effort), sends the message there, and returns `{ threadId, replacedThreadId }`. The browser moves the session to the new thread, and workers with `sessions.events` receive `{ type: "thread_replaced", threadId, replacedThreadId }` so they can move records or status kept under the old ID. Only a thread without turns can be replaced. Codex stores the prompt with the thread, so it still applies after resume, fork and compaction.
-
-Context and system prompts stay on the server. The job status reports only `hasContext`, `hasSystemPrompt` and each plugin's `contextChars` and `systemPromptChanged`. The browser sends the finished job's ID as `beforeFirstMessageHookJobId` with the message, and the send route claims the context and system prompt once, for the job's own thread. Canceled, skipped or failed jobs attach nothing.
-
-Codex Deck stores each thread's context blocks under `<CODEX_HOME>/codex-deck/thread-context/` and attaches them again on the next `turn/start` whenever the history may have lost them: after compaction (a `contextCompaction` item or `thread/compacted`), after a rollback that removed the turn that carried them, and in forks or side chats whose history may not include that turn. A send that fails keeps them for the next turn. Context added during an automatic compaction in the middle of a turn returns on the following turn.
-
-## Services, commands and slots
-
-A service is a plugin-owned JSON RPC endpoint. Declare provided and consumed
-names, and optionally the services required for activation:
-
-```json
-{
-  "services": {
-    "provides": ["example.assistant.analysis"],
-    "uses": ["codex-deck.diagnostics"]
-  },
-  "requires": ["codex-deck.diagnostics"],
-  "contributions": {
-    "views": [
-      {
-        "id": "analysis",
-        "title": "Analysis",
-        "slot": "dialog",
-        "entrypoint": "analysis.html"
-      }
-    ],
-    "commands": [
-      {
-        "id": "analyze",
-        "title": "Analyze",
-        "description": "Analyze this conversation",
-        "requiresSession": true,
-        "action": { "view": "analysis" }
-      }
-    ]
-  }
-}
-```
-
-Service providers require a backend plus `services.provide`. Names must equal
-or begin with the provider's complete plugin ID followed by a dot. Consumers
-require `services.call` and list each name in `services.uses`. `requires` must
-be a subset of that list. Missing dependencies suspend workers and hide their
-commands/views; restoring a provider restarts consumers. Calls are cancelled
-when the provider or caller unloads, and have a 120-second limit. A service
-cannot silently resolve to a provider in another home.
-
-Workers call `services.list` to discover available declared providers and
-`services.call` with `{ service, method, params }`. A ready provider receives
-`service.call` requests with `{ service, method, params, caller }`, where `caller`
-is the host-assigned plugin ID. Use the SDK to avoid writing the IPC protocol.
-
-The host provides `codex-deck.chat-providers` in each home. Declare it in
-`services.uses` to list saved providers with method `list`. Method `complete`
-accepts `{ providerId, instructions, prompt, schema }` and makes a one-shot
-Chat Completions request using the selected provider's model, reasoning
-effort and credentials from the main home. Completed replies return
-`{ status, content }`. HTTP failures return only the status. The host
-rejects incomplete or refused replies and keeps API keys out of worker IPC.
-
-Built-in route services use the plugin ID as their service name, such as
-`codex-deck.diagnostics`, `codex-deck.recap`, `codex-deck.usage`,
-`codex-deck.daybreak`, `codex-deck.experimental`, `codex-deck.translation` and
-`codex-deck.memory`. Call method `request` with
-`{ path: "/api/codex/warnings", method: "GET" }` (optional JSON `body` for
-mutations); the result is `{ status, body }`. Each service exposes only its
-plugin's own routes. URLs cannot change the Codex home. Existing route input
-validation and native event broadcasts also apply to service calls.
-
-Views use `dialog`, `settings`, `app.sidebar`, `session.toolbar`,
-`session.footer`, or `memory.settings` slots. Each installed view declares its
-own HTML entrypoint. Contributions sort by numeric `order`, then owner ID and
-view ID. Dialogs are opened by a command or from the plugin directory; other
-slots mount while enabled. Settings views get individual sections. A command
-can instead invoke a worker using `action: { "method": "analyze" }`; its
-parameters are `{ threadId, cwd, args }`. Core commands take precedence over
-installed commands with the same name. Duplicate plugin commands resolve in
-registry order. Use a distinctive command name.
-
-### Left and right panes
-
-Add a view to `contributions.views` with `slot: "pane.left"` for a left navigation
-entry or `slot: "pane.right"` for a tool in the right pane's Start tab.
-Both use the same sandbox and browser SDK as dialog views. For example:
-
-```json
-{
-  "id": "notes",
-  "title": "Notes",
-  "description": "Workspace notes",
-  "slot": "pane.right",
-  "entrypoint": "notes.html",
-  "order": 70
-}
-```
-
-A command targeting that view opens its pane. Titles are shown in navigation
-and optional descriptions appear in the right guide. Each pane view fills its
-available space, including in a split. Use `context.read` for the current thread
-and working directory. The browser SDK emits a `context` event when either changes.
-The `app.sidebar` slot remains an always-visible sidebar
-accessory. A selectable pane view mounts when opened.
-
-To supply the whole pane, register an HTML view in `layout.left` or `layout.right`.
-The first enabled package layout for that side wins, sorted by `order`, plugin ID
-and view ID. Disabling it reveals the next layout or the enabled built-in layout.
-Deck supplies the resize handle, collapse control and More menu. The bundled layouts
-host the `pane.left` and `pane.right` entries described above.
-
-Both panes have a **More** menu. **Browse other plugins** opens the plugin
-directory. **Create your plugin** starts a new Codex session in the current
-workspace with an editable draft for that pane. The user sends the draft.
-
-The standalone [worker SDK](../plugin-sdk/worker.mjs) and
-[browser SDK](../plugin-sdk/browser.mjs) ship in the npm package. Copy the
-appropriate module into your plugin folder so the package remains self-contained.
-For example:
 
 ```js
-import { definePlugin } from "./worker-sdk.mjs";
-
-definePlugin((ctx) => {
-  ctx.provide("example.assistant.analysis", async (method, params, call) => {
-    if (method !== "warnings") throw new Error("Unknown method");
-    return ctx.services.call("codex-deck.diagnostics", "request", {
-      path: `/api/codex/warnings?threadId=${encodeURIComponent(params.threadId)}`,
+// server.mjs
+export default {
+  provides: ["hello-deck"],
+  apply(ctx) {
+    ctx.provide(
+      "hello-deck",
+      { greet: async ({ name }) => ({ text: `Hello, ${name}!` }) },
+      { expose: ["greet"] },
+    );
+    ctx.on("turn/failed", ({ threadId, error }) => {
+      ctx.logger.info(`Turn failed in ${threadId}`, error?.message);
+      ctx.ui.toast({ level: "warning", title: "A turn failed", threadId });
     });
-  });
-  ctx.onEvent((event) => {
-    /* react to lifecycle events */
-  });
-  ctx.effect(() => {
-    /* release plugin-owned resources on shutdown */
-  });
-  ctx.handle("host.shutdown", ({ cancel }) => {
-    /* persist pending work */
-  });
+  },
+};
+```
+
+```js
+// client.mjs (self-contained: no imports)
+export default {
+  apply(ctx) {
+    ctx.commands.register({
+      id: "hello",
+      title: "Hello",
+      description: "Greet from the plugin's server half",
+      run: async () => {
+        const { text } = await ctx.server.call("greet", { name: "Deck" });
+        ctx.notify.toast({ message: text, tone: "success" });
+      },
+    });
+  },
+};
+```
+
+Install it with **Plugins → Import plugin folder**, or, while developing,
+link the folder into the Codex home's plugins directory (`~/.codex` is the
+default home) so every save reloads it:
+
+```sh
+mkdir -p ~/.codex/codex-deck/plugins
+ln -s "$PWD/hello-deck" ~/.codex/codex-deck/plugins/hello-deck
+```
+
+## Package layout and `plugin.json`
+
+`plugin.json` holds package metadata only. Every contribution is registered in
+code. Unknown keys are rejected.
+
+| Field         | Required | Rules                                                                                                                 |
+| ------------- | -------- | --------------------------------------------------------------------------------------------------------------------- |
+| `id`          | yes      | 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or digit. Must equal the folder name. `codex-deck.` is reserved.   |
+| `name`        | yes      | Nonempty, at most 80 characters.                                                                                      |
+| `version`     | yes      | A semantic version such as `1.0.0` or `1.0.0-beta.1`.                                                                 |
+| `description` | yes      | Nonempty, at most 400 characters.                                                                                     |
+| `author`      | no       | At most 80 characters.                                                                                                |
+| `server`      | no       | Relative POSIX path to a `.mjs`/`.js` file in the package whose default export is a [definition](#server-definition). |
+| `client`      | no       | Relative POSIX path to a `.mjs`/`.js` [client module](#client-modules).                                               |
+
+The ids `events`, `first-message`, `install`, `jobs` and `services` are
+reserved by the HTTP API.
+
+- **Server modules** are ES modules. They may import Node built-ins and other
+  files of the package with relative imports. A `node_modules` folder next to
+  `plugin.json` is linked into the loaded copy, but it is never part of an
+  imported package: bundle dependencies for packages you share.
+- **Client modules** must be self-contained: they are imported from a Blob URL,
+  so neither relative nor bare imports resolve. Load further code and styles
+  with [`ctx.assets`](#assets).
+- `.git`, `node_modules` and `.DS_Store` are never part of a package.
+
+Limits: an imported package holds at most 256 files and 8 MiB (paths up to
+512 characters), `plugin.json` at most 128 KiB, and a Codex home at most 64
+installed packages. A package placed or linked on disk is scanned up to 2000
+files and 64 MiB.
+
+**Types.** `plugin-sdk/index.d.ts` in a Codex Deck checkout types the whole
+API (`PluginDefinition`, `PluginContext`, `ClientModule`, `ClientContext`,
+every event payload and every built-in service). Plain `.mjs` files can use a
+JSDoc import for editor help, for example
+`/** @type {import("../codex-deck/plugin-sdk").PluginDefinition} */`. The
+runtime helpers `definePlugin` and `defineClient` are identity functions; a
+package does not need to import them.
+
+## Server definition
+
+The server module's default export is a `PluginDefinition`:
+
+```js
+export default {
+  // Services this plugin needs; a list means "all required".
+  inject: { required: ["sessions"], optional: ["chat"] },
+  // Services it will provide, known before apply() so dependents can wait.
+  provides: ["my-plugin"],
+  // Validate the stored configuration; a throw marks the plugin failed.
+  config: { parse: (input) => ({ limit: input?.limit ?? 10 }) },
+  async apply(ctx, config) {
+    /* register everything here */
+  },
+};
+```
+
+- **`inject`**: `["a", "b"]` or `{ required, optional }`. The plugin activates
+  once every required service exists and waits (state `waiting`) otherwise.
+  `ctx.get`/`ctx.use` throw for a name that is not listed. The plugin restarts
+  whenever a provider of any injected service (required or optional) appears,
+  disappears or is replaced.
+- **`provides`**: every name the plugin will pass to `ctx.provide`. Package
+  services must be named `<id>` or `<id>.<name>`.
+- **`config.parse(input)`**: receives the stored configuration (`undefined`
+  when none). Its result is `ctx.config` and the second argument of `apply`.
+  Configuration is set with `PUT /api/plugins/<id>/config`; a change restarts
+  the plugin. Settings that users edit in your own settings page are usually
+  simpler in [`ctx.storage`](#storage-secrets-and-datadir).
+- **`apply(ctx, config)`**: registers listeners, services, routes and timers.
+  It must finish within 10 seconds; start long work in the background (for
+  example `ctx.setTimeout(start, 0)`) and stop it through `ctx.signal`.
+  Everything registered through `ctx` is released when the plugin stops.
+
+## The plugin context (`ctx`)
+
+| Member                                         | Purpose                                                                                               |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `plugin`                                       | `{ id, name, version, description, source: "builtin" \| "package", hash }`                            |
+| `home`                                         | The Codex home this process serves: `{ id, path, label, isMain }`.                                    |
+| `config`                                       | The parsed configuration.                                                                             |
+| `signal`                                       | Aborted when the plugin stops.                                                                        |
+| `dataDir`                                      | A private directory, `<home>/codex-deck/plugin-data/<id>/files`.                                      |
+| `logger`                                       | `debug`, `info`, `warn`, `error(message, data?)`; shown under **Logs** in the plugin manager.         |
+| `effect(setup)`                                | Runs `setup` now; the disposer it returns runs when the plugin stops (last in, first out).            |
+| `setTimeout(fn, ms)`, `setInterval`            | Timers that stop with the plugin. An interval never overlaps its own runs. Both return a disposer.    |
+| `on`, `transform`, `veto`                      | Listen to [events](#events) in the three dispatch modes.                                              |
+| `emit(name, payload, options?)`                | Publish an observe event named `<id>/<name>`. `{ threadId, client: true }` makes it browser-visible.  |
+| `events.recent({ after?, names? })`            | Replay retained events after a cursor.                                                                |
+| `provide(name, impl, { expose? })`             | Provide a [service](#services).                                                                       |
+| `get(name)`, `use(name)`                       | An injected service, or `undefined` (`get`) / a `service-unavailable` error (`use`).                  |
+| `child(definition)`                            | Mount a child with its own `inject`/`provides`; it stops with the parent. Returns a disposer.         |
+| `routes`                                       | A [Hono](https://hono.dev) app mounted at `/api/plugins/<id>/routes/*` while the plugin is active.    |
+| `storage`                                      | Revisioned key/value storage with compare-and-swap.                                                   |
+| `secrets`                                      | Private string values (`get`, `names`, `set`).                                                        |
+| `http.fetch(input, init?)`                     | `fetch()` through Codex Deck's proxy settings, aborted with the plugin; `init.timeoutMs` is optional. |
+| `ui.toggles.isOn(threadId)`, `.list()`         | Whether the user turned this plugin's [session toggle](#session-toggle-and-status-tip) on.            |
+| `ui.status.set(threadId, status \| null)`      | Publish (or clear) this plugin's status for a session (its status tip).                               |
+| `ui.toast({ level, title, body?, threadId? })` | Show a toast in the browsers connected to this process.                                               |
+| `ui.push(topic, payload, { threadId? })`       | Send JSON to this plugin's client modules (`ctx.events.onPush(topic)`).                               |
+
+`ctx.routes` is for HTTP clients (scripts, webhooks, other tools). Client
+modules should call services instead: service calls work the same in local
+and remote mode. A route that throws answers with the error's code and status
+(see [Errors](#errors)); requests still running when the plugin stops are
+aborted.
+
+```js
+ctx.routes.get("/export/:threadId", async (c) => {
+  const notes = await ctx.storage.get(`notes/${c.req.param("threadId")}`);
+  return c.json(notes?.value ?? []);
 });
 ```
 
-`ctx` also exposes private `data`, `secrets`, `sessions`, `codex`, `status`,
-`http`, `signal`, `interval`, and raw `call` operations. Timers, event handlers,
-services and RPC promises are disposed on shutdown or IPC disconnect. The
-host still enforces every declared permission. No SDK is required to use the
-underlying protocol.
+## Events
 
-For a browser-only example using a shared built-in service, import
-[Session inspector](../examples/deck-plugins/session-inspector/) and run
-`/inspect-session`. It declares a view and service dependency without adding
-application code. Browser panels use `createDeckPlugin()`, await `ready`, and
-call `service(name, method, params)`. Theme updates arrive through `onEvent`.
+### Dispatch modes
+
+| Mode      | Register with                                 | Behaviour                                                                                                                                                                                                     |
+| --------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Observe   | `ctx.on(name, fn, opts?)`                     | Asynchronous. Each subscription has its own FIFO queue, so a listener sees events in order and a slow or failing one affects nobody else. Failures are logged. At most 1000 queued events per listener.       |
+| Transform | `ctx.transform(name, fn, { order?, label? })` | A waterfall: listeners run one after another (lower `order` first, then registration order). Return the new value or `undefined` to keep it. A listener that throws or runs over 120 s is skipped and logged. |
+| Veto      | `ctx.veto(name, fn, { order?, label? })`      | Listeners run in order; the first that returns `{ veto: "reason" }` stops the action. A listener that throws counts as a veto (fail closed).                                                                  |
+
+`ctx.on` takes an exact name, a prefix pattern such as `"turn/*"`, or `"*"`,
+and `{ threadId }` to receive one session's events only. Listeners receive
+`(payload, { name, seq, epoch, at })`. Transform listeners receive
+`(value, { signal, progress(detail) })`.
+
+```js
+ctx.on("turn/*", (payload, meta) => ctx.logger.debug(meta.name, payload));
+ctx.on("turn/failed", ({ turnId, error }) => {}, { threadId: "019a…" });
+```
+
+### Visibility
+
+Every event is **server-side** unless marked otherwise. **Client** events also
+reach browsers, where client modules receive them through `ctx.events.on`.
+**Owner-only** events are delivered only to the plugin they concern. Session
+and turn events never reach browsers, because browsers already follow
+sessions through their own streams; a client module that needs them gets
+updates from its server half through `ctx.ui.push`.
+
+### Catalog
+
+| Event                                                 | Payload                                                                     | Visibility | Source                                                                                                                                                  |
+| ----------------------------------------------------- | --------------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `thread/status-changed`                               | `{ threadId, status }`                                                      | server     | Codex app-server                                                                                                                                        |
+| `thread/interactions-changed`                         | `{ threadId, kind: "approval" \| "user-input" \| "elicitation", pending }`  | server     | Codex app-server                                                                                                                                        |
+| `thread/queue-changed`                                | `{ threadId }`                                                              | server     | Queued messages changed                                                                                                                                 |
+| `thread/replaced`                                     | `{ threadId, replacedThreadId }`                                            | server     | The send route moved an empty session to a new thread (a [first-message](#first-message-transforms) system prompt). Published with the old thread's id. |
+| `turn/started`                                        | `{ threadId, turnId }`                                                      | server     | Codex app-server                                                                                                                                        |
+| `turn/completed`, `turn/failed`, `turn/interrupted`   | `{ threadId, turnId, at, error: { message, additionalDetails } \| null }`   | server     | App-server events, and rollout files for turns run outside this process (for example the Codex CLI). Each turn ends once.                               |
+| `turn/error`                                          | `{ threadId, turnId, willRetry, message }`                                  | server     | Codex app-server                                                                                                                                        |
+| `item/completed`                                      | `{ threadId, turnId, itemId, item }`                                        | server     | Codex app-server                                                                                                                                        |
+| `session/added`, `session/updated`, `session/removed` | `{ threadIds }`                                                             | server     | The session list                                                                                                                                        |
+| `session/manual-action`                               | `{ threadId, kind }`                                                        | server     | A user acted on the session: `messages`, `interrupt`, `archive`, `compact`, `revert`, `queue…`, `review`, `items`, `delete`, or `plugin-toggle`.        |
+| `subagent/activity`                                   | `{ threadId, agentThreadId, kind }`                                         | server     | Codex app-server                                                                                                                                        |
+| `plugin/toggle-changed`                               | `{ pluginId, threadId, enabled }`                                           | client     | A session toggle changed                                                                                                                                |
+| `plugin/config-changed`                               | `{ pluginId }`                                                              | client     | `PUT /:id/config`                                                                                                                                       |
+| `plugin/state-changed`                                | `{ pluginId, state }`                                                       | client     | A plugin's [lifecycle state](#lifecycle) changed                                                                                                        |
+| `runner/changed`                                      | `{ holder, pid }`                                                           | client     | This process gained or lost the [runner lease](#the-runner-lease-and-passive-processes)                                                                 |
+| `ui/status-action`                                    | `{ threadId, actionId }`                                                    | owner-only | The user clicked an action of the plugin's status tip                                                                                                   |
+| `ui/status-changed`                                   | `{ pluginId, threadId, status \| null }`                                    | client     | `ctx.ui.status.set`                                                                                                                                     |
+| `ui/toast`                                            | `{ pluginId, level, title, body, threadId }`                                | client     | `ctx.ui.toast`                                                                                                                                          |
+| `ui/push`                                             | `{ pluginId, topic, payload }`                                              | client     | `ctx.ui.push`                                                                                                                                           |
+| `codexSession/turn-ended`                             | `{ sessionId, key, threadId, turnId, requestId, status, error, finalText }` | owner-only | A turn of a [plugin-owned Codex session](#codexsessions) ended (also ends missed while Codex Deck was down)                                             |
+| `workspace/files-changed`                             | `{ cwd }`                                                                   | server     | The Files and Git built-ins after a write                                                                                                               |
+| `terminal/changed`                                    | `{ terminalId }`                                                            | server     | The Terminal built-in                                                                                                                                   |
+| `workflow/changed`                                    | `{ workflowKey }`                                                           | server     | The Workflow built-in                                                                                                                                   |
+| `hooks/run`                                           | `{ threadId, event }`                                                       | server     | The Hooks built-in saw a hook run                                                                                                                       |
+
+| Chain                           | Mode      | Value                                                                                         |
+| ------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
+| `session/before-first-message`  | transform | `FirstMessageDraft`, see [First-message transforms](#first-message-transforms)                |
+| `session/before-guarded-submit` | veto      | `{ callerPluginId, threadId, action, text }`, see [Guarded submissions](#guarded-submissions) |
+
+### Plugin events
+
+`ctx.emit("<id>/<name>", payload, { threadId?, client? })` publishes an observe
+event that other plugins can `ctx.on`. With `client: true` it is also
+browser-visible. TypeScript users type plugin events and services by
+declaration merging, against the same SDK path they import types from:
+
+```ts
+declare module "../codex-deck/plugin-sdk" {
+  interface PluginEventMap {
+    "turn-notes/noted": { threadId: string; turnId: string; status: string };
+  }
+  interface PluginServiceMap {
+    "turn-notes": { list(input: { threadId: string }): Promise<TurnNote[]> };
+  }
+}
+```
+
+### Replay
+
+Events carry a cursor `"<epoch>:<seq>"`. The bus keeps the last 2000 events
+for at most 15 minutes. `ctx.events.recent()` returns the current cursor;
+`ctx.events.recent({ after: cursor, names: ["turn/*"] })` returns the events
+since then (including owner-only events addressed to you). `reset: true` means
+the cursor is from an earlier Codex Deck start or too old: reload your state.
+
+## Services
+
+### Providing and calling
+
+```js
+export default {
+  provides: ["my-plugin"],
+  inject: { optional: ["chat"] },
+  apply(ctx) {
+    ctx.provide(
+      "my-plugin",
+      {
+        async summarize(params, options) {
+          const chat = ctx.use("chat"); // throws service-unavailable when absent
+          return chat.complete({ ...params }, { signal: options?.signal });
+        },
+        internalOnly() {},
+      },
+      { expose: ["summarize"] },
+    );
+  },
+};
+```
+
+- **Implementations** are objects or a factory `(caller) => object`, called once
+  per caller. `caller` is `{ kind: "plugin", pluginId }` or
+  `{ kind: "browser", pluginId }`. The browser reports its own `pluginId`, so it
+  identifies the calling client module but is not proof of identity.
+- **Consumers** inject the name and call methods directly:
+  `await ctx.use("my-plugin").summarize({ text })`. They receive a facade:
+  after the provider stops, every call rejects with `service-unavailable`, and
+  thrown errors keep their [code](#errors).
+- **Browsers** call only methods listed in `expose`, as
+  `method(params, { signal, caller })`, through
+  `POST /api/plugins/services/<name>/<method>`. Parameters and results are
+  JSON. A call that runs longer than 25 seconds becomes a job that the browser
+  long-polls; aborting the call cancels the job and aborts `options.signal`.
+- One provider per name: a second `provide` of the same name fails with
+  `conflict`.
+
+### Core services
+
+The required `codex-deck.core` built-in provides five services. The
+**Browser** column lists the methods browsers may call.
+
+#### `sessions`
+
+Read access to user sessions plus [guarded submissions](#guarded-submissions),
+the only way a plugin may act on a user session.
+
+| Method                                            | Returns                     | Browser | Notes                                                                                                                                                                                              |
+| ------------------------------------------------- | --------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list({ updatedSince?, cwd?, limit? })`           | `SessionSummary[]`          |         | `{ threadId, title, cwd, createdAt, updatedAt }`, newest first; `limit` defaults to 100, at most 1000.                                                                                             |
+| `state(threadId)`                                 | `SessionState`              | yes     | `interactive`, `activeTurnId`, `pendingInteraction`, `queuedMessages`, `revision`, `manualActionAt`, `turns`.                                                                                      |
+| `turns(threadId, { afterTurnId?, limit? })`       | `SessionTurn[]`             | yes     | Oldest first. Each turn: `id`, `status`, `error`, `userText`, `assistantText`, `compaction`, `completedAt`.                                                                                        |
+| `lastTurnEnd(threadId)`                           | `SessionTurnEnd \| null`    | yes     | The most recent ended turn, including one whose end event arrived before history shows it.                                                                                                         |
+| `items(threadId, { cursor?, types?, maxBytes? })` | `SessionItemsPage`          | yes     | Lossless incremental read of the rollout records (archived and compressed rollouts too), 1 MiB per page by default (at most 8 MiB). Loop until `done` and keep the cursor; on `reset`, start over. |
+| `tree(threadId)`                                  | `SessionTree`               | yes     | The sub-agent family from its root down (at most 512 nodes).                                                                                                                                       |
+| `submitGuarded(input)`                            | `GuardedSubmission`         |         | See [Guarded submissions](#guarded-submissions).                                                                                                                                                   |
+| `submission(requestId)`                           | `GuardedSubmission \| null` |         | The caller's intent, reconciled against history.                                                                                                                                                   |
+| `abandon(requestId)`                              | `GuardedSubmission`         |         | Give up an unconfirmed intent once the revision moved on.                                                                                                                                          |
+
+Every method that takes a thread or request accepts the id directly or as an
+object (`{ threadId }`, `{ requestId }`); browsers always send the object form.
+`revision` changes on every manual action (including a toggle change), turn
+start, new pending interaction or queue change. `manualActionAt` is the time
+of the latest manual action other than a toggle change.
+
+#### `codexSessions`
+
+Persistent, read-only Codex threads owned by the calling plugin, in any
+configured Codex home. A plugin reaches only its own threads, and this service
+never sends text to user sessions.
+
+| Method                                                  | Returns               | Browser | Notes                                                                                                                                 |
+| ------------------------------------------------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `homes()`                                               | `CoreCodexHome[]`     | yes     | `{ id, label, path, available, unavailableReason }`                                                                                   |
+| `ensure({ key, homeId, cwd })`                          | `CodexSessionRef`     |         | One thread per (plugin, home, `key`), reused across restarts. `cwd` must be absolute. Recreates an unused thread that vanished.       |
+| `submit({ sessionId, requestId, text, outputSchema? })` | `CodexSessionRequest` |         | Idempotent per `requestId`. Refused (`busy`) while the thread runs or waits, and (`conflict`) while an earlier request is unresolved. |
+| `get({ sessionId, requestId? })`                        | `CodexSessionView`    |         | Fresh thread state and the reconciled request.                                                                                        |
+| `interrupt({ sessionId, requestId })`                   | `{ interrupted }`     |         | Interrupts only the running turn of that request.                                                                                     |
+| `abandon({ sessionId, requestId })`                     | `CodexSessionRequest` |         | Give up an ambiguous request that never reached the (idle) thread.                                                                    |
+| `list()`                                                | `CodexSessionRef[]`   |         |                                                                                                                                       |
+| `remove({ sessionId })`                                 | `{ removed }`         |         | Forgets the reference; the Codex thread is kept.                                                                                      |
+
+Threads run read-only with the chosen home's configuration (provider, model,
+credentials and proxy). When a turn ends, the owner receives the owner-only
+`codexSession/turn-ended` event with the turn's `finalText`; turns that ended
+while Codex Deck was down are delivered after it starts. Request phases are
+`intent`, `accepted`, `ambiguous` (the send failed in a way that may still
+have reached Codex: reconcile with `get`, never resend) and `abandoned`.
+
+#### `chat`
+
+Structured completions from the chat providers saved in Codex Deck, without
+exposing their credentials.
+
+| Method                                                                 | Returns                | Browser |
+| ---------------------------------------------------------------------- | ---------------------- | ------- |
+| `providers()`                                                          | `ChatProvider[]`       | yes     |
+| `complete({ providerId, instructions?, prompt, schema }, { signal? })` | `{ status, content? }` |         |
+
+`schema` is the JSON Schema of the reply. `status` is the provider's HTTP
+status (404 for an unknown provider); `content` is present on success. Blank
+`instructions` send the prompt as the only message.
+
+#### `systemPrompt`
+
+| Method                                | Returns                   | Browser |
+| ------------------------------------- | ------------------------- | ------- |
+| `base({ model?, cwd? }, { signal? })` | `{ text, model, source }` | yes     |
+
+The base instructions Codex would give a new session of this home, rendered
+by the Codex CLI (`source: "cli"`) or taken from the newest recorded session
+(`"rollout"`). Cached for 10 minutes per model, cwd and `config.toml` version.
+Rejects with `timeout`, `upstream` or `not-found`.
+
+#### `codex`
+
+The main Codex app-server client (`CodexFacadeService`) without the methods
+that drive turns: `sendMessage`, `compactThread`, `interruptThread`,
+`startThreadQueueMessage` and `implementPlanInFreshThread` are absent. It
+always reaches the current app-server, and transient app-server failures
+become `service-unavailable`. Plugin-only.
+
+### Pane services
+
+The pane built-ins provide read-only services while they are enabled, so
+inject them as optional when your plugin can work without them. Methods that
+take a `threadId` work in that session's working directory and fail with
+`not-found` (unknown session) or `conflict` (no project directory).
+
+| Service    | Built-in | Methods (all browser-callable)                                                                                                                                                                                                                                        |
+| ---------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `files`    | Files    | `list({ threadId, path? })` (at most 1000 entries), `stat({ threadId, path })`, `read({ threadId, path, maxBytes? })` (default 256 KiB, at most 2 MiB). Paths are relative to the session cwd; anything outside it (also through links) and Git metadata are refused. |
+| `git`      | Git      | `status({ threadId })`, `diff({ threadId, path, staged? } \| { threadId, commit })`, `log({ threadId, branch?, cursor?, count? })`                                                                                                                                    |
+| `terminal` | Terminal | `list()`, `read({ terminalId, fromSeq? })` (events since `fromSeq`, or a snapshot when the buffer no longer has them). Writing stays with the terminal's claim-write rule.                                                                                            |
+| `workflow` | Workflow | `list({ project? })`, `get({ key })`. Plugin-only in remote mode.                                                                                                                                                                                                     |
+| `hooks`    | Hooks    | `list({ threadId })` (hooks that apply to the session's cwd), `runs({ threadId })`                                                                                                                                                                                    |
+
+## Guarded submissions
+
+`sessions.submitGuarded` answers a **failed last turn** of a user session with
+a message or a compaction. It is how automation (for example an auto-recovery
+plugin) continues a session safely.
+
+```js
+const state = await sessions.state(threadId);
+const last = state.turns.at(-1);
+if (last?.status === "failed") {
+  const intent = await sessions.submitGuarded({
+    threadId,
+    action: "message", // or "compact"
+    text: "continue", // the default; at most 128,000 characters
+    requestId: `retry:${last.id}`, // your idempotency key
+    expectedTurnId: last.id,
+    revision: state.revision,
+    expiresAt: Date.now() + 60_000,
+  });
+}
+```
+
+The submission is refused unless every guard holds, checked in this order:
+
+1. **Idempotency.** Repeating a `requestId` returns its intent. Only one intent
+   exists per failed turn: another request for the same failed turn returns the
+   first intent (or `conflict` when another plugin made it).
+2. **Toggle.** The caller's [session toggle](#session-toggle-and-status-tip) is
+   on for the thread (`not-permitted`).
+3. **Runner.** This process holds the [runner lease](#the-runner-lease-and-passive-processes) (`not-runner`).
+4. **Idle.** The session is interactive, with no running turn, pending approval
+   or question, or queued message (`busy`).
+5. **Expected turn.** `expectedTurnId` is still the last turn and it failed (`conflict`).
+6. **Revision.** `revision` equals the current `SessionState.revision`: nothing
+   happened since the decision (`conflict`).
+7. **Deadline.** `expiresAt` has not passed (`timeout`).
+8. **Veto.** No `session/before-guarded-submit` listener vetoes (`not-permitted`).
+
+The deadline, lease and revision are checked again immediately before the
+message is submitted. A message keeps the session's own model and reasoning
+effort. The result's `phase` is `accepted` (with `turnId` once known),
+`ambiguous` (the send failed in a way that may still have reached Codex: call
+`submission(requestId)` to reconcile it against history, never resend) or,
+after `abandon`, `abandoned`. A submission refused before anything reached
+Codex leaves no intent and throws.
+
+Other plugins can refuse submissions:
+
+```js
+ctx.veto(
+  "session/before-guarded-submit",
+  ({ callerPluginId, threadId, action }) =>
+    quietHours() ? { veto: "Quiet hours" } : undefined,
+);
+```
+
+## The runner lease and passive processes
+
+Several Codex Deck processes can serve the same Codex home, for example the
+daemon and a `pnpm dev` server. Each runs every enabled plugin of the home. To
+keep background automation from running twice, the processes share a
+**runner lock** (`<home>/codex-deck/runner.lock`): one process, the
+**runner**, holds it, and the host provides the `lease` service
+(`{ bootId, since, pid }`) only there. The other processes are **passive**.
+
+- A plugin, or a child, that injects `lease` runs only in the runner:
+
+  ```js
+  export default {
+    provides: ["my-plugin"],
+    apply(ctx) {
+      ctx.provide("my-plugin", settingsService, { expose: ["get", "save"] }); // every process
+      ctx.child({
+        inject: ["lease", "sessions"], // the runner only
+        apply(run) {
+          run.on("turn/failed", (payload) => recover(run, payload));
+        },
+      });
+    },
+  };
+  ```
+
+- Without `lease`, a plugin is passive: it runs in every process. Services the
+  browser calls, settings pages and first-message transforms must run where
+  the browser's requests arrive, so they normally take no lease.
+- The holder refreshes the lock every 10 seconds; the others try to take it
+  every 5 seconds. A process takes over when the holder stopped, when the
+  holder's process is gone (same machine), or when the lock has not been
+  refreshed for 2 minutes. Gaining or losing the lease starts or stops the
+  plugins that inject it and publishes `runner/changed`. `GET /api/plugins`
+  reports `runner: { holder, pid }`.
+- Durable state (storage, toggles, statuses) is shared through files, but
+  [events stay in the process that published them](#known-limitations). A
+  runner that must react to actions taken in a passive process reads them from
+  storage (see the Auto recovery port, which polls every 15 seconds).
+
+## Storage, secrets and `dataDir`
+
+Everything a plugin stores lives under `<home>/codex-deck/plugin-data/<id>/`
+and is shared by every process of the home. Uninstalling a package deletes it.
+
+### `ctx.storage`
+
+One JSON file per key, written atomically and serialized across processes.
+Keys are 1 to 200 characters without control characters; values are JSON of
+at most 4 MiB.
+
+```js
+const entry = await ctx.storage.get("config"); // { value, rev } | null
+const rev = await ctx.storage.set("config", { limit: 5 });
+await ctx.storage.set("config", next, { ifRev: entry?.rev ?? null }); // compare-and-swap
+const updated = await ctx.storage.update("counter", (n = 0) => n + 1);
+await ctx.storage.delete("config", { ifRev: rev });
+const keys = await ctx.storage.list("notes/");
+```
+
+- `set` with `ifRev` writes only when the stored revision matches (`null`: the
+  key must not exist); otherwise it throws `conflict`.
+- `update(key, fn)` is a compare-and-swap loop: `fn` receives the current value
+  (or `undefined`) and may run more than once when another process writes the
+  key in between, so it must not have side effects or write the same key.
+  Return `undefined` to delete the key. It gives up after 20 conflicts.
+
+### `ctx.secrets`
+
+`get(name)`, `names()` and `set(name, value | null)`. Names are 1 to 100 of
+`A-Z a-z 0-9 . _ -`; values are strings, kept in one file readable only by the
+daemon user (`0600`). Browsers can list names and set values
+(`GET`/`PUT /api/plugins/<id>/secrets`) but never read them. To accept a key
+in your settings page, expose a method that calls `ctx.secrets.set` and never
+returns the value.
+
+### `ctx.dataDir`
+
+A private directory (`plugin-data/<id>/files`, created with mode `0700`) for
+files of your own. Several processes of the home may use it at once.
+
+## Errors
+
+Codes, not messages, decide behaviour. Package plugins throw any `Error` with
+a known `code`:
+
+```js
+throw Object.assign(new Error("threadId is required."), {
+  code: "invalid-input",
+});
+```
+
+| Code                  | HTTP | Meaning                                    |
+| --------------------- | ---- | ------------------------------------------ |
+| `invalid-input`       | 400  | Bad parameters                             |
+| `not-found`           | 404  | Unknown session, request, file, …          |
+| `conflict`            | 409  | State changed; reread and decide again     |
+| `busy`                | 409  | Try later                                  |
+| `not-permitted`       | 403  | Refused by a guard                         |
+| `not-runner`          | 409  | Only the runner process may do this        |
+| `service-unavailable` | 503  | The service or its provider is gone        |
+| `timeout`             | 504  | A deadline passed                          |
+| `canceled`            | 499  | Aborted                                    |
+| `upstream`            | 502  | An external system failed                  |
+| `internal`            | 500  | Anything else; logged against the provider |
+
+Codes survive service calls between plugins, routes and browser calls.
+An `AbortError` becomes `canceled`; any other error without a known code
+becomes `internal`.
+
+## Lifecycle
+
+| State        | Meaning                                                                           |
+| ------------ | --------------------------------------------------------------------------------- |
+| `disabled`   | Turned off for this home                                                          |
+| `waiting`    | A required service is missing (`missing` lists them)                              |
+| `activating` | `apply` is running                                                                |
+| `active`     | Running                                                                           |
+| `failed`     | `apply`, `config.parse` or the module failed (`error`, `attempts`, `nextRetryAt`) |
+| `disposing`  | Stopping                                                                          |
+
+- **Activation** happens when the plugin is enabled and its required services
+  exist. `apply` has 10 seconds.
+- **Failure** releases everything already registered and retries after 1, 2,
+  4 and 8 seconds: five attempts in all. Then the plugin stays `failed` until
+  you restart it, re-enable it or change its files.
+- **Stopping** aborts `ctx.signal`, stops children first, then runs the
+  plugin's disposers in reverse order, with 5 seconds for all of them. Plugins
+  that inject a service stop before its provider.
+- **Reload.** Package files are watched: saving a file reloads the plugin (and
+  its client module in open browsers) without a version bump. Each content
+  version is loaded from its own snapshot in `<home>/codex-deck/plugin-cache/`,
+  so relative imports never mix versions.
+- **Restart** (the plugin manager's **Restart**, or `POST /:id/restart`) stops
+  the plugin and its dependents, rescans its files and resets the backoff.
+- **Enablement and configuration** are kept per home in
+  `<home>/codex-deck/plugin-registry.json`; every process rereads it every 5
+  seconds.
+- **Logs.** Each plugin keeps its last 500 log entries: `ctx.logger` output and
+  every failure of a listener, timer, route, service method or disposer. The
+  plugin manager shows them under **Logs**, with the last error; warnings and
+  errors are also printed to the daemon's console.
+- **Stray errors.** An uncaught exception or unhandled rejection whose stack
+  points into a package stops only that plugin (`failed`, with the usual
+  backoff); any other one still stops the daemon.
+
+## Client modules
+
+A client module default-exports `{ apply(ctx) }`. Codex Deck imports it into
+the page for each Codex home and connection, calls `apply` (which has 10
+seconds), and disposes the instance when the plugin is disabled, changes or
+the home switches. A module that fails to load or whose `apply` throws marks
+only that plugin's client as failed; a piece that throws while rendering
+shows an error with **Try again** in its place.
+
+```js
+export default {
+  apply(ctx) {
+    ctx.panes.register("right", {
+      id: "hello",
+      title: "Hello",
+      icon: "sparkles",
+      isolation: "shadow",
+      component: {
+        mount(el, props) {
+          el.textContent = `Session: ${props.context.threadId ?? "none"}`;
+          return {
+            update(next) {
+              el.textContent = `Session: ${next.context.threadId ?? "none"}`;
+            },
+            dispose() {
+              el.replaceChildren();
+            },
+          };
+        },
+      },
+    });
+  },
+};
+```
+
+### `ClientContext`
+
+| Member                                                                                | Purpose                                                                                              |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `plugin`, `signal`, `effect(setup)`                                                   | As on the server; everything registered is released when the instance is disposed.                   |
+| `slots`, `views`, `panes`, `layouts`, `settings`, `commands`, `session`               | [Registrations](#registrations); each `register` returns a disposer.                                 |
+| `server.call(method, params?, { signal? })`                                           | Call an exposed method of this plugin's own service (`<id>`).                                        |
+| `services.call(service, method, params?, { signal? })`                                | Call any exposed service method, typed for the built-in services.                                    |
+| `events.on(type, listener)`                                                           | Client events (`type`: a name, `"prefix/*"` or `"*"`); `listener(payload, event)`.                   |
+| `events.onPush(topic, listener)`                                                      | This plugin's `ctx.ui.push(topic, payload)` messages.                                                |
+| `events.onResync(listener)`                                                           | Events were missed (daemon restart, long sleep, hidden tab): reload your state.                      |
+| `notify.toast({ message, tone?, title?, durationMs? })`                               | A toast; 5 s by default (8 s for errors), `0` keeps it until dismissed.                              |
+| `navigate.session(threadId)`, `.pane(side, id)`, `.view(id, args?)`, `.settings(id?)` | Open a session, one of your panes, one of your views, or a settings page.                            |
+| `context.get()`, `context.subscribe(fn)`                                              | The `DeckContext`: `homeId`, `threadId`, `cwd`, `model`, `theme`, `mobile`, `visible`, `connection`. |
+| `state.get(key)`, `.set(key, value)`, `.subscribe(fn)`                                | Small JSON values in this browser's `localStorage`, per home and plugin, synced across tabs.         |
+| `assets.url`, `.text`, `.import`, `.style`                                            | [Package files](#assets).                                                                            |
+
+Service calls reject with an `Error` carrying the server's message (calls that
+turned into jobs reject with a `PluginServiceError` that also has `code`).
+
+### Registrations
+
+| Kind     | Call                                                                                                     | Where it appears                                                                                                                            |
+| -------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Slot     | `slots.register(slot, { id, component, order?, title? })`                                                | Inside an app surface, see the slots below. Pieces receive `{ context, slot, setDirty }`.                                                   |
+| View     | `views.register({ id, title, description?, component })`                                                 | A dialog opened with `navigate.view(id, args)`. Receives `ViewProps`.                                                                       |
+| Pane     | `panes.register(side, { id, title, description?, icon?, order?, component, requiresSession?, onOpen? })` | `"left"`: a left-pane navigation entry. `"right"`: a right-pane tool. Panes stay mounted while hidden (`active` is false).                  |
+| Layout   | `layouts.register(side, { component, priority? })`                                                       | Replaces a whole side of the app; the highest priority wins (ties: packages, then the newest). Receives `{ context, side, active, close }`. |
+| Settings | `settings.register({ id?, title, description?, order?, component })`                                     | A section of **Settings**; `navigate.settings()` opens it. Receives `ViewProps`.                                                            |
+| Command  | `commands.register({ id, title, description, run, supportsInlineArgs?, requiresSession? })`              | `/<id>` in the composer; `run({ args, context })`. The app's own commands keep their names; among plugins the first registration wins.      |
+| Toggle   | `session.toggle({ label, icon?, indicator? })`                                                           | A per-session switch; see below.                                                                                                            |
+| Tip      | `session.tip({ component? })`                                                                            | This plugin's status for the selected session; see below.                                                                                   |
+
+`ViewProps` are `{ context, args?, active, close(), setDirty(dirty) }`.
+`setDirty(true)` reports unsaved edits, so leaving the surface asks first.
+Every registration with a `component` also takes
+[`isolation`](#ui-pieces-react-or-mount).
+
+| Slot              | Location                       |
+| ----------------- | ------------------------------ |
+| `app.sidebar`     | The bottom of the left sidebar |
+| `session.toolbar` | Above the conversation header  |
+| `session.footer`  | Below the conversation         |
+| `memory.settings` | Inside the Memories dialog     |
+
+Icons (`IconSpec`) are lucide names: `activity`, `bar-chart-3`, `bell`,
+`bookmark`, `bot`, `brain`, `calendar`, `clock`, `code`, `eye`, `file-text`,
+`flag`, `folder`, `git-branch`, `globe`, `hammer`, `heart`, `layers`,
+`layout-grid`, `list`, `message-square`, `notebook-pen`, `package`, `puzzle`,
+`redo`, `refresh`, `rocket`, `search`, `settings`, `shield`, `sparkles`,
+`star`, `tag`, `terminal`, `timer`, `workflow`, `wrench` and `zap`. Unknown
+names show the puzzle icon.
+
+### Session toggle and status tip
+
+`ctx.session.toggle({ label, icon, indicator })` adds a checkbox to every
+session row's `…` and right-click menu. The server stores it per home and
+session, so every browser and process sees the same value; `ctx.ui.toggles`
+reads it on the server and `ctx.session.isOn(threadId)` in the browser.
+Turning it on or off counts as a manual action on the session (its revision
+changes) but does not set `manualActionAt`. While it is on, the row shows
+`icon`: `"trailing"` (default) beside the row's time, `"leading"` in the
+status position while the session is idle, `"none"` nowhere. The row's hover
+card lists the switch and the plugin's status.
+
+`ctx.session.tip()` shows the plugin's `ctx.ui.status` for the selected
+session as a card over the conversation, while the toggle is on (or always,
+when the plugin has no toggle). The default card renders `phase`, `reason`,
+countdowns to `nextAt` and `deadline`, and the `actions` as buttons. A click
+reaches the server as the owner-only `ui/status-action` event. Pass
+`{ component }` to render the card yourself; it receives
+`{ context, threadId, status, runAction(actionId) }`. Turning a toggle off
+clears the plugin's status for that session.
+
+```js
+await ctx.ui.status.set(threadId, {
+  phase: "Waiting",
+  reason: "Retrying in a minute.",
+  nextAt: Date.now() + 60_000,
+  actions: [{ id: "cancel", label: "Cancel retry" }],
+});
+ctx.on("ui/status-action", ({ threadId, actionId }) => {});
+```
+
+### UI pieces: React or `mount`
+
+Every `component` is a `UiPiece`: a React component or a mountable
+`{ mount(el, props) }` that returns `{ update?(props), dispose() }` or a
+dispose function. Built-ins use React components from the app bundle. Package
+client modules cannot import the app's React, so they use mountables; any
+framework works inside `mount` (a bundled React copy too, rendering into
+`el`).
+
+`isolation: "shadow"` mounts the piece in an open shadow root: app styles do
+not leak in and yours do not leak out. Put your `<style>` inside `el` (or use
+`ctx.assets.style(path, { root: el.getRootNode() })`). The shadow host and its
+root element carry the app's `data-theme`.
+
+### Theming
+
+Style with the `--deck-*` custom properties. They follow the app's light and
+dark themes and inherit into shadow roots:
+
+| Token                                     | Use                                                 |
+| ----------------------------------------- | --------------------------------------------------- |
+| `--deck-bg`                               | Page background                                     |
+| `--deck-surface`, `--deck-surface-subtle` | Cards and panels; subtle or read-only blocks        |
+| `--deck-fg`, `--deck-fg-muted`            | Text; secondary text                                |
+| `--deck-border`                           | Borders                                             |
+| `--deck-accent`, `--deck-accent-fg`       | Primary actions and focus rings; text on the accent |
+| `--deck-danger`                           | Errors and destructive actions                      |
+| `--deck-radius`                           | Corner radius                                       |
+| `--deck-font-sans`, `--deck-font-mono`    | Fonts                                               |
+
+Design both themes on purpose. When you need a value the tokens do not cover,
+select on the theme attribute (`[data-theme="light"] .badge { … }` inside a
+shadow root) or read `ctx.context.get().theme` and subscribe to changes. Never
+hard-code a dark palette.
+
+### Mobile
+
+Codex Deck is used from phones and other machines. `context.mobile` is true on
+phones. Let pieces shrink to any width (`min-width: 0`, wrapping rows, no fixed
+widths), give controls a touch size of at least 36 px, never rely on hover
+alone, and keep long text wrapping (`overflow-wrap: anywhere`). Build URLs from
+`ctx.assets`, never `localhost`.
+
+### Assets
+
+Package files are fetched as JSON through the active transport, so they work
+over the remote relay too. `plugin.json` is not served.
+
+- `assets.url(path)`: a Blob URL (for `<img>`, `<audio>`, fonts), revoked when the
+  instance is disposed.
+- `assets.text(path)`: the file as text.
+- `assets.import(path)`: import a self-contained ES module (cached per package
+  version). Use it to load large UI code on first use.
+- `assets.style(path, { root? })`: inject a stylesheet into `document` or a
+  shadow root; returns a disposer.
+
+### Calling the server, pushes and resync
+
+Session and turn events never reach client modules. Keep the logic on the
+server, then tell the client:
+
+```js
+// server.mjs
+ctx.ui.push("notes", { threadId }, { threadId });
+
+// client.mjs
+const off = ctx.events.onPush("notes", ({ threadId }) => refresh(threadId));
+ctx.events.onResync(() => refresh(currentThread)); // something was missed
+```
+
+Pushes and other client events are not private: every client module in the
+browsers of that process can observe `ui/push`. Never push secrets.
+
+Browsers close their event connection while the tab is hidden and resume from
+their last cursor; when the server cannot replay the gap, `onResync` listeners
+run and the app reloads its plugin snapshot.
+
+## First-message transforms
+
+When the user sends the first message of a new session, Codex Deck runs the
+`session/before-first-message` transform chain as a server job before sending.
+The composer shows a waiting banner with the running listener's `label` and
+its latest `progress(detail)`, plus **Skip & send original** and **Cancel**
+(back to the composer).
+
+```js
+ctx.transform(
+  "session/before-first-message",
+  async (draft, { signal, progress }) => {
+    progress("Choosing instructions");
+    return {
+      ...draft,
+      context: [...draft.context, "Run the tests before you finish."],
+    };
+  },
+  { order: 10, label: "Adding project instructions…" },
+);
+```
+
+The draft (`FirstMessageDraft`):
+
+| Field                                        | Meaning                                                           |
+| -------------------------------------------- | ----------------------------------------------------------------- |
+| `threadId`, `cwd`, `model`, `effort`, `mode` | The new session and the composer's selections                     |
+| `text`, `originalText`                       | The message as transformed so far; what the user typed            |
+| `imageCount`, `audioCount`                   | Attachments                                                       |
+| `context`                                    | Developer instructions for this session only, appended per plugin |
+| `baseInstructions`                           | A replacement system prompt, or `null` to keep Codex's            |
+
+- **`text`** replaces the user's message (nonempty, at most 512 KiB); the
+  conversation shows the new text.
+- **`context`** adds developer-level instructions and leaves the message
+  unchanged (at most 32 blocks of 64 KiB each). Codex Deck sends the blocks of
+  all plugins as one developer message tagged `plugin-context`, joined by
+  blank lines, and that message must stay within 64 KiB or the send fails.
+  Codex Deck stores it for the thread and attaches it again whenever history
+  may have lost it: after compaction, after a rollback that removed it, and in
+  forks or side chats that lack it.
+- **`baseInstructions`** (at most 512 KiB) replaces the session's system prompt.
+  Codex fixes a thread's system prompt when it starts, so the send route moves
+  the still-empty session to a new thread started with it and publishes
+  `thread/replaced` with both ids; move anything you keyed by the old id.
+  `systemPrompt.base()` gives you the prompt to start from.
+
+Listeners run in `order`. A listener that throws or takes longer than 120
+seconds is skipped, so a broken transform never blocks sending. A final draft
+that fails the limits above fails the job: the message returns to the
+composer with the error. The browser waits at most 135 seconds. The send route
+takes the context and system prompt from the server-side job, once, for the
+job's own thread.
+
+Transforms must run in whichever process the browser sends through, so a
+transform plugin should not inject `lease`.
+
+## HTTP endpoints
+
+All paths are under `/api/plugins` and accept `?codexHome=<id>` to address
+another Codex home. Every response is JSON (client modules and assets too), so
+the whole API works over the remote relay.
+
+| Method | Path                               | Purpose                                                                                                      |
+| ------ | ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| GET    | `/`                                | Snapshot: `plugins`, `packageErrors`, `runner`, `sessionUi` (toggles and statuses), event `cursor`, `homeId` |
+| POST   | `/install`                         | Install a package: `{ files: [{ path, contentBase64 }] }`                                                    |
+| GET    | `/events?since=&waitMs=`           | Long-poll client events after a cursor (at most 25 s)                                                        |
+| POST   | `/services/:service/:method`       | Call an exposed method: `{ params, pluginId }` → `{ done: true, result }`, or `202 { done: false, jobId }`   |
+| GET    | `/jobs/:jobId?waitMs=`             | Poll a service-call job                                                                                      |
+| DELETE | `/jobs/:jobId`                     | Cancel it                                                                                                    |
+| POST   | `/first-message`                   | Start the first-message chain → `{ jobId \| null, chain }`                                                   |
+| GET    | `/first-message/:jobId`            | `{ state, step, progress, result, error }`                                                                   |
+| POST   | `/first-message/:jobId/cancel`     | Cancel it                                                                                                    |
+| DELETE | `/:id`                             | Uninstall a package                                                                                          |
+| POST   | `/:id/enabled`                     | `{ enabled }`                                                                                                |
+| POST   | `/:id/restart`                     | Restart and reset the backoff                                                                                |
+| GET    | `/:id/logs?after=`                 | Log entries after a sequence number                                                                          |
+| GET    | `/:id/source`, `/:id/source?path=` | A package's files, or one text file (at most 1 MiB)                                                          |
+| GET    | `/:id/config`                      | `{ config }`                                                                                                 |
+| PUT    | `/:id/config`                      | Set `{ config }` (`null` removes it); restarts the plugin                                                    |
+| GET    | `/:id/secrets`                     | `{ names }`                                                                                                  |
+| PUT    | `/:id/secrets`                     | `{ secrets: { name: value \| null } }`                                                                       |
+| POST   | `/:id/toggle`                      | `{ threadId, enabled }`; a manual action on the thread                                                       |
+| POST   | `/:id/status-action`               | `{ threadId, actionId }` → owner-only `ui/status-action`                                                     |
+| GET    | `/:id/client`                      | A package's client module: `{ rev, code }`                                                                   |
+| GET    | `/:id/assets/<path>`               | A package file: `{ mime, base64 }`                                                                           |
+| any    | `/:id/routes/*`                    | The plugin's `ctx.routes` (503 while it is not active)                                                       |
+
+In local mode, browsers receive client events on the shared session stream
+(`/api/sessions/stream?pluginsSince=<cursor>`, SSE event `plugins`) instead of
+polling `/events`.
+
+## Testing
+
+The test kit runs your server definition inside a real plugin host (a
+temporary Codex home, no runner lock, no file watching) next to fake services.
+Build it once in a Codex Deck checkout, then import it by path:
+
+```sh
+pnpm build:server   # in the Codex Deck checkout; creates dist/plugin-testing.js
+CODEX_DECK_DIR=/path/to/codex-deck node --test my-plugin/*.test.mjs
+```
+
+```js
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+import plugin from "./server.mjs";
+
+const { createTestHarness } = await import(
+  pathToFileURL(join(process.env.CODEX_DECK_DIR, "plugin-sdk", "testing.mjs"))
+    .href
+);
+
+test("notes a failed turn", async (t) => {
+  const harness = await createTestHarness(plugin, {
+    id: "turn-notes", // the plugin.json id, so package naming rules match
+    services: {
+      sessions: { state: async (threadId) => ({ threadId, turns: [] }) },
+    },
+  });
+  t.after(() => harness.dispose());
+
+  await harness.toggle("thread-1", true);
+  harness.publish("turn/failed", {
+    threadId: "thread-1",
+    turnId: "t1",
+    at: 1,
+    error: { message: "stream disconnected", additionalDetails: null },
+  });
+  await harness.flush();
+
+  const notes = await harness.callExposed("turn-notes", "list", {
+    threadId: "thread-1",
+  });
+  assert.equal(notes[0].text, "stream disconnected");
+  assert.equal((await harness.statuses())["thread-1"].phase, "Turn failed");
+});
+```
+
+The [Turn notes tests](../examples/deck-plugins/turn-notes/server.test.mjs)
+show the rest: settings validation, tip actions, and a passive process
+(`runner: false`).
+
+`createTestHarness(definition, options)` (also exported as
+`createTestContext`) accepts:
+
+| Option                  | Meaning                                                                                |
+| ----------------------- | -------------------------------------------------------------------------------------- |
+| `id`                    | The id the plugin runs as (default `"test-plugin"`)                                    |
+| `builtin`               | Run under built-in rules (any service name)                                            |
+| `config`                | The stored configuration                                                               |
+| `services`              | Fake services by name: an object, a caller factory, or `{ impl, expose }`              |
+| `plugins`               | Further plugins, `[{ id, definition }]` (for example a real dependency)                |
+| `runner`                | Whether the host holds the `lease` (default `true`; `false` tests the passive process) |
+| `home`, `now`, `timing` | The home, clock and host timings (for example `{ maxAttempts: 1 }`)                    |
+
+The harness:
+
+| Member                                          | Purpose                                                               |
+| ----------------------------------------------- | --------------------------------------------------------------------- |
+| `publish(name, payload, { threadId?, to? })`    | Publish an event (`threadId` defaults to `payload.threadId`)          |
+| `flush()`                                       | Wait until every queued event has been handled                        |
+| `transform(name, value)`, `veto(name, payload)` | Run a chain                                                           |
+| `service(name, callerId?)`                      | A service as another plugin sees it                                   |
+| `callExposed(service, method, params?)`         | Call an exposed method as the browser does                            |
+| `request(method, path, body?)`                  | Send a request to the plugin's routes                                 |
+| `toggle(threadId, enabled)`                     | Switch the session toggle                                             |
+| `statuses()`, `toasts()`, `pushes()`, `logs()`  | What the plugin published                                             |
+| `state()`                                       | The plugin's lifecycle state (`"active"`, `"waiting"`, `"failed"`, …) |
+| `events`, `host`, `home`                        | Every published event, the `PluginHost`, the home                     |
+| `dispose()`                                     | Stop the host and delete the temporary home                           |
+
+Client modules have no harness; test their logic as plain functions and the
+pieces in a browser against a built Codex Deck.
+
+## Installing, updating and uninstalling
+
+- **Import.** **Plugins → Import plugin folder**, choose the package folder,
+  review its files and choose **Install plugin**. The package is copied to
+  `<home>/codex-deck/plugins/<id>/` of the selected Codex home and enabled.
+- **Update.** Import a folder with the same id (**Replace**), or edit the
+  installed files: changes load automatically. Storage, secrets and toggles
+  are kept.
+- **Develop.** Link your working folder into `<home>/codex-deck/plugins/<id>`
+  (the folder name must be the id). Every save reloads the server half and the
+  client half.
+- **Manage.** The plugin's details offer **Enable**/**Disable**, **Restart**,
+  **Logs**, the last error, the package source and **Uninstall**. Built-ins
+  can be disabled (except the required ones) but not uninstalled.
+- **Uninstall** removes the package (a linked folder is only unlinked), its
+  enablement and configuration, its load snapshots and everything under
+  `plugin-data/<id>/`.
+- **Other homes.** Each Codex home has its own plugins. A home other than the
+  main one runs its plugins in its own Codex Deck process, which starts in the
+  background as soon as the home has an installed package, even before a
+  browser opens that home.
+
+## Known limitations
+
+- **Events stay in their process.** Each Codex Deck process has its own event
+  bus. An event published in a passive process (for example a dev server that
+  handled a toggle or a tip action) is not forwarded to the runner process,
+  and the runner's events (pushes, status changes, toasts) reach only the
+  browsers connected to the runner. Keep shared state in storage; have the
+  runner pick up work queued by other processes (poll, or watch a directory in
+  `dataDir`), and have client modules reload through a service call when they
+  open or resync.
+- **A throwing first-message transform is skipped.** It cannot block sending:
+  the chain continues without it and the error goes to the plugin's logs. A
+  transform cannot refuse a message either; return `undefined` to leave the
+  draft unchanged.
+- **Session and turn events are server-side only** (`client: false`). Client
+  modules get session updates through `ctx.ui.push` from their server half.
+- **No client-side test harness.** Client modules are tested in a browser.

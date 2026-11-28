@@ -241,8 +241,8 @@ This document records the current button-to-command mapping for the Workflow pan
 
 ### Deck plugins
 
-- **plugins** in the sidebar and /plugins open the same floating window. It lists Codex marketplace plugins and Codex Deck plugin manifests together, with a system badge on each item. Import a Codex Deck manifest or manage installed manifests for the selected Codex home. Codex Deck manifests contain metadata only; the registry does not execute plugin code. [Plugin guide and manifest example](DECK_PLUGINS.md)
-- Install, enable, disable, replace, and uninstall changes refresh open plugin windows through the session update stream.
+- **plugins** in the sidebar and /plugins open the same floating window. It lists Codex marketplace plugins and Codex Deck plugins together, with a system badge on each item. **Import plugin folder** installs a Codex Deck plugin package into the selected Codex home after its files are reviewed; plugin details enable, disable, restart, show logs and source, and uninstall packages. Codex Deck plugins are trusted code that runs inside Codex Deck and in the page. [Plugin guide](DECK_PLUGINS.md)
+- Install, enable, disable, replace, and uninstall changes refresh open plugin windows through the plugin event stream.
 
 ### Workflow composer send/init
 

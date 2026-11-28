@@ -1,0 +1,8 @@
+{
+  "id": "session-context",
+  "name": "Session context",
+  "version": "1.0.0",
+  "description": "Add a block of developer instructions to every new Codex session before its first message is sent.",
+  "author": "Codex Deck examples",
+  "server": "server.mjs"
+}

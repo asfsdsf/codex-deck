@@ -10,6 +10,11 @@
  *
  * Plugins type their own events and services by declaration merging, for
  * example `interface PluginEventMap { "my-plugin/changed": { id: string } }`.
+ *
+ * `PluginServiceMap` already lists the host's `lease`, the core services
+ * (`sessions`, `codexSessions`, `chat`, `systemPrompt`, `codex`) and the pane
+ * services (`files`, `git`, `terminal`, `workflow`, `hooks`), so `ctx.use`,
+ * `ctx.get` and `ctx.services.call` are typed for them.
  */
 import type { ComponentType } from "react";
 import type {
@@ -25,6 +30,72 @@ import type {
 
 export type * from "../api/plugins/types";
 export type { PluginErrorCode } from "../api/plugins/errors";
+
+/* Core services (`codex-deck.core`). Importing them also merges their
+ * `PluginServiceMap` entries. */
+export type {
+  ChatCompleteInput,
+  ChatCompletion,
+  ChatProvider,
+  ChatService,
+  CodexFacadeBlocked,
+  CodexFacadeService,
+  CodexSessionRef,
+  CodexSessionRequest,
+  CodexSessionState,
+  CodexSessionView,
+  CodexSessionsService,
+  CoreCodexHome,
+  CoreTurnEndStatus,
+  CoreTurnError,
+  CoreTurnStatus,
+  GuardedAction,
+  GuardedPhase,
+  GuardedSubmission,
+  GuardedSubmitInput,
+  RequestRef,
+  SessionItem,
+  SessionItemsOptions,
+  SessionItemsPage,
+  SessionListOptions,
+  SessionState,
+  SessionSummary,
+  SessionTree,
+  SessionTreeNode,
+  SessionTurn,
+  SessionTurnEnd,
+  SessionsService,
+  SystemPromptBase,
+  SystemPromptInput,
+  SystemPromptService,
+  ThreadRef,
+  TurnsOptions,
+} from "../api/plugins/core/types";
+
+/* Pane services (the Files, Git, Terminal, Workflow and Hooks built-ins). */
+export type {
+  FilesService,
+  GitService,
+  HooksService,
+  TerminalRead,
+  TerminalService,
+  WorkflowService,
+  WorkspaceEntry,
+  WorkspaceFileContent,
+  WorkspaceListing,
+} from "../builtin-plugins/panes/service-types";
+export type {
+  CodexHookRun,
+  SessionGitGraphResponse,
+  SessionGitPatchResponse,
+  SessionGitStatusResponse,
+  SessionHooksResponse,
+  TerminalSnapshotResponse,
+  TerminalStreamEvent,
+  TerminalSummary,
+  WorkflowDetailResponse,
+  WorkflowSummary,
+} from "../api/storage";
 
 /** Identity helper that types a server plugin definition. */
 export declare function definePlugin<C = unknown>(

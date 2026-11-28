@@ -263,9 +263,23 @@ export interface ProvideOptions {
   expose?: readonly string[];
 }
 
+/**
+ * The `lease` service. The host registers it only while this process holds
+ * the home's runner lock, so `inject: ["lease"]` runs a plugin (or a child)
+ * in exactly one Codex Deck process of the home.
+ */
+export interface PluginLease {
+  /** Identity of this Codex Deck process run. */
+  bootId: string;
+  /** When this process became the runner (ms). */
+  since: number;
+  pid: number;
+}
+
 /** Service name to interface. Built-ins and plugins add entries by merging. */
-// eslint-disable-next-line @typescript-eslint/no-empty-object-type
-export interface PluginServiceMap {}
+export interface PluginServiceMap {
+  lease: PluginLease;
+}
 
 export type ServiceName = keyof PluginServiceMap | (string & {});
 export type ServiceType<K> = K extends keyof PluginServiceMap
