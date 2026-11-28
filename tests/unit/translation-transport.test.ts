@@ -30,7 +30,10 @@ test("local translation delivers SSE updates before resolving and closes at comp
         return initial as T;
       },
       createEventSource: (url) => {
-        assert.equal(url, "/api/translations/job/stream");
+        assert.equal(
+          url,
+          "/api/plugins/codex-deck.translation/routes/translations/job/stream",
+        );
         return source as unknown as EventSource;
       },
       onProgress: (text) => updates.push(text),
@@ -62,7 +65,8 @@ for (const fallback of [false, true]) {
       {
         requestJson: async <T>(url: string) => {
           calls.push(url);
-          if (url === "/api/translate") return initial as T;
+          if (url === "/api/plugins/codex-deck.translation/routes/translate")
+            return initial as T;
           if (++polls === 1) return { ...initial, translatedText: "你" } as T;
           return new Promise((resolve) => {
             finish = (data) => resolve(data as T);
@@ -80,7 +84,12 @@ for (const fallback of [false, true]) {
     assert.deepEqual(updates, ["你"]);
     finish({ ...initial, translatedText: "你好", done: true });
     assert.deepEqual(await result, { translatedText: "你好" });
-    assert.equal(calls.filter((url) => url === "/api/translate").length, 1);
+    assert.equal(
+      calls.filter(
+        (url) => url === "/api/plugins/codex-deck.translation/routes/translate",
+      ).length,
+      1,
+    );
   });
 }
 
@@ -220,7 +229,7 @@ for (const local of [true, false]) {
       { text: `${"a".repeat(9000)}\n\n${"b".repeat(9000)}` },
       {
         requestJson: async <T>(url: string, init?: RequestInit) => {
-          if (url === "/api/translate") {
+          if (url === "/api/plugins/codex-deck.translation/routes/translate") {
             chunks.push(JSON.parse(String(init?.body)).text);
             return { ...initial, translationId: `job-${chunks.length}` } as T;
           }

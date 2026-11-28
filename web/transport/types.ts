@@ -11,6 +11,7 @@ import type {
   DiffGuideSummary,
 } from "@codex-deck/api";
 import type { ConversationHoverSettings } from "../../api/conversation-hover-settings";
+import type { PluginEventsResponse } from "../../api/plugins/http-types";
 
 export interface ConversationHoverSettingsHandlers {
   onSettings: (settings: ConversationHoverSettings) => void;
@@ -93,6 +94,15 @@ export interface TerminalStreamSubscriptionOptions {
   terminalId: string;
 }
 
+export interface PluginEventsSubscriptionOptions {
+  /** The last cursor the subscriber has seen; read on every (re)connect. */
+  since(): string | undefined;
+  onBatch(batch: PluginEventsResponse): void;
+  onError?(error: unknown): void;
+  /** Codex home whose events to receive; defaults to the active home. */
+  homeId?: string;
+}
+
 export interface WebTransport {
   subscribeConversationHoverSettings: (
     handlers: ConversationHoverSettingsHandlers,
@@ -119,6 +129,10 @@ export interface WebTransport {
   subscribeTerminalStream: (
     handlers: TerminalStreamHandlers,
     options: TerminalStreamSubscriptionOptions,
+  ) => () => void;
+  /** Browser-visible plugin events, resumed from `since()` after gaps. */
+  subscribePluginEvents: (
+    options: PluginEventsSubscriptionOptions,
   ) => () => void;
   notifyConversationMutation?: (sessionId: string) => void;
   notifyWorkflowMutation?: (workflowKey?: string | null) => void;

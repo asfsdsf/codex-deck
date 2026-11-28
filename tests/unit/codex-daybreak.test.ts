@@ -236,22 +236,28 @@ test("Daybreak routes reject invalid input and preserve explicit off", async () 
   for (const body of [{ enabled: "yes" }, { enabled: true, model: 1 }]) {
     assert.equal(
       (
-        await app.request("/api/codex/threads/thread/daybreak", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        })
+        await app.request(
+          "/api/plugins/codex-deck.daybreak/routes/threads/thread/daybreak",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
+        )
       ).status,
       400,
     );
   }
   assert.equal(
     (
-      await app.request("/api/codex/threads/thread/daybreak", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: false, model: "example" }),
-      })
+      await app.request(
+        "/api/plugins/codex-deck.daybreak/routes/threads/thread/daybreak",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: false, model: "example" }),
+        },
+      )
     ).status,
     200,
   );

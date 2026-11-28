@@ -278,7 +278,7 @@ async function pathExists(path: string): Promise<boolean> {
   }
 }
 
-async function getGitStatus(
+export async function getGitStatus(
   sessionId: string,
   projectPath: string | null | undefined,
   graphMode: "all" | "current" | "none" = "all",
@@ -421,7 +421,7 @@ async function getGitStatus(
   };
 }
 
-class GitRouteError extends Error {
+export class GitRouteError extends Error {
   constructor(
     message: string,
     readonly status: 400 | 404 | 409 | 500,
@@ -579,7 +579,7 @@ function parseLogEntries(
 /** One page of the commit graph. The fingerprint is checked before and after
  * the read and stored in the cursor, so pages from two different histories are
  * never joined. Nothing is checked out or fetched. */
-async function getGitGraph(
+export async function getGitGraph(
   sessionId: string,
   projectPath: string | null | undefined,
   options: { branch?: string; cursor?: string; count?: number },
@@ -680,7 +680,7 @@ const MISSING_COMMIT =
 
 /** Full patch of one commit; merges show their first-parent diff so a history
  * click always has content. */
-async function getCommitPatch(
+export async function getCommitPatch(
   sessionId: string,
   projectPath: string,
   hash: string,
@@ -718,7 +718,7 @@ async function getCommitPatch(
 /** One changed file's patch on one side: the index against HEAD (staged), the
  * worktree against the index, or an untracked file as a full addition. Only
  * paths Git currently lists as changed are read. */
-async function getFilePatch(
+export async function getFilePatch(
   sessionId: string,
   projectPath: string,
   path: string,
@@ -884,7 +884,11 @@ export function registerGitWorkspaceRoutes(
       workflowKey: string,
     ) => Promise<string | null | undefined>;
     workflowRouteUnavailable: (headers: Headers) => boolean;
-    onChanged?: (projectPath: string, key: string) => void;
+    onChanged?: (
+      projectPath: string,
+      key: string,
+      scope: "sessions" | "workflow-project",
+    ) => void;
   },
 ): void {
   const registerScope = (
@@ -892,7 +896,7 @@ export function registerGitWorkspaceRoutes(
     resolvePath: (key: string) => Promise<string | null | undefined>,
     param: "id" | "key",
   ) => {
-    const base = `/api/${scope}/:${param}/git` as const;
+    const base = `/${scope}/:${param}/git` as const;
     /** Resolve the scope's project, or answer the request with the reason. */
     const target = async (
       c: Context,
@@ -1006,12 +1010,12 @@ export function registerGitWorkspaceRoutes(
           throw new GitRouteError("Invalid Git action.", 400);
         try {
           await applyGitAction(key, project, request);
-          options.onChanged?.(project, key);
+          options.onChanged?.(project, key, scope);
         } catch (error) {
           // A failed pull, revert or cherry-pick can still leave the checkout
           // changed (conflicts), so every client refreshes after Git ran.
           if (error instanceof GitRouteError && error.status === 409)
-            options.onChanged?.(project, key);
+            options.onChanged?.(project, key, scope);
           throw error;
         }
         return c.json({

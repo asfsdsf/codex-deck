@@ -45,7 +45,7 @@ test("hook lifecycle is retained and fanned out to concurrent subscribers", asyn
     const app = new Hono();
     registerHookRunRoutes(app, () => client);
     assert.deepEqual(
-      await (await app.request("/api/codex/threads/thread/hook-runs")).json(),
+      await (await app.request("/threads/thread/hook-runs")).json(),
       { runs: client.listHookRuns("thread") },
     );
   } finally {

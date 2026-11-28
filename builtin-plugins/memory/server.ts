@@ -1,18 +1,16 @@
 import type { Hono } from "hono";
-import {
-  getCodexAppServerClient,
-  type CodexAppServerClientFacade,
-} from "../../api/codex-app-server";
-import { responseStatusForError, toErrorMessage } from "../../api/server/utils";
+import type { CodexAppServerClientFacade } from "../../api/codex-app-server";
+import { toErrorMessage } from "../../api/server/utils";
+import { builtinRouteErrorStatus } from "../server-context";
 
+/** Mounted at /api/plugins/codex-deck.memory/routes. */
 export function registerMemoryInsightRoutes(
   app: Hono,
-  getClient: () => Pick<
-    CodexAppServerClientFacade,
-    "readThreadMemory" | "readMemoryStatus"
-  > = getCodexAppServerClient,
+  getClient: () => Partial<
+    Pick<CodexAppServerClientFacade, "readThreadMemory" | "readMemoryStatus">
+  >,
 ) {
-  app.get("/api/codex/memories/status", async (c) => {
+  app.get("/memories/status", async (c) => {
     try {
       const client = getClient();
       if (!client.readMemoryStatus)
@@ -21,11 +19,11 @@ export function registerMemoryInsightRoutes(
     } catch (error) {
       return c.json(
         { error: toErrorMessage(error) },
-        responseStatusForError(error),
+        builtinRouteErrorStatus(error),
       );
     }
   });
-  app.get("/api/codex/threads/:id/memory", async (c) => {
+  app.get("/threads/:id/memory", async (c) => {
     try {
       const client = getClient();
       if (!client.readThreadMemory)
@@ -37,7 +35,7 @@ export function registerMemoryInsightRoutes(
     } catch (error) {
       return c.json(
         { error: toErrorMessage(error) },
-        responseStatusForError(error),
+        builtinRouteErrorStatus(error),
       );
     }
   });

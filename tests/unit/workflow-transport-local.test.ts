@@ -324,7 +324,8 @@ test("local workflow summary updates wake selected workflow detail immediately",
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (
-      url === "/api/workflows/workflow-key" &&
+      url ===
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key" &&
       (init?.method ?? "GET") === "GET"
     ) {
       const response =
@@ -525,7 +526,10 @@ test("local terminal stream opens a terminal-only EventSource", async () => {
 
     const eventSource = MockEventSource.instances[0];
     assert.ok(eventSource);
-    assert.equal(eventSource.url, "/api/terminals/terminal-1/stream?fromSeq=0");
+    assert.equal(
+      eventSource.url,
+      "/api/plugins/codex-deck.terminal/routes/terminals/terminal-1/stream?fromSeq=0",
+    );
 
     unsubscribe();
   } finally {

@@ -1,0 +1,443 @@
+/**
+ * Codex Deck plugin SDK: the single source of types for server plugins,
+ * client modules and events.
+ *
+ * Server plugins (`server.mjs`) default-export `definePlugin({ apply(ctx) })`
+ * and receive a `PluginContext`. Client modules (`client.mjs`) default-export
+ * `defineClient({ apply(ctx) })` and receive a `ClientContext`. Every
+ * registration returns a `Dispose` and is also released when the plugin
+ * unloads (`ctx.signal` aborts).
+ *
+ * Plugins type their own events and services by declaration merging, for
+ * example `interface PluginEventMap { "my-plugin/changed": { id: string } }`.
+ *
+ * `PluginServiceMap` already lists the host's `lease`, the core services
+ * (`sessions`, `codexSessions`, `chat`, `systemPrompt`, `codex`) and the pane
+ * services (`files`, `git`, `terminal`, `workflow`, `hooks`), so `ctx.use`,
+ * `ctx.get` and `ctx.services.call` are typed for them.
+ */
+import type { ComponentType } from "react";
+import type {
+  Json,
+  PluginDefinition,
+  PluginEvent,
+  PluginEventMap,
+  PluginInfo,
+  PluginSessionStatus,
+  ServiceName,
+  ServiceType,
+} from "../api/plugins/types";
+
+export type * from "../api/plugins/types";
+export type { PluginErrorCode } from "../api/plugins/errors";
+
+/* Core services (`codex-deck.core`). Importing them also merges their
+ * `PluginServiceMap` entries. */
+export type {
+  ChatCompleteInput,
+  ChatCompletion,
+  ChatProvider,
+  ChatService,
+  CodexFacadeBlocked,
+  CodexFacadeService,
+  CodexSessionRef,
+  CodexSessionRequest,
+  CodexSessionState,
+  CodexSessionView,
+  CodexSessionsService,
+  CoreCodexHome,
+  CoreTurnEndStatus,
+  CoreTurnError,
+  CoreTurnStatus,
+  GuardedAction,
+  GuardedPhase,
+  GuardedSubmission,
+  GuardedSubmitInput,
+  RequestRef,
+  SessionItem,
+  SessionItemsOptions,
+  SessionItemsPage,
+  SessionListOptions,
+  SessionState,
+  SessionSummary,
+  SessionTree,
+  SessionTreeNode,
+  SessionTurn,
+  SessionTurnEnd,
+  SessionsService,
+  SystemPromptBase,
+  SystemPromptInput,
+  SystemPromptService,
+  ThreadRef,
+  TurnsOptions,
+} from "../api/plugins/core/types";
+
+/* Pane services (the Files, Git, Terminal, Workflow and Hooks built-ins). */
+export type {
+  FilesService,
+  GitService,
+  HooksService,
+  TerminalRead,
+  TerminalService,
+  WorkflowService,
+  WorkspaceEntry,
+  WorkspaceFileContent,
+  WorkspaceListing,
+} from "../builtin-plugins/panes/service-types";
+export type {
+  CodexHookRun,
+  SessionGitGraphResponse,
+  SessionGitPatchResponse,
+  SessionGitStatusResponse,
+  SessionHooksResponse,
+  TerminalSnapshotResponse,
+  TerminalStreamEvent,
+  TerminalSummary,
+  WorkflowDetailResponse,
+  WorkflowSummary,
+} from "../api/storage";
+
+/** Identity helper that types a server plugin definition. */
+export declare function definePlugin<C = unknown>(
+  definition: PluginDefinition<C>,
+): PluginDefinition<C>;
+
+/** Identity helper that types a client module. */
+export declare function defineClient<M extends ClientModule>(module: M): M;
+
+/* ------------------------------------------------------------------ */
+/* Client modules                                                     */
+/* ------------------------------------------------------------------ */
+
+export type Dispose = () => void;
+
+/** Default export of a plugin's `client.mjs`. */
+export interface ClientModule {
+  apply(ctx: ClientContext): void | Promise<void>;
+}
+
+export type DeckTheme = "light" | "dark";
+export type DeckConnection = "local" | "remote";
+export type PaneSide = "left" | "right";
+
+/** What the app is showing right now. */
+export interface DeckContext {
+  homeId: string;
+  threadId: string | null;
+  cwd: string | null;
+  model: string | null;
+  theme: DeckTheme;
+  mobile: boolean;
+  visible: boolean;
+  connection: DeckConnection;
+}
+
+/* ------------------------------------------------------------------ */
+/* UI pieces                                                          */
+/* ------------------------------------------------------------------ */
+
+export interface MountHandle<P> {
+  update?(props: P): void;
+  dispose(): void;
+}
+
+/** A framework-agnostic piece: mount into `el`, update on prop changes. */
+export interface Mountable<P> {
+  mount(el: HTMLElement, props: P): MountHandle<P> | (() => void);
+}
+
+/** A React component (built-ins) or a mountable (any framework). */
+export type UiPiece<P> = ComponentType<P> | Mountable<P>;
+
+/**
+ * `"shadow"` mounts the piece into an open shadow root whose host mirrors the
+ * app's `data-theme`; app styles do not apply inside it.
+ */
+export type UiIsolation = "none" | "shadow";
+
+export interface PieceOptions {
+  isolation?: UiIsolation;
+}
+
+export interface IconProps {
+  size?: number;
+  className?: string;
+}
+
+/** A lucide icon name (kebab-case, for example `"bot"`) or a component. */
+export type IconSpec = string | ComponentType<IconProps>;
+
+/** Props of dialogs, settings pages and panes. */
+export interface ViewProps {
+  context: DeckContext;
+  /** Inline arguments, for example from a slash command. */
+  args?: string;
+  /** Whether the piece is currently shown (panes stay mounted while hidden). */
+  active: boolean;
+  close(): void;
+  /** Report unsaved edits so leaving the surface asks first. */
+  setDirty(dirty: boolean): void;
+}
+
+/** Extra props each slot receives. Extend by declaration merging. */
+export interface DeckSlotPropsMap {
+  "session.toolbar": Record<never, never>;
+  "session.footer": Record<never, never>;
+  "app.sidebar": Record<never, never>;
+  "memory.settings": Record<never, never>;
+}
+
+export type DeckSlotName = keyof DeckSlotPropsMap | (string & {});
+
+export type SlotProps<S extends string = DeckSlotName> = {
+  context: DeckContext;
+  slot: S;
+  setDirty(dirty: boolean): void;
+} & (S extends keyof DeckSlotPropsMap
+  ? DeckSlotPropsMap[S]
+  : Record<string, unknown>);
+
+export interface LayoutProps {
+  context: DeckContext;
+  side: PaneSide;
+  [key: string]: unknown;
+}
+
+/* ------------------------------------------------------------------ */
+/* Registrations                                                      */
+/* ------------------------------------------------------------------ */
+
+export interface SlotRegistration<
+  S extends string = DeckSlotName,
+> extends PieceOptions {
+  /** Unique within the plugin and slot. */
+  id: string;
+  component: UiPiece<SlotProps<S>>;
+  /** Lower renders first; defaults to 0. */
+  order?: number;
+  title?: string;
+}
+
+/** A dialog opened with `ctx.navigate.view(id, args)`. */
+export interface ViewRegistration extends PieceOptions {
+  id: string;
+  title: string;
+  description?: string;
+  component: UiPiece<ViewProps>;
+}
+
+export interface PaneRegistration extends PieceOptions {
+  id: string;
+  title: string;
+  description?: string;
+  icon?: IconSpec;
+  /** Lower comes first; defaults to 0. */
+  order?: number;
+  component: UiPiece<ViewProps>;
+  /** Only offered while a session is selected. */
+  requiresSession?: boolean;
+  /** Runs each time the user opens the pane (for example to refresh it). */
+  onOpen?(context: DeckContext): void | Promise<void>;
+}
+
+/** Replaces a whole side of the app; the highest priority wins. */
+export interface LayoutRegistration<P = LayoutProps> extends PieceOptions {
+  component: UiPiece<P>;
+  priority?: number;
+}
+
+export interface SettingsRegistration extends PieceOptions {
+  /** Defaults to the plugin id; `ctx.navigate.settings(id)` opens it. */
+  id?: string;
+  title: string;
+  description?: string;
+  order?: number;
+  component: UiPiece<ViewProps>;
+}
+
+export interface CommandRunInput {
+  /** Text typed after the command name (empty when none). */
+  args: string;
+  context: DeckContext;
+}
+
+/** A slash command, invoked as `/<id>`. */
+export interface CommandRegistration {
+  id: string;
+  title: string;
+  description: string;
+  supportsInlineArgs?: boolean;
+  requiresSession?: boolean;
+  run(input: CommandRunInput): void | Promise<void>;
+}
+
+export type SessionToggleIndicator = "leading" | "trailing" | "none";
+
+/** A per-session switch in the session menu, stored by the server. */
+export interface SessionToggleRegistration {
+  label: string;
+  /** Shown on the session row while the toggle is on. */
+  icon?: IconSpec;
+  /** Row position of that icon; defaults to "trailing". */
+  indicator?: SessionToggleIndicator;
+}
+
+export interface SessionTipProps {
+  context: DeckContext;
+  threadId: string;
+  status: PluginSessionStatus;
+  /** Delivered to the plugin's server as a `ui/status-action` event. */
+  runAction(actionId: string): Promise<void>;
+}
+
+/** Renders the plugin's `ctx.ui.status` for the selected session. */
+export interface SessionTipRegistration extends PieceOptions {
+  /** Defaults to the app's tip (phase, reason and action buttons). */
+  component?: UiPiece<SessionTipProps>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Client context                                                     */
+/* ------------------------------------------------------------------ */
+
+type ServiceMethodName<K> = Extract<keyof ServiceType<K>, string>;
+type ServiceParams<F> = F extends (params: infer P, ...rest: never[]) => unknown
+  ? P
+  : unknown;
+type ServiceResult<F> = F extends (...args: never[]) => infer R
+  ? Awaited<R>
+  : unknown;
+
+export interface ServiceCallOptions {
+  /** Aborting cancels the server job of a long call. */
+  signal?: AbortSignal;
+}
+
+export interface ClientServices {
+  /** Call an `expose`d service method on the server. */
+  call<K extends ServiceName, M extends ServiceMethodName<K>>(
+    service: K,
+    method: M,
+    params?: ServiceParams<ServiceType<K>[M]>,
+    options?: ServiceCallOptions,
+  ): Promise<ServiceResult<ServiceType<K>[M]>>;
+}
+
+export type ClientEventListener<P = unknown> = (
+  payload: P,
+  event: PluginEvent<P>,
+) => void;
+
+export interface ClientEvents {
+  /**
+   * Listen to browser-visible events (`client: true`). `type` is a full
+   * event name, `"prefix/*"` or `"*"`. Owner-only events reach only the
+   * plugin they are addressed to.
+   */
+  on<N extends keyof PluginEventMap>(
+    type: N,
+    listener: ClientEventListener<PluginEventMap[N]>,
+  ): Dispose;
+  on(type: string, listener: ClientEventListener): Dispose;
+  /** Messages the plugin's server sent with `ctx.ui.push(topic, payload)`. */
+  onPush<T = Json>(topic: string, listener: ClientEventListener<T>): Dispose;
+  /** Events were missed (daemon restart, long sleep): reload your state. */
+  onResync(listener: () => void): Dispose;
+}
+
+export type ToastTone = "info" | "success" | "warning" | "error";
+
+export interface ToastInput {
+  message: string;
+  tone?: ToastTone;
+  title?: string;
+  /** Defaults to 5 s (8 s for errors); 0 keeps it until dismissed. */
+  durationMs?: number;
+}
+
+export interface ClientNavigate {
+  session(threadId: string): void;
+  /** Open a pane by id (own panes first) or pane key; false when unknown. */
+  pane(side: PaneSide, id: string): boolean;
+  /** Open one of this plugin's views (or a view key) as a dialog. */
+  view(id: string, args?: string): void;
+  /** Open a settings page; defaults to this plugin's. */
+  settings(id?: string): void;
+}
+
+export interface ClientContextStore {
+  get(): DeckContext;
+  subscribe(listener: (context: DeckContext) => void): Dispose;
+}
+
+/** Browser-local state (localStorage) scoped to this Codex home and plugin. */
+export interface ClientState {
+  get<T = Json>(key: string): T | undefined;
+  /** `undefined` removes the key. */
+  set<T = Json>(key: string, value: T | undefined): void;
+  /** Called with the changed key, also for changes from other tabs. */
+  subscribe(listener: (key: string) => void): Dispose;
+}
+
+/** Files of the plugin package, loaded through the transport. */
+export interface ClientAssets {
+  /** A blob URL for the file; revoked when the plugin unloads. */
+  url(path: string): Promise<string>;
+  text(path: string): Promise<string>;
+  /** Import a self-contained ES module (relative imports do not resolve). */
+  import<T = unknown>(path: string): Promise<T>;
+  /** Inject a stylesheet (into `root`, for example a shadow root). */
+  style(
+    path: string,
+    options?: { root?: Document | ShadowRoot | HTMLElement },
+  ): Promise<Dispose>;
+}
+
+export interface ClientContext {
+  readonly plugin: PluginInfo;
+  /** Aborted when the plugin unloads. */
+  readonly signal: AbortSignal;
+  /** Run setup now; its disposer runs when the plugin unloads (LIFO). */
+  effect(setup: () => Dispose | void | Promise<Dispose | void>): Promise<void>;
+
+  readonly slots: {
+    register<S extends DeckSlotName>(
+      slot: S,
+      registration: SlotRegistration<S>,
+    ): Dispose;
+  };
+  readonly views: { register(registration: ViewRegistration): Dispose };
+  readonly panes: {
+    register(side: PaneSide, registration: PaneRegistration): Dispose;
+  };
+  readonly layouts: {
+    register<P = LayoutProps>(
+      side: PaneSide,
+      registration: LayoutRegistration<P>,
+    ): Dispose;
+  };
+  readonly settings: { register(registration: SettingsRegistration): Dispose };
+  readonly commands: { register(registration: CommandRegistration): Dispose };
+  readonly session: {
+    toggle(registration: SessionToggleRegistration): Dispose;
+    tip(registration?: SessionTipRegistration): Dispose;
+    /** Whether this plugin's toggle is on for the thread. */
+    isOn(threadId: string): boolean;
+  };
+
+  readonly services: ClientServices;
+  /** `services.call(<this plugin's id>, method, params)`. */
+  readonly server: {
+    call<T = unknown>(
+      method: string,
+      params?: unknown,
+      options?: ServiceCallOptions,
+    ): Promise<T>;
+  };
+  readonly events: ClientEvents;
+  readonly notify: { toast(toast: ToastInput): Dispose };
+  readonly navigate: ClientNavigate;
+  readonly context: ClientContextStore;
+  readonly state: ClientState;
+  readonly assets: ClientAssets;
+}

@@ -1,6 +1,6 @@
 import { stat } from "fs/promises";
 import type { Hono } from "hono";
-import { getCodexAppServerClient } from "../codex-app-server";
+import type { CodexAppServerClientFacade } from "../codex-app-server";
 import type {
   SessionHookStateUpdate,
   SessionHooksConfigWriteRequest,
@@ -9,6 +9,12 @@ import type {
 } from "../storage";
 import type { RouteContextDependencies } from "./route-helpers";
 import { responseStatusForError, toErrorMessage } from "./utils";
+
+/** The app-server methods the hooks routes use. */
+export type HooksClient = Pick<
+  Partial<CodexAppServerClientFacade>,
+  "listHooks" | "writeHookState"
+>;
 
 function normalizeHookUpdates(
   body: Partial<SessionHooksConfigWriteRequest>,
@@ -55,11 +61,12 @@ function normalizeHookUpdates(
     : [];
 }
 
-async function buildHooksResponse(
+export async function buildHooksResponse(
   sessionId: string,
   projectPath: string | null,
   unavailableReasonWhenMissing: string,
   unavailableReasonWhenInvalid: string,
+  client: HooksClient,
 ) {
   if (!projectPath) {
     const response: SessionHooksResponse = {
@@ -101,7 +108,7 @@ async function buildHooksResponse(
     return response;
   }
 
-  const listHooks = getCodexAppServerClient().listHooks;
+  const listHooks = client.listHooks;
   if (typeof listHooks !== "function") {
     throw new Error("Hooks listing is unavailable.");
   }
@@ -124,6 +131,10 @@ async function buildHooksResponse(
   return response;
 }
 
+/**
+ * The hooks API, relative to where it is mounted (the Hooks built-in serves
+ * it at /api/plugins/codex-deck.hooks/routes).
+ */
 export function registerHooksRoutes(
   app: Hono,
   deps: Pick<
@@ -131,9 +142,9 @@ export function registerHooksRoutes(
     | "workflowRouteUnavailable"
     | "resolveSessionProjectPath"
     | "resolveWorkflowProjectPath"
-  >,
+  > & { getClient: () => HooksClient },
 ): void {
-  app.get("/api/sessions/:id/hooks", async (c) => {
+  app.get("/sessions/:id/hooks", async (c) => {
     const sessionId = c.req.param("id")?.trim();
     if (!sessionId) {
       return c.json({ error: "session id is required" }, 400);
@@ -151,6 +162,7 @@ export function registerHooksRoutes(
           projectPath,
           "Session has no project directory.",
           "Project directory is unavailable.",
+          deps.getClient(),
         ),
       );
     } catch (error) {
@@ -161,7 +173,7 @@ export function registerHooksRoutes(
     }
   });
 
-  app.get("/api/workflow-project/:key/hooks", async (c) => {
+  app.get("/workflow-project/:key/hooks", async (c) => {
     const workflowKey = c.req.param("key")?.trim();
     if (!workflowKey) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -185,6 +197,7 @@ export function registerHooksRoutes(
           projectPath,
           "Workflow has no project directory.",
           "Project directory is unavailable.",
+          deps.getClient(),
         ),
       );
     } catch (error) {
@@ -195,7 +208,7 @@ export function registerHooksRoutes(
     }
   });
 
-  app.post("/api/sessions/:id/hooks/config", async (c) => {
+  app.post("/sessions/:id/hooks/config", async (c) => {
     const sessionId = c.req.param("id")?.trim();
     if (!sessionId) {
       return c.json({ error: "session id is required" }, 400);
@@ -217,7 +230,7 @@ export function registerHooksRoutes(
       return c.json({ error: "updates are required" }, 400);
     }
 
-    const writeHookState = getCodexAppServerClient().writeHookState;
+    const writeHookState = deps.getClient().writeHookState;
     if (typeof writeHookState !== "function") {
       return c.json(
         {
@@ -243,7 +256,7 @@ export function registerHooksRoutes(
     }
   });
 
-  app.post("/api/workflow-project/:key/hooks/config", async (c) => {
+  app.post("/workflow-project/:key/hooks/config", async (c) => {
     const workflowKey = c.req.param("key")?.trim();
     if (!workflowKey) {
       return c.json({ error: "workflow key is required" }, 400);
@@ -271,7 +284,7 @@ export function registerHooksRoutes(
       return c.json({ error: "updates are required" }, 400);
     }
 
-    const writeHookState = getCodexAppServerClient().writeHookState;
+    const writeHookState = deps.getClient().writeHookState;
     if (typeof writeHookState !== "function") {
       return c.json(
         {

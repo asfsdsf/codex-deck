@@ -7,7 +7,7 @@ The terminal pane is the live shell surface in codex-deck. It serves two related
 1. Provide a shared interactive terminal for a project directory.
 2. Attach that terminal to a Codex session so the UI can show AI terminal directives, approvals, and frozen terminal snapshots in the same pane.
 
-This is not a standalone frontend widget. The pane is a cross-cutting feature implemented across `web/app/codex-deck-app.tsx`, `builtin-plugins/terminal/client.tsx`, `web/transport/*`, `api/server/terminal-routes.ts`, `api/local-terminal.ts`, and the terminal artifact persistence modules under `api/`.
+This is not a standalone frontend widget. The pane is a cross-cutting feature implemented across `web/app/codex-deck-app.tsx`, `builtin-plugins/terminal/terminal-view.tsx`, `web/transport/*`, `api/server/terminal-routes.ts`, `api/local-terminal.ts`, and the terminal artifact persistence modules under `api/`.
 
 ## High-Level Design
 
@@ -105,33 +105,35 @@ That reset path is what keeps reconnect behavior simple: if replay is impossible
 
 ### HTTP and SSE routes
 
-`api/server/terminal-routes.ts` exposes the terminal API.
+`api/server/terminal-routes.ts` exposes the terminal API. The Terminal built-in plugin (`builtin-plugins/terminal/server.ts`) mounts it under `/api/plugins/codex-deck.terminal/routes`, so these routes exist only while that built-in is enabled (a disabled built-in answers 503). The terminal manager stays a process-wide singleton, so write ownership and `fromSeq` replay are shared by every browser whichever path they use.
+
+The built-in also provides the read-only `terminal` service (`list`, `read({ terminalId, fromSeq })`, callable by plugins and browsers) and publishes `terminal/changed` on the plugin bus when a terminal is created, exits, restarts, is removed or is bound to a session. Neither writes to a terminal.
 
 Core list and lifecycle routes:
 
-- `GET /api/terminals`
-- `POST /api/terminals`
-- `DELETE /api/terminals/:terminalId`
-- `POST /api/terminals/:terminalId/restart`
+- `GET /api/plugins/codex-deck.terminal/routes/terminals`
+- `POST /api/plugins/codex-deck.terminal/routes/terminals`
+- `DELETE /api/plugins/codex-deck.terminal/routes/terminals/:terminalId`
+- `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/restart`
 
 Input and ownership routes:
 
-- `POST /api/terminals/:terminalId/input`
-- `POST /api/terminals/:terminalId/resize`
-- `POST /api/terminals/:terminalId/claim-write`
-- `POST /api/terminals/:terminalId/release-write`
+- `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/input`
+- `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/resize`
+- `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/claim-write`
+- `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/release-write`
 
 Realtime routes:
 
-- `GET /api/terminals/stream` for terminal list updates
-- `GET /api/terminals/:terminalId/stream` for per-terminal SSE
-- `GET /api/terminals/:terminalId/events` for long-poll style transport parity and remote mode
+- `GET /api/plugins/codex-deck.terminal/routes/terminals/stream` for terminal list updates
+- `GET /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/stream` for per-terminal SSE
+- `GET /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/events` for long-poll style transport parity and remote mode
 
 Binding and artifact routes:
 
-- `POST /api/terminals/:terminalId/binding`
-- `POST /api/terminals/:terminalId/message-action`
-- `POST /api/terminals/session-roles`
+- `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/binding`
+- `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/message-action`
+- `POST /api/plugins/codex-deck.terminal/routes/terminals/session-roles`
 
 ### Write ownership
 
@@ -239,7 +241,7 @@ The actual mechanism is:
 
 1. `TerminalInstance` mirrors every live output chunk into `TerminalSnapshotCapture`.
 2. That capture buffer stays pending in memory while the terminal continues running.
-3. When the user triggers terminal chat through `POST /api/terminals/:terminalId/chat-action`, the route may call `consumeFrozenTerminalContext(...)`.
+3. When the user triggers terminal chat through `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/chat-action`, the route may call `consumeFrozenTerminalContext(...)`.
 4. `consumeFrozenTerminalContext(...)` consumes the pending capture once, persists a `terminal_snapshot` block, sanitizes transcript text for `<terminal-command-output>`, and attaches that context to the outgoing Codex message.
 5. Later artifact sync runs only persist AI terminal message blocks and feedback; they do not consume snapshots.
 
@@ -271,7 +273,7 @@ Those sync paths are metadata-only:
 
 Plan step approval/rejection is also metadata-only:
 
-- `POST /api/terminals/:terminalId/message-action` first syncs AI terminal message blocks so the persisted card metadata is up to date
+- `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/message-action` first syncs AI terminal message blocks so the persisted card metadata is up to date
 - that route does **not** consume pending snapshots
 - approving or rejecting a step must not create a new frozen block by itself
 
@@ -309,7 +311,7 @@ The app:
 
 1. creates or reuses a Codex thread for the terminal's `cwd`
 2. sends a bootstrap message built by `buildTerminalChatBootstrapMessage(...)`
-3. binds the resulting session to the terminal with `POST /api/terminals/:terminalId/binding`
+3. binds the resulting session to the terminal with `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/binding`
 
 That bootstrap message includes:
 
@@ -352,7 +354,7 @@ On approval, `handleApproveAiTerminalStep(...)` currently does this:
 2. converts the step command into terminal input with a trailing newline
 3. sends that input to the shared terminal
 4. if another client owns writes, temporarily claims write ownership, sends the command, then releases ownership
-5. persists the approved action through `POST /api/terminals/:terminalId/message-action`
+5. persists the approved action through `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/message-action`
 6. sends a structured `<ai-terminal-execution>` message back into the bound Codex session
 
 One current implementation detail matters:
@@ -368,7 +370,7 @@ So the current controller model is "approve and inject into the live terminal", 
 On rejection, `handleRejectAiTerminalStep(...)`:
 
 1. marks the step locally as `rejected`
-2. persists the rejection through `POST /api/terminals/:terminalId/message-action`
+2. persists the rejection through `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/message-action`
 3. sends a structured `<ai-terminal-feedback>` message into the bound Codex session
 
 The AI then uses that rejection reason to revise the next plan.
@@ -449,16 +451,16 @@ The terminal pane does not talk to `fetch` and `EventSource` directly. It uses t
 
 For local mode, `subscribeTerminalStream(...)` opens:
 
-- `/api/terminals/:terminalId/stream`
+- `/api/plugins/codex-deck.terminal/routes/terminals/:terminalId/stream`
 - `fromSeq` for replay
 - `bootstrap=1` for initial snapshot/artifacts
 - `clientId` so disconnect cleanup can release write ownership
 
-Remote mode preserves the same browser-facing semantics by polling `GET /api/terminals/:terminalId/events` and translating batches into the same event stream.
+Remote mode preserves the same browser-facing semantics by polling `GET /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/events` and translating batches into the same event stream.
 
 ### `TerminalView`
 
-`builtin-plugins/terminal/client.tsx` is the main terminal pane component.
+`builtin-plugins/terminal/terminal-view.tsx` is the main terminal pane component.
 
 State owned by the component includes:
 
@@ -553,7 +555,7 @@ This is why the pane needs both a live output buffer and a separate `timelineEnt
 
 ### Creating and using a terminal
 
-1. The app creates a terminal through `POST /api/terminals`.
+1. The app creates a terminal through `POST /api/plugins/codex-deck.terminal/routes/terminals`.
 2. `LocalTerminalManager` starts a shell and stores a `TerminalInstance`.
 3. The terminal list stream broadcasts the new summary.
 4. `TerminalView` subscribes to the terminal stream and bootstraps from the current snapshot.
@@ -564,7 +566,7 @@ This is why the pane needs both a live output buffer and a separate `timelineEnt
 ### Binding a session
 
 1. The app initializes or finds a Codex session for the selected terminal.
-2. The app calls `POST /api/terminals/:terminalId/binding`.
+2. The app calls `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/binding`.
 3. Binding metadata is persisted on disk.
 4. Session watcher updates trigger artifact sync.
 5. `TerminalView` receives `artifacts` events and renders timeline cards/snapshots.
@@ -603,7 +605,7 @@ If you add features to the terminal pane, keep the following boundaries:
 ## Relevant Files
 
 - `web/app/codex-deck-app.tsx`
-- `builtin-plugins/terminal/client.tsx`
+- `builtin-plugins/terminal/terminal-view.tsx`
 - `web/components/terminal-snapshot-block.tsx`
 - `web/terminal-session-client.ts`
 - `web/terminal-render.ts`

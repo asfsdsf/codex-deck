@@ -1,18 +1,18 @@
 import { spawnSync } from "node:child_process";
 
+// Every file under these directories is part of the surface.
+const surfaceDirectories = ["api/plugins/", "builtin-plugins/"];
+
 const surfaceFiles = [
-  "api/deck-builtin-runtime.ts",
-  "api/deck-plugin-manifest.ts",
-  "api/deck-plugin-services.ts",
-  "api/deck-plugin-store.ts",
-  "api/deck-plugin-workers.ts",
-  "api/server/deck-plugin-routes.ts",
+  "api/codex-home-runtime-manager.ts",
+  "api/llm-conversations.ts",
+  "api/remote/remote-server-client.ts",
   "api/diff-guide.ts",
   "api/diff-guide-store.ts",
   "api/server/diff-guide-routes.ts",
   "web/components/diff-guide-viewer.tsx",
   "web/components/session-delete-dialog.tsx",
-  "builtin-plugins/sessions/client.tsx",
+  "builtin-plugins/sessions/session-list.tsx",
   "web/diff-guide-html.ts",
   "web/transport/remote.ts",
   "tests/unit/diff-guide.test.ts",
@@ -25,7 +25,7 @@ const surfaceFiles = [
   "web/hooks/use-codex-memories.ts",
   "web/hooks/use-codex-pets.ts",
   "web/hooks/use-session-hooks-pane.ts",
-  "builtin-plugins/right-pane/client.tsx",
+  "builtin-plugins/right-pane/right-pane.tsx",
   "web/components/hooks-pane.tsx",
   "web/components/memories-modal.tsx",
   "web/transport/types.ts",
@@ -34,6 +34,11 @@ const surfaceFiles = [
   "tests/unit/slash-commands.test.ts",
   "api/codex-app-server-hooks.ts",
   "api/server/hooks-routes.ts",
+  "api/server/hook-run-routes.ts",
+  "api/server/terminal-routes.ts",
+  "api/server/workflow-routes.ts",
+  "api/server/git-workspace-routes.ts",
+  "api/server/workspace-file-routes.ts",
   "api/server/route-helpers.ts",
   "api/server/create-server.ts",
   "api/storage/hooks.ts",
@@ -62,7 +67,8 @@ const relevantLines = combined
   .split(/\r?\n/)
   .filter(
     (line) =>
-      (line.startsWith("builtin-plugins/") && !line.includes("TS6142")) ||
+      (surfaceDirectories.some((directory) => line.startsWith(directory)) &&
+        !line.includes("TS6142")) ||
       surfaceFiles.some(
         (file) => line.includes(`${file}(`) || line.includes(`${file}:`),
       ),

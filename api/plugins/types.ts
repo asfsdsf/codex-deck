@@ -1,0 +1,470 @@
+/**
+ * The Codex Deck plugin contract. Built-in and package plugins run in the
+ * daemon process of their Codex home and receive the same `PluginContext`.
+ *
+ * Maps such as `PluginEventMap` and `PluginServiceMap` are interfaces so that
+ * plugins can extend them through declaration merging (see plugin-sdk).
+ */
+import type { Hono } from "hono";
+
+export type Disposer = () => void | Promise<void>;
+export type Json =
+  | null
+  | boolean
+  | number
+  | string
+  | Json[]
+  | { [key: string]: Json };
+
+/* ------------------------------------------------------------------ */
+/* Definition and manifest                                            */
+/* ------------------------------------------------------------------ */
+
+export type PluginInject =
+  | readonly string[]
+  | { required?: readonly string[]; optional?: readonly string[] };
+
+export interface PluginDefinition<C = unknown> {
+  /** Services this plugin needs. It activates only once all required ones exist. */
+  inject?: PluginInject;
+  /** Services this plugin provides, known before `apply` so dependents can wait. */
+  provides?: readonly string[];
+  /** Validate the stored configuration; a throw marks the plugin failed. */
+  config?: { parse(input: unknown): C };
+  apply(ctx: PluginContext, config: C): void | Promise<void>;
+}
+
+/** `plugin.json`: package metadata only; every contribution is registered in code. */
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author?: string;
+  /** ESM module whose default export is a `PluginDefinition`. */
+  server?: string;
+  /** Self-contained ESM client module (see web/plugin-host). */
+  client?: string;
+}
+
+export type PluginSource = "builtin" | "package";
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  source: PluginSource;
+  /** Content hash of the package files ("builtin" for built-ins). */
+  hash: string;
+}
+
+export interface PluginHomeInfo {
+  id: string;
+  path: string;
+  label: string;
+  isMain: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* Events                                                             */
+/* ------------------------------------------------------------------ */
+
+export interface ThreadTurnEnd {
+  threadId: string;
+  turnId: string;
+  at: number;
+  error: { message: string; additionalDetails: string | null } | null;
+}
+
+/** Observe-only events. Plugins add `"<plugin id>/<name>"` entries by merging. */
+export interface PluginEventMap {
+  "thread/status-changed": { threadId: string; status: string };
+  "thread/interactions-changed": {
+    threadId: string;
+    kind: "approval" | "user-input" | "elicitation";
+    pending: boolean;
+  };
+  "thread/queue-changed": { threadId: string };
+  "thread/replaced": { threadId: string; replacedThreadId: string };
+  "turn/started": { threadId: string; turnId: string };
+  "turn/completed": ThreadTurnEnd;
+  "turn/failed": ThreadTurnEnd;
+  "turn/interrupted": ThreadTurnEnd;
+  "turn/error": {
+    threadId: string;
+    turnId: string | null;
+    willRetry: boolean;
+    message: string;
+  };
+  "item/completed": {
+    threadId: string;
+    turnId: string | null;
+    itemId: string | null;
+    item: Json;
+  };
+  "session/added": { threadIds: string[] };
+  "session/updated": { threadIds: string[] };
+  "session/removed": { threadIds: string[] };
+  "session/manual-action": { threadId: string; kind: string };
+  "subagent/activity": {
+    threadId: string;
+    agentThreadId: string | null;
+    kind: string;
+  };
+  "plugin/toggle-changed": {
+    pluginId: string;
+    threadId: string;
+    enabled: boolean;
+  };
+  "plugin/config-changed": { pluginId: string };
+  "plugin/state-changed": { pluginId: string; state: PluginState["kind"] };
+  "runner/changed": { holder: boolean; pid: number | null };
+  /** Delivered only to the plugin that owns the status. */
+  "ui/status-action": { threadId: string; actionId: string };
+  "ui/status-changed": {
+    pluginId: string;
+    threadId: string;
+    status: PluginSessionStatus | null;
+  };
+  "ui/toast": {
+    pluginId: string;
+    level: PluginToast["level"];
+    title: string;
+    body: string | null;
+    threadId: string | null;
+  };
+  "ui/push": { pluginId: string; topic: string; payload: Json };
+  /** Delivered only to the plugin that owns the Codex session. */
+  "codexSession/turn-ended": {
+    sessionId: string;
+    key: string;
+    threadId: string;
+    turnId: string;
+    requestId: string | null;
+    status: "completed" | "failed" | "interrupted";
+    error: { message: string } | null;
+    finalText: string;
+  };
+  "workspace/files-changed": { cwd: string };
+  "terminal/changed": { terminalId: string | null };
+  "workflow/changed": { workflowKey: string | null };
+  "hooks/run": { threadId: string | null; event: string };
+}
+
+export interface FirstMessageDraft {
+  threadId: string;
+  cwd: string | null;
+  model: string | null;
+  effort: string | null;
+  mode: string | null;
+  /** The message as currently transformed. */
+  text: string;
+  /** The message the user typed. */
+  originalText: string;
+  imageCount: number;
+  audioCount: number;
+  /** Developer instructions added for this session only. */
+  context: string[];
+  /** Replacement base instructions, or null to keep Codex's. */
+  baseInstructions: string | null;
+}
+
+/** Transform (waterfall) events: each listener receives and may return the value. */
+export interface PluginTransformMap {
+  "session/before-first-message": FirstMessageDraft;
+}
+
+export interface GuardedSubmitRequest {
+  callerPluginId: string;
+  threadId: string;
+  action: "message" | "compact";
+  text: string | null;
+}
+
+/** Veto events: the first listener returning `{ veto }` stops the action. */
+export interface PluginVetoMap {
+  "session/before-guarded-submit": GuardedSubmitRequest;
+}
+
+export interface PluginEvent<P = unknown> {
+  name: string;
+  seq: number;
+  /** Changes whenever the daemon restarts; cursors from another epoch reset. */
+  epoch: string;
+  at: number;
+  payload: P;
+  threadId: string | null;
+  /** Owner-only events carry the receiving plugin's id. */
+  to: string | null;
+  /** Whether browsers may receive it through the push stream. */
+  client: boolean;
+}
+
+export interface EventMeta {
+  name: string;
+  seq: number;
+  epoch: string;
+  at: number;
+}
+
+export interface ListenOptions {
+  threadId?: string;
+}
+
+export interface ChainOptions {
+  /** Lower runs earlier; ties run in registration order. */
+  order?: number;
+  /** Shown to users while the listener runs (for example a waiting banner). */
+  label?: string;
+}
+
+export interface TransformMeta {
+  signal: AbortSignal;
+  /** Report progress shown while the chain runs. */
+  progress(detail: string): void;
+}
+
+export type ObserveListener<P> = (
+  payload: P,
+  meta: EventMeta,
+) => void | Promise<void>;
+export type TransformListener<V> = (
+  value: V,
+  meta: TransformMeta,
+) => V | void | Promise<V | void>;
+export type VetoListener<P> = (
+  payload: P,
+) => { veto: string } | void | Promise<{ veto: string } | void>;
+
+export interface EventCursorPage {
+  events: PluginEvent[];
+  cursor: string;
+  /** True when the requested cursor is from another epoch or expired. */
+  reset: boolean;
+}
+
+/* ------------------------------------------------------------------ */
+/* Services                                                           */
+/* ------------------------------------------------------------------ */
+
+/** Who is calling a service method. */
+export type PluginCaller =
+  | { kind: "plugin"; pluginId: string }
+  | { kind: "browser"; pluginId: string | null };
+
+export type ServiceObject = Record<string, unknown>;
+export type ServiceImpl =
+  | ServiceObject
+  | ((caller: PluginCaller) => ServiceObject);
+
+export interface ProvideOptions {
+  /** Methods browsers may call through POST /api/plugins/services/:name/:method. */
+  expose?: readonly string[];
+}
+
+/**
+ * The `lease` service. The host registers it only while this process holds
+ * the home's runner lock, so `inject: ["lease"]` runs a plugin (or a child)
+ * in exactly one Codex Deck process of the home.
+ */
+export interface PluginLease {
+  /** Identity of this Codex Deck process run. */
+  bootId: string;
+  /** When this process became the runner (ms). */
+  since: number;
+  pid: number;
+}
+
+/** Service name to interface. Built-ins and plugins add entries by merging. */
+export interface PluginServiceMap {
+  lease: PluginLease;
+}
+
+export type ServiceName = keyof PluginServiceMap | (string & {});
+export type ServiceType<K> = K extends keyof PluginServiceMap
+  ? PluginServiceMap[K]
+  : ServiceObject;
+
+/* ------------------------------------------------------------------ */
+/* Storage, secrets, UI                                               */
+/* ------------------------------------------------------------------ */
+
+export interface StoredValue<T = Json> {
+  value: T;
+  rev: number;
+}
+
+export interface PluginStorage {
+  get<T = Json>(key: string): Promise<StoredValue<T> | null>;
+  /**
+   * Write a value. With `ifRev`, the write happens only when the stored
+   * revision matches (`null` = the key must not exist); otherwise it throws a
+   * `conflict` PluginError. Returns the new revision.
+   */
+  set<T = Json>(
+    key: string,
+    value: T,
+    options?: { ifRev?: number | null },
+  ): Promise<number>;
+  /** Compare-and-swap loop. Return `undefined` to delete the key. */
+  update<T = Json>(
+    key: string,
+    fn: (current: T | undefined) => T | undefined | Promise<T | undefined>,
+  ): Promise<StoredValue<T> | null>;
+  delete(key: string, options?: { ifRev?: number }): Promise<boolean>;
+  list(prefix?: string): Promise<string[]>;
+}
+
+export interface PluginSecrets {
+  get(name: string): Promise<string | undefined>;
+  names(): Promise<string[]>;
+  set(name: string, value: string | null): Promise<void>;
+}
+
+export interface PluginSessionStatus {
+  phase: string;
+  reason: string;
+  nextAt?: number | null;
+  deadline?: number | null;
+  actions?: Array<{ id: string; label: string }>;
+}
+
+export interface PluginToast {
+  level: "info" | "success" | "warning" | "error";
+  title: string;
+  body?: string;
+  threadId?: string;
+}
+
+export interface PluginUi {
+  toggles: {
+    /** Whether the user turned this plugin's session toggle on for the thread. */
+    isOn(threadId: string): Promise<boolean>;
+    /** Threads with this plugin's toggle on. */
+    list(): Promise<string[]>;
+  };
+  status: {
+    set(threadId: string, status: PluginSessionStatus | null): Promise<void>;
+  };
+  toast(toast: PluginToast): void;
+  /** Push a message to this plugin's client modules (topic is plugin-local). */
+  push(topic: string, payload: Json, options?: { threadId?: string }): void;
+}
+
+export interface PluginLogger {
+  debug(message: string, data?: unknown): void;
+  info(message: string, data?: unknown): void;
+  warn(message: string, data?: unknown): void;
+  error(message: string, data?: unknown): void;
+}
+
+export interface PluginLogEntry {
+  at: number;
+  level: "debug" | "info" | "warn" | "error";
+  source: string;
+  message: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Context                                                            */
+/* ------------------------------------------------------------------ */
+
+export interface PluginContext {
+  readonly plugin: PluginInfo;
+  readonly home: PluginHomeInfo;
+  readonly config: unknown;
+  /** Aborted when the plugin is disposed. */
+  readonly signal: AbortSignal;
+  /** Private directory for this plugin's own files (created on demand). */
+  readonly dataDir: string;
+  readonly logger: PluginLogger;
+
+  /** Run setup now; its disposer (if any) runs when the plugin unloads (LIFO). */
+  effect(
+    setup: () => Disposer | void | Promise<Disposer | void>,
+  ): Promise<void>;
+  /** Timers stop with the plugin; an interval never overlaps its own runs. */
+  setTimeout(fn: () => unknown, ms: number): Disposer;
+  setInterval(fn: () => unknown, ms: number): Disposer;
+
+  on<N extends keyof PluginEventMap>(
+    name: N,
+    listener: ObserveListener<PluginEventMap[N]>,
+    options?: ListenOptions,
+  ): Disposer;
+  on(
+    name: string,
+    listener: ObserveListener<unknown>,
+    options?: ListenOptions,
+  ): Disposer;
+  transform<N extends keyof PluginTransformMap>(
+    name: N,
+    listener: TransformListener<PluginTransformMap[N]>,
+    options?: ChainOptions,
+  ): Disposer;
+  veto<N extends keyof PluginVetoMap>(
+    name: N,
+    listener: VetoListener<PluginVetoMap[N]>,
+    options?: ChainOptions,
+  ): Disposer;
+  /** Emit an observe event; the name must start with "<plugin id>/". */
+  emit(
+    name: string,
+    payload: Json,
+    options?: { threadId?: string; client?: boolean },
+  ): void;
+  events: {
+    recent(options?: { after?: string; names?: string[] }): EventCursorPage;
+  };
+
+  provide(name: string, impl: ServiceImpl, options?: ProvideOptions): Disposer;
+  get<K extends ServiceName>(name: K): ServiceType<K> | undefined;
+  /** Like `get`, but throws a `service-unavailable` PluginError. */
+  use<K extends ServiceName>(name: K): ServiceType<K>;
+  /** Mount a child plugin with its own inject list; it stops with the parent. */
+  child(definition: PluginDefinition<void>): Disposer;
+
+  /** Mounted at /api/plugins/<id>/routes/* while the plugin is active. */
+  readonly routes: Hono;
+  readonly storage: PluginStorage;
+  readonly secrets: PluginSecrets;
+  readonly http: {
+    /** fetch() that honours Codex Deck's proxy settings. */
+    fetch(
+      input: string | URL | Request,
+      init?: RequestInit & { timeoutMs?: number },
+    ): Promise<Response>;
+  };
+  readonly ui: PluginUi;
+}
+
+/* ------------------------------------------------------------------ */
+/* Host state                                                         */
+/* ------------------------------------------------------------------ */
+
+export type PluginState =
+  | { kind: "disabled" }
+  | { kind: "waiting"; missing: string[] }
+  | { kind: "activating" }
+  | { kind: "active"; since: number }
+  | {
+      kind: "failed";
+      error: string;
+      attempts: number;
+      nextRetryAt: number | null;
+    }
+  | { kind: "disposing" };
+
+export interface PluginSnapshot {
+  info: PluginInfo;
+  enabled: boolean;
+  canDisable: boolean;
+  state: PluginState;
+  provides: string[];
+  inject: { required: string[]; optional: string[] };
+  hasClient: boolean;
+  /** Content hash of the client module, used by browsers as a cache key. */
+  clientRev: string | null;
+  lastError: PluginLogEntry | null;
+}

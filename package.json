@@ -24,7 +24,7 @@
     "typecheck:surface": "node scripts/typecheck-refactor-surface.mjs",
     "typecheck:web": "pnpm exec tsc --noEmit -p web/tsconfig.json",
     "build:web": "pnpm typecheck:surface && vite build --config web/vite.config.ts",
-    "build:server": "tsup api/index.ts --format esm --dts",
+    "build:server": "tsup --entry.index api/index.ts --entry.plugin-testing api/plugins/testing.ts --format esm --dts",
     "test": "pnpm test:unit",
     "test:unit": "node scripts/run-unit-tests.mjs",
     "pretest:integration": "pnpm build",
@@ -66,6 +66,7 @@
     "remark-math": "^6.0.0",
     "shiki": "^4.0.2",
     "socket.io-client": "^4.8.1",
+    "undici": "^7.30.1",
     "ws": "^8.21.3"
   },
   "devDependencies": {

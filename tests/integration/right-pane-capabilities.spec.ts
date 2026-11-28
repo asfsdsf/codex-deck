@@ -119,60 +119,67 @@ async function mockCapabilities(page: Page, app: IntegrationAppFixture) {
       },
     });
   });
-  await page.route("**/api/sessions/*/hooks", (route) =>
-    route.fulfill({
-      json: {
-        sessionId: app.sessions.alpha,
-        projectPath: app.projects.alpha,
-        cwd: app.projects.alpha,
-        hooks,
-        warnings: [],
-        errors: [],
-        unavailableReason: null,
-      },
-    }),
+  await page.route(
+    "**/api/plugins/codex-deck.hooks/routes/sessions/*/hooks",
+    (route) =>
+      route.fulfill({
+        json: {
+          sessionId: app.sessions.alpha,
+          projectPath: app.projects.alpha,
+          cwd: app.projects.alpha,
+          hooks,
+          warnings: [],
+          errors: [],
+          unavailableReason: null,
+        },
+      }),
   );
-  await page.route("**/api/sessions/*/hooks/config", async (route) => {
-    const body = route.request().postDataJSON() as {
-      updates: SessionHookStateUpdate[];
-    };
-    writes.push(body);
-    for (const update of body.updates) {
-      const hook = hooks.find((entry) => entry.key === update.key)!;
-      if (update.enabled !== undefined) hook.enabled = update.enabled;
-      if (update.trustedHash) hook.trustStatus = "trusted";
-    }
-    await route.fulfill({
-      json: { sessionId: app.sessions.alpha, ...body, ok: true },
-    });
-  });
-  await page.route("**/api/codex/threads/*/hook-runs", (route) =>
-    route.fulfill({
-      json: {
-        runs: [
-          {
-            threadId: app.sessions.alpha,
-            turnId: null,
-            run: {
-              id: "run-1",
-              eventName: "PreToolUse",
-              handlerType: "command",
-              executionMode: "sync",
-              scope: "repo",
-              source: "project",
-              sourcePath: hooks[0].sourcePath,
-              displayOrder: 0,
-              status: "completed",
-              statusMessage: null,
-              startedAt: Date.now(),
-              completedAt: Date.now(),
-              durationMs: 42,
-              entries: [{ kind: "stdout", text: "Lint checks passed." }],
+  await page.route(
+    "**/api/plugins/codex-deck.hooks/routes/sessions/*/hooks/config",
+    async (route) => {
+      const body = route.request().postDataJSON() as {
+        updates: SessionHookStateUpdate[];
+      };
+      writes.push(body);
+      for (const update of body.updates) {
+        const hook = hooks.find((entry) => entry.key === update.key)!;
+        if (update.enabled !== undefined) hook.enabled = update.enabled;
+        if (update.trustedHash) hook.trustStatus = "trusted";
+      }
+      await route.fulfill({
+        json: { sessionId: app.sessions.alpha, ...body, ok: true },
+      });
+    },
+  );
+  await page.route(
+    "**/api/plugins/codex-deck.hooks/routes/threads/*/hook-runs",
+    (route) =>
+      route.fulfill({
+        json: {
+          runs: [
+            {
+              threadId: app.sessions.alpha,
+              turnId: null,
+              run: {
+                id: "run-1",
+                eventName: "PreToolUse",
+                handlerType: "command",
+                executionMode: "sync",
+                scope: "repo",
+                source: "project",
+                sourcePath: hooks[0].sourcePath,
+                displayOrder: 0,
+                status: "completed",
+                statusMessage: null,
+                startedAt: Date.now(),
+                completedAt: Date.now(),
+                durationMs: 42,
+                entries: [{ kind: "stdout", text: "Lint checks passed." }],
+              },
             },
-          },
-        ],
-      },
-    }),
+          ],
+        },
+      }),
   );
   return { skills, hooks, writes };
 }

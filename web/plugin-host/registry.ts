@@ -1,0 +1,670 @@
+/**
+ * The client plugin registry of one Codex home. It reconciles the server's
+ * plugin snapshot with running client module instances, keyed by
+ * `{id, enabled, rev}`: a changed or disabled plugin is disposed (ctx
+ * aborted, disposers LIFO) and a new revision is applied. A module that fails
+ * to load or whose `apply` throws marks only that plugin errored.
+ *
+ * Contributions live in per-kind stores readable with useSyncExternalStore.
+ */
+import type {
+  ClientContext,
+  ClientModule,
+  DeckConnection,
+  DeckContext,
+  PaneSide,
+  PluginInfo,
+  PluginSessionStatus,
+  PluginSnapshot,
+  PluginSource,
+} from "../../plugin-sdk";
+import type {
+  PluginEventsResponse,
+  PluginListResponse,
+} from "../../api/plugins/http-types";
+import {
+  createClientContext,
+  errorMessage,
+  type ClientContextHandle,
+  type DeckNavigator,
+} from "./context";
+import {
+  ContributionStores,
+  SessionUiStore,
+  type PluginSessionTipEntry,
+  type PluginSessionToggleEntry,
+} from "./contributions";
+import {
+  PluginEventHub,
+  type PluginEventsSubscribe,
+  type VisibilitySource,
+} from "./events";
+import {
+  PluginModuleLoader,
+  pluginClientRevision,
+  type BuiltinClientModules,
+  type PluginModuleSource,
+} from "./loader";
+import {
+  callPluginService,
+  type PluginServiceCallInput,
+  type PluginServiceTransport,
+} from "./services";
+import type { StateEventSource, StateStorage } from "./state";
+import { derived, ToastStore, ValueStore, type Readable } from "./store";
+
+export const DEFAULT_APPLY_TIMEOUT_MS = 10_000;
+const REFRESH_DELAY_MS = 150;
+
+/** The plugin HTTP API of one home, as the registry needs it. */
+export interface PluginRegistryApi
+  extends PluginModuleSource, PluginServiceTransport {
+  list(): Promise<PluginListResponse>;
+  toggle(
+    pluginId: string,
+    threadId: string,
+    enabled: boolean,
+  ): Promise<unknown>;
+  statusAction(
+    pluginId: string,
+    threadId: string,
+    actionId: string,
+  ): Promise<unknown>;
+}
+
+/** What reconcile needs; a full PluginListResponse also works. */
+export interface PluginReconcileSnapshot {
+  plugins: PluginSnapshot[];
+  cursor?: string;
+  sessionUi?: PluginListResponse["sessionUi"];
+}
+
+export type PluginClientStatus = "loading" | "active" | "error";
+
+export interface PluginClientState {
+  id: string;
+  name: string;
+  source: PluginSource;
+  rev: string;
+  status: PluginClientStatus;
+  error: string | null;
+}
+
+export interface PluginSessionToggleState extends PluginSessionToggleEntry {
+  /** Threads whose toggle is on. */
+  threads: ReadonlySet<string>;
+  isOn(threadId: string): boolean;
+  /** Optimistic; reverted (and toasted) when the server refuses. */
+  set(threadId: string, enabled: boolean): Promise<void>;
+}
+
+export interface PluginSessionTipState extends PluginSessionTipEntry {
+  statuses: Readonly<Record<string, PluginSessionStatus>>;
+  runAction(threadId: string, actionId: string): Promise<void>;
+}
+
+export interface PluginClientRegistryOptions {
+  homeId: string;
+  api: PluginRegistryApi;
+  connection?: DeckConnection;
+  /** Defaults to a loader over `api`. */
+  loader?: PluginModuleLoader;
+  /** Live plugin events; without it the registry only sees snapshots. */
+  subscribeEvents?: PluginEventsSubscribe;
+  visibility?: VisibilitySource;
+  stateStorage?: StateStorage | null;
+  stateEvents?: StateEventSource | null;
+  /** Initial app context (theme, mobile, ...). */
+  context?: Partial<DeckContext>;
+  applyTimeoutMs?: number;
+  /** Delay before an event-triggered snapshot refetch. */
+  refreshDelayMs?: number;
+}
+
+interface PluginInstance {
+  id: string;
+  rev: string;
+  snapshot: PluginSnapshot;
+  status: PluginClientStatus;
+  error: string | null;
+  handle: ClientContextHandle;
+  disposed: boolean;
+}
+
+const EMPTY_THREADS: ReadonlySet<string> = new Set();
+
+function documentTheme(): DeckContext["theme"] {
+  return typeof document !== "undefined" &&
+    document.documentElement?.getAttribute("data-theme") === "light"
+    ? "light"
+    : "dark";
+}
+
+function documentVisible(): boolean {
+  return (
+    typeof document === "undefined" || document.visibilityState !== "hidden"
+  );
+}
+
+function sameContext(a: DeckContext, b: DeckContext): boolean {
+  return (Object.keys(a) as Array<keyof DeckContext>).every((key) =>
+    Object.is(a[key], b[key]),
+  );
+}
+
+function withTimeout<T>(
+  value: Promise<T>,
+  ms: number,
+  message: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    value,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+export class PluginClientRegistry {
+  readonly homeId: string;
+  readonly stores = new ContributionStores();
+  readonly sessionUi = new SessionUiStore();
+  readonly toasts = new ToastStore();
+  readonly context: ValueStore<DeckContext>;
+  readonly loader: PluginModuleLoader;
+  readonly hub: PluginEventHub | null;
+  /** Client module instances and their state, in apply order. */
+  readonly plugins = new ValueStore<readonly PluginClientState[]>([]);
+  /** The last snapshot request failure, or null. */
+  readonly loadError = new ValueStore<string | null>(null);
+  /** Whether a server snapshot has been reconciled at least once. */
+  readonly snapshotLoaded = new ValueStore<boolean>(false);
+  readonly sessionToggles: Readable<readonly PluginSessionToggleState[]>;
+  readonly sessionTips: Readable<readonly PluginSessionTipState[]>;
+
+  private readonly api: PluginRegistryApi;
+  private readonly applyTimeoutMs: number;
+  private readonly refreshDelayMs: number;
+  private readonly stateStorage: StateStorage | null | undefined;
+  private readonly stateEvents: StateEventSource | null | undefined;
+  private readonly instances = new Map<string, PluginInstance>();
+  private builtins: BuiltinClientModules = {};
+  private lastSnapshot: PluginReconcileSnapshot | null = null;
+  private navigatorValue: Partial<DeckNavigator> | null = null;
+  private seq = 0;
+  private pending: {
+    snapshot: PluginReconcileSnapshot;
+    builtins: BuiltinClientModules;
+  } | null = null;
+  private running: Promise<void> | null = null;
+  private refreshing: Promise<void> | null = null;
+  private refreshQueued = false;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
+
+  constructor(options: PluginClientRegistryOptions) {
+    this.homeId = options.homeId;
+    this.api = options.api;
+    this.applyTimeoutMs = options.applyTimeoutMs ?? DEFAULT_APPLY_TIMEOUT_MS;
+    this.refreshDelayMs = options.refreshDelayMs ?? REFRESH_DELAY_MS;
+    this.stateStorage = options.stateStorage;
+    this.stateEvents = options.stateEvents;
+    this.loader =
+      options.loader ??
+      new PluginModuleLoader({ homeId: options.homeId, source: options.api });
+    this.context = new ValueStore<DeckContext>({
+      homeId: options.homeId,
+      threadId: null,
+      cwd: null,
+      model: null,
+      theme: documentTheme(),
+      mobile: false,
+      visible: documentVisible(),
+      connection: options.connection ?? "local",
+      ...options.context,
+    });
+    this.hub = options.subscribeEvents
+      ? new PluginEventHub({
+          subscribe: options.subscribeEvents,
+          homeId: options.homeId,
+          visibility: options.visibility,
+          onReset: () => this.scheduleRefresh(0),
+        })
+      : null;
+    this.listenToHostEvents();
+
+    this.sessionToggles = derived(
+      [this.stores.toggles, this.sessionUi],
+      (toggles, ui) =>
+        toggles.map((entry) => {
+          const threads = ui[entry.pluginId]?.toggles ?? EMPTY_THREADS;
+          return {
+            ...entry,
+            threads,
+            isOn: (threadId: string) => threads.has(threadId),
+            set: (threadId: string, enabled: boolean) =>
+              this.setSessionToggle(entry.pluginId, threadId, enabled),
+          };
+        }),
+    );
+    this.sessionTips = derived([this.stores.tips, this.sessionUi], (tips, ui) =>
+      tips.map((entry) => ({
+        ...entry,
+        statuses: ui[entry.pluginId]?.statuses ?? {},
+        runAction: (threadId: string, actionId: string) =>
+          this.runStatusAction(entry.pluginId, threadId, actionId),
+      })),
+    );
+  }
+
+  /** Load the snapshot, apply client modules and follow plugin events. */
+  /** Never rejects: a failed snapshot is reported through `loadError`. */
+  async start(builtins: BuiltinClientModules = this.builtins): Promise<void> {
+    this.builtins = builtins;
+    try {
+      await this.refresh();
+    } catch (error) {
+      console.error("Plugin snapshot failed:", error);
+    }
+    // Without a snapshot cursor the first event batch resyncs, which retries
+    // the snapshot.
+    if (!this.disposed) this.hub?.start();
+  }
+
+  /** Refetch the snapshot and reconcile; concurrent calls coalesce. */
+  refresh(): Promise<void> {
+    if (this.refreshing) {
+      this.refreshQueued = true;
+      return this.refreshing;
+    }
+    const run = async () => {
+      try {
+        do {
+          this.refreshQueued = false;
+          const snapshot = await this.api.list();
+          if (this.disposed) return;
+          await this.reconcile(snapshot, this.builtins);
+        } while (this.refreshQueued && !this.disposed);
+        this.loadError.set(null);
+        if (!this.disposed) this.snapshotLoaded.set(true);
+      } catch (error) {
+        if (!this.disposed) this.loadError.set(errorMessage(error));
+        throw error;
+      } finally {
+        this.refreshing = null;
+      }
+    };
+    this.refreshing = run();
+    return this.refreshing;
+  }
+
+  /**
+   * Bring client instances in line with `snapshot`. Calls are serialized;
+   * while one runs, only the newest pending snapshot is processed next.
+   */
+  reconcile(
+    snapshot: PluginReconcileSnapshot,
+    builtins: BuiltinClientModules = this.builtins,
+  ): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    this.pending = { snapshot, builtins };
+    if (!this.running) {
+      this.running = (async () => {
+        try {
+          while (this.pending && !this.disposed) {
+            const next = this.pending;
+            this.pending = null;
+            await this.process(next.snapshot, next.builtins);
+          }
+        } finally {
+          this.running = null;
+        }
+      })();
+    }
+    return this.running;
+  }
+
+  /** Re-apply one errored (or any) plugin from the last snapshot. */
+  async retry(pluginId: string): Promise<void> {
+    const instance = this.instances.get(pluginId);
+    if (instance) await this.disposeInstance(instance);
+    if (this.lastSnapshot) await this.reconcile(this.lastSnapshot);
+  }
+
+  /** Update what plugins see through `ctx.context`. */
+  setContext(patch: Partial<DeckContext>): void {
+    const current = this.context.getSnapshot();
+    const next = { ...current, ...patch, homeId: this.homeId };
+    if (!sameContext(current, next)) this.context.set(next);
+  }
+
+  /** The app's navigation actions behind `ctx.navigate`. */
+  setNavigator(navigator: Partial<DeckNavigator> | null): void {
+    this.navigatorValue = navigator;
+  }
+
+  /** The context of a running plugin (for usePluginCtx). */
+  contextOf(pluginId: string): ClientContext | null {
+    const instance = this.instances.get(pluginId);
+    return instance && !instance.disposed && !instance.handle.disposed
+      ? instance.handle.ctx
+      : null;
+  }
+
+  async setSessionToggle(
+    pluginId: string,
+    threadId: string,
+    enabled: boolean,
+  ): Promise<void> {
+    const previous = this.sessionUi.isOn(pluginId, threadId);
+    this.sessionUi.setToggle(pluginId, threadId, enabled);
+    try {
+      await this.api.toggle(pluginId, threadId, enabled);
+    } catch (error) {
+      this.sessionUi.setToggle(pluginId, threadId, previous);
+      this.toasts.push({
+        tone: "error",
+        title: this.pluginName(pluginId),
+        message: errorMessage(error),
+      });
+      throw error;
+    }
+  }
+
+  async runStatusAction(
+    pluginId: string,
+    threadId: string,
+    actionId: string,
+  ): Promise<void> {
+    try {
+      await this.api.statusAction(pluginId, threadId, actionId);
+    } catch (error) {
+      this.toasts.push({
+        tone: "error",
+        title: this.pluginName(pluginId),
+        message: errorMessage(error),
+      });
+      throw error;
+    }
+  }
+
+  /** Feed a batch from an external event source (normally the hub's own). */
+  receiveEvents(batch: PluginEventsResponse): void {
+    this.hub?.receive(batch);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.pending = null;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+    this.hub?.dispose();
+    await this.running?.catch(() => {});
+    for (const instance of [...this.instances.values()].reverse())
+      await this.disposeInstance(instance);
+  }
+
+  /* ---------------------------------------------------------------- */
+
+  private async process(
+    snapshot: PluginReconcileSnapshot,
+    builtins: BuiltinClientModules,
+  ): Promise<void> {
+    this.builtins = builtins;
+    this.lastSnapshot = snapshot;
+    if (snapshot.sessionUi) this.sessionUi.replace(snapshot.sessionUi);
+    this.hub?.adoptCursor(snapshot.cursor);
+
+    const wanted = new Map<string, { snapshot: PluginSnapshot; rev: string }>();
+    for (const plugin of snapshot.plugins) {
+      const { id, source } = plugin.info;
+      if (!plugin.enabled || wanted.has(id)) continue;
+      if (source === "builtin" ? !builtins[id] : !plugin.hasClient) continue;
+      wanted.set(id, { snapshot: plugin, rev: pluginClientRevision(plugin) });
+    }
+
+    for (const instance of [...this.instances.values()].reverse()) {
+      const next = wanted.get(instance.id);
+      if (next && next.rev === instance.rev) {
+        instance.snapshot = next.snapshot;
+        continue;
+      }
+      await this.disposeInstance(instance);
+    }
+
+    const added: PluginInstance[] = [];
+    for (const { snapshot: plugin, rev } of wanted.values()) {
+      if (this.instances.has(plugin.info.id)) continue;
+      const instance: PluginInstance = {
+        id: plugin.info.id,
+        rev,
+        snapshot: plugin,
+        status: "loading",
+        error: null,
+        handle: createClientContext({
+          host: this.contextHost(),
+          plugin: { ...plugin.info },
+          rev,
+        }),
+        disposed: false,
+      };
+      this.instances.set(instance.id, instance);
+      added.push(instance);
+    }
+    this.publish();
+    if (added.length === 0) return;
+
+    const modules = await Promise.all(
+      added.map((instance) =>
+        this.loader.loadClient(instance.snapshot, builtins).then(
+          (module) => ({ module, error: null }),
+          (error: unknown) => ({ module: null, error }),
+        ),
+      ),
+    );
+    // Start every apply in snapshot order (their synchronous registrations
+    // keep that order), then wait for all of them.
+    await Promise.all(
+      added.map((instance, index) => {
+        const { module, error } = modules[index];
+        if (instance.disposed) return undefined;
+        if (!module)
+          return this.fail(
+            instance,
+            error ?? new Error(`${instance.id} has no client module.`),
+          );
+        return this.applyInstance(instance, module);
+      }),
+    );
+    this.publish();
+  }
+
+  private async applyInstance(
+    instance: PluginInstance,
+    module: ClientModule,
+  ): Promise<void> {
+    try {
+      const result = module.apply(instance.handle.ctx);
+      if (result && typeof (result as Promise<void>).then === "function")
+        await withTimeout(
+          result as Promise<void>,
+          this.applyTimeoutMs,
+          `apply() did not finish within ${
+            this.applyTimeoutMs >= 1000
+              ? `${Math.round(this.applyTimeoutMs / 1000)} s`
+              : `${this.applyTimeoutMs} ms`
+          }.`,
+        );
+      if (instance.disposed) return;
+      instance.status = "active";
+      instance.error = null;
+      this.publish();
+    } catch (error) {
+      await this.fail(instance, error);
+    }
+  }
+
+  /** Mark one plugin errored and drop what it registered. */
+  private async fail(instance: PluginInstance, error: unknown): Promise<void> {
+    if (instance.disposed) return;
+    console.error(`Plugin ${instance.id} client failed:`, error);
+    instance.status = "error";
+    instance.error = errorMessage(error);
+    await instance.handle.dispose();
+    this.publish();
+  }
+
+  private async disposeInstance(instance: PluginInstance): Promise<void> {
+    if (instance.disposed) return;
+    instance.disposed = true;
+    if (this.instances.get(instance.id) === instance)
+      this.instances.delete(instance.id);
+    await instance.handle.dispose();
+    this.publish();
+  }
+
+  private publish(): void {
+    const next = [...this.instances.values()].map(
+      (instance): PluginClientState => ({
+        id: instance.id,
+        name: instance.snapshot.info.name,
+        source: instance.snapshot.info.source,
+        rev: instance.rev,
+        status: instance.status,
+        error: instance.error,
+      }),
+    );
+    const current = this.plugins.getSnapshot();
+    if (
+      current.length === next.length &&
+      current.every((item, index) =>
+        (Object.keys(item) as Array<keyof PluginClientState>).every((key) =>
+          Object.is(item[key], next[index][key]),
+        ),
+      )
+    )
+      return;
+    this.plugins.set(next);
+  }
+
+  /** A plugin's display name from the last snapshot (its id when unknown). */
+  pluginName(pluginId: string): string {
+    return (
+      this.instances.get(pluginId)?.snapshot.info.name ??
+      this.lastSnapshot?.plugins.find((plugin) => plugin.info.id === pluginId)
+        ?.info.name ??
+      pluginId
+    );
+  }
+
+  /** The app's navigation actions (no-ops until `setNavigator`). */
+  navigator(): DeckNavigator {
+    const navigator = this.navigatorValue;
+    return {
+      session: (threadId) => navigator?.session?.(threadId),
+      pane: (side: PaneSide, key) => navigator?.pane?.(side, key) ?? false,
+      view: (key, args) => navigator?.view?.(key, args),
+      settings: (id) => navigator?.settings?.(id),
+    };
+  }
+
+  private contextHost() {
+    return {
+      homeId: this.homeId,
+      stores: this.stores,
+      sessionUi: this.sessionUi,
+      toasts: this.toasts,
+      deckContext: this.context,
+      loader: this.loader,
+      hub: this.hub,
+      stateStorage: this.stateStorage,
+      stateEvents: this.stateEvents,
+      nextSeq: () => ++this.seq,
+      navigator: () => this.navigator(),
+      callService: (input: PluginServiceCallInput) =>
+        callPluginService(this.api, input),
+      reportError: (plugin: PluginInfo, error: unknown, where: string) => {
+        console.error(`Plugin ${plugin.id} ${where} failed:`, error);
+        this.toasts.push({
+          tone: "error",
+          title: plugin.name,
+          message: errorMessage(error),
+          pluginId: plugin.id,
+        });
+      },
+    };
+  }
+
+  private scheduleRefresh(delayMs = this.refreshDelayMs): void {
+    if (this.disposed || this.refreshTimer) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      if (this.disposed) return;
+      this.refresh().catch((error) =>
+        console.error("Plugin snapshot refresh failed:", error),
+      );
+    }, delayMs);
+  }
+
+  private listenToHostEvents(): void {
+    const hub = this.hub;
+    if (!hub) return;
+    hub.on({
+      pluginId: null,
+      type: "plugin/toggle-changed",
+      listener: (event) => {
+        const payload = event.payload as {
+          pluginId: string;
+          threadId: string;
+          enabled: boolean;
+        };
+        this.sessionUi.setToggle(
+          payload.pluginId,
+          payload.threadId,
+          payload.enabled,
+        );
+      },
+    });
+    hub.on({
+      pluginId: null,
+      type: "ui/status-changed",
+      listener: (event) => {
+        const payload = event.payload as {
+          pluginId: string;
+          threadId: string;
+          status: PluginSessionStatus | null;
+        };
+        this.sessionUi.setStatus(
+          payload.pluginId,
+          payload.threadId,
+          payload.status,
+        );
+      },
+    });
+    hub.on({
+      pluginId: null,
+      type: "ui/toast",
+      listener: (event) => {
+        const payload = event.payload as {
+          pluginId: string;
+          level: "info" | "success" | "warning" | "error";
+          title: string;
+          body: string | null;
+        };
+        this.toasts.push({
+          pluginId: payload.pluginId,
+          tone: payload.level,
+          title: payload.body ? payload.title : undefined,
+          message: payload.body ?? payload.title,
+        });
+      },
+    });
+    hub.on({
+      pluginId: null,
+      type: "plugin/state-changed",
+      listener: () => this.scheduleRefresh(),
+    });
+  }
+}

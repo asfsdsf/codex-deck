@@ -1,4 +1,4 @@
-import type { DeckPluginSession } from "./deck-plugin-manifest";
+import type { CoreSessionSnapshot } from "./plugins/core/types";
 import { CodexInputError } from "./codex-input-error";
 import {
   getAnswerRestriction,
@@ -395,6 +395,9 @@ export interface SendCodexMessageResult {
   turnId: string | null;
   steered?: boolean;
 }
+
+/** A session as plugins read it; the core never passes `path` on to plugins. */
+export type CodexPluginSession = CoreSessionSnapshot & { path: string | null };
 
 export type CodexTurnStatus =
   | "inProgress"
@@ -2390,7 +2393,9 @@ export class CodexAppServerClient {
     if (
       source?.historyMode === "paginated" &&
       source.ephemeral !== true &&
-      Object.hasOwn(source, "attachedToThreadId")
+      // Not Object.hasOwn: the web typecheck (ES2021 lib) reaches this file
+      // through the plugin SDK's service types.
+      Object.prototype.hasOwnProperty.call(source, "attachedToThreadId")
     ) {
       try {
         thread = await this.forkThread(threadId, { attachToSource: true });
@@ -3458,7 +3463,9 @@ export class CodexAppServerClient {
     await this.resumeThread(threadId);
   }
 
-  public async readPluginSession(threadId: string): Promise<DeckPluginSession> {
+  public async readPluginSession(
+    threadId: string,
+  ): Promise<CodexPluginSession> {
     const result = await this.readThreadWithTurns(threadId);
     const thread = asRecord(asRecord(result)?.thread);
     const queue = await this.listThreadQueue(threadId);
@@ -3533,7 +3540,6 @@ export class CodexAppServerClient {
         this.listPendingElicitations(threadId).length > 0,
       // If queue state cannot be verified, automatic submissions remain blocked.
       queuedMessages: !queue.supported || queue.items.length > 0,
-      revision: "",
       turns,
     };
   }
@@ -5833,22 +5839,6 @@ function asFiniteNumber(value: unknown): number | null {
   return null;
 }
 
-function asNonNegativeNumber(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-    return value;
-  }
-  if (typeof value === "bigint" && value >= 0n) {
-    return Number(value);
-  }
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return parsed;
-    }
-  }
-  return null;
-}
-
 function asNullableFiniteNumber(value: unknown): number | null | undefined {
   if (value === undefined) {
     return undefined;
@@ -7790,7 +7780,7 @@ export interface CodexAppServerClientFacade {
   sendMessage: (
     input: SendCodexMessageInput,
   ) => Promise<SendCodexMessageResult>;
-  readPluginSession?: (threadId: string) => Promise<DeckPluginSession>;
+  readPluginSession?: (threadId: string) => Promise<CodexPluginSession>;
   watchPluginSession?: (threadId: string) => Promise<void>;
   getThreadState: (
     threadId: string,

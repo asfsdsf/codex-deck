@@ -5,6 +5,10 @@ import type {
 } from "@codex-deck/api";
 import { translateTextInChunks } from "../../builtin-plugins/translation/translation-chunks";
 
+/** Routes of the built-in translation plugin. */
+export const TRANSLATION_ROUTES_BASE =
+  "/api/plugins/codex-deck.translation/routes";
+
 interface TranslationTransportOptions {
   requestJson: <T>(url: string, init?: RequestInit) => Promise<T>;
   createEventSource?: (url: string) => EventSource;
@@ -55,7 +59,7 @@ async function readTranslation(
 ): Promise<TranslateTextResponse> {
   let progress = await requestJson<
     TranslateTextResponse | TranslateTextProgress
-  >("/api/translate", {
+  >(`${TRANSLATION_ROUTES_BASE}/translate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...request, stream: !!onProgress }),
@@ -71,7 +75,7 @@ async function readTranslation(
     return !("done" in next) || next.done;
   };
   if (accept(progress)) return { translatedText: progress.translatedText };
-  const path = `/api/translations/${encodeURIComponent((progress as TranslateTextProgress).translationId)}`;
+  const path = `${TRANSLATION_ROUTES_BASE}/translations/${encodeURIComponent((progress as TranslateTextProgress).translationId)}`;
 
   if (createEventSource) {
     const completed = await new Promise<boolean>((resolve, reject) => {

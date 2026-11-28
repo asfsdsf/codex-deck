@@ -276,7 +276,10 @@ export function startWatcher(): void {
   const usePolling = shouldUsePollingForWatcher();
 
   watcher = watch(codexDir, {
-    persistent: true,
+    // The HTTP server or the runtime IPC channel keeps the process alive. A
+    // directory chokidar is still adding when it closes can leave its
+    // fs.watch behind, which must not keep a stopped server's process alive.
+    persistent: false,
     ignoreInitial: true,
     usePolling,
     ...(usePolling && { interval: 100 }),

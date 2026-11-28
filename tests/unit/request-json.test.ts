@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { requestLocalJson } from "../../web/transport/shared";
-import { readBeforeFirstMessageHooks } from "../../web/deck-plugins-api";
+import { createPluginApi } from "../../web/deck-plugins-api";
 
 function mockFetch(
   t: test.TestContext,
@@ -20,55 +20,45 @@ function mockFetch(
 }
 
 test("valid JSON objects with a text field are returned, not treated as non-JSON", async (t) => {
-  const status = {
-    jobId: "job-1",
-    done: true,
-    plugins: [],
-    activePlugin: null,
-    phase: "done",
-    startedAt: 1,
-    completedPlugins: [],
-    text: "Write a new plugin: migrate dsh-context.",
-    originalText: "Write a new plugin: migrate dsh-context.",
-    changed: false,
+  const job = {
+    state: "done",
+    step: null,
+    progress: null,
+    result: {
+      text: "Write a new plugin: migrate dsh-context.",
+      context: [],
+      baseInstructions: null,
+      applied: [],
+    },
+    error: null,
   };
-  mockFetch(t, JSON.stringify(status));
+  mockFetch(t, JSON.stringify(job));
   assert.deepEqual(
-    await requestLocalJson(
-      "/api/deck/plugins/hooks/before-first-message/job-1",
-    ),
-    status,
+    await requestLocalJson("/api/plugins/first-message/job-1"),
+    job,
   );
 });
 
-test("finished first-message hook statuses are readable through the plugin API", async (t) => {
+test("finished first-message jobs are readable through the plugin API", async (t) => {
   mockFetch(
     t,
     JSON.stringify({
-      jobId: "job-2",
-      done: true,
-      plugins: [
-        { id: "prompt-allocator", name: "Prompt Allocator", waitingLabel: "…" },
-      ],
-      activePlugin: null,
-      phase: "done",
-      startedAt: 1,
-      completedPlugins: [
-        {
-          pluginId: "prompt-allocator",
-          pluginName: "Prompt Allocator",
-          changed: true,
-        },
-      ],
-      text: "Prepended rules\n\nOriginal message",
-      originalText: "Original message",
-      changed: true,
+      state: "done",
+      step: null,
+      progress: null,
+      result: {
+        text: "Prepended rules\n\nOriginal message",
+        context: ["Project rules"],
+        baseInstructions: null,
+        applied: ["prompt-allocator"],
+      },
+      error: null,
     }),
   );
-  const result = await readBeforeFirstMessageHooks("job-2", "main");
-  assert.equal(result.done, true);
-  assert.equal(result.text, "Prepended rules\n\nOriginal message");
-  assert.equal(result.changed, true);
+  const job = await createPluginApi("main").readFirstMessage("job-2");
+  assert.equal(job.state, "done");
+  assert.equal(job.result?.text, "Prepended rules\n\nOriginal message");
+  assert.deepEqual(job.result?.applied, ["prompt-allocator"]);
 });
 
 test("successful non-JSON bodies still raise a non-JSON error", async (t) => {

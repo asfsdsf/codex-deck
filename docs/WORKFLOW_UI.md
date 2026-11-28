@@ -1,9 +1,16 @@
 # Workflow UI Command Mapping
 
 The **Workflow** built-in plugin contributes the left pane's Workflow entry and
-the workflow board. Enable it for the current Codex home in **Plugins**.
-Disabling it hides the board and stops its browser subscriptions. Running workflows
-continue on the daemon.
+the workflow board, and serves the workflow API under
+`/api/plugins/codex-deck.workflow/routes/workflows` (formerly `/api/workflows`).
+Enable it for the current Codex home in **Plugins**. Disabling it hides the
+board, stops its browser subscriptions and removes those routes (they answer
+503). Running workflows continue on the daemon.
+
+While enabled it also provides the read-only `workflow` service (`list`, `get`)
+and publishes `workflow/changed` when a workflow's files change. Browsers may
+call the service in local mode; in remote mode it is for plugins only, like the
+direct workflow routes.
 
 This document records the current button-to-command mapping for the Workflow pane in the codex-deck web UI.
 
@@ -234,8 +241,8 @@ This document records the current button-to-command mapping for the Workflow pan
 
 ### Deck plugins
 
-- **plugins** in the sidebar and /plugins open the same floating window. It lists Codex marketplace plugins and Codex Deck plugin manifests together, with a system badge on each item. Import a Codex Deck manifest or manage installed manifests for the selected Codex home. Codex Deck manifests contain metadata only; the registry does not execute plugin code. [Plugin guide and manifest example](DECK_PLUGINS.md)
-- Install, enable, disable, replace, and uninstall changes refresh open plugin windows through the session update stream.
+- **plugins** in the sidebar and /plugins open the same floating window. It lists Codex marketplace plugins and Codex Deck plugins together, with a system badge on each item. **Import plugin folder** installs a Codex Deck plugin package into the selected Codex home after its files are reviewed; plugin details enable, disable, restart, show logs and source, and uninstall packages. Codex Deck plugins are trusted code that runs inside Codex Deck and in the page. [Plugin guide](DECK_PLUGINS.md)
+- Install, enable, disable, replace, and uninstall changes refresh open plugin windows through the plugin event stream.
 
 ### Workflow composer send/init
 

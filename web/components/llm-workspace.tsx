@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { MessageSquarePlus } from "lucide-react";
-import LeftPane from "../../builtin-plugins/left-pane/client";
+import LeftPane from "../../builtin-plugins/left-pane/left-pane";
 import type {
   CodexHomeDescriptor,
   CodexModelOption,

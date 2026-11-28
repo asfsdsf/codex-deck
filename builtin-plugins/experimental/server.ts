@@ -4,12 +4,13 @@ import {
   type BuiltinCodexRouteOptions,
 } from "../server-context";
 
+/** Mounted at /api/plugins/codex-deck.experimental/routes. */
 export function registerFeatureRoutes(
   app: Hono,
-  deps: BuiltinCodexRouteOptions = {},
+  deps: BuiltinCodexRouteOptions,
 ) {
   const run = builtinCodexRouteRunner(deps);
-  app.get("/api/codex/experimental", (c) =>
+  app.get("/experimental", (c) =>
     run(c, async (client) => {
       if (!client.listExperimentalFeatures)
         return c.json({ error: "Experimental features unavailable." }, 501);
@@ -20,7 +21,7 @@ export function registerFeatureRoutes(
       };
     }),
   );
-  app.post("/api/codex/experimental", (c) =>
+  app.post("/experimental", (c) =>
     run(c, async (client) => {
       const body = await c.req.json();
       if (

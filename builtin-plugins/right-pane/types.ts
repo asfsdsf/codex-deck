@@ -8,10 +8,12 @@ import type {
   SessionTerminalRunSummary,
   CodexThreadSummary,
 } from "@codex-deck/api";
-import type { PaneEntry } from "../../web/plugins/pane-entries";
+import type { DeckContext } from "../../plugin-sdk";
+import type { PluginPaneEntry } from "../../web/plugin-host/contributions";
 export type RightPaneMode = string;
 export interface RightPaneProps {
-  entries: PaneEntry[];
+  /** Registered right panes, in display order. */
+  entries: readonly PluginPaneEntry[];
   homeId: string;
   onBrowsePlugins: () => void;
   onCreatePlugin?: () => void;
@@ -86,4 +88,14 @@ export interface RightPaneProps {
 export interface RightPaneToolProps extends RightPaneProps {
   previewOpen: boolean;
   setPreviewOpen: (value: boolean) => void;
+}
+
+/**
+ * What the right pane passes a built-in pane: the shell's prop bag plus the
+ * usual pane view props (`context` is null outside a plugin registry).
+ */
+export interface BuiltinRightPaneProps extends RightPaneToolProps {
+  context: DeckContext | null;
+  active: boolean;
+  close(): void;
 }

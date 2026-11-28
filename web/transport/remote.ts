@@ -15,6 +15,15 @@ import type {
 import type { RemoteClient } from "../remote-client";
 import type { ConversationHoverSettings } from "../../api/conversation-hover-settings";
 import {
+  PLUGIN_API_BASE,
+  type PluginEventsResponse,
+} from "../../api/plugins/http-types";
+import { getActiveCodexHomeId } from "../codex-home-scope";
+import {
+  TERMINAL_ROUTES,
+  WORKFLOW_ROUTES,
+} from "../../builtin-plugins/panes/routes";
+import {
   createWakeablePollingSubscription,
   createPollingSubscription,
 } from "./shared";
@@ -22,6 +31,7 @@ import type {
   CodexDeckUpdateOutputStreamHandlers,
   ConversationStreamHandlers,
   ConversationStreamSubscriptionOptions,
+  PluginEventsSubscriptionOptions,
   SessionsStreamHandlers,
   TerminalsStreamHandlers,
   TerminalStreamHandlers,
@@ -42,6 +52,13 @@ const REMOTE_TERMINAL_EVENTS_POLL_INTERVAL_MS = 250;
 const REMOTE_WORKFLOWS_POLL_INTERVAL_MS = 5_000;
 const REMOTE_WORKFLOW_DETAIL_POLL_INTERVAL_MS = 3_000;
 const REMOTE_WORKFLOW_DAEMON_STATUS_POLL_INTERVAL_MS = 5_000;
+// Plugin events long-poll; the relay times out proxied requests at 35 s.
+export const REMOTE_PLUGIN_EVENTS_WAIT_MS = 25_000;
+const REMOTE_PLUGIN_EVENTS_POLL_INTERVAL_MS = 250;
+// A poll that answers at once without events waits this long before the
+// next one, so a server that ignores waitMs is not polled in a tight loop.
+const REMOTE_PLUGIN_EVENTS_MIN_CYCLE_MS = 1_000;
+const REMOTE_PLUGIN_EVENTS_MAX_BACKOFF_MS = 30_000;
 
 function getCodexAppServerEventKey(event: CodexAppServerEvent): string {
   switch (event.type) {
@@ -535,13 +552,73 @@ export function createRemoteTransport(
       };
     },
 
+    subscribePluginEvents(options: PluginEventsSubscriptionOptions) {
+      const homeId = options.homeId ?? getActiveCodexHomeId();
+      let cancelled = false;
+      let failures = 0;
+      let endWait: (() => void) | null = null;
+      const wait = (ms: number) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            endWait = null;
+            resolve();
+          }, ms);
+          endWait = () => {
+            clearTimeout(timer);
+            endWait = null;
+            resolve();
+          };
+        });
+      const subscription = createWakeablePollingSubscription(async () => {
+        const startedAt = Date.now();
+        try {
+          const params = new URLSearchParams();
+          const since = options.since();
+          if (since !== undefined) params.set("since", since);
+          params.set("waitMs", String(REMOTE_PLUGIN_EVENTS_WAIT_MS));
+          params.set("codexHome", homeId);
+          const batch = await remoteClient.requestJson<PluginEventsResponse>(
+            `${PLUGIN_API_BASE}/events?${params.toString()}`,
+          );
+          if (cancelled) return;
+          failures = 0;
+          options.onBatch({
+            events: Array.isArray(batch.events) ? batch.events : [],
+            cursor: batch.cursor,
+            reset: batch.reset === true,
+          });
+          const elapsed = Date.now() - startedAt;
+          if (
+            !batch.reset &&
+            !batch.events?.length &&
+            elapsed < REMOTE_PLUGIN_EVENTS_MIN_CYCLE_MS
+          )
+            await wait(REMOTE_PLUGIN_EVENTS_MIN_CYCLE_MS - elapsed);
+        } catch (error) {
+          if (cancelled) return;
+          options.onError?.(error);
+          failures += 1;
+          await wait(
+            Math.min(
+              1_000 * 2 ** (failures - 1),
+              REMOTE_PLUGIN_EVENTS_MAX_BACKOFF_MS,
+            ),
+          );
+        }
+      }, REMOTE_PLUGIN_EVENTS_POLL_INTERVAL_MS);
+      return () => {
+        cancelled = true;
+        endWait?.();
+        subscription.unsubscribe();
+      };
+    },
+
     subscribeTerminalsStream(handlers: TerminalsStreamHandlers): () => void {
       return createPollingSubscription(async () => {
         try {
-          const response =
-            await remoteClient.requestJson<TerminalListResponse>(
-              "/api/terminals",
-            );
+          const response = await remoteClient.requestJson<TerminalListResponse>(
+            `${TERMINAL_ROUTES}/terminals`,
+          );
           handlers.onTerminals(response.terminals);
         } catch (error) {
           console.error(error);
@@ -557,7 +634,7 @@ export function createRemoteTransport(
         try {
           const response = await remoteClient.requestJson<{
             workflows: WorkflowSummary[];
-          }>("/api/workflows");
+          }>(`${WORKFLOW_ROUTES}/workflows`);
           const nextWorkflows = Array.isArray(response.workflows)
             ? response.workflows
             : [];
@@ -626,7 +703,7 @@ export function createRemoteTransport(
         try {
           const response =
             await remoteClient.requestJson<WorkflowDaemonStatusResponse>(
-              "/api/workflows/daemon-status",
+              `${WORKFLOW_ROUTES}/workflows/daemon-status`,
             );
           const nextPayload = JSON.stringify(response);
           if (nextPayload === previousPayload) {
@@ -657,7 +734,7 @@ export function createRemoteTransport(
         try {
           const response =
             await remoteClient.requestJson<WorkflowDetailResponse>(
-              `/api/workflows/${encodeURIComponent(workflowKey)}`,
+              `${WORKFLOW_ROUTES}/workflows/${encodeURIComponent(workflowKey)}`,
             );
           const nextPayload = JSON.stringify(response);
           if (nextPayload === previousPayload) {
@@ -697,7 +774,7 @@ export function createRemoteTransport(
             params.set("bootstrap", "1");
           }
           const batch = await remoteClient.requestJson<TerminalEventsResponse>(
-            `/api/terminals/${encodeURIComponent(options.terminalId)}/events?${params.toString()}`,
+            `${TERMINAL_ROUTES}/terminals/${encodeURIComponent(options.terminalId)}/events?${params.toString()}`,
           );
 
           if (shouldBootstrap && batch.bootstrap) {

@@ -1,0 +1,192 @@
+/**
+ * React bindings of the plugin registry. Every hook works without a
+ * provider (it then returns empty results). Each hook also takes an explicit
+ * registry, for the component that owns the registry and renders the
+ * provider itself.
+ */
+import {
+  createContext,
+  createElement,
+  useContext,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import type { ClientContext, DeckContext, PaneSide } from "../../plugin-sdk";
+import type {
+  PluginCommandEntry,
+  PluginLayoutEntry,
+  PluginPaneEntry,
+  PluginSettingsEntry,
+  PluginSlotEntry,
+  PluginViewEntry,
+} from "./contributions";
+import type {
+  PluginClientRegistry,
+  PluginClientState,
+  PluginSessionTipState,
+  PluginSessionToggleState,
+} from "./registry";
+import type { DeckToast, Readable } from "./store";
+
+const PluginRegistryContext = createContext<PluginClientRegistry | null>(null);
+const PluginCtxContext = createContext<ClientContext | null>(null);
+
+/** An explicit registry (null included) instead of the provider's. */
+export type RegistryOverride = PluginClientRegistry | null | undefined;
+
+export function PluginRegistryProvider({
+  registry,
+  children,
+}: {
+  registry: PluginClientRegistry | null;
+  children?: ReactNode;
+}) {
+  return createElement(
+    PluginRegistryContext.Provider,
+    { value: registry },
+    children,
+  );
+}
+
+/** Gives plugin UI the `ctx` of the plugin it belongs to. */
+export function PluginCtxProvider({
+  ctx,
+  children,
+}: {
+  ctx: ClientContext | null;
+  children?: ReactNode;
+}) {
+  return createElement(PluginCtxContext.Provider, { value: ctx }, children);
+}
+
+function constant<T>(value: T): Readable<T> {
+  return { subscribe: () => () => {}, getSnapshot: () => value };
+}
+
+const NONE = constant<readonly never[]>([]);
+const NO_VALUE = constant<null>(null);
+
+/** Read a registry store (or any Readable) as React state. */
+export function useReadable<T>(store: Readable<T>): T {
+  return useSyncExternalStore(
+    store.subscribe,
+    store.getSnapshot,
+    store.getSnapshot,
+  );
+}
+
+export function usePluginRegistry(): PluginClientRegistry | null {
+  return useContext(PluginRegistryContext);
+}
+
+function useRegistry(override: RegistryOverride): PluginClientRegistry | null {
+  const provided = usePluginRegistry();
+  return override === undefined ? provided : override;
+}
+
+/** The `ctx` of the plugin whose UI is rendering (inside PluginMount). */
+export function usePluginCtx(): ClientContext | null {
+  return useContext(PluginCtxContext);
+}
+
+export function useSlotEntries(
+  name: string,
+  override?: RegistryOverride,
+): readonly PluginSlotEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginSlotEntry[]>(
+    registry ? registry.stores.slot(name) : NONE,
+  );
+}
+
+export function usePaneEntries(
+  side: PaneSide,
+  override?: RegistryOverride,
+): readonly PluginPaneEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginPaneEntry[]>(
+    registry ? registry.stores.sortedPanes[side] : NONE,
+  );
+}
+
+export function useLayout(
+  side: PaneSide,
+  override?: RegistryOverride,
+): PluginLayoutEntry | null {
+  const registry = useRegistry(override);
+  return useReadable<PluginLayoutEntry | null>(
+    registry ? registry.stores.layout[side] : NO_VALUE,
+  );
+}
+
+/** Slash commands; the first registration of a name wins. */
+export function useCommands(
+  override?: RegistryOverride,
+): readonly PluginCommandEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginCommandEntry[]>(
+    registry ? registry.stores.uniqueCommands : NONE,
+  );
+}
+
+export function useSessionToggles(
+  override?: RegistryOverride,
+): readonly PluginSessionToggleState[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginSessionToggleState[]>(
+    registry ? registry.sessionToggles : NONE,
+  );
+}
+
+export function useSessionTips(
+  override?: RegistryOverride,
+): readonly PluginSessionTipState[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginSessionTipState[]>(
+    registry ? registry.sessionTips : NONE,
+  );
+}
+
+export function useSettingsPages(
+  override?: RegistryOverride,
+): readonly PluginSettingsEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginSettingsEntry[]>(
+    registry ? registry.stores.sortedSettings : NONE,
+  );
+}
+
+export function useViews(
+  override?: RegistryOverride,
+): readonly PluginViewEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginViewEntry[]>(
+    registry ? registry.stores.views : NONE,
+  );
+}
+
+/** Load state of every client module (for the plugin manager). */
+export function usePluginClients(
+  override?: RegistryOverride,
+): readonly PluginClientState[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginClientState[]>(
+    registry ? registry.plugins : NONE,
+  );
+}
+
+export function useDeckContext(
+  override?: RegistryOverride,
+): DeckContext | null {
+  const registry = useRegistry(override);
+  return useReadable<DeckContext | null>(
+    registry ? registry.context : NO_VALUE,
+  );
+}
+
+export function usePluginToasts(
+  override?: RegistryOverride,
+): readonly DeckToast[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly DeckToast[]>(registry ? registry.toasts : NONE);
+}

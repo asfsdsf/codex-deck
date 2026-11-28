@@ -269,10 +269,41 @@
   --app-terminal-background: #141414;
   --app-terminal-foreground: #e4e4e4;
   --app-terminal-cursor: #d4d4d4;
+
+  /*
+   * Semantic tokens for plugin UIs (client modules, shadow roots included):
+   * plugins style with these and follow the app theme automatically.
+   */
+  --deck-bg: var(--app-surface-main);
+  --deck-surface: var(--app-surface-side-pane);
+  --deck-surface-subtle: var(--app-pre-background);
+  --deck-fg: var(--color-zinc-100);
+  --deck-fg-muted: var(--color-zinc-400);
+  --deck-border: var(--app-border-composer);
+  --deck-accent: var(--color-cyan-400);
+  --deck-accent-fg: #0b1220;
+  --deck-danger: var(--color-rose-400);
+  --deck-radius: var(--radius-md);
+  --deck-font-sans: var(--font-sans);
+  --deck-font-mono: var(--font-mono);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
+
+  /*
+   * Plugin UI tokens (see :root). The palette below is inverted for light
+   * mode, so the same steps give light surfaces with dark text here.
+   */
+  --deck-bg: var(--app-surface-main);
+  --deck-surface: var(--app-surface-side-pane);
+  --deck-surface-subtle: var(--app-pre-background);
+  --deck-fg: var(--color-zinc-100);
+  --deck-fg-muted: var(--color-zinc-400);
+  --deck-border: var(--app-border-composer);
+  --deck-accent: var(--color-cyan-400);
+  --deck-accent-fg: #ffffff;
+  --deck-danger: var(--color-rose-400);
 
   /* zinc (inverted, neutral to match the Codex desktop light theme) */
   --color-zinc-50: oklch(14.5% 0 0);

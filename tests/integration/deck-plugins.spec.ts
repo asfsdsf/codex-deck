@@ -1,5 +1,33 @@
 import { expect, test } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
+import {
+  installPluginPackage,
+  notesClientModule,
+  notesServerModule,
+  pluginPackage,
+  pluginSnapshot,
+  setPluginEnabled,
+  writePluginFolder,
+} from "./helpers/plugin-packages";
+
+const NOTES_ID = "example.notes";
+const notesPackage = pluginPackage(
+  {
+    id: NOTES_ID,
+    name: "Notebook",
+    author: "Example team",
+    description: "Workspace notes",
+    server: "server.mjs",
+    client: "client.mjs",
+  },
+  {
+    "server.mjs": notesServerModule(NOTES_ID),
+    "client.mjs": notesClientModule({
+      panes: [{ side: "right", id: "notes", title: "Notes page" }],
+      settings: { title: "Notebook settings" },
+    }),
+  },
+);
 
 test("the sidebar and /plugins share a window that lists both plugin systems", async ({
   app,
@@ -69,6 +97,14 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
     }
     await route.fulfill({ json: codexPluginsSnapshot() });
   });
+  // Plugin failures surface as console errors ("Plugin … failed") or page
+  // errors; failed loads of the fixture's synthetic Codex threads do not count.
+  const pluginErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error" && /plugin/i.test(message.text()))
+      pluginErrors.push(message.text());
+  });
+  page.on("pageerror", (error) => pluginErrors.push(String(error)));
   await context.addInitScript(() =>
     localStorage.setItem("codex-deck:theme:v1", "light"),
   );
@@ -80,9 +116,7 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
   await page.getByRole("button", { name: "plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Plugins" });
   await expect(
-    dialog.getByText(
-      "A plugin is a folder with plugin.json, its panel HTML, JavaScript, styles, and any local assets.",
-    ),
+    dialog.getByText(/A plugin is a folder with plugin\.json and its/),
   ).toBeVisible();
   await expect(dialog.getByText("Codex", { exact: true })).toBeVisible();
   await expect(
@@ -113,12 +147,16 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
     dialog.getByText("Installed Example Codex plugin.", { exact: true }),
   ).toBeVisible();
 
+  // A Deck package is reviewed, trusted and installed from its folder.
   await dialog
     .getByLabel("Plugin package folder")
-    .setInputFiles("examples/deck-plugins/release-notes");
+    .setInputFiles(await writePluginFolder(notesPackage, "notebook"));
   await expect(
     dialog.getByText("Example team · v1.0.0 · Package"),
   ).toBeVisible();
+  await expect(dialog.getByRole("note")).toContainText(
+    "Plugins run as trusted code in Codex Deck",
+  );
   await expect(
     dialog.getByRole("button", { name: "Install plugin" }),
   ).toBeDisabled();
@@ -129,46 +167,36 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
   await expect(
     dialog.getByRole("button", { name: "Disable", exact: true }),
   ).toBeVisible();
+  await expect(dialog.getByText("Active", { exact: true })).toBeVisible();
   await dialog
     .getByRole("button", { name: "Review plugin code", exact: true })
     .click();
-  await expect(
-    dialog.getByText(/const channel = "codex-deck-plugin"/),
-  ).toBeVisible();
-  await expect(dialog.locator('iframe[title="Release Notes"]')).toHaveCount(0);
+  await expect(dialog.getByText(/ctx\.panes\.register/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Logs", exact: true }).click();
+  await expect(dialog.getByRole("heading", { name: "Logs" })).toBeVisible();
+
+  // Its client module mounts in the page (no iframes) and reaches its server.
+  await expect(page.locator("iframe")).toHaveCount(0);
   await dialog
-    .getByRole("button", { name: "Open plugin", exact: true })
+    .getByRole("button", { name: "Open Notes page", exact: true })
     .click();
-  const pluginFrame = page.frameLocator('iframe[title="Release Notes"]');
-  await expect(pluginFrame.locator("#status")).toContainText(
+  await expect(dialog).toBeHidden();
+  const pane = page.locator(".pane-right");
+  await expect(
+    pane.getByRole("heading", { name: "Notebook contents" }),
+  ).toBeVisible();
+  await expect(pane.locator("[data-notes-thread]")).toContainText(
     app.sessions.alpha,
   );
-  await expect(pluginFrame.locator("#status")).toContainText(
-    app.projects.alpha,
-  );
-  await expect(pluginFrame.locator("#status")).toContainText(
+  await expect(pane.locator("[data-notes-server]")).toHaveText(
     "Saved plugin note",
   );
-  await expect(pluginFrame.locator("body")).toHaveCSS(
-    "color",
-    "rgb(255, 0, 0)",
-  );
-  await expect(pluginFrame.locator("body")).toHaveCSS("padding", "16px");
-  await dialog.getByRole("button", { name: "Close plugin" }).last().click();
-  await dialog
-    .getByRole("button", { name: "Open plugin", exact: true })
-    .click();
-  await expect(pluginFrame.locator("#status")).toContainText(
-    "Saved plugin note",
-  );
-  await dialog.getByRole("button", { name: "Close plugin" }).last().click();
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.locator("iframe")).toHaveCount(0);
 
-  const disable = await request.post(
-    `${app.baseURL}/api/deck/plugins/example.release-notes/enabled`,
-    { data: { enabled: false } },
-  );
-  expect(disable.ok()).toBeTruthy();
+  await setPluginEnabled(request, app.baseURL, NOTES_ID, false);
+  await expect(
+    pane.getByRole("heading", { name: "Notebook contents" }),
+  ).toHaveCount(0);
 
   await ui.selectSession("Review the launch checklist");
   await page.getByRole("button", { name: "Collapse left pane" }).click();
@@ -183,12 +211,14 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
   const reopened = page.getByRole("dialog", { name: "Plugins" });
   await reopened
     .getByRole("searchbox", { name: "Search Deck plugins" })
-    .fill("Release Notes");
-  await reopened.getByText("Release Notes", { exact: true }).click();
+    .fill("Notebook");
+  await reopened.getByText("Notebook", { exact: true }).click();
+  await expect(reopened.getByText("Disabled", { exact: true })).toBeVisible();
   await expect(reopened.getByRole("button", { name: "Enable" })).toBeVisible();
+  expect(pluginErrors).toEqual([]);
 });
 
-test("built-in plugins expose optional enablement and shared-service views", async ({
+test("built-in plugins expose optional enablement, states and plugin pages", async ({
   app,
   context,
   page,
@@ -207,23 +237,24 @@ test("built-in plugins expose optional enablement and shared-service views", asy
     .locator("li")
     .filter({ has: page.getByText("Conversation recap", { exact: true }) });
   await expect(recap.getByText("Built-in", { exact: true })).toBeVisible();
+  await expect(recap.getByText("Active", { exact: true })).toBeVisible();
   await recap.getByRole("button").click();
   await expect(
     dialog.getByRole("button", { name: "Uninstall", exact: true }),
   ).toHaveCount(0);
+  await expect(
+    dialog.getByRole("button", { name: "Open Conversation recap" }),
+  ).toBeVisible();
   await dialog.getByRole("button", { name: "Disable", exact: true }).click();
   await expect(
     dialog.getByRole("button", { name: "Enable", exact: true }),
   ).toBeVisible();
   await expect
-    .poll(async () => {
-      const snapshot = await (
-        await request.get(`${app.baseURL}/api/deck/plugins/contributions`)
-      ).json();
-      return snapshot.plugins.some(
-        (p: { id: string }) => p.id === "codex-deck.recap",
-      );
-    })
+    .poll(
+      async () =>
+        (await pluginSnapshot(request, app.baseURL, "codex-deck.recap"))
+          ?.enabled,
+    )
     .toBe(false);
   await dialog.getByRole("button", { name: "Enable", exact: true }).click();
   await expect(
@@ -240,61 +271,95 @@ test("built-in plugins expose optional enablement and shared-service views", asy
   ).toHaveCount(0);
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
 
-  const { readdir, readFile } = await import("node:fs/promises");
-  const { join } = await import("node:path");
-  const folder = join(process.cwd(), "examples/deck-plugins/session-inspector");
-  const files = await Promise.all(
-    (await readdir(folder)).map(async (name) => ({
-      path: name,
-      contentBase64: (await readFile(join(folder, name))).toString("base64"),
-    })),
+  // A package with a view and a settings page; a broken one shows its error.
+  await installPluginPackage(
+    request,
+    app.baseURL,
+    pluginPackage(
+      {
+        id: "example.inspector",
+        name: "Session inspector",
+        server: "server.mjs",
+        client: "client.mjs",
+      },
+      {
+        "server.mjs": notesServerModule("example.inspector", "warnings: 0"),
+        "client.mjs": notesClientModule({
+          view: { id: "inspector", title: "Session inspector" },
+          settings: { title: "Inspector settings" },
+        }),
+      },
+    ),
   );
-  const install = await request.post(
-    `${app.baseURL}/api/deck/plugins/install`,
-    { data: { files } },
+  await installPluginPackage(
+    request,
+    app.baseURL,
+    pluginPackage(
+      { id: "example.broken", name: "Broken plugin", server: "server.mjs" },
+      {
+        "server.mjs":
+          'export default { apply() { throw new Error("Broken on purpose"); } };',
+      },
+    ),
   );
-  expect(install.ok()).toBe(true);
   await expect
-    .poll(async () => {
-      const snapshot = await (
-        await request.get(`${app.baseURL}/api/deck/plugins/contributions`)
-      ).json();
-      return snapshot.plugins.some(
-        (p: { id: string; workerError?: string }) =>
-          p.id === "example.session-inspector" && !p.workerError,
-      );
-    })
-    .toBe(true);
+    .poll(
+      async () =>
+        (await pluginSnapshot(request, app.baseURL, "example.broken"))?.state
+          .kind,
+    )
+    .toBe("failed");
+
   await page.getByRole("button", { name: "plugins", exact: true }).click();
+  const broken = dialog
+    .locator("li")
+    .filter({ has: page.getByText("Broken plugin", { exact: true }) });
+  await expect(broken.getByText("Failed", { exact: true })).toBeVisible();
+  await broken.getByRole("button").click();
+  await expect(dialog.getByRole("alert")).toContainText("Broken on purpose");
+  await expect(
+    dialog.getByRole("button", { name: "Restart", exact: true }),
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: "Back to plugins" }).click();
+
   await dialog
     .locator("li")
     .filter({ has: page.getByText("Session inspector", { exact: true }) })
     .getByRole("button")
     .click();
   await dialog
-    .getByRole("button", { name: "Open plugin", exact: true })
+    .getByRole("button", { name: "Open Session inspector", exact: true })
     .click();
-  const frame = page.frameLocator('iframe[title="Session inspector"]');
+  const view = page.getByRole("dialog", { name: "Session inspector" });
   await expect(
-    frame.getByRole("heading", { name: "Session inspector" }),
+    view.getByRole("heading", { name: "Session inspector" }),
   ).toBeVisible();
-  await expect(frame.locator("#result")).toContainText("warnings");
-  await expect(frame.locator("body")).not.toHaveClass(/dark/);
+  await expect(view.locator("[data-notes-server]")).toHaveText("warnings: 0");
+  const color = () =>
+    view
+      .getByRole("heading", { name: "Session inspector" })
+      .evaluate((element) => getComputedStyle(element).color);
+  const lightColor = await color();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
-  await page.screenshot({
-    path: "/tmp/deck-plugin-redesign-mobile-light.png",
-    fullPage: true,
-  });
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "dark";
   });
-  await expect(frame.locator("body")).toHaveClass(/dark/);
-  await page.screenshot({
-    path: "/tmp/deck-plugin-redesign-mobile-dark.png",
-    fullPage: true,
+  await expect.poll(color).not.toBe(lightColor);
+  await view.getByRole("button", { name: "Close", exact: true }).click();
+
+  // The plugin's settings page is a section of Codex Deck settings.
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "light";
   });
+  await page.getByRole("button", { name: "Codex Deck settings" }).click();
+  await page.getByRole("button", { name: "Inspector settings" }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "Inspector settings" })
+      .locator("[data-notes-server]"),
+  ).toHaveText("warnings: 0");
 });

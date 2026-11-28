@@ -1,71 +1,246 @@
-# Plugin composition
+# Plugin architecture
 
-Deck's shell owns transport, Codex-home routing, session synchronization and the
-plugin manager. Features register with the shell as plugins. Bundled features
-and installed packages share identity, enablement, contributions and service
-discovery. There is one evolving API, without compatibility adapters.
+Codex Deck is a shell (transport, Codex-home routing, session synchronization,
+the app layout) plus plugins. Its own features and installed packages are
+plugins of the same kind: they share identity, enablement, the server context,
+the client context, services and events. There is one evolving API and no
+compatibility layer. The [authoring guide](DECK_PLUGINS.md) documents that API;
+this document describes how it is implemented.
 
-The reference implementations in `third_party/deepseek-harness` and
-`pixel-workflow` demonstrate three useful boundaries: a small composition root,
-named services instead of imports between features, and registrations whose
-lifetime belongs to their plugin. Deck adopts those boundaries while retaining
-isolated Node workers and sandboxed browser frames for installed code.
+## Principles
 
-## Host contracts
+- **One API for everything.** A built-in is a plugin whose code ships with Codex
+  Deck. The shell knows no feature ids: it renders slots, panes, layouts,
+  settings pages, commands, toggles and tips from the registered entries.
+- **In-process, trusted code.** Server modules are imported into the Codex Deck
+  process; client modules are imported into the page. Nothing is sandboxed, so
+  there are no capability checks on plugin code.
+- **Edge guards.** Safety comes from guards where plugins act on state they do
+  not own: guarded submissions on user sessions, plugin-owned read-only Codex
+  threads, a Codex facade without turn-driving methods, `expose` lists for
+  browsers, and package namespaces for services and events.
+- **Lifetimes belong to plugins.** Every registration (listener, service,
+  route, timer, UI entry) is tracked by the plugin that made it and released,
+  last in first out, when the plugin stops.
 
-- A built-in definition contains metadata and `apply(context)`. Its context owns
-  routes, services, event subscriptions, abort signals and teardown callbacks.
-- Every service has an owner and a name. Calls use JSON methods/parameters so
-  native modules, Node workers and browser frames use the same contract.
-  Providers disappear on unload; calls in flight are cancelled. A package can
-  provide only names in its own namespace. Consumers declare service access.
-- Required service dependencies determine readiness, including after provider
-  removal and restart. Failures are exposed in the contribution snapshot.
-- Commands and views are declarative contributions. Commands open a view or
-  invoke the owner's worker. Views can target dialogs, settings, the sidebar,
-  session toolbar or session footer. A slot renderer knows no feature IDs.
-- Built-ins use bundled React views; installed views use sandboxed HTML. Both
-  are selected from the same enabled contribution snapshot. Disabling removes
-  their commands, views, services and routes, including already open views.
-- Built-in defaults are merged with per-home saved enablement. Required
-  infrastructure cannot be disabled or uninstalled; optional built-ins can be
-  disabled, retain their data and reappear enabled when switched back on.
+## Processes, homes and the runner
 
-## Feature ownership
+```text
+browser ── HTTP / SSE (local) or encrypted relay (remote) ──┐
+                                                             ▼
+codex-deck process (main home)          forked runtime (another home)
+  PluginHost(main home)                   PluginHost(that home)
+    built-ins + packages                    built-ins + packages
+    event bus, services, UI store           event bus, services, UI store
+         │                                       │
+   <main home>/codex-deck/                 <other home>/codex-deck/
+     runner.lock, plugin-registry.json, plugins/, plugin-cache/, plugin-data/
+```
 
-Diagnostics, Daybreak selection, experimental settings, transcript export,
-conversation recaps, usage, translation and memory insights are bundled feature
-plugins. Their routes and browser views belong beside their definitions under
-`builtin-plugins/`. The plugin manager is required infrastructure. New feature
-modules are added to the composition catalog, without adding feature branches
-to the shell. Installed plugins need no catalog or shell changes.
+- **One host per Codex home per process.** `api/server/create-server.ts`
+  creates a `PluginHost` for the home the process serves. Requests with
+  `?codexHome=<id>` for another home are forwarded to that home's forked
+  runtime (`api/codex-home-runtime-manager.ts`), which has its own host. A
+  runtime whose home has installed packages is started in the background, so
+  its plugins run without a browser.
+- **Several processes may serve one home** (the daemon and a dev server, say).
+  Each runs every enabled plugin; durable state is shared through files under
+  `<home>/codex-deck/`, written atomically under cross-process directory locks
+  (`api/plugins/fs-lock.ts`).
+- **The runner lock** (`api/plugins/lock.ts`, `<home>/codex-deck/runner.lock`)
+  elects one process per home. The lock file is created exclusively and holds
+  `{ pid, bootId, hostname, port, startedAt }`; the holder refreshes its mtime
+  every 10 s, others retry every 5 s, and a lock whose owner died on the same
+  machine or that was not refreshed for 2 minutes is taken over under a
+  takeover lock. A holder that stops removes the lock.
+  While a host holds it, the host registers the `lease` service. Plugins (or
+  children) that inject `lease` therefore run only in the runner; everything
+  else runs in every process (passive plugins). Changes publish
+  `runner/changed`.
 
-## Workspace panes
+## The host
 
-Left pane and Right pane are bundled layout plugins. The left layout renders
-registered navigation entries. Sessions supplies the default conversation list.
-Terminal and Workflow contribute navigation and own their corresponding workspace views.
-The right layout owns the guide, tab strip, split and fullscreen controls.
-Files, Git, Tasks, Skills, Hooks and Process own the tools that render inside it.
+`api/plugins/host.ts` owns the plugins of one home.
 
-Installed packages contribute selectable views using `pane.left` and `pane.right`.
-An entry is identified by its owner and view ID, so packages can use the same
-local view ID. The browser uses the active home's contribution snapshot to build
-both menus and to unmount disabled views. Each split has an independent selection.
-Installed views can supply the layout slots `layout.left` and `layout.right`.
-An enabled package layout takes precedence over the bundled layout. Either layout
-can be disabled. The conversation header provides access to Plugins when the left
-pane is disabled. Disabling a workspace UI leaves running terminals and workflows
-under the control of their existing backend services.
+- **Entries.** Built-ins come from `builtin-plugins/catalog.ts` (shared,
+  browser-safe metadata) plus their server definitions
+  (`builtin-plugins/server.ts`, and `builtin-plugins/core/server.ts` for the
+  core). Packages come from `PackageLoader` (`api/plugins/loader.ts`).
+- **Units.** Each enabled plugin with a definition becomes a unit; `ctx.child`
+  adds child units with their own `inject`/`provides`, owned by the parent.
+- **Reconcile loop.** Serialized and coalesced. It stops units that should not
+  run as they are (disabled, changed files, changed config, or a provider token
+  of an injected service changed), together with every unit that transitively
+  injects their services, newest first; then it activates units whose required
+  services exist, one at a time, until nothing changes. Triggers: service
+  registrations, registry writes, a 5-second registry poll (other processes),
+  package file changes, failure retries and manual restarts.
+- **Activation.** Parse the config, build the `PluginContext`, run `apply` with
+  a 10-second timeout. Registrations from an older activation generation are
+  rejected. A failure disposes what was registered and schedules a retry with
+  exponential backoff (1 s base, five attempts).
+- **Disposal.** Children first, then the unit's disposers in reverse order
+  within a 5-second budget; `ctx.signal` aborts first, and route requests in
+  flight are aborted with it.
+- **Stray errors.** `attribute(error)` maps an uncaught error whose stack points
+  into `plugin-cache/<id>/` to that package; `api/index.ts` then fails only that
+  plugin instead of exiting.
+- **Per-plugin resources.** `PluginLogs` (a 500-entry ring per plugin),
+  `createPluginStorage` (`plugin-data/<id>/kv/`), `createPluginSecrets`
+  (`plugin-data/<id>/secrets.json`), `dataDir` (`plugin-data/<id>/files/`), a
+  proxy-aware `fetch` (`api/plugins/fetch.ts`) and a Hono app for routes.
+- **Registry.** `api/plugins/registry.ts` keeps enablement and configuration in
+  `<home>/codex-deck/plugin-registry.json`.
+
+### Packages
+
+`PackageLoader` scans `<home>/codex-deck/plugins/<id>/`, validates
+`plugin.json` (`api/plugins/manifest.ts`), and hashes the package files. Before
+importing a server module it copies the package into a content-addressed
+snapshot, `plugin-cache/<id>/<sha256>/` (two kept per plugin), and links the
+package's `node_modules` into it, so every content version has its own module
+URLs and a reload never mixes versions. A chokidar watcher reports changed
+package folders (500 ms debounce) and the host reloads them. Installation and
+removal (`api/plugins/package.ts`) swap directories atomically under an
+install lock; uninstall also removes the registry entry, snapshots and
+`plugin-data/<id>/`.
+
+## Services
+
+`api/plugins/services.ts` maps names to providers. Each registration gets a
+new token, which is how dependents notice a replaced provider. Consumers
+receive a proxy facade per caller: once its provider is gone every call rejects
+with `service-unavailable`, and thrown values become `PluginError`s so codes
+(`api/plugins/errors.ts`) survive across plugins and HTTP. A provider can be a
+factory `(caller) => object`, which is how the core binds `submitGuarded` and
+`codexSessions` to the calling plugin. Browsers reach only methods listed in
+`expose`, through `callExposed`.
+
+## Events
+
+`api/plugins/events.ts` is the bus of one host.
+
+- **Observe events** go into a ring (2000 events, 15 minutes) for cursor replay
+  (`<epoch>:<seq>`; the epoch changes on every start) and into one FIFO queue
+  per subscription (1000 events at most), drained asynchronously.
+- **Transform chains** run listeners in `order`, each with a 120-second
+  timeout; a failing listener is skipped. **Veto chains** stop at the first
+  veto and fail closed.
+- **Visibility.** An event is server-side by default; `client: true` events are
+  readable by browsers; `to: <plugin id>` makes an event owner-only.
+
+**Ingest** (`api/plugins/ingest.ts`) turns Codex Deck's own signals into
+catalog events: app-server events (thread status, turns, interactions, queue,
+items, errors, sub-agents), session-list diffs, manual actions (an `/api/*`
+middleware in `create-server.ts` and the toggle route), thread replacement in
+the send route, and turn ends appended to rollouts by processes other than this
+one (the Codex CLI in a terminal). Turn starts and ends are deduplicated per
+`(threadId, turnId)`. The pane built-ins publish their own events
+(`workspace/files-changed`, `terminal/changed`, `workflow/changed`,
+`hooks/run`). The host publishes lifecycle, toggle, status, toast, push and
+runner events.
+
+## Built-in plugins
+
+| Built-in                                                                              | Server side                                                                        | Client side                                                       |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `codex-deck.core` (required)                                                          | `sessions`, `codexSessions`, `chat`, `codex`, `systemPrompt` (`api/plugins/core/`) | none                                                              |
+| `codex-deck.manager` (required)                                                       | none (uses the plugin HTTP API)                                                    | the Plugins window                                                |
+| `codex-deck.sessions` (required)                                                      | none                                                                               | the session list (left pane entry)                                |
+| `codex-deck.left-pane`, `codex-deck.right-pane`                                       | none                                                                               | the layouts of both sides                                         |
+| `codex-deck.terminal`, `.workflow`, `.files`, `.git`, `.hooks`                        | their HTTP routes, read-only services and events (`builtin-plugins/*/server.ts`)   | their panes                                                       |
+| `codex-deck.tasks`, `.skills`, `.process`                                             | none                                                                               | right-pane tools                                                  |
+| `codex-deck.diagnostics`, `.daybreak`, `.experimental`, `.recap`, `.usage`, `.memory` | routes over the `codex` facade                                                     | views and commands (Memory also fills the `memory.settings` slot) |
+| `codex-deck.translation`                                                              | translation routes                                                                 | none                                                              |
+| `codex-deck.export`                                                                   | none                                                                               | transcript export                                                 |
+
+The core gets its dependencies (`CoreDeps` in `api/plugins/core/types.ts`)
+from the server: session reads, sends and compaction with a `validate` hook
+that runs immediately before submitting, the runner state, toggles, the veto
+chain, Codex homes and a dedicated read-only app-server client per home for
+plugin-owned sessions. The pane built-ins get theirs as `PaneServerDeps`
+(`builtin-plugins/server-context.ts`). Their routes are mounted at
+`/api/plugins/<id>/routes` while the built-in is enabled. The terminal
+manager stays a process-wide singleton, so claim-write ownership and
+`fromSeq` replay work exactly as before.
+
+## Built-in versus package plugins
+
+|                | Built-in                                            | Package                                                   |
+| -------------- | --------------------------------------------------- | --------------------------------------------------------- |
+| Code           | Bundled with Codex Deck (`builtin-plugins/`)        | `<home>/codex-deck/plugins/<id>/`, loaded from a snapshot |
+| Id             | `codex-deck.*`                                      | Any other valid id equal to the folder name               |
+| Server context | The same `PluginContext`                            | The same `PluginContext`                                  |
+| Service names  | Any                                                 | `<id>` or `<id>.<name>`                                   |
+| Client module  | A bundled dynamic import; React components          | Fetched as JSON, imported from a Blob URL; mountables     |
+| Enablement     | Optional ones can be disabled; required ones cannot | Enabled on install; can be disabled or uninstalled        |
+| Updates        | With Codex Deck                                     | On file change, without a version bump                    |
+
+## UI state
+
+`api/plugins/ui.ts` keeps each plugin's session toggles and status tips in
+`plugin-data/<id>/ui/` (shared by every process of the home) and publishes
+`plugin/toggle-changed` and `ui/status-changed`. Toasts and pushes are only
+events. The snapshot (`GET /api/plugins`) includes every plugin's toggles and
+statuses, read from disk, so a browser that reconnects or resyncs sees the
+current state even when it missed events.
+
+## HTTP layer
+
+`api/plugins/http-routes.ts` serves the API under `/api/plugins`
+(`api/plugins/http-types.ts` is the shared contract). Every response is JSON,
+including client modules and assets (base64), so the API works through the
+remote relay, which proxies only non-stream `/api/*` requests. Service calls
+answer within 25 seconds or become jobs that the browser long-polls; events
+have a long-poll endpoint for remote mode and ride on the shared session SSE
+stream locally. First-message chains run as jobs too
+(`api/plugins/first-message.ts`); the send route claims a finished job's
+context and system prompt once, for its own thread.
+
+## Browser runtime
+
+`web/plugin-host/` runs client modules in the page.
+
+- **Transport.** `web/transport/` keeps local and remote mode aligned: locally
+  plugin events arrive on `/api/sessions/stream` (`pluginsSince=<cursor>`,
+  SSE event `plugins`), remotely through encrypted long polls of
+  `/api/plugins/events`. The plugin API client (`web/deck-plugins-api.ts`)
+  always names its Codex home, so a home switch cannot redirect a request.
+- **Event hub** (`events.ts`). One per home: follows the cursor, drops
+  duplicates, delivers owner-only events only to their plugin, disconnects
+  while the page is hidden and resumes from its cursor; a `reset` calls the
+  resync listeners and refetches the snapshot.
+- **Registry** (`registry.ts`). One per home and connection. It reconciles the
+  server snapshot with running client instances keyed by id, enablement and
+  revision (client module hash plus package hash): a changed or disabled
+  plugin is disposed and the new revision applied (10-second `apply` budget).
+  A failing module marks only that plugin errored.
+- **Loader** (`loader.ts`). Built-ins load from `builtin-plugins/client.ts`;
+  packages are fetched as JSON and imported from a Blob URL with a
+  `deck-plugin://` source URL for devtools. Modules and assets are cached per
+  home, plugin and revision.
+- **Context** (`context.ts`). Builds the `ClientContext`, validates every
+  registration and tracks disposers.
+- **Contributions** (`contributions.ts`, `store.ts`, `react.ts`). Per-kind
+  stores read with `useSyncExternalStore`; the shell renders slots
+  (`slot.tsx`), panes, layouts, settings, commands, views, toggles and tips
+  from them.
+- **Mount** (`mount.tsx`). Renders a React piece or a mountable, each in an
+  error boundary with a retry, with unsaved-change reporting, and optionally in
+  an open shadow root that mirrors the app's `data-theme`. The `--deck-*`
+  tokens in `web/index.css` give pieces both themes.
 
 ## Invariants
 
-Each home owns its registries and runtime. Existing SSE notifications and remote
-encrypted requests carry plugin changes to all browsers. Service calls cannot
-redirect themselves to another home through request parameters. Disable revokes
-access before teardown. Session operations preserve live-state checks and home
-isolation.
-
-Validation covers lifecycle cleanup, capability and namespace boundaries,
-dependency loss/restoration, home isolation, disable/re-enable, native feature
-routes, worker-to-worker and browser-to-service calls, and browser contributions.
+1. Every browser-visible plugin change reaches every browser of the process
+   through the event stream, and a reconnecting browser catches up from its
+   cursor or resyncs from the snapshot.
+2. Only the runner process runs plugins that inject `lease`; guarded
+   submissions check the lease again immediately before sending.
+3. A plugin acts on a user session only through guarded submissions, and on
+   Codex threads only through threads it owns.
+4. Exclusive resources keep their ownership rules (terminal claim-write); the
+   host, bus, service registry and singletons stay safe for concurrent callers.
+5. Each home has its own host, registry, storage and runner; nothing resolves
+   across homes through request parameters.
+6. Local mode and remote mode expose the same plugin behaviour.

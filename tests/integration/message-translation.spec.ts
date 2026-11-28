@@ -51,11 +51,14 @@ for (const scenario of [
   test(`message translation ${scenario.name}`, async ({ page, app }) => {
     await app.appendSessionMessage("alpha", "assistant", scenario.source);
     let requests = 0;
-    await page.route("**/api/translate", async (route) => {
-      expect(route.request().postDataJSON().text).toBe(scenario.source);
-      requests += 1;
-      await route.fulfill({ json: { translatedText: scenario.translated } });
-    });
+    await page.route(
+      "**/codex-deck.translation/routes/translate",
+      async (route) => {
+        expect(route.request().postDataJSON().text).toBe(scenario.source);
+        requests += 1;
+        await route.fulfill({ json: { translatedText: scenario.translated } });
+      },
+    );
     const ui = new CodexDeckPage(page);
     await ui.goto(app.baseURL);
     await ui.selectSession("Review the launch checklist");

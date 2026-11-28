@@ -70,19 +70,15 @@ test("memory insight endpoints keep readiness and summary independently availabl
     }),
     readThreadMemory: async (id) => ({ summary: id }),
   }));
-  assert.deepEqual(
-    await (await app.request("/api/codex/memories/status")).json(),
-    { v2ConsolidatedThreads: 3, v2Ready: false },
-  );
-  assert.deepEqual(
-    await (await app.request("/api/codex/threads/test/memory")).json(),
-    { summary: "test" },
-  );
+  assert.deepEqual(await (await app.request("/memories/status")).json(), {
+    v2ConsolidatedThreads: 3,
+    v2Ready: false,
+  });
+  assert.deepEqual(await (await app.request("/threads/test/memory")).json(), {
+    summary: "test",
+  });
   const old = new Hono();
   registerMemoryInsightRoutes(old, () => ({}));
-  assert.equal((await old.request("/api/codex/memories/status")).status, 501);
-  assert.equal(
-    (await old.request("/api/codex/threads/test/memory")).status,
-    501,
-  );
+  assert.equal((await old.request("/memories/status")).status, 501);
+  assert.equal((await old.request("/threads/test/memory")).status, 501);
 });

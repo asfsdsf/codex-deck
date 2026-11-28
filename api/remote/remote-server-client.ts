@@ -149,8 +149,11 @@ function ensureAllowedProxyPath(path: string): void {
     (path.startsWith("/api/codex-homes/providers/") &&
       path.includes("/stream")) ||
     (path.startsWith("/api/conversation/") && path.includes("/stream")) ||
-    path.startsWith("/api/terminals/stream") ||
-    (path.startsWith("/api/terminals/") && path.includes("/stream"))
+    // Plugin SSE routes, including the pane built-ins' (for example
+    // /api/plugins/codex-deck.terminal/routes/terminals/:id/stream). Remote
+    // browsers long-poll instead: GET /api/plugins/events for plugin events,
+    // .../terminals/:id/events?fromSeq&waitMs for terminal output.
+    /^\/api\/plugins\/(?:[^?#]*\/)?stream(?:[/?#]|$)/.test(path)
   ) {
     throw new Error(
       "Stream endpoints are not available through remote HTTP proxy",

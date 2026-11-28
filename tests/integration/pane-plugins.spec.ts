@@ -1,65 +1,64 @@
 import { expect, test } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
+import {
+  installPluginPackage,
+  notesClientModule,
+  notesServerModule,
+  pluginPackage,
+  setPluginEnabled,
+} from "./helpers/plugin-packages";
 
-test("package views open in both panes and unload when disabled", async ({
+test("package panes open in both panes and unload when disabled", async ({
   app,
   page,
   request,
 }) => {
   const id = "example.pane-notes";
-  const manifest = {
-    schemaVersion: 1,
-    id,
-    name: "Notebook",
-    version: "1.0.0",
-    description: "Workspace notes",
-    capabilities: [],
-    entrypoints: {},
-    contributions: {
-      views: [
-        {
-          id: "left",
-          title: "Notes list",
-          slot: "pane.left",
-          entrypoint: "notes.html",
-        },
-        {
-          id: "right",
-          title: "Notes page",
-          slot: "pane.right",
-          entrypoint: "notes.html",
-        },
-      ],
-    },
-  };
-  const files = [
-    ["plugin.json", JSON.stringify(manifest)],
-    ["notes.html", "<h1>Notebook contents</h1>"],
-  ].map(([path, content]) => ({
-    path,
-    contentBase64: Buffer.from(content).toString("base64"),
-  }));
-  const result = await request.post(`${app.baseURL}/api/deck/plugins/install`, {
-    data: { files },
-  });
-  expect(result.ok(), await result.text()).toBe(true);
+  await installPluginPackage(
+    request,
+    app.baseURL,
+    pluginPackage(
+      {
+        id,
+        name: "Notebook",
+        description: "Workspace notes",
+        server: "server.mjs",
+        client: "client.mjs",
+      },
+      {
+        "server.mjs": notesServerModule(id),
+        "client.mjs": notesClientModule({
+          panes: [
+            { side: "left", id: "left", title: "Notes list" },
+            { side: "right", id: "right", title: "Notes page" },
+          ],
+        }),
+      },
+    ),
+  );
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await page.getByRole("button", { name: "Notes list", exact: true }).click();
   await expect(
-    page.locator(".pane-left").frameLocator("iframe").getByRole("heading"),
-  ).toHaveText("Notebook contents");
+    page.locator(".pane-left").getByRole("heading", {
+      name: "Notebook contents",
+    }),
+  ).toBeVisible();
+  await expect(
+    page.locator(".pane-left").locator("[data-notes-server]"),
+  ).toHaveText("Saved plugin note");
   await page.getByRole("button", { name: "Expand right pane" }).click();
   await page.getByRole("button", { name: "Notes page", exact: true }).click();
   await expect(
-    page.locator(".pane-right").frameLocator("iframe").getByRole("heading"),
-  ).toHaveText("Notebook contents");
-  const disable = await request.post(
-    `${app.baseURL}/api/deck/plugins/${id}/enabled`,
-    { data: { enabled: false } },
-  );
-  expect(disable.ok()).toBe(true);
-  await expect(page.locator('iframe[title="Notebook"]')).toHaveCount(0);
+    page.locator(".pane-right").getByRole("heading", {
+      name: "Notebook contents",
+    }),
+  ).toBeVisible();
+  await expect(page.locator("iframe")).toHaveCount(0);
+  await setPluginEnabled(request, app.baseURL, id, false);
+  await expect(
+    page.getByRole("heading", { name: "Notebook contents" }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "Notes list", exact: true }),
   ).toHaveCount(0);
@@ -101,7 +100,7 @@ test("More browses plugins and prepares an unsent pane-specific draft", async ({
   );
   await page.getByRole("menuitem", { name: "Create your plugin" }).click();
   await expect(page.getByPlaceholder("Ask Codex anything...")).toHaveValue(
-    /slot "pane.right"/,
+    /ctx\.panes\.register\("right"/,
   );
   expect(sent).toBe(0);
 });
@@ -112,70 +111,50 @@ test("disabling package layouts restores the built-in panes", async ({
   request,
 }) => {
   const id = "example.layout";
-  const manifest = {
-    schemaVersion: 1,
-    id,
-    name: "Custom workspace",
-    version: "1.0.0",
-    description: "Alternate pane layouts",
-    capabilities: [],
-    entrypoints: {},
-    contributions: {
-      views: [
-        {
-          id: "left",
-          title: "Custom navigation",
-          slot: "layout.left",
-          entrypoint: "nav.html",
-        },
-        {
-          id: "right",
-          title: "Custom tools",
-          slot: "layout.right",
-          entrypoint: "tools.html",
-        },
-      ],
-    },
-  };
-  const files = [
-    ["plugin.json", JSON.stringify(manifest)],
-    ["nav.html", "<h1>Notebook navigation</h1>"],
-    ["tools.html", "<h1>Project notebook</h1>"],
-  ].map(([path, content]) => ({
-    path,
-    contentBase64: Buffer.from(content).toString("base64"),
-  }));
-  const result = await request.post(`${app.baseURL}/api/deck/plugins/install`, {
-    data: { files },
-  });
-  expect(result.ok(), await result.text()).toBe(true);
+  await installPluginPackage(
+    request,
+    app.baseURL,
+    pluginPackage(
+      {
+        id,
+        name: "Custom workspace",
+        description: "Alternate pane layouts",
+        server: "server.mjs",
+        client: "client.mjs",
+      },
+      {
+        "server.mjs": notesServerModule(id),
+        "client.mjs": notesClientModule({
+          layouts: [
+            { side: "left", heading: "Notebook navigation" },
+            { side: "right", heading: "Project notebook" },
+          ],
+        }),
+      },
+    ),
+  );
   await page.goto(app.baseURL);
   await expect(
     page
-      .getByRole("complementary", { name: "Custom navigation" })
-      .frameLocator("iframe")
-      .getByRole("heading"),
-  ).toHaveText("Notebook navigation");
+      .locator(".pane-left")
+      .getByRole("heading", { name: "Notebook navigation" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Expand right pane" }).click();
   await expect(
     page
-      .getByRole("complementary", { name: "Custom tools" })
-      .frameLocator("iframe")
-      .getByRole("heading"),
-  ).toHaveText("Project notebook");
+      .locator(".pane-right")
+      .getByRole("heading", { name: "Project notebook" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("complementary", { name: "Custom workspace" }),
+  ).toHaveCount(2);
   await page.getByRole("button", { name: "More left pane options" }).click();
   await page.getByRole("menuitem", { name: "Browse other plugins" }).click();
   await page
     .getByRole("dialog", { name: "Plugins" })
     .getByRole("button", { name: "Close", exact: true })
     .click();
-  expect(
-    (
-      await request.post(`${app.baseURL}/api/deck/plugins/${id}/enabled`, {
-        data: { enabled: false },
-      })
-    ).ok(),
-  ).toBe(true);
+  await setPluginEnabled(request, app.baseURL, id, false);
   await expect(
     page.getByRole("button", { name: "Workflow", exact: true }),
   ).toBeVisible();

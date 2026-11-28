@@ -378,7 +378,7 @@ function mockRemoteTerminalEventRequests(
   ): Promise<T> {
     assert.equal(
       path.startsWith(
-        `/api/terminals/${encodeURIComponent(terminalId)}/events?fromSeq=`,
+        `/api/plugins/codex-deck.terminal/routes/terminals/${encodeURIComponent(terminalId)}/events?fromSeq=`,
       ),
       true,
     );
@@ -518,7 +518,7 @@ function mockRemoteWorkflowRequests(options: {
   RemoteClient.prototype.requestJson = async function <T>(
     path: string,
   ): Promise<T> {
-    if (path === "/api/workflows/create") {
+    if (path === "/api/plugins/codex-deck.workflow/routes/workflows/create") {
       return {
         ok: true,
         command: "create",
@@ -528,7 +528,9 @@ function mockRemoteWorkflowRequests(options: {
       } as T;
     }
 
-    if (path === "/api/workflows/daemon-start") {
+    if (
+      path === "/api/plugins/codex-deck.workflow/routes/workflows/daemon-start"
+    ) {
       return {
         ok: true,
         command: "daemon-start",
@@ -537,7 +539,7 @@ function mockRemoteWorkflowRequests(options: {
       } as T;
     }
 
-    if (path === "/api/workflows") {
+    if (path === "/api/plugins/codex-deck.workflow/routes/workflows") {
       const workflows =
         workflowResponses[
           Math.min(workflowsIndex, workflowResponses.length - 1)
@@ -546,7 +548,9 @@ function mockRemoteWorkflowRequests(options: {
       return { workflows } as T;
     }
 
-    if (path === "/api/workflows/daemon-status") {
+    if (
+      path === "/api/plugins/codex-deck.workflow/routes/workflows/daemon-status"
+    ) {
       const daemonStatus =
         daemonResponses[Math.min(daemonIndex, daemonResponses.length - 1)] ??
         daemonResponses[daemonResponses.length - 1];
@@ -554,7 +558,9 @@ function mockRemoteWorkflowRequests(options: {
       return daemonStatus as T;
     }
 
-    if (path === "/api/workflows/remote-flow") {
+    if (
+      path === "/api/plugins/codex-deck.workflow/routes/workflows/remote-flow"
+    ) {
       const detail =
         detailResponses[Math.min(detailIndex, detailResponses.length - 1)] ??
         detailResponses[detailResponses.length - 1];
@@ -1300,10 +1306,12 @@ test("workflow routes request expected endpoints over local transport", async ()
     const url = String(input);
     calls.push({ url, init });
 
-    if (url === "/api/workflows") {
+    if (url === "/api/plugins/codex-deck.workflow/routes/workflows") {
       return jsonResponse({ workflows: [summary] });
     }
-    if (url === "/api/workflows/daemon-status") {
+    if (
+      url === "/api/plugins/codex-deck.workflow/routes/workflows/daemon-status"
+    ) {
       return jsonResponse({
         state: "running",
         pid: 123,
@@ -1319,13 +1327,15 @@ test("workflow routes request expected endpoints over local transport", async ()
       });
     }
     if (
-      url === "/api/workflows/workflow-key" &&
+      url ===
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key" &&
       (init?.method ?? "GET") === "GET"
     ) {
       return jsonResponse(detail);
     }
     if (
-      url === "/api/workflows/workflow-key" &&
+      url ===
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key" &&
       (init?.method ?? "GET") === "DELETE"
     ) {
       return jsonResponse({
@@ -1335,7 +1345,10 @@ test("workflow routes request expected endpoints over local transport", async ()
         output: "deleted",
       });
     }
-    if (url === "/api/workflows/by-session/session-2") {
+    if (
+      url ===
+      "/api/plugins/codex-deck.workflow/routes/workflows/by-session/session-2"
+    ) {
       return jsonResponse({
         match: {
           sessionId: "session-2",
@@ -1345,10 +1358,15 @@ test("workflow routes request expected endpoints over local transport", async ()
         },
       });
     }
-    if (url === "/api/workflows/by-session/session-missing") {
+    if (
+      url ===
+      "/api/plugins/codex-deck.workflow/routes/workflows/by-session/session-missing"
+    ) {
       return jsonResponse({ match: null });
     }
-    if (url === "/api/workflows/session-roles") {
+    if (
+      url === "/api/plugins/codex-deck.workflow/routes/workflows/session-roles"
+    ) {
       return jsonResponse({
         sessions: [
           {
@@ -1364,7 +1382,10 @@ test("workflow routes request expected endpoints over local transport", async ()
         ],
       });
     }
-    if (url === "/api/workflows/workflow-key/log?scope=task&taskId=task-1") {
+    if (
+      url ===
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/log?scope=task&taskId=task-1"
+    ) {
       return jsonResponse({
         key: summary.key,
         scope: "task",
@@ -1374,7 +1395,7 @@ test("workflow routes request expected endpoints over local transport", async ()
         unavailableReason: null,
       });
     }
-    if (url === "/api/workflows/create") {
+    if (url === "/api/plugins/codex-deck.workflow/routes/workflows/create") {
       return jsonResponse({
         ok: true,
         command: "create",
@@ -1465,26 +1486,26 @@ test("workflow routes request expected endpoints over local transport", async ()
   assert.deepEqual(
     calls.map(({ url, init }) => `${url}:${init?.method ?? "GET"}`),
     [
-      "/api/workflows:GET",
-      "/api/workflows/daemon-status:GET",
-      "/api/workflows/workflow-key:GET",
-      "/api/workflows/by-session/session-2:GET",
-      "/api/workflows/by-session/session-missing:GET",
-      "/api/workflows/session-roles:POST",
-      "/api/workflows/workflow-key/log?scope=task&taskId=task-1:GET",
-      "/api/workflows/create:POST",
-      "/api/workflows/workflow-key:DELETE",
-      "/api/workflows/workflow-key/validate:POST",
-      "/api/workflows/workflow-key/reconcile:POST",
-      "/api/workflows/workflow-key/trigger:POST",
-      "/api/workflows/workflow-key/launch-task:POST",
-      "/api/workflows/workflow-key/merge-preview:POST",
-      "/api/workflows/workflow-key/merge-apply:POST",
-      "/api/workflows/workflow-key/bound-session:POST",
-      "/api/workflows/workflow-key/control-message:POST",
-      "/api/workflows/workflow-key/stop-processes:POST",
-      "/api/workflows/daemon-start:POST",
-      "/api/workflows/daemon-stop:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows:GET",
+      "/api/plugins/codex-deck.workflow/routes/workflows/daemon-status:GET",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key:GET",
+      "/api/plugins/codex-deck.workflow/routes/workflows/by-session/session-2:GET",
+      "/api/plugins/codex-deck.workflow/routes/workflows/by-session/session-missing:GET",
+      "/api/plugins/codex-deck.workflow/routes/workflows/session-roles:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/log?scope=task&taskId=task-1:GET",
+      "/api/plugins/codex-deck.workflow/routes/workflows/create:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key:DELETE",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/validate:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/reconcile:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/trigger:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/launch-task:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/merge-preview:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/merge-apply:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/bound-session:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/control-message:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/stop-processes:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/daemon-start:POST",
+      "/api/plugins/codex-deck.workflow/routes/workflows/daemon-stop:POST",
     ],
   );
   assert.deepEqual(JSON.parse(String(calls[5].init?.body ?? "{}")), {
@@ -1565,7 +1586,9 @@ test("deleteWorkflow forwards deleteSessions query when requested", async () => 
   assert.deepEqual(deleted.deletedSessionIds, ["session-1", "session-2"]);
   assert.deepEqual(
     calls.map(({ url, init }) => `${url}:${init?.method ?? "GET"}`),
-    ["/api/workflows/workflow-key?deleteSessions=true:DELETE"],
+    [
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key?deleteSessions=true:DELETE",
+    ],
   );
 });
 
@@ -1587,10 +1610,12 @@ test("workflow routes delegate to remote transport when connected", async () => 
   ): Promise<T> {
     calls.push({ path, init });
 
-    if (path === "/api/workflows") {
+    if (path === "/api/plugins/codex-deck.workflow/routes/workflows") {
       return { workflows: [summary] } as T;
     }
-    if (path === "/api/workflows/daemon-status") {
+    if (
+      path === "/api/plugins/codex-deck.workflow/routes/workflows/daemon-status"
+    ) {
       return {
         state: "running",
         pid: null,
@@ -1606,13 +1631,15 @@ test("workflow routes delegate to remote transport when connected", async () => 
       } as T;
     }
     if (
-      path === "/api/workflows/workflow-key" &&
+      path ===
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key" &&
       (init?.method ?? "GET") === "GET"
     ) {
       return detail as T;
     }
     if (
-      path === "/api/workflows/workflow-key" &&
+      path ===
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key" &&
       (init?.method ?? "GET") === "DELETE"
     ) {
       return {
@@ -1622,7 +1649,10 @@ test("workflow routes delegate to remote transport when connected", async () => 
         output: "deleted",
       } as T;
     }
-    if (path === "/api/workflows/by-session/session-2") {
+    if (
+      path ===
+      "/api/plugins/codex-deck.workflow/routes/workflows/by-session/session-2"
+    ) {
       return {
         match: {
           sessionId: "session-2",
@@ -1632,12 +1662,17 @@ test("workflow routes delegate to remote transport when connected", async () => 
         },
       } as T;
     }
-    if (path === "/api/workflows/by-session/session-missing") {
+    if (
+      path ===
+      "/api/plugins/codex-deck.workflow/routes/workflows/by-session/session-missing"
+    ) {
       return {
         match: null,
       } as T;
     }
-    if (path === "/api/workflows/session-roles") {
+    if (
+      path === "/api/plugins/codex-deck.workflow/routes/workflows/session-roles"
+    ) {
       return {
         sessions: [
           {
@@ -1653,7 +1688,10 @@ test("workflow routes delegate to remote transport when connected", async () => 
         ],
       } as T;
     }
-    if (path === "/api/workflows/workflow-key/log?scope=scheduler") {
+    if (
+      path ===
+      "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/log?scope=scheduler"
+    ) {
       return {
         key: summary.key,
         scope: "scheduler",
@@ -1663,7 +1701,7 @@ test("workflow routes delegate to remote transport when connected", async () => 
         unavailableReason: null,
       } as T;
     }
-    if (path === "/api/workflows/create") {
+    if (path === "/api/plugins/codex-deck.workflow/routes/workflows/create") {
       return {
         ok: true,
         command: "create",
@@ -1743,21 +1781,21 @@ test("workflow routes delegate to remote transport when connected", async () => 
     assert.deepEqual(
       calls.map(({ path, init }) => `${path}:${init?.method ?? "GET"}`),
       [
-        "/api/workflows:GET",
-        "/api/workflows/daemon-status:GET",
-        "/api/workflows/workflow-key:GET",
-        "/api/workflows/by-session/session-2:GET",
-        "/api/workflows/by-session/session-missing:GET",
-        "/api/workflows/session-roles:POST",
-        "/api/workflows/workflow-key/log?scope=scheduler:GET",
-        "/api/workflows/create:POST",
-        "/api/workflows/workflow-key:DELETE",
-        "/api/workflows/workflow-key/launch-task:POST",
-        "/api/workflows/workflow-key/bound-session:POST",
-        "/api/workflows/workflow-key/control-message:POST",
-        "/api/workflows/workflow-key/stop-processes:POST",
-        "/api/workflows/daemon-start:POST",
-        "/api/workflows/daemon-stop:POST",
+        "/api/plugins/codex-deck.workflow/routes/workflows:GET",
+        "/api/plugins/codex-deck.workflow/routes/workflows/daemon-status:GET",
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key:GET",
+        "/api/plugins/codex-deck.workflow/routes/workflows/by-session/session-2:GET",
+        "/api/plugins/codex-deck.workflow/routes/workflows/by-session/session-missing:GET",
+        "/api/plugins/codex-deck.workflow/routes/workflows/session-roles:POST",
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/log?scope=scheduler:GET",
+        "/api/plugins/codex-deck.workflow/routes/workflows/create:POST",
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key:DELETE",
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/launch-task:POST",
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/bound-session:POST",
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/control-message:POST",
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key/stop-processes:POST",
+        "/api/plugins/codex-deck.workflow/routes/workflows/daemon-start:POST",
+        "/api/plugins/codex-deck.workflow/routes/workflows/daemon-stop:POST",
       ],
     );
     assert.deepEqual(JSON.parse(String(calls[5].init?.body ?? "{}")), {
@@ -2451,7 +2489,8 @@ test("local workflow list updates wake the selected workflow detail subscription
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (
-      url === "/api/workflows/workflow-key" &&
+      url ===
+        "/api/plugins/codex-deck.workflow/routes/workflows/workflow-key" &&
       (init?.method ?? "GET") === "GET"
     ) {
       const response =
@@ -3360,7 +3399,11 @@ test("terminal helper routes request expected endpoints", async () => {
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(`${String(input)}:${init?.method ?? "GET"}`);
 
-    if (String(input).endsWith(`/api/terminals/${terminalId}/binding`)) {
+    if (
+      String(input).endsWith(
+        `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/binding`,
+      )
+    ) {
       if (init?.method === "POST") {
         return jsonResponse({
           terminalId,
@@ -3373,7 +3416,11 @@ test("terminal helper routes request expected endpoints", async () => {
       });
     }
 
-    if (String(input).endsWith("/api/terminals/session-roles")) {
+    if (
+      String(input).endsWith(
+        "/api/plugins/codex-deck.terminal/routes/terminals/session-roles",
+      )
+    ) {
       return jsonResponse({
         sessions: [
           {
@@ -3385,7 +3432,12 @@ test("terminal helper routes request expected endpoints", async () => {
       });
     }
 
-    if (String(input).endsWith("/api/terminals") && init?.method === "POST") {
+    if (
+      String(input).endsWith(
+        "/api/plugins/codex-deck.terminal/routes/terminals",
+      ) &&
+      init?.method === "POST"
+    ) {
       return jsonResponse({
         id: terminalId,
         terminalId,
@@ -3398,7 +3450,11 @@ test("terminal helper routes request expected endpoints", async () => {
       });
     }
 
-    if (String(input).endsWith("/api/terminals")) {
+    if (
+      String(input).endsWith(
+        "/api/plugins/codex-deck.terminal/routes/terminals",
+      )
+    ) {
       return jsonResponse({
         terminals: [
           {
@@ -3418,7 +3474,9 @@ test("terminal helper routes request expected endpoints", async () => {
     }
 
     if (
-      String(input).includes("/api/terminals/") &&
+      String(input).includes(
+        "/api/plugins/codex-deck.terminal/routes/terminals/",
+      ) &&
       String(input).includes("/input")
     ) {
       return jsonResponse({
@@ -3434,7 +3492,9 @@ test("terminal helper routes request expected endpoints", async () => {
     }
 
     if (
-      String(input).includes("/api/terminals/") &&
+      String(input).includes(
+        "/api/plugins/codex-deck.terminal/routes/terminals/",
+      ) &&
       String(input).includes("/resize")
     ) {
       return jsonResponse({
@@ -3448,7 +3508,9 @@ test("terminal helper routes request expected endpoints", async () => {
     }
 
     if (
-      String(input).includes("/api/terminals/") &&
+      String(input).includes(
+        "/api/plugins/codex-deck.terminal/routes/terminals/",
+      ) &&
       String(input).includes("/interrupt")
     ) {
       return jsonResponse({
@@ -3462,7 +3524,9 @@ test("terminal helper routes request expected endpoints", async () => {
     }
 
     if (
-      String(input).includes("/api/terminals/") &&
+      String(input).includes(
+        "/api/plugins/codex-deck.terminal/routes/terminals/",
+      ) &&
       String(input).includes("/restart")
     ) {
       return jsonResponse({
@@ -3478,7 +3542,9 @@ test("terminal helper routes request expected endpoints", async () => {
     }
 
     if (
-      String(input).includes(`/api/terminals/${terminalId}`) &&
+      String(input).includes(
+        `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}`,
+      ) &&
       init?.method === "DELETE"
     ) {
       return jsonResponse({ ok: true });
@@ -3523,15 +3589,15 @@ test("terminal helper routes request expected endpoints", async () => {
   assert.equal(activated.seq, 10);
   assert.equal(deleted.ok, true);
   assert.deepEqual(calls, [
-    "/api/terminals:POST",
-    "/api/terminals:GET",
-    `/api/terminals/${terminalId}/binding:POST`,
-    "/api/terminals/session-roles:POST",
-    `/api/terminals/${terminalId}/input:POST`,
-    `/api/terminals/${terminalId}/resize:POST`,
-    `/api/terminals/${terminalId}/restart:POST`,
-    `/api/terminals/${terminalId}/restart?source=activate:POST`,
-    `/api/terminals/${terminalId}:DELETE`,
+    "/api/plugins/codex-deck.terminal/routes/terminals:POST",
+    "/api/plugins/codex-deck.terminal/routes/terminals:GET",
+    `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/binding:POST`,
+    "/api/plugins/codex-deck.terminal/routes/terminals/session-roles:POST",
+    `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/input:POST`,
+    `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/resize:POST`,
+    `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/restart:POST`,
+    `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/restart?source=activate:POST`,
+    `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}:DELETE`,
   ]);
 });
 
@@ -3554,7 +3620,7 @@ test("deleteTerminal forwards deleteBoundSession query when requested", async ()
   assert.equal(deleted.ok, true);
   assert.deepEqual(deleted.deletedSessionIds, ["session-1"]);
   assert.deepEqual(calls, [
-    `/api/terminals/${terminalId}?deleteBoundSession=true:DELETE`,
+    `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}?deleteBoundSession=true:DELETE`,
   ]);
 });
 
@@ -3565,7 +3631,10 @@ test("terminal message action helper route requests expected endpoint", async ()
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(`${String(input)}:${init?.method ?? "GET"}`);
 
-    if (String(input) === `/api/terminals/${terminalId}/message-action`) {
+    if (
+      String(input) ===
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/message-action`
+    ) {
       return jsonResponse({
         terminalId,
         sessionId,
@@ -3593,7 +3662,9 @@ test("terminal message action helper route requests expected endpoint", async ()
   });
 
   assert.equal(actionPersisted.stepActions[0]?.decision, "rejected");
-  assert.deepEqual(calls, [`/api/terminals/${terminalId}/message-action:POST`]);
+  assert.deepEqual(calls, [
+    `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/message-action:POST`,
+  ]);
 });
 
 test("sendTerminalChatAction requests expected endpoint", async () => {
@@ -3602,7 +3673,10 @@ test("sendTerminalChatAction requests expected endpoint", async () => {
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(`${String(input)}:${init?.method ?? "GET"}`);
 
-    if (String(input) === `/api/terminals/${terminalId}/chat-action`) {
+    if (
+      String(input) ===
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/chat-action`
+    ) {
       return jsonResponse({
         status: "completed",
         action: "send",
@@ -3631,7 +3705,9 @@ test("sendTerminalChatAction requests expected endpoint", async () => {
 
   assert.equal(response.status, "completed");
   assert.equal(response.turnId, "turn-1");
-  assert.deepEqual(calls, [`/api/terminals/${terminalId}/chat-action:POST`]);
+  assert.deepEqual(calls, [
+    `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/chat-action:POST`,
+  ]);
 });
 
 test("getSystemContext requests expected endpoint", async () => {

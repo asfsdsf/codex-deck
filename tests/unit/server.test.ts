@@ -100,12 +100,24 @@ async function assertSamePath(actualPath: string, expectedPath: string) {
   assert.equal(await realpath(actualPath), await realpath(expectedPath));
 }
 
+/** Plugin routes (the pane built-ins) exist once the plugin host started. */
+async function requestApp(
+  server: ReturnType<typeof createServer>,
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
+  if (path.startsWith("/api/plugins/")) {
+    await server.initialize();
+  }
+  return server.app.request(path, init);
+}
+
 async function requestJson(
   server: ReturnType<typeof createServer>,
   path: string,
   init?: RequestInit,
 ): Promise<{ status: number; body: unknown }> {
-  const response = await server.app.request(path, init);
+  const response = await requestApp(server, path, init);
   const body = await response.json();
   return {
     status: response.status,
@@ -297,7 +309,7 @@ test("server routes return sessions/projects/conversation/context and fix dangli
       ["turn-1"],
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -385,7 +397,7 @@ test("deep search skips sessions whose only match is a hidden answer", async () 
     assert.deepEqual(await search("plain visible"), [plainHiddenId]);
     assert.deepEqual(await search("compressed visible"), [compressedHiddenId]);
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -456,7 +468,7 @@ test("provider model fetch route delegates discovery to the Codex app-server cli
     });
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -565,7 +577,7 @@ test("conversation message edit route updates paired user history records", asyn
     assert.equal(restartCount, 1);
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -638,7 +650,7 @@ test("conversation chunk route returns bounded chunks with offsets", async () =>
       true,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -676,7 +688,7 @@ test("conversation stream emits bounded bootstrap batches", async () => {
     assert.equal(typeof payload.nextOffset, "number");
     assert.equal(payload.done, false);
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -697,7 +709,7 @@ test("conversation SSE resets when a tail bootstrap refers to a replaced file", 
     const events = await readSseEvents(response, ["reset"]);
     assert.equal(events[0]?.event, "reset");
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -785,7 +797,7 @@ test("sessions stream carries sessions, terminals, and workflows snapshots", asy
     assert.deepEqual(workflows, []);
   } finally {
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -865,7 +877,7 @@ test("sessions stream forwards codex app-server retry events", async () => {
     });
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -937,7 +949,7 @@ test("sessions stream forwards codex app-server live delta events", async () => 
     });
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -984,8 +996,9 @@ test("terminal stream accepts terminal-only subscriptions", async () => {
     setLocalTerminalManagerForTests(manager);
     await loadStorage();
 
-    const response = await server.app.request(
-      `/api/terminals/${terminalId}/stream?fromSeq=0`,
+    const response = await requestApp(
+      server,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/stream?fromSeq=0`,
     );
     assert.equal(response.status, 200);
 
@@ -996,7 +1009,7 @@ test("terminal stream accepts terminal-only subscriptions", async () => {
     );
   } finally {
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -1020,7 +1033,7 @@ test("server returns 404 when fixing dangling for unknown session", async () => 
       /session file not found/i,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -1075,7 +1088,7 @@ test("server delete and exists routes remove a session", async () => {
       false,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -1101,7 +1114,7 @@ test("server delete route returns 404 when session does not exist", async () => 
       /session not found/i,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -1122,19 +1135,23 @@ test("workflow create route creates an empty workflow without requiring the code
     runGit(projectDir, ["add", "README.md"]);
     runGit(projectDir, ["commit", "-m", "base"]);
 
-    const createResponse = await requestJson(server, "/api/workflows/create", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const createResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows/create",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "feature-delivery",
+          request: "Empty workflow scaffold",
+          projectRoot: projectDir,
+          workflowId: "feature-delivery",
+          tasksJson: "[]",
+        }),
       },
-      body: JSON.stringify({
-        title: "feature-delivery",
-        request: "Empty workflow scaffold",
-        projectRoot: projectDir,
-        workflowId: "feature-delivery",
-        tasksJson: "[]",
-      }),
-    });
+    );
     assert.equal(createResponse.status, 200);
 
     const created = createResponse.body as {
@@ -1208,7 +1225,10 @@ test("workflow create route creates an empty workflow without requiring the code
     assert.equal(registryPayload.workflow?.title, "feature-delivery");
     assert.equal(registryPayload.taskCounts?.total, 0);
 
-    const listResponse = await requestJson(server, "/api/workflows");
+    const listResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows",
+    );
     assert.equal(listResponse.status, 200);
     assert.equal(
       (
@@ -1218,7 +1238,7 @@ test("workflow create route creates an empty workflow without requiring the code
       true,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -1408,7 +1428,10 @@ test("workflow routes list detail logs and preview using registry data", async (
 
     await loadStorage();
 
-    const listResponse = await requestJson(server, "/api/workflows");
+    const listResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows",
+    );
     assert.equal(listResponse.status, 200);
     const listed =
       (
@@ -1466,7 +1489,7 @@ test("workflow routes list detail logs and preview using registry data", async (
 
     const detailResponse = await requestJson(
       server,
-      `/api/workflows/${encodeURIComponent(workflowKey as string)}`,
+      `/api/plugins/codex-deck.workflow/routes/workflows/${encodeURIComponent(workflowKey as string)}`,
     );
     assert.equal(detailResponse.status, 200);
     assert.equal(
@@ -1488,7 +1511,7 @@ test("workflow routes list detail logs and preview using registry data", async (
     );
     const mainSessionWorkflowResponse = await requestJson(
       server,
-      `/api/workflows/by-session/${encodeURIComponent(SESSION_ID)}`,
+      `/api/plugins/codex-deck.workflow/routes/workflows/by-session/${encodeURIComponent(SESSION_ID)}`,
     );
     assert.equal(mainSessionWorkflowResponse.status, 200);
     assert.equal(
@@ -1532,7 +1555,7 @@ test("workflow routes list detail logs and preview using registry data", async (
     );
     const taskSessionWorkflowResponse = await requestJson(
       server,
-      `/api/workflows/by-session/${encodeURIComponent(TASK_SESSION_ID)}`,
+      `/api/plugins/codex-deck.workflow/routes/workflows/by-session/${encodeURIComponent(TASK_SESSION_ID)}`,
     );
     assert.equal(taskSessionWorkflowResponse.status, 200);
     assert.equal(
@@ -1562,7 +1585,7 @@ test("workflow routes list detail logs and preview using registry data", async (
 
     const bindResponse = await requestJson(
       server,
-      `/api/workflows/${encodeURIComponent(workflowKey as string)}/bound-session`,
+      `/api/plugins/codex-deck.workflow/routes/workflows/${encodeURIComponent(workflowKey as string)}/bound-session`,
       {
         method: "POST",
         headers: {
@@ -1579,7 +1602,7 @@ test("workflow routes list detail logs and preview using registry data", async (
 
     const reboundDetailResponse = await requestJson(
       server,
-      `/api/workflows/${encodeURIComponent(workflowKey as string)}`,
+      `/api/plugins/codex-deck.workflow/routes/workflows/${encodeURIComponent(workflowKey as string)}`,
     );
     assert.equal(reboundDetailResponse.status, 200);
     assert.equal(
@@ -1667,7 +1690,7 @@ test("workflow routes list detail logs and preview using registry data", async (
     );
     const boundSessionWorkflowResponse = await requestJson(
       server,
-      "/api/workflows/by-session/bound-session-1",
+      "/api/plugins/codex-deck.workflow/routes/workflows/by-session/bound-session-1",
     );
     assert.equal(boundSessionWorkflowResponse.status, 200);
     assert.equal(
@@ -1694,7 +1717,7 @@ test("workflow routes list detail logs and preview using registry data", async (
     );
     const missingSessionWorkflowResponse = await requestJson(
       server,
-      "/api/workflows/by-session/missing-session",
+      "/api/plugins/codex-deck.workflow/routes/workflows/by-session/missing-session",
     );
     assert.equal(missingSessionWorkflowResponse.status, 200);
     assert.equal(
@@ -1707,7 +1730,7 @@ test("workflow routes list detail logs and preview using registry data", async (
     );
     const sessionRolesResponse = await requestJson(
       server,
-      "/api/workflows/session-roles",
+      "/api/plugins/codex-deck.workflow/routes/workflows/session-roles",
       {
         method: "POST",
         headers: {
@@ -1755,7 +1778,7 @@ test("workflow routes list detail logs and preview using registry data", async (
 
     const clearBindResponse = await requestJson(
       server,
-      `/api/workflows/${encodeURIComponent(workflowKey as string)}/bound-session`,
+      `/api/plugins/codex-deck.workflow/routes/workflows/${encodeURIComponent(workflowKey as string)}/bound-session`,
       {
         method: "POST",
         headers: {
@@ -1805,7 +1828,7 @@ test("workflow routes list detail logs and preview using registry data", async (
 
     const mainLogResponse = await requestJson(
       server,
-      `/api/workflows/${encodeURIComponent(workflowKey as string)}/log?scope=scheduler`,
+      `/api/plugins/codex-deck.workflow/routes/workflows/${encodeURIComponent(workflowKey as string)}/log?scope=scheduler`,
     );
     assert.equal(mainLogResponse.status, 200);
     assert.equal(
@@ -1815,7 +1838,7 @@ test("workflow routes list detail logs and preview using registry data", async (
 
     const daemonStatusResponse = await requestJson(
       server,
-      "/api/workflows/daemon-status",
+      "/api/plugins/codex-deck.workflow/routes/workflows/daemon-status",
     );
     assert.equal(daemonStatusResponse.status, 200);
     assert.equal(
@@ -1826,7 +1849,7 @@ test("workflow routes list detail logs and preview using registry data", async (
     if (hasWorkflowCommandTooling()) {
       const previewResponse = await requestJson(
         server,
-        `/api/workflows/${encodeURIComponent(workflowKey as string)}/merge-preview`,
+        `/api/plugins/codex-deck.workflow/routes/workflows/${encodeURIComponent(workflowKey as string)}/merge-preview`,
         { method: "POST" },
       );
       assert.equal(
@@ -1846,7 +1869,7 @@ test("workflow routes list detail logs and preview using registry data", async (
 
     const deleteResponse = await requestJson(
       server,
-      `/api/workflows/${encodeURIComponent(workflowKey as string)}`,
+      `/api/plugins/codex-deck.workflow/routes/workflows/${encodeURIComponent(workflowKey as string)}`,
       { method: "DELETE" },
     );
     assert.equal(
@@ -1906,14 +1929,17 @@ test("workflow routes list detail logs and preview using registry data", async (
         .trim(),
       "",
     );
-    const deletedListResponse = await requestJson(server, "/api/workflows");
+    const deletedListResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows",
+    );
     assert.equal(deletedListResponse.status, 200);
     assert.deepEqual(
       (deletedListResponse.body as { workflows?: unknown[] }).workflows ?? [],
       [],
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -2047,7 +2073,10 @@ test("workflow list refreshes stale registry bound session from canonical workfl
 
     await loadStorage();
 
-    const listResponse = await requestJson(server, "/api/workflows");
+    const listResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows",
+    );
     assert.equal(listResponse.status, 200);
     assert.equal(
       (
@@ -2058,7 +2087,10 @@ test("workflow list refreshes stale registry bound session from canonical workfl
       "bound-session-from-canonical",
     );
 
-    const detailResponse = await requestJson(server, "/api/workflows/demo-key");
+    const detailResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows/demo-key",
+    );
     assert.equal(detailResponse.status, 200);
     assert.equal(
       (detailResponse.body as { boundSessionId?: string | null })
@@ -2107,7 +2139,7 @@ test("workflow list refreshes stale registry bound session from canonical workfl
     } else {
       process.env.CODEX_HOME = previousCodexHome;
     }
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -2209,7 +2241,7 @@ test("workflow delete route can remove bound, scheduler, and task sessions toget
 
     const deleteResponse = await requestJson(
       server,
-      "/api/workflows/delete-flow?deleteSessions=true",
+      "/api/plugins/codex-deck.workflow/routes/workflows/delete-flow?deleteSessions=true",
       { method: "DELETE" },
     );
     assert.equal(deleteResponse.status, 200);
@@ -2231,7 +2263,7 @@ test("workflow delete route can remove bound, scheduler, and task sessions toget
       false,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -2304,7 +2336,7 @@ test("workflow session endpoints ignore malformed session index files for other 
 
     const bySessionResponse = await requestJson(
       server,
-      "/api/workflows/by-session/foreign-session",
+      "/api/plugins/codex-deck.workflow/routes/workflows/by-session/foreign-session",
     );
     assert.equal(bySessionResponse.status, 200);
     assert.equal(
@@ -2318,7 +2350,7 @@ test("workflow session endpoints ignore malformed session index files for other 
 
     const sessionRolesResponse = await requestJson(
       server,
-      "/api/workflows/session-roles",
+      "/api/plugins/codex-deck.workflow/routes/workflows/session-roles",
       {
         method: "POST",
         headers: {
@@ -2340,7 +2372,7 @@ test("workflow session endpoints ignore malformed session index files for other 
     );
   } finally {
     process.chdir(previousCwd);
-    server.stop();
+    await server.stop();
     await rm(projectDir, { recursive: true, force: true });
     await cleanup();
   }
@@ -2437,7 +2469,10 @@ test("workflow read routes tolerate unavailable backfill tooling", async () => {
 
     process.env.PYTHON_BIN = "definitely-not-a-python-binary";
 
-    const listResponse = await requestJson(server, "/api/workflows");
+    const listResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows",
+    );
     assert.equal(listResponse.status, 200);
     assert.equal(
       (
@@ -2458,7 +2493,7 @@ test("workflow read routes tolerate unavailable backfill tooling", async () => {
 
     const bySessionResponse = await requestJson(
       server,
-      `/api/workflows/by-session/${encodeURIComponent(sessionId)}`,
+      `/api/plugins/codex-deck.workflow/routes/workflows/by-session/${encodeURIComponent(sessionId)}`,
     );
     assert.equal(bySessionResponse.status, 200);
     assert.equal(
@@ -2475,7 +2510,7 @@ test("workflow read routes tolerate unavailable backfill tooling", async () => {
     } else {
       process.env.PYTHON_BIN = previousPythonBin;
     }
-    server.stop();
+    await server.stop();
     await rm(projectDir, { recursive: true, force: true });
     await cleanup();
   }
@@ -2673,7 +2708,10 @@ test("workflow session index keeps the first workflow for a shared session", asy
 
     await loadStorage();
 
-    const listResponse = await requestJson(server, "/api/workflows");
+    const listResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows",
+    );
     assert.equal(listResponse.status, 200);
 
     const sessionIndexText = await readFile(
@@ -2705,7 +2743,7 @@ test("workflow session index keeps the first workflow for a shared session", asy
     } else {
       process.env.CODEX_HOME = previousCodexHome;
     }
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -2806,18 +2844,25 @@ test("workflow routes stay available to the CLI internal proxy in remote mode", 
     process.env.CODEX_HOME = rootDir;
     await loadStorage();
 
-    const directResponse = await requestJson(server, "/api/workflows");
+    const directResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows",
+    );
     assert.equal(directResponse.status, 501);
     assert.equal(
       (directResponse.body as { error?: string }).error,
       "Workflow pane is unavailable in remote mode.",
     );
 
-    const proxiedResponse = await requestJson(server, "/api/workflows", {
-      headers: {
-        [INTERNAL_REMOTE_PROXY_ACCESS_HEADER]: proxyAccessToken,
+    const proxiedResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.workflow/routes/workflows",
+      {
+        headers: {
+          [INTERNAL_REMOTE_PROXY_ACCESS_HEADER]: proxyAccessToken,
+        },
       },
-    });
+    );
     assert.equal(proxiedResponse.status, 200);
     assert.equal(
       (
@@ -2838,7 +2883,7 @@ test("workflow routes stay available to the CLI internal proxy in remote mode", 
 
     const proxiedDetailResponse = await requestJson(
       server,
-      "/api/workflows/demo-key",
+      "/api/plugins/codex-deck.workflow/routes/workflows/demo-key",
       {
         headers: {
           [INTERNAL_REMOTE_PROXY_ACCESS_HEADER]: proxyAccessToken,
@@ -2856,7 +2901,7 @@ test("workflow routes stay available to the CLI internal proxy in remote mode", 
     } else {
       process.env.CODEX_HOME = previousCodexHome;
     }
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -3148,7 +3193,7 @@ test("server file-tree and file-content endpoints return project files safely", 
       "Last-turn diff is unavailable without a session.",
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -3227,7 +3272,7 @@ test("server file routes resolve project path from thread summary before session
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -3371,15 +3416,22 @@ test("terminal routes return snapshot, control responses, and stream events", as
     setLocalTerminalManagerForTests(manager);
     await loadStorage();
 
-    const initialList = await requestJson(server, "/api/terminals");
+    const initialList = await requestJson(
+      server,
+      "/api/plugins/codex-deck.terminal/routes/terminals",
+    );
     assert.equal(initialList.status, 200);
     assert.deepEqual(initialList.body, { terminals: [] });
 
-    const started = await requestJson(server, "/api/terminals", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd: "/repo/app" }),
-    });
+    const started = await requestJson(
+      server,
+      "/api/plugins/codex-deck.terminal/routes/terminals",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: "/repo/app" }),
+      },
+    );
     assert.equal(started.status, 200);
     assert.equal(
       (started.body as { terminalId?: string }).terminalId,
@@ -3388,7 +3440,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const inputMissing = await requestJson(
       server,
-      `/api/terminals/${terminalId}/input`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/input`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3399,7 +3451,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const inputResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/input`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/input`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3416,7 +3468,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const resizeInvalid = await requestJson(
       server,
-      `/api/terminals/${terminalId}/resize`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/resize`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3427,7 +3479,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const resizeResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/resize`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/resize`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3439,7 +3491,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const restartResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/restart`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/restart`,
       {
         method: "POST",
       },
@@ -3450,25 +3502,25 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const invalidStream = await requestJson(
       server,
-      `/api/terminals/${terminalId}/stream?fromSeq=-1`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/stream?fromSeq=-1`,
     );
     assert.equal(invalidStream.status, 400);
 
     const invalidEvents = await requestJson(
       server,
-      `/api/terminals/${terminalId}/events?fromSeq=-1`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/events?fromSeq=-1`,
     );
     assert.equal(invalidEvents.status, 400);
 
     const invalidEventsWait = await requestJson(
       server,
-      `/api/terminals/${terminalId}/events?fromSeq=0&waitMs=-1`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/events?fromSeq=0&waitMs=-1`,
     );
     assert.equal(invalidEventsWait.status, 400);
 
     const eventBatch = await requestJson(
       server,
-      `/api/terminals/${terminalId}/events?fromSeq=0`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/events?fromSeq=0`,
     );
     assert.equal(eventBatch.status, 200);
     assert.deepEqual(eventBatch.body, {
@@ -3480,7 +3532,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const resetBatch = await requestJson(
       server,
-      `/api/terminals/${terminalId}/events?fromSeq=999`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/events?fromSeq=999`,
     );
     assert.equal(resetBatch.status, 200);
     assert.deepEqual(resetBatch.body, {
@@ -3501,7 +3553,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const claimResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/claim-write`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/claim-write`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3516,7 +3568,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const blockedInput = await requestJson(
       server,
-      `/api/terminals/${terminalId}/input?clientId=client-b`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/input?clientId=client-b`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3527,7 +3579,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const blockedResize = await requestJson(
       server,
-      `/api/terminals/${terminalId}/resize?clientId=client-b`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/resize?clientId=client-b`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3538,7 +3590,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const ownerResize = await requestJson(
       server,
-      `/api/terminals/${terminalId}/resize?clientId=client-a`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/resize?clientId=client-a`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3550,14 +3602,14 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const blockedRestart = await requestJson(
       server,
-      `/api/terminals/${terminalId}/restart?clientId=client-b`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/restart?clientId=client-b`,
       { method: "POST" },
     );
     assert.equal(blockedRestart.status, 403);
 
     const ownerInput = await requestJson(
       server,
-      `/api/terminals/${terminalId}/input?clientId=client-a`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/input?clientId=client-a`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3568,7 +3620,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const releaseResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/release-write`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/release-write`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3583,7 +3635,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const afterReleaseInput = await requestJson(
       server,
-      `/api/terminals/${terminalId}/input?clientId=client-b`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/input?clientId=client-b`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3594,7 +3646,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
 
     const closeResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}`,
       { method: "DELETE" },
     );
     assert.equal(closeResponse.status, 200);
@@ -3605,7 +3657,7 @@ test("terminal routes return snapshot, control responses, and stream events", as
     assert.equal(closeCalls, 1);
   } finally {
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -3691,7 +3743,7 @@ test("terminal binding routes persist bindings and expose terminal session roles
 
     const bindResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/binding`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/binding`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3704,7 +3756,10 @@ test("terminal binding routes persist bindings and expose terminal session roles
       terminalSessionId,
     );
 
-    const listResponse = await requestJson(server, "/api/terminals");
+    const listResponse = await requestJson(
+      server,
+      "/api/plugins/codex-deck.terminal/routes/terminals",
+    );
     assert.equal(listResponse.status, 200);
     assert.equal(
       (
@@ -3717,7 +3772,7 @@ test("terminal binding routes persist bindings and expose terminal session roles
 
     const roleResponse = await requestJson(
       server,
-      "/api/terminals/session-roles",
+      "/api/plugins/codex-deck.terminal/routes/terminals/session-roles",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3753,7 +3808,7 @@ test("terminal binding routes persist bindings and expose terminal session roles
 
     const conflictResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/binding`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/binding`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3769,7 +3824,7 @@ test("terminal binding routes persist bindings and expose terminal session roles
     assert.match(storedBindingText, /terminal-session-1/);
   } finally {
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -3854,7 +3909,7 @@ test("terminal delete route can remove the bound session together", async () => 
 
     const bindResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/binding`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/binding`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3865,7 +3920,7 @@ test("terminal delete route can remove the bound session together", async () => 
 
     const deleteResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}?deleteBoundSession=true`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}?deleteBoundSession=true`,
       { method: "DELETE" },
     );
     assert.equal(deleteResponse.status, 200);
@@ -3880,7 +3935,7 @@ test("terminal delete route can remove the bound session together", async () => 
     );
   } finally {
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -4008,7 +4063,7 @@ test("terminal message action route derives artifacts under codex home and delet
 
     const actionPersisted = await requestJson(
       server,
-      `/api/terminals/${terminalId}/message-action`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/message-action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4055,14 +4110,18 @@ test("terminal message action route derives artifacts under codex home and delet
       updatedAt: planActionBlock?.stepActions?.[0]?.updatedAt,
     });
 
-    const deleted = await requestJson(server, `/api/terminals/${terminalId}`, {
-      method: "DELETE",
-    });
+    const deleted = await requestJson(
+      server,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}`,
+      {
+        method: "DELETE",
+      },
+    );
     assert.equal(deleted.status, 200);
     assert.equal(existsSync(manifestPath), false);
   } finally {
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -4158,7 +4217,7 @@ test("terminal message action route does not create frozen blocks while approvin
 
     const actionPersisted = await requestJson(
       server,
-      `/api/terminals/${terminalId}/message-action`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/message-action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4204,7 +4263,7 @@ test("terminal message action route does not create frozen blocks while approvin
     assert.equal(planActionBlock?.stepActions?.[0]?.decision, "approved");
   } finally {
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -4310,15 +4369,19 @@ test("terminal chat action send route freezes terminal output and forwards the e
     setCodexAppServerClientForTests(mockClient);
     await loadStorage();
 
-    await requestJson(server, `/api/terminals/${terminalId}/binding`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId }),
-    });
+    await requestJson(
+      server,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/binding`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      },
+    );
 
     const response = await requestJson(
       server,
-      `/api/terminals/${terminalId}/chat-action`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/chat-action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4383,7 +4446,7 @@ test("terminal chat action send route freezes terminal output and forwards the e
   } finally {
     setCodexAppServerClientForTests(null);
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -4483,15 +4546,19 @@ test("terminal restart route sends the restart notice immediately for default re
     setCodexAppServerClientForTests(mockClient);
     await loadStorage();
 
-    await requestJson(server, `/api/terminals/${terminalId}/binding`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId }),
-    });
+    await requestJson(
+      server,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/binding`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      },
+    );
 
     const restartResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/restart`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/restart`,
       { method: "POST" },
     );
 
@@ -4507,7 +4574,7 @@ test("terminal restart route sends the restart notice immediately for default re
   } finally {
     setLocalTerminalManagerForTests(null);
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -4607,15 +4674,19 @@ test("terminal activate restart defers the restart notice until the next send an
     setCodexAppServerClientForTests(mockClient);
     await loadStorage();
 
-    await requestJson(server, `/api/terminals/${terminalId}/binding`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId }),
-    });
+    await requestJson(
+      server,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/binding`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      },
+    );
 
     const activateResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/restart?source=activate`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/restart?source=activate`,
       { method: "POST" },
     );
 
@@ -4624,7 +4695,7 @@ test("terminal activate restart defers the restart notice until the next send an
 
     const firstSendResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/chat-action`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/chat-action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4646,7 +4717,7 @@ test("terminal activate restart defers the restart notice until the next send an
 
     const secondSendResponse = await requestJson(
       server,
-      `/api/terminals/${terminalId}/chat-action`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/chat-action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4668,7 +4739,7 @@ test("terminal activate restart defers the restart notice until the next send an
   } finally {
     setLocalTerminalManagerForTests(null);
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -4771,11 +4842,15 @@ test("terminal chat action send route appends immutable frozen blocks for succes
     setCodexAppServerClientForTests(mockClient);
     await loadStorage();
 
-    await requestJson(server, `/api/terminals/${terminalId}/binding`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId }),
-    });
+    await requestJson(
+      server,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/binding`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId }),
+      },
+    );
 
     for (const text of [
       "Describe the current directory.",
@@ -4783,7 +4858,7 @@ test("terminal chat action send route appends immutable frozen blocks for succes
     ]) {
       const response = await requestJson(
         server,
-        `/api/terminals/${terminalId}/chat-action`,
+        `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/chat-action`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -4841,7 +4916,7 @@ test("terminal chat action send route appends immutable frozen blocks for succes
   } finally {
     setCodexAppServerClientForTests(null);
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -4935,7 +5010,7 @@ test("terminal chat action init route requests skill installation before creatin
 
     const response = await requestJson(
       server,
-      `/api/terminals/${terminalId}/chat-action`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/chat-action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4957,7 +5032,7 @@ test("terminal chat action init route requests skill installation before creatin
   } finally {
     setCodexAppServerClientForTests(null);
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -5072,7 +5147,7 @@ test("terminal chat action init route creates, boots, and binds a session after 
 
     const response = await requestJson(
       server,
-      `/api/terminals/${terminalId}/chat-action`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/chat-action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5138,7 +5213,7 @@ test("terminal chat action init route creates, boots, and binds a session after 
   } finally {
     setCodexAppServerClientForTests(null);
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -5174,7 +5249,7 @@ test("system context route returns host release metadata", async () => {
       "string",
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -5343,7 +5418,7 @@ test("codex thread creation and message endpoints validate payloads", async () =
     );
     assert.equal(invalidCollaboration.status, 400);
   } finally {
-    server.stop();
+    await server.stop();
     await rm(tempDir, { recursive: true, force: true });
     await cleanup();
   }
@@ -5399,7 +5474,7 @@ test("codex thread creation expands home shorthand cwd", async () => {
     assert.equal(capturedCwd, homedir());
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -5549,7 +5624,7 @@ test("state/interrupt/user-input routes validate ids and payload shapes", async 
     );
     assert.equal(invalidThreadSummaryBody.status, 400);
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -5619,7 +5694,7 @@ test("session routes validate missing session ids", async () => {
       /session id is required/i,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -5708,7 +5783,7 @@ test("session diff route returns git unstaged and staged file changes", async ()
       /untracked line/,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await rm(repoDir, { recursive: true, force: true });
     await cleanup();
   }
@@ -5740,7 +5815,7 @@ test("workspace Git routes report branch and staging state and validate Git acti
 
     const status = await requestJson(
       server,
-      `/api/sessions/${SESSION_ID}/git/status`,
+      `/api/plugins/codex-deck.git/routes/sessions/${SESSION_ID}/git/status`,
     );
     assert.equal(status.status, 200);
     const statusBody = status.body as {
@@ -5766,7 +5841,7 @@ test("workspace Git routes report branch and staging state and validate Git acti
 
     const unsafeStage = await requestJson(
       server,
-      `/api/sessions/${SESSION_ID}/git/action`,
+      `/api/plugins/codex-deck.git/routes/sessions/${SESSION_ID}/git/action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5777,7 +5852,7 @@ test("workspace Git routes report branch and staging state and validate Git acti
 
     const stage = await requestJson(
       server,
-      `/api/sessions/${SESSION_ID}/git/action`,
+      `/api/plugins/codex-deck.git/routes/sessions/${SESSION_ID}/git/action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5795,7 +5870,7 @@ test("workspace Git routes report branch and staging state and validate Git acti
 
     const commit = await requestJson(
       server,
-      `/api/sessions/${SESSION_ID}/git/action`,
+      `/api/plugins/codex-deck.git/routes/sessions/${SESSION_ID}/git/action`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5814,7 +5889,7 @@ test("workspace Git routes report branch and staging state and validate Git acti
       /commit staged workspace change/,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await rm(repoDir, { recursive: true, force: true });
     await cleanup();
   }
@@ -5827,7 +5902,7 @@ test("workspace Git routes page the commit graph, read patches and run history a
   const repoDir = await mkdtemp(join(tmpdir(), "server-git-graph-repo-"));
   const git = (args: string[]) =>
     execFileSync("git", args, { cwd: repoDir, encoding: "utf-8" }).trim();
-  const base = `/api/sessions/${SESSION_ID}/git`;
+  const base = `/api/plugins/codex-deck.git/routes/sessions/${SESSION_ID}/git`;
 
   try {
     runGit(repoDir, ["init"]);
@@ -6043,7 +6118,7 @@ test("workspace Git routes page the commit graph, read patches and run history a
       400,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await rm(repoDir, { recursive: true, force: true });
     await cleanup();
   }
@@ -6101,7 +6176,7 @@ test("session diff last-turn mode falls back to changes since last user input", 
       false,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -6156,7 +6231,7 @@ test("terminal run routes return run list and run output", async () => {
     assert.match(output, /line one/);
     assert.match(output, /\$ pwd/);
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -6185,7 +6260,7 @@ test("terminal run output route returns 404 for unknown process id", async () =>
       /not found/i,
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -6265,7 +6340,7 @@ test("terminal run output route merges live app-server deltas", async () => {
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -6324,7 +6399,7 @@ test("terminal runs clean route calls app-server cleanup operation", async () =>
     assert.deepEqual(cleanedThreads, [SESSION_ID]);
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -6365,7 +6440,7 @@ test("terminal run routes parse exec_command_end-only records", async () => {
     );
     assert.equal(outputResponse.status, 404);
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -6483,7 +6558,7 @@ test("skills routes list session-scoped skills and update enabled state", async 
     ]);
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -6542,7 +6617,7 @@ test("message route rejects invalid collaboration mode payload shapes", async ()
     );
     assert.equal(invalidDeveloperInstructions.status, 400);
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -6612,7 +6687,7 @@ test("message route forwards serviceTier to app-server", async () => {
     assert.equal(capturedEffort, "ultra");
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -6706,7 +6781,7 @@ test("message route strips null collaboration mode overrides before forwarding",
     ]);
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7019,7 +7094,7 @@ test("thread management routes forward rename/fork/archive/compact/agent request
     ]);
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7267,7 +7342,7 @@ test("agent routes enforce descendants and forward parent-mediated actions", asy
     assert.deepEqual(waitConfigCwds, ["/repo", "/repo", "/repo"]);
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7287,7 +7362,7 @@ test("conversation route returns empty list for unknown session", async () => {
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, []);
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7363,7 +7438,7 @@ test("thread state route keeps an accepted first turn running before startup not
   } finally {
     setCodexAppServerClientForTests(null);
     await client.close();
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7425,7 +7500,7 @@ test("thread state route preserves non-generating state when session log has no 
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7496,7 +7571,7 @@ test("thread state route includes live provider details for api key auth", async
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7563,7 +7638,7 @@ test("thread state route hides provider details for login auth", async () => {
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7634,7 +7709,7 @@ test("thread state route includes provider details for env-key-backed auth witho
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7705,7 +7780,7 @@ test("thread state route returns unavailable-ready provider fields for non-login
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7768,7 +7843,7 @@ test("thread state route clears ambiguous generating state when session log has 
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7830,7 +7905,7 @@ test("thread state route preserves ambiguous generating state when session log s
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7868,7 +7943,7 @@ test("thread state route falls back to session wait state when session log shows
       "inProgress",
     );
   } finally {
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7934,7 +8009,7 @@ test("thread state route degrades unknown rpc errors and reports dangling state 
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -7984,7 +8059,7 @@ test("user-input requests route returns empty list on backend client failure", a
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -8036,7 +8111,7 @@ test("approval requests route returns empty list on backend client failure", asy
     );
   } finally {
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -8132,7 +8207,7 @@ test("numbered conversation SSE fans out streaming and completion under the same
     controllers.forEach((controller) => controller.abort());
     await Promise.all(readers.map((reader) => reader.cancel().catch(() => {})));
     setCodexAppServerClientForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });
@@ -8280,7 +8355,7 @@ test("MCP elicitation routes validate answers and synchronize remote resolution"
     });
     assert.equal(invalid.status, 400);
   } finally {
-    server.stop();
+    await server.stop();
     setCodexAppServerClientForTests(null);
     await client.close();
     await cleanup();
@@ -8334,11 +8409,15 @@ test("terminal routes report a missing working directory as a bad request", asyn
     setLocalTerminalManagerForTests(manager);
     await loadStorage();
 
-    const created = await requestJson(server, "/api/terminals", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd: "/repo/missing" }),
-    });
+    const created = await requestJson(
+      server,
+      "/api/plugins/codex-deck.terminal/routes/terminals",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: "/repo/missing" }),
+      },
+    );
     assert.equal(created.status, 400);
     assert.deepEqual(created.body, {
       error: "Directory does not exist: /repo/missing",
@@ -8346,7 +8425,7 @@ test("terminal routes report a missing working directory as a bad request", asyn
 
     const restarted = await requestJson(
       server,
-      `/api/terminals/${terminalId}/restart?clientId=client-a`,
+      `/api/plugins/codex-deck.terminal/routes/terminals/${terminalId}/restart?clientId=client-a`,
       { method: "POST" },
     );
     assert.equal(restarted.status, 400);
@@ -8355,7 +8434,7 @@ test("terminal routes report a missing working directory as a bad request", asyn
     });
   } finally {
     setLocalTerminalManagerForTests(null);
-    server.stop();
+    await server.stop();
     await cleanup();
   }
 });

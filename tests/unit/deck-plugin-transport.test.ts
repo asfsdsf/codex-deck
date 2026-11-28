@@ -1,12 +1,4 @@
-import {
-  getDeckPluginRuntime,
-  getDeckPluginSource,
-  installDeckPlugin,
-  listDeckPlugins,
-  requestDeckPluginWorker,
-  setDeckPluginEnabled,
-  uninstallDeckPlugin,
-} from "../../web/deck-plugins-api";
+import { createPluginApi, pluginApi } from "../../web/deck-plugins-api";
 import {
   getActiveCodexHomeId,
   setActiveCodexHomeId,
@@ -59,16 +51,16 @@ test("plugin catalogs load while thread reads are pending and queued reads keep 
     getCodexThreadQueue("a"),
   ]);
   const catalogs = Promise.all([
-    getDeckPluginRuntime("codex-deck.manager"),
-    listDeckPlugins(),
+    pluginApi().client("example.panel"),
+    pluginApi().list(),
     getCodexPlugins(null),
   ]);
   try {
     assert.deepEqual(urls, [
       "/api/codex/threads/summaries",
       "/api/codex/threads/a/side",
-      "/api/deck/plugins/codex-deck.manager/runtime?codexHome=main",
-      "/api/deck/plugins?codexHome=main",
+      "/api/plugins/example.panel/client?codexHome=main",
+      "/api/plugins?codexHome=main",
       "/api/codex/plugins",
     ]);
     await catalogs;
@@ -177,7 +169,7 @@ test("remote polling preserves plugin status and terminal failure details in enc
   assert.deepEqual(seen, [event, failure]);
 });
 
-test("worker UI operations poll short requests and pin the original Codex home during a switch", async (t) => {
+test("long service calls poll their job and stay on the original Codex home during a switch", async (t) => {
   const previous = globalThis.fetch;
   const calls: string[] = [];
   setActiveCodexHomeId("main");
@@ -191,16 +183,67 @@ test("worker UI operations poll short requests and pin the original Codex home d
     assert.match(url, /codexHome=main$/);
     if (init?.method === "POST") {
       setActiveCodexHomeId("work");
-      return Response.json({ requestId: "job" });
+      return Response.json({ done: false, jobId: "job" });
     }
     return Response.json({ done: true, result: { connected: true } });
   };
   assert.deepEqual(
-    await requestDeckPluginWorker("example.worker", "settings.test", {}),
+    await pluginApi().callService("example.worker", "settingsTest", {}),
     { connected: true },
   );
   assert.equal(calls.length, 2);
-  assert.match(calls[1], /\/worker\/job\?/);
+  assert.match(
+    calls[0],
+    /^\/api\/plugins\/services\/example\.worker\/settingsTest\?/,
+  );
+  assert.match(calls[1], /^\/api\/plugins\/jobs\/job\?/);
+});
+
+test("first-message jobs start, read and cancel on their Codex home", async (t) => {
+  const previous = globalThis.fetch;
+  const calls: Array<[string, string]> = [];
+  t.after(() => {
+    globalThis.fetch = previous;
+  });
+  globalThis.fetch = async (input, init) => {
+    calls.push([init?.method ?? "GET", String(input)]);
+    if (String(input).startsWith("/api/plugins/first-message?"))
+      return Response.json({
+        jobId: "job-1",
+        chain: [{ pluginId: "prompt-allocator", label: null }],
+      });
+    return Response.json({
+      state: "running",
+      step: { pluginId: "prompt-allocator", label: null },
+      progress: null,
+      result: null,
+      error: null,
+    });
+  };
+  const api = createPluginApi("work");
+  assert.deepEqual(
+    await api.startFirstMessage({
+      threadId: "thread-1",
+      cwd: null,
+      model: null,
+      effort: null,
+      mode: null,
+      text: "Hello",
+      imageCount: 0,
+      audioCount: 0,
+    }),
+    {
+      jobId: "job-1",
+      chain: [{ pluginId: "prompt-allocator", label: null }],
+    },
+  );
+  assert.equal((await api.readFirstMessage("job-1")).state, "running");
+  await api.cancelFirstMessage("job-1");
+  assert.deepEqual(calls, [
+    ["POST", "/api/plugins/first-message?codexHome=work"],
+    ["GET", "/api/plugins/first-message/job-1?codexHome=work"],
+    ["POST", "/api/plugins/first-message/job-1/cancel?codexHome=work"],
+  ]);
 });
 
 test("plugin registry operations stay scoped to their owning Codex home", async (t) => {
@@ -214,13 +257,29 @@ test("plugin registry operations stay scoped to their owning Codex home", async 
     globalThis.fetch = previous;
   });
 
-  await listDeckPlugins("work");
-  await installDeckPlugin({ files: [] }, "work");
-  await setDeckPluginEnabled("example.plugin", false, "work");
-  await uninstallDeckPlugin("example.plugin", "work");
-  await getDeckPluginSource("example.plugin", "work");
+  const api = createPluginApi("work");
+  await api.list();
+  await api.install({ files: [] });
+  await api.setEnabled("example.plugin", false);
+  await api.restart("example.plugin");
+  await api.logs("example.plugin");
+  await api.uninstall("example.plugin");
+  await api.source("example.plugin");
+  await api.sourceFile("example.plugin", "client.mjs");
 
-  assert.equal(urls.length, 5);
+  assert.deepEqual(
+    urls.map((value) => new URL(value, "http://codex-deck.local").pathname),
+    [
+      "/api/plugins",
+      "/api/plugins/install",
+      "/api/plugins/example.plugin/enabled",
+      "/api/plugins/example.plugin/restart",
+      "/api/plugins/example.plugin/logs",
+      "/api/plugins/example.plugin",
+      "/api/plugins/example.plugin/source",
+      "/api/plugins/example.plugin/source",
+    ],
+  );
   for (const value of urls)
     assert.equal(
       new URL(value, "http://codex-deck.local").searchParams.get("codexHome"),

@@ -1,0 +1,669 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import type {
+  ClientModule,
+  PluginEvent,
+  PluginSnapshot,
+} from "../../plugin-sdk";
+import type {
+  PluginEventsResponse,
+  PluginListResponse,
+} from "../../api/plugins/http-types";
+import type { PluginEventsSubscriptionOptions } from "../../web/transport/types";
+import {
+  PluginClientRegistry,
+  type PluginRegistryApi,
+} from "../../web/plugin-host/registry";
+import {
+  createPluginModuleCache,
+  PluginModuleLoader,
+  type BuiltinClientModules,
+} from "../../web/plugin-host/loader";
+import type { VisibilitySource } from "../../web/plugin-host/events";
+
+function snapshot(
+  id: string,
+  options: {
+    source?: "builtin" | "package";
+    enabled?: boolean;
+    clientRev?: string | null;
+    hash?: string;
+    hasClient?: boolean;
+  } = {},
+): PluginSnapshot {
+  const source = options.source ?? "builtin";
+  return {
+    info: {
+      id,
+      name: `${id} name`,
+      version: "1.0.0",
+      description: "",
+      source,
+      hash: options.hash ?? (source === "builtin" ? "builtin" : "h1"),
+    },
+    enabled: options.enabled ?? true,
+    canDisable: true,
+    state: { kind: "active", since: 1 },
+    provides: [],
+    inject: { required: [], optional: [] },
+    hasClient: options.hasClient ?? true,
+    clientRev: options.clientRev === undefined ? null : options.clientRev,
+    lastError: null,
+  };
+}
+
+function fakeApi(
+  overrides: Partial<PluginRegistryApi> = {},
+): PluginRegistryApi {
+  return {
+    list: async () => ({
+      homeId: "main",
+      cursor: "e1:0",
+      plugins: [],
+      packageErrors: [],
+      runner: { holder: true, pid: 1 },
+      sessionUi: {},
+    }),
+    toggle: async () => ({ ok: true }),
+    statusAction: async () => ({ ok: true }),
+    client: async (id) => {
+      throw new Error(`no client for ${id}`);
+    },
+    asset: async (id) => {
+      throw new Error(`no assets for ${id}`);
+    },
+    startServiceCall: async () => ({ done: true, result: null }),
+    readJob: async () => ({ done: false }),
+    cancelJob: async () => ({ ok: true }),
+    ...overrides,
+  };
+}
+
+const Piece = () => null;
+
+function builtinsOf(
+  modules: Record<string, ClientModule>,
+): BuiltinClientModules {
+  return Object.fromEntries(
+    Object.entries(modules).map(([id, module]) => [
+      id,
+      async () => ({ default: module }),
+    ]),
+  );
+}
+
+const alwaysVisible: VisibilitySource = {
+  isVisible: () => true,
+  subscribe: () => () => {},
+};
+
+test("apply registers contributions and dispose aborts the ctx and runs disposers LIFO", async () => {
+  const log: string[] = [];
+  const builtins = builtinsOf({
+    "codex-deck.files": {
+      async apply(ctx) {
+        ctx.panes.register("left", {
+          id: "files",
+          title: "Files",
+          component: Piece,
+        });
+        ctx.commands.register({
+          id: "files",
+          title: "Files",
+          description: "Open files",
+          run: () => {},
+        });
+        await ctx.effect(() => {
+          log.push("effect 1 setup");
+          return () => log.push("effect 1 dispose");
+        });
+        await ctx.effect(() => () => log.push("effect 2 dispose"));
+        ctx.signal.addEventListener("abort", () => log.push("abort"));
+      },
+    },
+  });
+  const registry = new PluginClientRegistry({
+    homeId: "main",
+    api: fakeApi(),
+  });
+  await registry.reconcile(
+    { plugins: [snapshot("codex-deck.files")] },
+    builtins,
+  );
+
+  assert.deepEqual(
+    registry.plugins.getSnapshot().map(({ id, status }) => ({ id, status })),
+    [{ id: "codex-deck.files", status: "active" }],
+  );
+  assert.deepEqual(
+    registry.stores.sortedPanes.left.getSnapshot().map((entry) => entry.key),
+    ["files"],
+  );
+  assert.deepEqual(
+    registry.stores.uniqueCommands.getSnapshot().map((entry) => entry.name),
+    ["/files"],
+  );
+  assert.ok(registry.contextOf("codex-deck.files"));
+
+  registry.stores.commands.subscribe(() => log.push("commands removed"));
+  registry.stores.panes.left.subscribe(() => log.push("pane removed"));
+  await registry.reconcile(
+    { plugins: [snapshot("codex-deck.files", { enabled: false })] },
+    builtins,
+  );
+
+  assert.deepEqual(log, [
+    "effect 1 setup",
+    "abort",
+    "effect 2 dispose",
+    "effect 1 dispose",
+    "commands removed",
+    "pane removed",
+  ]);
+  assert.deepEqual(registry.stores.sortedPanes.left.getSnapshot(), []);
+  assert.deepEqual(registry.plugins.getSnapshot(), []);
+  assert.equal(registry.contextOf("codex-deck.files"), null);
+});
+
+test("a registration's own Dispose removes it early and only once", async () => {
+  let dispose!: () => void;
+  const registry = new PluginClientRegistry({ homeId: "main", api: fakeApi() });
+  await registry.reconcile(
+    { plugins: [snapshot("codex-deck.slot")] },
+    builtinsOf({
+      "codex-deck.slot": {
+        apply(ctx) {
+          dispose = ctx.slots.register("session.toolbar", {
+            id: "badge",
+            component: Piece,
+          });
+          ctx.slots.register("session.toolbar", {
+            id: "first",
+            order: -1,
+            component: Piece,
+          });
+        },
+      },
+    }),
+  );
+  assert.deepEqual(
+    registry.stores
+      .slot("session.toolbar")
+      .getSnapshot()
+      .map((entry) => entry.id),
+    ["first", "badge"],
+  );
+  dispose();
+  dispose();
+  assert.deepEqual(
+    registry.stores
+      .slot("session.toolbar")
+      .getSnapshot()
+      .map((entry) => entry.id),
+    ["first"],
+  );
+  await registry.dispose();
+  assert.deepEqual(registry.stores.slot("session.toolbar").getSnapshot(), []);
+});
+
+test("a throwing apply marks only that plugin errored and drops its partial registrations", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const registry = new PluginClientRegistry({
+    homeId: "main",
+    api: fakeApi(),
+    applyTimeoutMs: 30,
+  });
+  await registry.reconcile(
+    {
+      plugins: [
+        snapshot("codex-deck.good"),
+        snapshot("codex-deck.bad"),
+        snapshot("codex-deck.missing"),
+        snapshot("codex-deck.slow"),
+        snapshot("acme.package", { source: "package", clientRev: "r1" }),
+      ],
+    },
+    {
+      ...builtinsOf({
+        "codex-deck.good": {
+          apply(ctx) {
+            ctx.panes.register("right", {
+              id: "good",
+              title: "Good",
+              component: Piece,
+            });
+          },
+        },
+        "codex-deck.bad": {
+          apply(ctx) {
+            ctx.panes.register("right", {
+              id: "bad",
+              title: "Bad",
+              component: Piece,
+            });
+            throw new Error("boom");
+          },
+        },
+        "codex-deck.slow": {
+          apply: () => new Promise<void>(() => {}),
+        },
+      }),
+      "codex-deck.missing": async () => {
+        throw new Error("chunk failed");
+      },
+    },
+  );
+
+  const states = Object.fromEntries(
+    registry.plugins
+      .getSnapshot()
+      .map((state) => [state.id, [state.status, state.error]]),
+  );
+  assert.deepEqual(states, {
+    "codex-deck.good": ["active", null],
+    "codex-deck.bad": ["error", "boom"],
+    "codex-deck.missing": ["error", "chunk failed"],
+    "codex-deck.slow": ["error", "apply() did not finish within 30 ms."],
+    "acme.package": ["error", "no client for acme.package"],
+  });
+  assert.deepEqual(
+    registry.stores.sortedPanes.right.getSnapshot().map((entry) => entry.id),
+    ["good"],
+  );
+
+  // The same revision is not retried on every snapshot.
+  await registry.reconcile({
+    plugins: [snapshot("codex-deck.good"), snapshot("codex-deck.bad")],
+  });
+  assert.equal(
+    registry.plugins
+      .getSnapshot()
+      .find((state) => state.id === "codex-deck.bad")?.status,
+    "error",
+  );
+});
+
+test("a new revision re-applies a plugin while an unchanged one is kept", async () => {
+  const applied: string[] = [];
+  const disposed: string[] = [];
+  const blobs = new Map<string, Blob>();
+  let fetches = 0;
+  const loader = new PluginModuleLoader({
+    homeId: "main",
+    cache: createPluginModuleCache(),
+    source: {
+      client: async () => {
+        fetches++;
+        return { rev: `r${fetches}`, code: `version ${fetches}` };
+      },
+      asset: async () => ({ mime: "text/plain", base64: "" }),
+    },
+    createObjectUrl: (blob) => {
+      const url = `blob:test/${blobs.size}`;
+      blobs.set(url, blob);
+      return url;
+    },
+    revokeObjectUrl: () => {},
+    importModule: async (url) => {
+      const version = (await blobs.get(url)!.text()).split("\n")[0];
+      return {
+        default: {
+          apply(ctx) {
+            applied.push(version);
+            ctx.signal.addEventListener("abort", () => disposed.push(version));
+          },
+        } satisfies ClientModule,
+      };
+    },
+  });
+  const registry = new PluginClientRegistry({
+    homeId: "main",
+    api: fakeApi(),
+    loader,
+  });
+  const plugin = (clientRev: string, hash = "h1") =>
+    snapshot("acme.demo", { source: "package", clientRev, hash });
+
+  await registry.reconcile({ plugins: [plugin("r1")] });
+  await registry.reconcile({ plugins: [plugin("r1")] });
+  assert.deepEqual(applied, ["version 1"]);
+  assert.equal(fetches, 1);
+
+  await registry.reconcile({ plugins: [plugin("r2")] });
+  assert.deepEqual(applied, ["version 1", "version 2"]);
+  assert.deepEqual(disposed, ["version 1"]);
+
+  // A package change outside client.mjs (lazy assets) re-applies too.
+  await registry.reconcile({ plugins: [plugin("r2", "h2")] });
+  assert.deepEqual(disposed, ["version 1", "version 2"]);
+  assert.equal(applied.length, 3);
+  assert.equal(registry.plugins.getSnapshot()[0].status, "active");
+});
+
+test("reconcile calls are serialized and coalesce to the newest snapshot", async () => {
+  const applied: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const registry = new PluginClientRegistry({ homeId: "main", api: fakeApi() });
+  const builtins: BuiltinClientModules = {
+    "codex-deck.a": async () => {
+      await gate;
+      return { default: { apply: () => void applied.push("a") } };
+    },
+    "codex-deck.b": async () => ({
+      default: { apply: () => void applied.push("b") },
+    }),
+  };
+  const first = registry.reconcile(
+    { plugins: [snapshot("codex-deck.a")] },
+    builtins,
+  );
+  void registry.reconcile(
+    { plugins: [snapshot("codex-deck.a", { enabled: false })] },
+    builtins,
+  );
+  const last = registry.reconcile(
+    { plugins: [snapshot("codex-deck.b")] },
+    builtins,
+  );
+  release();
+  await Promise.all([first, last]);
+  assert.deepEqual(applied, ["a", "b"]);
+  assert.deepEqual(
+    registry.plugins.getSnapshot().map((state) => state.id),
+    ["codex-deck.b"],
+  );
+});
+
+test("session toggles, tips and toasts follow the snapshot and live events; a reset refetches", async () => {
+  let subscription: PluginEventsSubscriptionOptions | null = null;
+  let lists = 0;
+  const toggles: Array<[string, string, boolean]> = [];
+  const list = (cursor: string): PluginListResponse => ({
+    homeId: "main",
+    cursor,
+    plugins: [
+      snapshot("acme.recovery", { source: "package", clientRev: "r1" }),
+    ],
+    packageErrors: [],
+    runner: { holder: true, pid: 1 },
+    sessionUi: {
+      "acme.recovery": {
+        toggles: ["t1"],
+        statuses: { t1: { phase: "waiting", reason: "Turn failed" } },
+      },
+    },
+  });
+  const registry = new PluginClientRegistry({
+    homeId: "main",
+    visibility: alwaysVisible,
+    refreshDelayMs: 0,
+    api: fakeApi({
+      list: async () => list(`e1:${++lists * 10}`),
+      toggle: async (pluginId, threadId, enabled) => {
+        toggles.push([pluginId, threadId, enabled]);
+        if (threadId === "refused") throw new Error("not permitted");
+        return { ok: true };
+      },
+    }),
+    loader: new PluginModuleLoader({
+      homeId: "main",
+      cache: createPluginModuleCache(),
+      source: {
+        client: async () => ({ rev: "r1", code: "" }),
+        asset: async () => ({ mime: "", base64: "" }),
+      },
+      createObjectUrl: () => "blob:x",
+      revokeObjectUrl: () => {},
+      importModule: async () => ({
+        default: {
+          apply(ctx) {
+            ctx.session.toggle({ label: "Auto recovery", icon: "bot" });
+            ctx.session.tip();
+          },
+        } satisfies ClientModule,
+      }),
+    }),
+    subscribeEvents: (options) => {
+      subscription = options;
+      return () => {
+        subscription = null;
+      };
+    },
+  });
+  await registry.start();
+  assert.ok(subscription);
+  const events = subscription as PluginEventsSubscriptionOptions;
+  assert.equal(events.since(), "e1:10");
+
+  const [toggle] = registry.sessionToggles.getSnapshot();
+  assert.equal(toggle.label, "Auto recovery");
+  assert.equal(toggle.isOn("t1"), true);
+  assert.deepEqual(
+    registry.sessionTips.getSnapshot()[0].statuses.t1.reason,
+    "Turn failed",
+  );
+
+  const event = (seq: number, name: string, payload: unknown): PluginEvent => ({
+    name,
+    seq,
+    epoch: "e1",
+    at: seq,
+    payload,
+    threadId: null,
+    to: null,
+    client: true,
+  });
+  const batch: PluginEventsResponse = {
+    cursor: "e1:13",
+    reset: false,
+    events: [
+      event(11, "plugin/toggle-changed", {
+        pluginId: "acme.recovery",
+        threadId: "t2",
+        enabled: true,
+      }),
+      event(12, "ui/status-changed", {
+        pluginId: "acme.recovery",
+        threadId: "t1",
+        status: null,
+      }),
+      event(13, "ui/toast", {
+        pluginId: "acme.recovery",
+        level: "warning",
+        title: "Recovery paused",
+        body: null,
+        threadId: null,
+      }),
+    ],
+  };
+  events.onBatch(batch);
+  assert.equal(registry.sessionToggles.getSnapshot()[0].isOn("t2"), true);
+  assert.deepEqual(registry.sessionTips.getSnapshot()[0].statuses, {});
+  assert.deepEqual(
+    registry.toasts
+      .getSnapshot()
+      .map(({ tone, title, message }) => ({ tone, title, message })),
+    [{ tone: "warning", title: null, message: "Recovery paused" }],
+  );
+  assert.equal(events.since(), "e1:13");
+
+  // Optimistic toggle, reverted with a toast when the server refuses.
+  await registry.sessionToggles.getSnapshot()[0].set("t3", true);
+  assert.equal(registry.sessionUi.isOn("acme.recovery", "t3"), true);
+  await assert.rejects(
+    registry.sessionToggles.getSnapshot()[0].set("refused", true),
+    /not permitted/,
+  );
+  assert.equal(registry.sessionUi.isOn("acme.recovery", "refused"), false);
+  assert.equal(registry.toasts.getSnapshot().at(-1)?.tone, "error");
+  assert.deepEqual(toggles, [
+    ["acme.recovery", "t3", true],
+    ["acme.recovery", "refused", true],
+  ]);
+
+  events.onBatch({ events: [], cursor: "e2:0", reset: true });
+  await delay(10);
+  assert.equal(lists, 2);
+  assert.equal(events.since(), "e2:0");
+  // The refetched snapshot replaced the session UI state.
+  assert.equal(registry.sessionUi.isOn("acme.recovery", "t2"), false);
+  await registry.dispose();
+  assert.equal(subscription, null);
+});
+
+test("ctx.navigate resolves own ids to registry keys and command failures become toasts", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const opened: string[] = [];
+  let ctxRef: Parameters<ClientModule["apply"]>[0] | null = null;
+  const loader = new PluginModuleLoader({
+    homeId: "main",
+    cache: createPluginModuleCache(),
+    source: {
+      client: async () => ({ rev: "r1", code: "" }),
+      asset: async () => ({ mime: "", base64: "" }),
+    },
+    createObjectUrl: () => "blob:x",
+    revokeObjectUrl: () => {},
+    importModule: async () => ({
+      default: {
+        apply(ctx) {
+          ctxRef = ctx;
+          ctx.panes.register("right", {
+            id: "board",
+            title: "Board",
+            component: Piece,
+          });
+          ctx.views.register({
+            id: "editor",
+            title: "Editor",
+            component: Piece,
+          });
+          ctx.commands.register({
+            id: "demo",
+            title: "Demo",
+            description: "Fails",
+            run: () => {
+              throw new Error("command failed");
+            },
+          });
+        },
+      } satisfies ClientModule,
+    }),
+  });
+  const registry = new PluginClientRegistry({
+    homeId: "main",
+    api: fakeApi(),
+    loader,
+  });
+  registry.setNavigator({
+    pane: (side, key) => {
+      opened.push(`${side}:${key}`);
+      return true;
+    },
+    view: (key, args) => void opened.push(`view:${key}:${args ?? ""}`),
+    settings: (id) => void opened.push(`settings:${id}`),
+  });
+  await registry.reconcile({
+    plugins: [snapshot("acme.demo", { source: "package", clientRev: "r1" })],
+  });
+  const ctx = ctxRef!;
+  assert.equal(ctx.navigate.pane("right", "board"), true);
+  assert.equal(ctx.navigate.pane("left", "board"), false);
+  ctx.navigate.view("editor", "--fast");
+  ctx.navigate.settings();
+  assert.deepEqual(opened, [
+    "right:plugin:acme.demo/board",
+    "view:acme.demo/editor:--fast",
+    "settings:acme.demo",
+  ]);
+
+  const [command] = registry.stores.uniqueCommands.getSnapshot();
+  await command.run({ args: "", context: registry.context.getSnapshot() });
+  assert.deepEqual(
+    registry.toasts
+      .getSnapshot()
+      .map(({ tone, title, message }) => ({ tone, title, message })),
+    [{ tone: "error", title: "acme.demo name", message: "command failed" }],
+  );
+  await registry.dispose();
+});
+
+test("ctx.state, ctx.context and ctx.assets are scoped to the home and released on unload", async () => {
+  const values = new Map<string, string>();
+  const revoked: string[] = [];
+  let created = 0;
+  const contexts: Array<string | null> = [];
+  const serviceCalls: Array<[string, string, string | null | undefined]> = [];
+  let ctxRef: Parameters<ClientModule["apply"]>[0] | null = null;
+  const registry = new PluginClientRegistry({
+    homeId: "work",
+    api: fakeApi({
+      startServiceCall: async (service, method, request) => {
+        serviceCalls.push([service, method, request.pluginId]);
+        return { done: true, result: "pong" };
+      },
+    }),
+    stateStorage: {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => void values.set(key, value),
+      removeItem: (key) => void values.delete(key),
+    },
+    stateEvents: null,
+    loader: new PluginModuleLoader({
+      homeId: "work",
+      cache: createPluginModuleCache(),
+      source: {
+        client: async () => ({ rev: "r1", code: "" }),
+        asset: async () => ({
+          mime: "image/svg+xml",
+          base64: Buffer.from("<svg/>").toString("base64"),
+        }),
+      },
+      createObjectUrl: () => `blob:asset/${++created}`,
+      revokeObjectUrl: (url) => void revoked.push(url),
+      importModule: async () => ({
+        default: {
+          apply(ctx) {
+            ctxRef = ctx;
+            ctx.context.subscribe((context) => contexts.push(context.threadId));
+          },
+        } satisfies ClientModule,
+      }),
+    }),
+  });
+  await registry.reconcile({
+    plugins: [snapshot("acme.demo", { source: "package", clientRev: "r1" })],
+  });
+  const ctx = ctxRef!;
+  ctx.state.set("width", 320);
+  assert.deepEqual(
+    [...values.keys()],
+    ["codex-deck.plugin-state/work/acme.demo/width"],
+  );
+  assert.equal(await ctx.server.call("ping"), "pong");
+  assert.deepEqual(serviceCalls, [["acme.demo", "ping", "acme.demo"]]);
+
+  // The client module's own import URL is already revoked.
+  const revokedBefore = revoked.length;
+  const url = await ctx.assets.url("icon.svg");
+  assert.equal(await ctx.assets.url("icon.svg"), url);
+  registry.setContext({ threadId: "t1" });
+  registry.setContext({ threadId: "t1" });
+  assert.deepEqual(contexts, ["t1"]);
+  assert.equal(ctx.context.get().homeId, "work");
+  assert.equal(revoked.length, revokedBefore);
+
+  await registry.reconcile({ plugins: [] });
+  assert.equal(ctx.signal.aborted, true);
+  assert.deepEqual(revoked.slice(revokedBefore), [url]);
+  registry.setContext({ threadId: "t2" });
+  assert.deepEqual(contexts, ["t1"]);
+  // Registrations after unload are ignored.
+  ctx.panes.register("left", { id: "late", title: "Late", component: Piece });
+  assert.deepEqual(registry.stores.sortedPanes.left.getSnapshot(), []);
+  await registry.dispose();
+});

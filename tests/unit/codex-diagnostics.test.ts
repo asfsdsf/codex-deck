@@ -189,14 +189,18 @@ test("diagnostics routes read native data and warning changes fan out to every c
       ).length,
       2,
     );
-    const warnings = await app.request("/api/codex/warnings?threadId=thread");
+    const warnings = await app.request(
+      "/api/plugins/codex-deck.diagnostics/routes/warnings?threadId=thread",
+    );
     const warningSnapshot = await warnings.json();
     assert.equal(warningSnapshot.warnings.length, 1);
     assert.equal(
       JSON.stringify(warningSnapshot).includes("secret-value"),
       false,
     );
-    const config = await app.request("/api/codex/debug-config?threadId=thread");
+    const config = await app.request(
+      "/api/plugins/codex-deck.diagnostics/routes/debug-config?threadId=thread",
+    );
     const configSnapshot = await config.json();
     assert.equal(configSnapshot.cwd, "/repo");
     assert.equal(configSnapshot.config.api_key, "[redacted]");
@@ -207,9 +211,20 @@ test("diagnostics routes read native data and warning changes fan out to every c
   }
   const unavailable = new Hono();
   registerNativeWorkflowRoutes(unavailable, { getClient: () => ({}) });
-  assert.equal((await unavailable.request("/api/codex/warnings")).status, 501);
   assert.equal(
-    (await unavailable.request("/api/codex/debug-config")).status,
+    (
+      await unavailable.request(
+        "/api/plugins/codex-deck.diagnostics/routes/warnings",
+      )
+    ).status,
+    501,
+  );
+  assert.equal(
+    (
+      await unavailable.request(
+        "/api/plugins/codex-deck.diagnostics/routes/debug-config",
+      )
+    ).status,
     501,
   );
 });

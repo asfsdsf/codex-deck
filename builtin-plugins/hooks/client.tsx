@@ -1,36 +1,35 @@
-import HooksPane from "../../web/components/hooks-pane";
-import type { RightPaneToolProps } from "../right-pane/types";
+import { lazy } from "react";
+import { Zap } from "lucide-react";
+import type { ClientModule } from "../../plugin-sdk";
+import { builtinShell } from "../../web/plugins/builtin-shell";
+import { shellPiece } from "../client-types";
 
-export default function View(props: RightPaneToolProps) {
-  const {
-    sessionId,
-    hooksData,
-    hooksLoading,
-    hooksError,
-    updatingHookKey,
-    onRefreshHooks,
-    onSelectHookKey,
-    onToggleHookEnabled,
-    onTrustHook,
-    onTrustAllHooks,
-  } = props;
-  const catalogTargetId =
-    props.threadId ?? props.workflowKey ?? props.sessionId;
-  return (
-    <div className="right-pane-inspector">
-      <HooksPane
-        key={props.runtimeScopeKey + ":" + sessionId}
-        threadId={props.threadId}
-        hooksData={hooksData?.sessionId === catalogTargetId ? hooksData : null}
-        hooksLoading={hooksLoading}
-        hooksError={hooksError}
-        updatingHookKey={updatingHookKey}
-        onRefreshHooks={onRefreshHooks}
-        onSelectHookKey={onSelectHookKey}
-        onToggleHookEnabled={onToggleHookEnabled}
-        onTrustHook={onTrustHook}
-        onTrustAllHooks={onTrustAllHooks}
-      />
-    </div>
-  );
-}
+const HooksView = lazy(() => import("./hooks-view"));
+
+const TITLE = "Hooks";
+const DESCRIPTION = "Manage automation and view executions";
+
+const client: ClientModule = {
+  apply(ctx) {
+    ctx.panes.register("right", {
+      id: "hooks",
+      title: TITLE,
+      description: DESCRIPTION,
+      icon: Zap,
+      order: 50,
+      component: shellPiece(HooksView),
+      onOpen: () => builtinShell.refreshHooks(),
+    });
+    ctx.commands.register({
+      id: "hooks",
+      title: TITLE,
+      description: DESCRIPTION,
+      requiresSession: true,
+      run: () => {
+        ctx.navigate.pane("right", "hooks");
+      },
+    });
+  },
+};
+
+export default client;

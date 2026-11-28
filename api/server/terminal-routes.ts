@@ -6,6 +6,7 @@ import {
 } from "../codex-app-server";
 import {
   getLocalTerminalManager,
+  type LocalTerminalManager,
   TerminalWorkingDirectoryError,
 } from "../local-terminal";
 import { getSystemContextSnapshot } from "../system-context";
@@ -42,7 +43,7 @@ import {
   syncTrackedTerminalSessionArtifacts,
 } from "../terminal-session-sync";
 import { deleteSession } from "../storage";
-import { onSessionChange } from "../watcher";
+import { offSessionChange, onSessionChange } from "../watcher";
 import type {
   CreateTerminalRequest,
   DeleteTerminalResponse,
@@ -81,7 +82,9 @@ import {
   prependTerminalRestartNoticeToMessage,
 } from "../../web/terminal-session-notices";
 
-let terminalArtifactWatchersInstalled = false;
+/** Registrations sharing the artifact watchers, and how to remove them. */
+let terminalArtifactWatcherUsers = 0;
+let removeTerminalArtifactWatchers: (() => void) | null = null;
 
 function parseOptionalString(value: unknown): string | null | undefined {
   if (value === undefined) {
@@ -228,7 +231,7 @@ async function consumeFrozenTerminalContext(
   terminalId: string,
   sessionId: string,
 ): Promise<FrozenTerminalCommandContext | null> {
-  const manager = getLocalTerminalManager();
+  const manager = terminalManager();
   const capture = await manager.consumeFrozenBlock(terminalId);
   if (!capture) {
     return null;
@@ -268,7 +271,7 @@ async function loadTerminalArtifacts(
     return null;
   }
 
-  const manager = getLocalTerminalManager();
+  const manager = terminalManager();
   if (!manager.getSnapshot(terminalId)) {
     return null;
   }
@@ -282,7 +285,7 @@ async function loadTerminalArtifacts(
 async function publishTerminalArtifactsForBinding(
   terminalId: string,
 ): Promise<void> {
-  const manager = getLocalTerminalManager();
+  const manager = terminalManager();
   if (!manager.getSnapshot(terminalId)) {
     return;
   }
@@ -311,15 +314,33 @@ async function publishTerminalArtifactsForBinding(
   }
 }
 
-function ensureTerminalArtifactWatchers(): void {
-  if (terminalArtifactWatchersInstalled) {
-    return;
+/**
+ * Keep bound terminals' session artifacts current. The watchers are shared by
+ * every registration and removed when the last one is disposed.
+ */
+function useTerminalArtifactWatchers(): () => void {
+  terminalArtifactWatcherUsers += 1;
+  if (!removeTerminalArtifactWatchers) {
+    removeTerminalArtifactWatchers = installTerminalArtifactWatchers();
   }
-  terminalArtifactWatchersInstalled = true;
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    terminalArtifactWatcherUsers -= 1;
+    if (terminalArtifactWatcherUsers === 0) {
+      removeTerminalArtifactWatchers?.();
+      removeTerminalArtifactWatchers = null;
+    }
+  };
+}
 
-  onSessionChange((sessionId) => {
+function installTerminalArtifactWatchers(): () => void {
+  const handleSessionChange = (sessionId: string) => {
     void (async () => {
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       const terminals = manager.listTerminals();
       if (terminals.length === 0) {
         return;
@@ -336,16 +357,21 @@ function ensureTerminalArtifactWatchers(): void {
         }),
       );
     })().catch(() => {});
-  });
+  };
+  onSessionChange(handleSessionChange);
 
-  onTerminalBindingChange(() => {
-    const manager = getLocalTerminalManager();
+  const unsubscribeBindings = onTerminalBindingChange(() => {
+    const manager = terminalManager();
     for (const terminal of manager.listTerminals()) {
       void publishTerminalArtifactsForBinding(terminal.terminalId).catch(
         () => {},
       );
     }
   });
+  return () => {
+    offSessionChange(handleSessionChange);
+    unsubscribeBindings();
+  };
 }
 
 function toTerminalCommandResponse(
@@ -413,12 +439,151 @@ function buildNeedsSkillInstallResponse(input: {
   };
 }
 
-export function registerTerminalRoutes(app: Hono): void {
-  ensureTerminalArtifactWatchers();
+/** Terminals with their bound sessions, as `GET /terminals` lists them. */
+export async function listTerminalsWithBindings(): Promise<TerminalSummary[]> {
+  return withTerminalBindings(terminalManager().listTerminals());
+}
 
-  app.get("/api/terminals", async (c) => {
+/**
+ * Buffered output of a terminal after `fromSeq`, or its snapshot when the
+ * buffer no longer reaches back that far. Reads only; null when not found.
+ */
+export function readTerminalEvents(
+  terminalId: string,
+  fromSeq: number,
+): Omit<TerminalEventsResponse, "bootstrap"> | null {
+  const manager = terminalManager();
+  const batch = manager.getEventsSince(terminalId, fromSeq);
+  if (!batch) {
+    return null;
+  }
+  return {
+    events: batch.events,
+    requiresReset: batch.requiresReset,
+    snapshot: batch.requiresReset ? manager.getSnapshot(terminalId) : null,
+  };
+}
+
+type TerminalChangeListener = (terminalId: string) => void;
+
+const terminalChangeListeners = new Set<TerminalChangeListener>();
+let watchedTerminalManager: LocalTerminalManager | null = null;
+let unwatchTerminalManager: (() => void) | null = null;
+
+function notifyTerminalChange(terminalId: string): void {
+  for (const listener of [...terminalChangeListeners]) {
     try {
-      const manager = getLocalTerminalManager();
+      listener(terminalId);
+    } catch {
+      // A listener's failure does not stop the others.
+    }
+  }
+}
+
+/** Report summary changes (create, exit, restart, removal) of `manager`. */
+function watchTerminalManager(manager: LocalTerminalManager): void {
+  unwatchTerminalManager?.();
+  watchedTerminalManager = manager;
+  unwatchTerminalManager = null;
+  if (typeof manager.subscribeTerminals !== "function") {
+    return;
+  }
+  let known = new Map(
+    manager
+      .listTerminals()
+      .map((terminal) => [terminal.terminalId, JSON.stringify(terminal)]),
+  );
+  unwatchTerminalManager = manager.subscribeTerminals((terminals) => {
+    const next = new Map(
+      terminals.map((terminal) => [
+        terminal.terminalId,
+        JSON.stringify(terminal),
+      ]),
+    );
+    const changed = [...next]
+      .filter(([terminalId, value]) => known.get(terminalId) !== value)
+      .map(([terminalId]) => terminalId);
+    for (const terminalId of known.keys()) {
+      if (!next.has(terminalId)) {
+        changed.push(terminalId);
+      }
+    }
+    known = next;
+    changed.forEach(notifyTerminalChange);
+  });
+}
+
+/**
+ * The shared terminal manager. Terminals start only through these routes, so
+ * watching the manager from its first use here sees every change without
+ * creating the manager before anyone needs it.
+ */
+function terminalManager(): LocalTerminalManager {
+  const manager = getLocalTerminalManager();
+  if (terminalChangeListeners.size > 0 && watchedTerminalManager !== manager) {
+    watchTerminalManager(manager);
+  }
+  return manager;
+}
+
+/**
+ * Call `listener` with the id of every terminal whose summary or session
+ * binding changed, including terminals that were removed.
+ */
+export function watchTerminalChanges(
+  listener: TerminalChangeListener,
+): () => void {
+  terminalChangeListeners.add(listener);
+  // Binding reads are serialized so a slow read never overwrites a newer one.
+  let bindings = new Map<string, string | null>();
+  let stopped = false;
+  const readBindings = async () =>
+    new Map(
+      (await withTerminalBindings(terminalManager().listTerminals())).map(
+        (terminal) => [terminal.terminalId, terminal.boundSessionId ?? null],
+      ),
+    );
+  let reads: Promise<void> = Promise.resolve();
+  const unsubscribeBindings = onTerminalBindingChange(() => {
+    reads = reads
+      .then(async () => {
+        const next = await readBindings();
+        if (stopped) {
+          return;
+        }
+        const previous = bindings;
+        bindings = next;
+        for (const [terminalId, sessionId] of next) {
+          if ((previous.get(terminalId) ?? null) !== sessionId) {
+            listener(terminalId);
+          }
+        }
+      })
+      .catch(() => {});
+  });
+  return () => {
+    stopped = true;
+    unsubscribeBindings();
+    terminalChangeListeners.delete(listener);
+    if (terminalChangeListeners.size === 0) {
+      unwatchTerminalManager?.();
+      unwatchTerminalManager = null;
+      watchedTerminalManager = null;
+    }
+  };
+}
+
+/**
+ * The terminal API, relative to where it is mounted (the Terminal built-in
+ * serves it at /api/plugins/codex-deck.terminal/routes). Returns a disposer
+ * that stops the shared artifact watchers once no registration uses them.
+ */
+export function registerTerminalRoutes(app: Hono): () => void {
+  const releaseWatchers = useTerminalArtifactWatchers();
+
+  app.get("/terminals", async (c) => {
+    try {
+      const manager = terminalManager();
       return c.json({
         terminals: await withTerminalBindings(manager.listTerminals()),
       } satisfies TerminalListResponse);
@@ -430,7 +595,7 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.post("/api/terminals", async (c) => {
+  app.post("/terminals", async (c) => {
     try {
       const body = (await c.req
         .json()
@@ -438,7 +603,7 @@ export function registerTerminalRoutes(app: Hono): void {
       if (body.cwd !== undefined && typeof body.cwd !== "string") {
         return c.json({ error: "cwd must be a string" }, 400);
       }
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       return c.json(manager.createTerminal(body.cwd));
     } catch (error) {
       return c.json(
@@ -448,9 +613,9 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.get("/api/terminals/stream", async (c) => {
+  app.get("/terminals/stream", async (c) => {
     return streamSSE(c, async (stream) => {
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       let isConnected = true;
       const disconnectController = new AbortController();
       let unsubscribeTerminals: (() => void) | null = null;
@@ -517,14 +682,14 @@ export function registerTerminalRoutes(app: Hono): void {
     });
   });
 
-  app.post("/api/terminals/:terminalId/message-action", async (c) => {
+  app.post("/terminals/:terminalId/message-action", async (c) => {
     try {
       const terminalId = c.req.param("terminalId")?.trim();
       if (!terminalId) {
         return c.json({ error: "terminal id is required" }, 400);
       }
 
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       if (!manager.getSnapshot(terminalId)) {
         return c.json({ error: "terminal not found" }, 404);
       }
@@ -582,14 +747,14 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.post("/api/terminals/:terminalId/chat-action", async (c) => {
+  app.post("/terminals/:terminalId/chat-action", async (c) => {
     try {
       const terminalId = c.req.param("terminalId")?.trim();
       if (!terminalId) {
         return c.json({ error: "terminal id is required" }, 400);
       }
 
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       const terminal = manager.getSnapshot(terminalId);
       if (!terminal) {
         return c.json({ error: "terminal not found" }, 404);
@@ -818,14 +983,14 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.post("/api/terminals/:terminalId/binding", async (c) => {
+  app.post("/terminals/:terminalId/binding", async (c) => {
     try {
       const terminalId = c.req.param("terminalId")?.trim();
       if (!terminalId) {
         return c.json({ error: "terminal id is required" }, 400);
       }
 
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       if (!manager.getSnapshot(terminalId)) {
         return c.json({ error: "terminal not found" }, 404);
       }
@@ -866,7 +1031,7 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.post("/api/terminals/session-roles", async (c) => {
+  app.post("/terminals/session-roles", async (c) => {
     try {
       const body = (await c.req
         .json()
@@ -888,11 +1053,11 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.delete("/api/terminals/:terminalId", async (c) => {
+  app.delete("/terminals/:terminalId", async (c) => {
     try {
       const terminalId = c.req.param("terminalId");
       const deleteBoundSession = c.req.query("deleteBoundSession") === "true";
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       const binding = deleteBoundSession
         ? await getTerminalBinding(terminalId)
         : null;
@@ -932,7 +1097,7 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.post("/api/terminals/:terminalId/input", async (c) => {
+  app.post("/terminals/:terminalId/input", async (c) => {
     try {
       const terminalId = c.req.param("terminalId");
       const body = (await c.req.json()) as Partial<TerminalInputRequest>;
@@ -941,7 +1106,7 @@ export function registerTerminalRoutes(app: Hono): void {
       }
 
       const clientId = c.req.query("clientId");
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       const snapshot = manager.getSnapshot(terminalId);
       if (!snapshot) {
         return c.json({ error: "terminal not found" }, 404);
@@ -975,7 +1140,7 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.post("/api/terminals/:terminalId/resize", async (c) => {
+  app.post("/terminals/:terminalId/resize", async (c) => {
     try {
       const terminalId = c.req.param("terminalId");
       const body = (await c.req.json()) as Partial<TerminalResizeRequest>;
@@ -990,7 +1155,7 @@ export function registerTerminalRoutes(app: Hono): void {
       }
 
       const clientId = c.req.query("clientId");
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       const snapshot = manager.getSnapshot(terminalId);
       if (!snapshot) {
         return c.json({ error: "terminal not found" }, 404);
@@ -1019,7 +1184,7 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.post("/api/terminals/:terminalId/restart", async (c) => {
+  app.post("/terminals/:terminalId/restart", async (c) => {
     try {
       const terminalId = c.req.param("terminalId");
       const clientId = c.req.query("clientId");
@@ -1027,7 +1192,7 @@ export function registerTerminalRoutes(app: Hono): void {
       if (!source) {
         return c.json({ error: "source must be 'restart' or 'activate'" }, 400);
       }
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       const currentOwner = manager.getWriteOwnerId(terminalId);
       if (currentOwner && clientId !== currentOwner) {
         return c.json({ error: "another client owns terminal write" }, 403);
@@ -1063,7 +1228,7 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.post("/api/terminals/:terminalId/claim-write", async (c) => {
+  app.post("/terminals/:terminalId/claim-write", async (c) => {
     try {
       const terminalId = c.req.param("terminalId");
       const body = (await c.req.json()) as Partial<TerminalClaimWriteRequest>;
@@ -1071,7 +1236,7 @@ export function registerTerminalRoutes(app: Hono): void {
         return c.json({ error: "clientId must be a non-empty string" }, 400);
       }
 
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       if (!manager.getSnapshot(terminalId)) {
         return c.json({ error: "terminal not found" }, 404);
       }
@@ -1089,7 +1254,7 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.post("/api/terminals/:terminalId/release-write", async (c) => {
+  app.post("/terminals/:terminalId/release-write", async (c) => {
     try {
       const terminalId = c.req.param("terminalId");
       const body = (await c.req.json()) as Partial<TerminalReleaseWriteRequest>;
@@ -1097,7 +1262,7 @@ export function registerTerminalRoutes(app: Hono): void {
         return c.json({ error: "clientId must be a non-empty string" }, 400);
       }
 
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       if (!manager.getSnapshot(terminalId)) {
         return c.json({ error: "terminal not found" }, 404);
       }
@@ -1115,7 +1280,7 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.get("/api/terminals/:terminalId/events", async (c) => {
+  app.get("/terminals/:terminalId/events", async (c) => {
     const terminalId = c.req.param("terminalId");
     const fromSeqRaw = c.req.query("fromSeq");
     const fromSeq = fromSeqRaw ? parseNonNegativeInteger(fromSeqRaw) : 0;
@@ -1132,7 +1297,7 @@ export function registerTerminalRoutes(app: Hono): void {
     const includeBootstrap = c.req.query("bootstrap") === "1";
 
     try {
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       if (!manager.getSnapshot(terminalId)) {
         return c.json({ error: "terminal not found" }, 404);
       }
@@ -1215,7 +1380,7 @@ export function registerTerminalRoutes(app: Hono): void {
     }
   });
 
-  app.get("/api/terminals/:terminalId/stream", async (c) => {
+  app.get("/terminals/:terminalId/stream", async (c) => {
     const terminalId = c.req.param("terminalId");
     const fromSeqRaw = c.req.query("fromSeq");
     const fromSeq = fromSeqRaw ? parseNonNegativeInteger(fromSeqRaw) : 0;
@@ -1227,7 +1392,7 @@ export function registerTerminalRoutes(app: Hono): void {
     const streamClientId = c.req.query("clientId") ?? null;
 
     return streamSSE(c, async (stream) => {
-      const manager = getLocalTerminalManager();
+      const manager = terminalManager();
       if (!manager.getSnapshot(terminalId)) {
         return;
       }
@@ -1363,4 +1528,6 @@ export function registerTerminalRoutes(app: Hono): void {
       }
     });
   });
+
+  return releaseWatchers;
 }
