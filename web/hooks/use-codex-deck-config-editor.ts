@@ -13,12 +13,12 @@ import {
   type EditableCodexDeckConfig,
 } from "../codex-deck-config";
 
-interface LoadRequest {
+export interface LoadRequest {
   addHome: boolean;
   refresh: boolean;
 }
 
-interface EditorState {
+export interface EditorState {
   file: CodexDeckConfigFileResponse | null;
   config: EditableCodexDeckConfig;
   content: string;
@@ -29,7 +29,7 @@ interface EditorState {
   homeToFocus: number | null;
 }
 
-type EditorAction =
+export type EditorAction =
   | { type: "load"; request: LoadRequest; preserveDraft?: boolean }
   | { type: "loaded"; request: LoadRequest; file: CodexDeckConfigFileResponse }
   | { type: "load-error"; request: LoadRequest; error: string }
@@ -38,6 +38,7 @@ type EditorAction =
   | { type: "edit-content"; content: string }
   | { type: "add-home" }
   | { type: "clear-home-focus" }
+  | { type: "discard" }
   | { type: "save" }
   | { type: "saved"; file: CodexDeckConfigWriteResponse }
   | { type: "save-error"; error: string };
@@ -79,7 +80,10 @@ function receiveFile(
   };
 }
 
-function reduceEditor(state: EditorState, action: EditorAction): EditorState {
+export function reduceEditor(
+  state: EditorState,
+  action: EditorAction,
+): EditorState {
   switch (action.type) {
     case "load":
       if (action.preserveDraft && hasDraft(state)) {
@@ -133,6 +137,17 @@ function reduceEditor(state: EditorState, action: EditorAction): EditorState {
       };
     case "clear-home-focus":
       return { ...state, homeToFocus: null };
+    case "discard":
+      // Drop the kept draft; the modal otherwise preserves it across closes.
+      return state.file && !state.saving
+        ? {
+            ...state,
+            content: state.file.content,
+            config: readCodexDeckConfigForm(state.file),
+            error: null,
+            homeToFocus: null,
+          }
+        : state;
     case "add-home":
       return appendHome({ ...state, request: null });
     case "save":
@@ -245,6 +260,7 @@ export function useCodexDeckConfigEditor({
     setContent: (content: string) =>
       dispatch({ type: "edit-content", content }),
     clearHomeFocus: () => dispatch({ type: "clear-home-focus" }),
+    discard: () => dispatch({ type: "discard" }),
     addHome: () => dispatch({ type: "add-home" }),
   };
 }

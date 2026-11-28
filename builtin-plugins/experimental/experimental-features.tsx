@@ -4,6 +4,8 @@ import {
   setCodexExperimentalFeatures,
 } from "../../web/api";
 import { useNativeSnapshot } from "../../web/hooks/use-native-snapshot";
+import { useReportUnsavedChanges } from "../../web/hooks/use-unsaved-changes";
+import { hasChangedValues } from "../../web/unsaved-changes";
 
 export default function ExperimentalFeatures({
   threadId,
@@ -40,6 +42,19 @@ export default function ExperimentalFeatures({
       setSaving(false);
     }
   };
+  // A save in flight is not "unsaved": closing then keeps today's behavior.
+  useReportUnsavedChanges(
+    !saving &&
+      hasChangedValues(
+        draft,
+        Object.fromEntries(
+          (data?.features ?? []).map((feature) => [
+            feature.name,
+            feature.enabled,
+          ]),
+        ),
+      ),
+  );
   const visible = (data?.features ?? []).filter(
     (feature) => all || feature.stage === "beta",
   );

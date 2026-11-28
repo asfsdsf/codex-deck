@@ -1,4 +1,8 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import {
+  UnsavedChangesScope,
+  useUnsavedChangesGuard,
+} from "../hooks/use-unsaved-changes";
 
 export default function NativeDialog({
   title,
@@ -10,11 +14,17 @@ export default function NativeDialog({
   children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  // Content that reports unsaved changes (plugin settings views, ...) makes
+  // every close path ask before discarding them.
+  const unsaved = useUnsavedChangesGuard();
+  const requestClose = () => unsaved.requestLeave(onClose);
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     panel.current?.focus();
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") requestCloseRef.current();
       if (event.key !== "Tab") return;
       const nodes = [
         ...(panel.current?.querySelectorAll<HTMLElement>(
@@ -44,12 +54,12 @@ export default function NativeDialog({
       window.removeEventListener("keydown", key);
       previous?.focus();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div
       className="fixed inset-0 z-[90] flex items-end justify-center bg-black/55 p-3 sm:items-center"
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) requestClose();
       }}
     >
       <div
@@ -64,14 +74,17 @@ export default function NativeDialog({
           <h2 className="font-semibold">{title}</h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="rounded border border-zinc-700 px-3 py-1 text-sm"
           >
             Close
           </button>
         </header>
-        {children}
+        <UnsavedChangesScope scope={unsaved.scope}>
+          {children}
+        </UnsavedChangesScope>
       </div>
+      {unsaved.dialog}
     </div>
   );
 }

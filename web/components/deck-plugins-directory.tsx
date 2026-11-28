@@ -19,6 +19,10 @@ import {
   uninstallDeckPlugin,
 } from "../deck-plugins-api";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
+import {
+  UnsavedChangesScope,
+  useUnsavedChangesGuard,
+} from "../hooks/use-unsaved-changes";
 import DeckPluginRuntime from "./deck-plugin-runtime";
 
 const secondaryButton =
@@ -153,6 +157,8 @@ export default function DeckPluginsDirectory({
   const [reviewingCode, setReviewingCode] = useState(false);
   const [reviewConfirmed, setReviewConfirmed] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  // Unsaved edits in the opened plugin's view are lost by going back.
+  const unsaved = useUnsavedChangesGuard();
 
   const plugins = data?.plugins ?? [];
   const existing = imported
@@ -259,13 +265,15 @@ export default function DeckPluginsDirectory({
           <button
             type="button"
             disabled={busy}
-            onClick={() => {
-              setImported(null);
-              setSelectedId(null);
-              setOpenedPluginId(null);
-              setReviewConfirmed(false);
-              setActionError("");
-            }}
+            onClick={() =>
+              unsaved.requestLeave(() => {
+                setImported(null);
+                setSelectedId(null);
+                setOpenedPluginId(null);
+                setReviewConfirmed(false);
+                setActionError("");
+              })
+            }
             className="inline-flex items-center gap-2 text-sm text-zinc-400 hover:text-zinc-100"
           >
             <ArrowLeft className="size-4" /> Back to plugins
@@ -646,7 +654,10 @@ export default function DeckPluginsDirectory({
           Codex Deck
         </span>
       </header>
-      {contents}
+      <UnsavedChangesScope scope={unsaved.scope}>
+        {contents}
+      </UnsavedChangesScope>
+      {unsaved.dialog}
     </section>
   );
 }
