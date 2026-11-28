@@ -66,6 +66,16 @@ A backend worker is **trusted local code**, with the daemon user's filesystem an
 
 Choose **Import plugin folder**, review the source, confirm trust, and install. Updates keep the same ID and require a different package version and renewed source review. Enable, disable, uninstall, source inspection and panel opening are available in plugin details. Settings contributions appear as individual panes in **Settings**. Session-row toggles persist per Codex home and are shared by connected browsers.
 
+### Session-row toggles
+
+`contributions.sessionToggle` adds a per-session switch to the session list:
+
+```json
+"sessionToggle": { "label": "Auto recovery", "icon": "redo", "indicator": "trailing" }
+```
+
+The switch is a checkbox item in each row's actions menu (the `…` button or a right-click on the row). While it is on, the row shows `icon`: `"trailing"` (the default) places it beside the row's time, `"leading"` places it in the status slot when the session is not running, waiting or unread, and `"none"` shows nothing on the row. The row's hover card always lists the switch with its state and, while on, the plugin's published status for that session. `icon` is one of `bell`, `bookmark`, `bot`, `brain`, `clock`, `eye`, `flag`, `redo`, `refresh`, `shield`, `sparkles`, `star`, `wrench` or `zap`; other lowercase names fall back to a generic plugin icon.
+
 Packages are limited to 8 MiB and 256 files; manifests to 128 KiB; a Codex home to 64 installed plugins. Paths cannot escape the package, use reserved directories, or contain symbolic links. Installed worker trees are checked before execution. Bundle dependencies into the package or use relative imports; `node_modules` is not an installable package directory. The `codex-deck.` ID prefix is reserved.
 
 ## Browser bridge

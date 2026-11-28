@@ -20,14 +20,47 @@ export class CodexDeckPage {
     await expect(this.page.getByPlaceholder("Search...")).toBeVisible();
   }
 
+  /** Opens the session list's view options and returns its project filter. */
+  async openProjectFilter(): Promise<Locator> {
+    await this.page
+      .getByRole("button", { name: "View options", exact: true })
+      .click();
+    const select = this.page.getByRole("combobox", {
+      name: "Project",
+      exact: true,
+    });
+    await expect(select).toBeVisible();
+    return select;
+  }
+
+  /** Project filter options, excluding "All projects". */
+  projectFilterOption(select: Locator, projectName: string): Locator {
+    return select
+      .locator("option")
+      .filter({ hasText: new RegExp(`^${escapeRegExp(projectName)} — `) });
+  }
+
   async selectProject(projectName: string): Promise<void> {
-    await this.page.locator("#select-project").click();
-    const listbox = this.page.getByRole("listbox", { name: "Projects" });
-    await expect(listbox).toBeVisible();
-    await listbox
-      .getByRole("option", {
-        name: new RegExp(`^${escapeRegExp(projectName)}(?:\\s|$)`),
-      })
+    const select = await this.openProjectFilter();
+    const value = await this.projectFilterOption(
+      select,
+      projectName,
+    ).getAttribute("value");
+    expect(value).toBeTruthy();
+    await select.selectOption(value!);
+    await this.page.keyboard.press("Escape");
+  }
+
+  /** Creates a session from the session list's New popover. */
+  async createSession(projectPath: string): Promise<void> {
+    await this.page
+      .getByRole("button", { name: "New session", exact: true })
+      .click();
+    await this.page
+      .getByRole("textbox", { name: "Project path", exact: true })
+      .fill(projectPath);
+    await this.page
+      .getByRole("button", { name: "Create session", exact: true })
       .click();
   }
 
@@ -46,8 +79,12 @@ export class CodexDeckPage {
   async requestDeleteSession(sessionId: string): Promise<void> {
     await this.page
       .getByRole("button", {
-        name: new RegExp(`^Delete session ${escapeRegExp(sessionId)}$`),
+        name: `Session actions ${sessionId}`,
+        exact: true,
       })
+      .click();
+    await this.page
+      .getByRole("menuitem", { name: "Delete session", exact: true })
       .click();
   }
 

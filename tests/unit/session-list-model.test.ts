@@ -1,0 +1,303 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+  SESSION_LIST_VIEW_STORAGE_KEY,
+  abbreviateHomePath,
+  applyPendingRequestChange,
+  buildSessionListGroups,
+  countPendingRequests,
+  formatCompactRelativeTime,
+  getGroupVisibleCount,
+  getProjectGroupLabels,
+  getSessionDateBucket,
+  getSessionPinsStorageKey,
+  getSessionRowState,
+  matchesSessionListShow,
+  readPinnedSessionIds,
+  readSessionListViewOptions,
+  togglePinnedSessionId,
+  type SessionListModelItem,
+} from "../../web/session-list-model";
+
+function session(
+  id: string,
+  project: string,
+  activity: number,
+  created = activity,
+): SessionListModelItem {
+  return {
+    id,
+    display: id,
+    project,
+    projectName: project.split("/").at(-1) ?? project,
+    createdAt: created,
+    lastUserMessageAt: activity,
+    timestamp: activity,
+  };
+}
+
+const sessions = [
+  session("a1", "/w/alpha", 100, 10),
+  session("a2", "/w/alpha", 300, 20),
+  session("b1", "/w/beta", 200, 90),
+  session("b2", "/w/beta", 150, 80),
+  session("c1", "/w/gamma", 50, 50),
+];
+
+test("project groups sort by their newest last activity", () => {
+  const groups = buildSessionListGroups(sessions, {
+    groupBy: "project",
+    sortBy: "activity",
+  });
+  assert.deepEqual(
+    groups.map((group) => [group.label, group.time]),
+    [
+      ["alpha", 300],
+      ["beta", 200],
+      ["gamma", 50],
+    ],
+  );
+  assert.deepEqual(
+    groups[0].sessions.map((item) => item.id),
+    ["a2", "a1"],
+  );
+  assert.deepEqual(
+    groups[1].sessions.map((item) => item.id),
+    ["b1", "b2"],
+  );
+});
+
+test("sorting by created time reorders groups, their times and members", () => {
+  const groups = buildSessionListGroups(sessions, {
+    groupBy: "project",
+    sortBy: "created",
+  });
+  assert.deepEqual(
+    groups.map((group) => [group.label, group.time]),
+    [
+      ["beta", 90],
+      ["gamma", 50],
+      ["alpha", 20],
+    ],
+  );
+  assert.deepEqual(
+    groups[0].sessions.map((item) => item.id),
+    ["b1", "b2"],
+  );
+  assert.deepEqual(
+    groups[2].sessions.map((item) => item.id),
+    ["a2", "a1"],
+  );
+});
+
+test("pinned sessions lead in their own group and leave their project", () => {
+  const groups = buildSessionListGroups(sessions, {
+    groupBy: "project",
+    sortBy: "activity",
+    pinnedIds: new Set(["a2", "c1"]),
+  });
+  assert.equal(groups[0].kind, "pinned");
+  assert.deepEqual(
+    groups[0].sessions.map((item) => item.id),
+    ["a2", "c1"],
+  );
+  assert.deepEqual(
+    groups.slice(1).map((group) => [group.label, group.time]),
+    [
+      ["beta", 200],
+      ["alpha", 100],
+    ],
+  );
+});
+
+test("an ungrouped list is one newest-first group", () => {
+  const groups = buildSessionListGroups(sessions, {
+    groupBy: "none",
+    sortBy: "activity",
+  });
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].label, "");
+  assert.deepEqual(
+    groups[0].sessions.map((item) => item.id),
+    ["a2", "b1", "b2", "a1", "c1"],
+  );
+});
+
+test("date groups follow the chosen sort time", () => {
+  const now = new Date(2026, 10, 27, 15, 0).getTime();
+  const today = new Date(2026, 10, 27, 9, 0).getTime();
+  const yesterday = new Date(2026, 10, 26, 22, 0).getTime();
+  const lastWeek = new Date(2026, 10, 22, 12, 0).getTime();
+  const old = new Date(2026, 5, 1).getTime();
+  const groups = buildSessionListGroups(
+    [
+      session("x", "/w/a", today, old),
+      session("y", "/w/a", yesterday, yesterday),
+      session("z", "/w/b", lastWeek, lastWeek),
+    ],
+    { groupBy: "date", sortBy: "activity", now },
+  );
+  assert.deepEqual(
+    groups.map((group) => [group.label, group.sessions.map((s) => s.id)]),
+    [
+      ["Today", ["x"]],
+      ["Yesterday", ["y"]],
+      ["Previous 7 days", ["z"]],
+    ],
+  );
+  const byCreated = buildSessionListGroups([session("x", "/w/a", today, old)], {
+    groupBy: "date",
+    sortBy: "created",
+    now,
+  });
+  assert.equal(byCreated[0].label, "Older");
+  assert.equal(getSessionDateBucket(now + 1000, now), "today");
+});
+
+test("projects sharing a folder name are told apart by parent folders", () => {
+  const labels = getProjectGroupLabels([
+    { project: "/a/one/app", projectName: "app" },
+    { project: "/b/two/app", projectName: "app" },
+    { project: "/c/site", projectName: "site" },
+  ]);
+  assert.equal(labels.get("/a/one/app"), "one/app");
+  assert.equal(labels.get("/b/two/app"), "two/app");
+  assert.equal(labels.get("/c/site"), "site");
+});
+
+test("a limited group extends to its last prominent row", () => {
+  const rows = Array.from({ length: 60 }, (_, index) => index);
+  assert.equal(
+    getGroupVisibleCount(rows, 5, () => false),
+    5,
+  );
+  assert.equal(
+    getGroupVisibleCount(rows, 5, (row) => row === 12),
+    13,
+  );
+  assert.equal(
+    getGroupVisibleCount(rows, 5, (row) => row === 55),
+    5,
+  );
+  assert.equal(
+    getGroupVisibleCount([1, 2], 5, () => false),
+    2,
+  );
+});
+
+test("waiting outranks running, which outranks unread", () => {
+  assert.deepEqual(
+    getSessionRowState("running", { approvals: 1, questions: 2 }),
+    { kind: "waiting", label: "Approval", title: "Waiting for approval" },
+  );
+  assert.equal(
+    getSessionRowState("running", { approvals: 0, questions: 2 }).kind,
+    "waiting",
+  );
+  assert.equal(getSessionRowState("running", undefined).kind, "running");
+  assert.equal(getSessionRowState("unreviewed", undefined).kind, "unread");
+  assert.equal(getSessionRowState("completed", undefined).kind, "idle");
+  assert.equal(
+    matchesSessionListShow(
+      getSessionRowState("unreviewed", undefined),
+      "unread",
+    ),
+    true,
+  );
+  assert.equal(
+    matchesSessionListShow(
+      getSessionRowState("completed", undefined),
+      "running",
+    ),
+    false,
+  );
+});
+
+test("view options fall back to defaults for unknown stored values", () => {
+  const storage = {
+    getItem: (key: string) =>
+      key === SESSION_LIST_VIEW_STORAGE_KEY
+        ? JSON.stringify({ groupBy: "date", sortBy: "bogus", density: 3 })
+        : null,
+  };
+  assert.deepEqual(readSessionListViewOptions(storage), {
+    ...DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+    groupBy: "date",
+  });
+  assert.deepEqual(
+    readSessionListViewOptions({ getItem: () => "not json" }),
+    DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+  );
+});
+
+test("pins are stored per Codex home and toggled to the front", () => {
+  assert.notEqual(getSessionPinsStorageKey(), getSessionPinsStorageKey("work"));
+  const storage = {
+    getItem: (key: string) =>
+      key === getSessionPinsStorageKey("work")
+        ? JSON.stringify(["a", "a", 3, " b "])
+        : null,
+  };
+  assert.deepEqual(readPinnedSessionIds(storage, "work"), ["a", "b"]);
+  assert.deepEqual(readPinnedSessionIds(storage), []);
+  assert.deepEqual(togglePinnedSessionId(["a"], "b"), ["b", "a"]);
+  assert.deepEqual(togglePinnedSessionId(["a", "b"], "a"), ["b"]);
+});
+
+test("relative times stay compact", () => {
+  const now = 1_000_000_000_000;
+  assert.equal(formatCompactRelativeTime(now - 10_000, now), "now");
+  assert.equal(formatCompactRelativeTime(now - 5 * 60_000, now), "5m");
+  assert.equal(formatCompactRelativeTime(now - 3 * 3_600_000, now), "3h");
+  assert.equal(formatCompactRelativeTime(now - 2 * 86_400_000, now), "2d");
+  assert.equal(formatCompactRelativeTime(now - 21 * 86_400_000, now), "3w");
+  assert.equal(formatCompactRelativeTime(now - 120 * 86_400_000, now), "4mo");
+  assert.equal(formatCompactRelativeTime(now - 800 * 86_400_000, now), "2y");
+  assert.equal(formatCompactRelativeTime(0, now), "");
+});
+
+test("pending request events add and resolve per-thread waits", () => {
+  let state = applyPendingRequestChange(
+    {},
+    { kind: "approval", threadId: "t", requestId: "1", pending: true },
+  );
+  state = applyPendingRequestChange(state, {
+    kind: "question",
+    threadId: "t",
+    requestId: "2",
+    pending: true,
+  });
+  assert.deepEqual(countPendingRequests(state), {
+    t: { approvals: 1, questions: 1 },
+  });
+  assert.equal(
+    applyPendingRequestChange(state, {
+      kind: "approval",
+      threadId: "t",
+      requestId: "1",
+      pending: true,
+    }),
+    state,
+  );
+  state = applyPendingRequestChange(state, {
+    kind: "approval",
+    threadId: "t",
+    requestId: "1",
+    pending: false,
+  });
+  state = applyPendingRequestChange(state, {
+    kind: "question",
+    threadId: "t",
+    requestId: "2",
+    pending: false,
+  });
+  assert.deepEqual(state, {});
+});
+
+test("home-rooted paths are shortened to ~", () => {
+  assert.equal(abbreviateHomePath("/Users/me/code/app"), "~/code/app");
+  assert.equal(abbreviateHomePath("/home/me"), "~");
+  assert.equal(abbreviateHomePath("C:\\Users\\me\\app"), "~\\app");
+  assert.equal(abbreviateHomePath("/opt/app"), "/opt/app");
+});

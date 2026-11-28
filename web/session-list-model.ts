@@ -1,0 +1,604 @@
+import type { SessionStatus } from "./session-status";
+
+export type SessionListGroupBy = "project" | "date" | "none";
+export type SessionListSortBy = "activity" | "created";
+export type SessionListShow = "all" | "unread" | "running" | "waiting";
+export type SessionListDensity = "compact" | "comfortable";
+
+export interface SessionListViewOptions {
+  groupBy: SessionListGroupBy;
+  sortBy: SessionListSortBy;
+  show: SessionListShow;
+  density: SessionListDensity;
+  /** Also list side chats that live inside their parent conversation. */
+  includeSideChats: boolean;
+}
+
+export const DEFAULT_SESSION_LIST_VIEW_OPTIONS: SessionListViewOptions = {
+  groupBy: "project",
+  sortBy: "activity",
+  show: "all",
+  density: "compact",
+  includeSideChats: false,
+};
+
+export const SESSION_LIST_VIEW_STORAGE_KEY = "codex-deck:session-list-view:v1";
+export const SESSION_LIST_COLLAPSED_STORAGE_KEY =
+  "codex-deck:session-list-collapsed:v1";
+export const SESSION_PINS_STORAGE_KEY = "codex-deck:session-pins:v1";
+const MAIN_CODEX_HOME_ID = "main";
+
+/** Sessions a project group shows before "Show more". */
+export const SESSION_GROUP_INITIAL_LIMIT = 5;
+export const SESSION_GROUP_SHOW_MORE_STEP = 10;
+/** Running, waiting, unread and selected rows this deep stay visible. */
+export const SESSION_GROUP_PROMINENT_SCAN_LIMIT = 50;
+
+type ReadableStorage = Pick<Storage, "getItem">;
+type WritableStorage = Pick<Storage, "setItem">;
+
+function defaultStorage(): Storage | null {
+  return typeof window === "undefined" ? null : window.localStorage;
+}
+
+function pickOption<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  return typeof value === "string" &&
+    (allowed as readonly string[]).includes(value)
+    ? (value as T)
+    : fallback;
+}
+
+export function readSessionListViewOptions(
+  storage?: ReadableStorage | null,
+): SessionListViewOptions {
+  const target = storage ?? defaultStorage();
+  const defaults = DEFAULT_SESSION_LIST_VIEW_OPTIONS;
+  try {
+    const raw = target?.getItem(SESSION_LIST_VIEW_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ...defaults };
+    }
+    const value = parsed as Record<string, unknown>;
+    return {
+      groupBy: pickOption(
+        value.groupBy,
+        ["project", "date", "none"],
+        defaults.groupBy,
+      ),
+      sortBy: pickOption(
+        value.sortBy,
+        ["activity", "created"],
+        defaults.sortBy,
+      ),
+      show: pickOption(
+        value.show,
+        ["all", "unread", "running", "waiting"],
+        defaults.show,
+      ),
+      density: pickOption(
+        value.density,
+        ["compact", "comfortable"],
+        defaults.density,
+      ),
+      includeSideChats:
+        typeof value.includeSideChats === "boolean"
+          ? value.includeSideChats
+          : defaults.includeSideChats,
+    };
+  } catch {
+    return { ...defaults };
+  }
+}
+
+export function persistSessionListViewOptions(
+  options: SessionListViewOptions,
+  storage?: WritableStorage | null,
+): void {
+  try {
+    (storage ?? defaultStorage())?.setItem(
+      SESSION_LIST_VIEW_STORAGE_KEY,
+      JSON.stringify(options),
+    );
+  } catch {
+    // Storage can be full or disabled; the options still apply in memory.
+  }
+}
+
+function readStringList(
+  storage: ReadableStorage | null | undefined,
+  key: string,
+): string[] {
+  try {
+    const raw = (storage ?? defaultStorage())?.getItem(key);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? [
+          ...new Set(
+            parsed
+              .filter((item): item is string => typeof item === "string")
+              .map((item) => item.trim())
+              .filter(Boolean),
+          ),
+        ]
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStringList(
+  storage: WritableStorage | null | undefined,
+  key: string,
+  values: readonly string[],
+): void {
+  try {
+    (storage ?? defaultStorage())?.setItem(key, JSON.stringify(values));
+  } catch {
+    // Storage can be full or disabled; the state still applies in memory.
+  }
+}
+
+export function readCollapsedSessionGroups(
+  storage?: ReadableStorage | null,
+): string[] {
+  return readStringList(storage, SESSION_LIST_COLLAPSED_STORAGE_KEY);
+}
+
+export function persistCollapsedSessionGroups(
+  keys: readonly string[],
+  storage?: WritableStorage | null,
+): void {
+  writeStringList(storage, SESSION_LIST_COLLAPSED_STORAGE_KEY, keys);
+}
+
+export function getSessionPinsStorageKey(homeId = MAIN_CODEX_HOME_ID): string {
+  return homeId === MAIN_CODEX_HOME_ID
+    ? SESSION_PINS_STORAGE_KEY
+    : `${SESSION_PINS_STORAGE_KEY}:${encodeURIComponent(homeId)}`;
+}
+
+export function readPinnedSessionIds(
+  storage?: ReadableStorage | null,
+  homeId = MAIN_CODEX_HOME_ID,
+): string[] {
+  return readStringList(storage, getSessionPinsStorageKey(homeId));
+}
+
+export function persistPinnedSessionIds(
+  ids: readonly string[],
+  storage?: WritableStorage | null,
+  homeId = MAIN_CODEX_HOME_ID,
+): void {
+  writeStringList(storage, getSessionPinsStorageKey(homeId), ids);
+}
+
+export function togglePinnedSessionId(
+  ids: readonly string[],
+  sessionId: string,
+): string[] {
+  return ids.includes(sessionId)
+    ? ids.filter((id) => id !== sessionId)
+    : [sessionId, ...ids];
+}
+
+export interface SessionListModelItem {
+  id: string;
+  display: string;
+  /** Absolute project path; groups fall back to projectName without it. */
+  project?: string;
+  projectName: string;
+  createdAt?: number;
+  lastUserMessageAt?: number;
+  timestamp: number;
+}
+
+function finiteTime(value: number | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
+/** Time of the latest user message, the session's last activity. */
+export function getSessionActivityTime(session: SessionListModelItem): number {
+  return (
+    finiteTime(session.lastUserMessageAt) ??
+    finiteTime(session.timestamp) ??
+    finiteTime(session.createdAt) ??
+    0
+  );
+}
+
+export function getSessionCreatedTime(session: SessionListModelItem): number {
+  return finiteTime(session.createdAt) ?? getSessionActivityTime(session);
+}
+
+export function getSessionSortTime(
+  session: SessionListModelItem,
+  sortBy: SessionListSortBy,
+): number {
+  return sortBy === "created"
+    ? getSessionCreatedTime(session)
+    : getSessionActivityTime(session);
+}
+
+/** Newest first; equal times keep a stable order by ID. */
+export function sortSessionsForList<T extends SessionListModelItem>(
+  sessions: readonly T[],
+  sortBy: SessionListSortBy,
+): T[] {
+  return sessions
+    .map((session) => ({ session, time: getSessionSortTime(session, sortBy) }))
+    .sort(
+      (a, b) =>
+        b.time - a.time ||
+        (a.session.id < b.session.id
+          ? -1
+          : a.session.id > b.session.id
+            ? 1
+            : 0),
+    )
+    .map(({ session }) => session);
+}
+
+export type SessionListGroupKind = "pinned" | "project" | "date" | "all";
+
+export interface SessionListGroup<T> {
+  key: string;
+  kind: SessionListGroupKind;
+  label: string;
+  /** Absolute project path of a project group. */
+  project?: string;
+  /** Newest sort time among the group's sessions, or 0 when it has none. */
+  time: number;
+  sessions: T[];
+}
+
+export const PINNED_SESSION_GROUP_KEY = "pinned";
+export const ALL_SESSIONS_GROUP_KEY = "all";
+
+function splitPath(path: string): string[] {
+  return path.split(/[\\/]+/).filter(Boolean);
+}
+
+/**
+ * Labels projects by folder name, adding parent folders only where two
+ * projects would otherwise share a label.
+ */
+export function getProjectGroupLabels(
+  projects: ReadonlyArray<{ project: string; projectName: string }>,
+): Map<string, string> {
+  const unique = new Map<string, string>();
+  for (const { project, projectName } of projects) {
+    if (!unique.has(project)) unique.set(project, projectName);
+  }
+  const segmentsByProject = new Map(
+    [...unique].map(([project, name]) => {
+      const segments = splitPath(project);
+      return [project, segments.length ? segments : [name || project]];
+    }),
+  );
+  const labels = new Map<string, string>();
+  const byName = new Map<string, string[]>();
+  for (const [project, name] of unique) {
+    const base = name || segmentsByProject.get(project)!.at(-1) || project;
+    labels.set(project, base);
+    byName.set(base, [...(byName.get(base) ?? []), project]);
+  }
+  for (const projects of byName.values()) {
+    if (projects.length < 2) continue;
+    const longest = Math.max(
+      ...projects.map((project) => segmentsByProject.get(project)!.length),
+    );
+    for (let depth = 2; depth <= longest; depth += 1) {
+      const suffixes = projects.map((project) =>
+        segmentsByProject.get(project)!.slice(-depth).join("/"),
+      );
+      if (new Set(suffixes).size === suffixes.length || depth === longest) {
+        projects.forEach((project, index) =>
+          labels.set(project, suffixes[index] || project),
+        );
+        break;
+      }
+    }
+  }
+  return labels;
+}
+
+export type SessionDateBucket =
+  | "today"
+  | "yesterday"
+  | "week"
+  | "month"
+  | "older";
+
+export const SESSION_DATE_BUCKET_LABELS: Record<SessionDateBucket, string> = {
+  today: "Today",
+  yesterday: "Yesterday",
+  week: "Previous 7 days",
+  month: "Previous 30 days",
+  older: "Older",
+};
+
+const DAY_MS = 86_400_000;
+
+export function getSessionDateBucket(
+  time: number,
+  now: number,
+): SessionDateBucket {
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const startOfToday = today.getTime();
+  if (time >= startOfToday) return "today";
+  if (time >= startOfToday - DAY_MS) return "yesterday";
+  if (time >= startOfToday - 7 * DAY_MS) return "week";
+  if (time >= startOfToday - 30 * DAY_MS) return "month";
+  return "older";
+}
+
+export interface BuildSessionListGroupsOptions {
+  groupBy: SessionListGroupBy;
+  sortBy: SessionListSortBy;
+  pinnedIds?: ReadonlySet<string>;
+  now?: number;
+}
+
+/**
+ * Splits sessions into the groups the list renders. Pinned sessions lead in
+ * their own group; every group and the sessions inside it are newest first by
+ * the chosen sort time, and a group's time is its newest session's time.
+ */
+export function buildSessionListGroups<T extends SessionListModelItem>(
+  sessions: readonly T[],
+  options: BuildSessionListGroupsOptions,
+): SessionListGroup<T>[] {
+  const { groupBy, sortBy, pinnedIds } = options;
+  const sorted = sortSessionsForList(sessions, sortBy);
+  const pinned = pinnedIds?.size
+    ? sorted.filter((session) => pinnedIds.has(session.id))
+    : [];
+  const rest = pinned.length
+    ? sorted.filter((session) => !pinnedIds!.has(session.id))
+    : sorted;
+  const groupTime = (members: readonly T[]) =>
+    members.length ? getSessionSortTime(members[0], sortBy) : 0;
+
+  const groups: SessionListGroup<T>[] = [];
+  if (pinned.length) {
+    groups.push({
+      key: PINNED_SESSION_GROUP_KEY,
+      kind: "pinned",
+      label: "Pinned",
+      time: groupTime(pinned),
+      sessions: pinned,
+    });
+  }
+
+  if (groupBy === "project") {
+    const members = new Map<string, T[]>();
+    const names: Array<{ project: string; projectName: string }> = [];
+    for (const session of rest) {
+      const project = session.project?.trim() || session.projectName || "";
+      let list = members.get(project);
+      if (!list) {
+        list = [];
+        members.set(project, list);
+        names.push({ project, projectName: session.projectName });
+      }
+      list.push(session);
+    }
+    const labels = getProjectGroupLabels(names);
+    const projectGroups = [...members].map(
+      ([project, list]): SessionListGroup<T> => ({
+        key: `project:${project}`,
+        kind: "project",
+        label: labels.get(project) || "No project",
+        ...(project ? { project } : {}),
+        time: groupTime(list),
+        sessions: list,
+      }),
+    );
+    projectGroups.sort(
+      (a, b) =>
+        b.time - a.time ||
+        a.label.localeCompare(b.label) ||
+        a.key.localeCompare(b.key),
+    );
+    groups.push(...projectGroups);
+  } else if (groupBy === "date") {
+    const now = options.now ?? Date.now();
+    const buckets = new Map<SessionDateBucket, T[]>();
+    for (const session of rest) {
+      const bucket = getSessionDateBucket(
+        getSessionSortTime(session, sortBy),
+        now,
+      );
+      buckets.set(bucket, [...(buckets.get(bucket) ?? []), session]);
+    }
+    for (const bucket of Object.keys(
+      SESSION_DATE_BUCKET_LABELS,
+    ) as SessionDateBucket[]) {
+      const list = buckets.get(bucket);
+      if (!list?.length) continue;
+      groups.push({
+        key: `date:${bucket}`,
+        kind: "date",
+        label: SESSION_DATE_BUCKET_LABELS[bucket],
+        time: groupTime(list),
+        sessions: list,
+      });
+    }
+  } else if (rest.length) {
+    groups.push({
+      key: ALL_SESSIONS_GROUP_KEY,
+      kind: "all",
+      label: pinned.length ? "Sessions" : "",
+      time: groupTime(rest),
+      sessions: rest,
+    });
+  }
+  return groups;
+}
+
+/**
+ * Rows a limited group shows: at least `limit`, extended so that the last
+ * prominent row within the scan limit stays visible.
+ */
+export function getGroupVisibleCount<T>(
+  sessions: readonly T[],
+  limit: number,
+  isProminent: (session: T) => boolean,
+): number {
+  let needed = Math.min(limit, sessions.length);
+  const scanEnd = Math.min(sessions.length, SESSION_GROUP_PROMINENT_SCAN_LIMIT);
+  for (let index = scanEnd - 1; index >= needed; index -= 1) {
+    if (isProminent(sessions[index])) {
+      needed = index + 1;
+      break;
+    }
+  }
+  return needed;
+}
+
+export interface SessionPendingRequests {
+  approvals: number;
+  questions: number;
+}
+
+export type SessionRowState =
+  | { kind: "waiting"; label: "Approval" | "Answer"; title: string }
+  | { kind: "running" }
+  | { kind: "unread" }
+  | { kind: "idle" };
+
+/** Waiting outranks running, which outranks an unread finished turn. */
+export function getSessionRowState(
+  status: SessionStatus | undefined,
+  pending: SessionPendingRequests | undefined,
+): SessionRowState {
+  if (pending && pending.approvals > 0) {
+    return {
+      kind: "waiting",
+      label: "Approval",
+      title:
+        pending.approvals === 1
+          ? "Waiting for approval"
+          : `Waiting for ${pending.approvals} approvals`,
+    };
+  }
+  if (pending && pending.questions > 0) {
+    return {
+      kind: "waiting",
+      label: "Answer",
+      title:
+        pending.questions === 1
+          ? "Waiting for your answer"
+          : `Waiting for ${pending.questions} answers`,
+    };
+  }
+  if (status === "running") return { kind: "running" };
+  if (status === "unreviewed") return { kind: "unread" };
+  return { kind: "idle" };
+}
+
+export function matchesSessionListShow(
+  state: SessionRowState,
+  show: SessionListShow,
+): boolean {
+  switch (show) {
+    case "all":
+      return true;
+    case "unread":
+      return state.kind === "unread";
+    case "running":
+      return state.kind === "running";
+    case "waiting":
+      return state.kind === "waiting";
+  }
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+
+/** Compact age such as "now", "5m", "3h", "2d", "3w", "4mo" or "2y". */
+export function formatCompactRelativeTime(time: number, now: number): string {
+  if (!Number.isFinite(time) || time <= 0) return "";
+  const diff = Math.max(0, now - time);
+  if (diff < MINUTE_MS) return "now";
+  if (diff < HOUR_MS) return `${Math.floor(diff / MINUTE_MS)}m`;
+  if (diff < DAY_MS) return `${Math.floor(diff / HOUR_MS)}h`;
+  if (diff < 7 * DAY_MS) return `${Math.floor(diff / DAY_MS)}d`;
+  if (diff < 60 * DAY_MS) return `${Math.floor(diff / (7 * DAY_MS))}w`;
+  if (diff < 365 * DAY_MS) return `${Math.floor(diff / (30 * DAY_MS))}mo`;
+  return `${Math.floor(diff / (365 * DAY_MS))}y`;
+}
+
+export function formatAbsoluteSessionTime(time: number): string {
+  if (!Number.isFinite(time) || time <= 0) return "Unknown";
+  return new Date(time).toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** Shortens a home-rooted path to `~`, e.g. `/Users/me/app` to `~/app`. */
+export function abbreviateHomePath(path: string): string {
+  return path.replace(
+    /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/,
+    "~",
+  );
+}
+
+export interface PendingRequestIds {
+  approvals: string[];
+  questions: string[];
+}
+
+export type PendingRequestIdsByThread = Record<string, PendingRequestIds>;
+
+/** Applies one pending/resolved server request to the per-thread ID sets. */
+export function applyPendingRequestChange(
+  current: PendingRequestIdsByThread,
+  change: {
+    kind: "approval" | "question";
+    threadId: string;
+    requestId: string;
+    pending: boolean;
+  },
+): PendingRequestIdsByThread {
+  const field = change.kind === "approval" ? "approvals" : "questions";
+  const entry = current[change.threadId] ?? { approvals: [], questions: [] };
+  const present = entry[field].includes(change.requestId);
+  if (present === change.pending) return current;
+  const nextEntry = {
+    ...entry,
+    [field]: change.pending
+      ? [...entry[field], change.requestId]
+      : entry[field].filter((id) => id !== change.requestId),
+  };
+  const next = { ...current };
+  if (nextEntry.approvals.length || nextEntry.questions.length) {
+    next[change.threadId] = nextEntry;
+  } else {
+    delete next[change.threadId];
+  }
+  return next;
+}
+
+export function countPendingRequests(
+  byThread: PendingRequestIdsByThread,
+): Record<string, SessionPendingRequests> {
+  return Object.fromEntries(
+    Object.entries(byThread).map(([threadId, ids]) => [
+      threadId,
+      { approvals: ids.approvals.length, questions: ids.questions.length },
+    ]),
+  );
+}

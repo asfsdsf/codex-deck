@@ -65,9 +65,19 @@ export interface DeckPluginBeforeFirstMessageHook {
   order?: number;
 }
 
+export type DeckPluginSessionToggleIndicator = "leading" | "trailing" | "none";
+
+export interface DeckPluginSessionToggle {
+  label: string;
+  /** Icon name the session row shows while the toggle is on. */
+  icon?: string;
+  /** Row position of that icon; defaults to "trailing". */
+  indicator?: DeckPluginSessionToggleIndicator;
+}
+
 export interface DeckPluginContributions {
   settings?: { title: string };
-  sessionToggle?: { label: string };
+  sessionToggle?: DeckPluginSessionToggle;
   sessionTip?: boolean;
   beforeFirstMessage?: DeckPluginBeforeFirstMessageHook;
   views?: DeckPluginView[];
@@ -241,13 +251,31 @@ export function parseDeckPluginManifest(
       };
     }
     if (input.sessionToggle !== undefined) {
+      const toggle = readObject(input.sessionToggle, "sessionToggle");
       contributions.sessionToggle = {
-        label: readText(
-          readObject(input.sessionToggle, "sessionToggle").label,
-          "sessionToggle.label",
-          80,
-        ),
+        label: readText(toggle.label, "sessionToggle.label", 80),
       };
+      if (toggle.icon !== undefined) {
+        if (
+          typeof toggle.icon !== "string" ||
+          !/^[a-z][a-z0-9-]{0,31}$/.test(toggle.icon)
+        )
+          throw new DeckPluginManifestError(
+            "sessionToggle.icon must be a lowercase icon name.",
+          );
+        contributions.sessionToggle.icon = toggle.icon;
+      }
+      if (toggle.indicator !== undefined) {
+        if (
+          toggle.indicator !== "leading" &&
+          toggle.indicator !== "trailing" &&
+          toggle.indicator !== "none"
+        )
+          throw new DeckPluginManifestError(
+            'sessionToggle.indicator must be "leading", "trailing" or "none".',
+          );
+        contributions.sessionToggle.indicator = toggle.indicator;
+      }
     }
     if (input.sessionTip !== undefined) {
       if (typeof input.sessionTip !== "boolean")
