@@ -108,6 +108,8 @@ import type {
   CodexUserInputRequest,
   CodexUserInputResponsePayload,
   CodexApprovalRequest,
+  CodexPendingRequestsResponse,
+  CodexPendingThreadRequests,
   CodexApprovalResponsePayload,
   SendCodexMessageInputItem,
   SendCodexMessageRequest,
@@ -1524,6 +1526,15 @@ export async function respondCodexUserInputRequest(
       body: JSON.stringify(response),
     },
   );
+}
+
+export async function listCodexPendingRequests(): Promise<
+  CodexPendingThreadRequests[]
+> {
+  const payload = await requestJson<CodexPendingRequestsResponse>(
+    "/api/codex/requests/pending",
+  );
+  return Array.isArray(payload.threads) ? payload.threads : [];
 }
 
 export async function listCodexApprovalRequests(
