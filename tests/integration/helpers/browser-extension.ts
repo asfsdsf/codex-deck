@@ -11,6 +11,7 @@ declare global {
   /** The extension API, as the specs use it inside extension pages and the worker. */
   const chrome: {
     runtime: { sendMessage(message: unknown): Promise<unknown> };
+    storage: { local: { set(items: Record<string, unknown>): Promise<void> } };
     windows: {
       create(options: { url: string; type?: string }): Promise<unknown>;
     };

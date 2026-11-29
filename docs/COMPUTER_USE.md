@@ -116,14 +116,29 @@ dev.codexdeck.computer-use`) and adds the current copy afresh.
   in the side panel) blocks further actions until the user sends a new
   message. `javascript:`, `data:` and `file:` URLs and browser pages are
   refused.
-- **Side panel chat.** The toolbar icon opens a chat beside the page. It
-  reaches Codex Deck at the address the plugin publishes in
-  `~/.codex-deck/browser/deck.json` (or one set in its settings), starts
-  chats in the home folder by default, attaches the current tab (title, URL,
-  tab id) so Codex works on that page, and shows each step ("Clicked button
-  'Sign in'"), approvals and the answer. History keeps recent chats. With
-  code mode, Codex runs tools from `exec` scripts; the panel lists each
-  browser or app action inside a script as its own step.
+- **Side panel.** The toolbar icon opens Codex Deck itself beside the page,
+  the way ChatGPT's extension shows the ChatGPT app. The panel frames Codex
+  Deck at the address the plugin publishes in
+  `~/.codex-deck/browser/deck.json` (or one set in the compact chat's
+  settings) with `?embed=browser-sidepanel`. Codex Deck then lays itself out
+  for the narrow width (the session list folds into its rail; one pane at a
+  time). Its composer shows the tab the user is looking at as a chip and
+  sends it with the message as a `<browser_context>` block (title, URL, tab
+  id), which the conversation shows as a page tag rather than raw text. The
+  panel and Codex Deck talk only through `postMessage`
+  (`browser-extension/src/page-context.ts`). Codex Deck accepts page updates
+  only when its frame's parent is the pinned extension origin, and the panel
+  posts only to Codex Deck's origin. Codex Deck sends
+  `Content-Security-Policy: frame-ancestors 'self' chrome-extension://…`, so
+  other sites cannot frame it. When Codex Deck cannot be reached, the panel
+  says so and retries.
+- **Compact chat.** The alternative view (right-click the toolbar icon →
+  **Side panel: compact chat**) is a small chat on Codex Deck's session API:
+  it starts chats in the home folder by default, attaches the current tab
+  the same way, and shows each step ("Clicked button 'Sign in'"), approvals
+  and the answer. History keeps recent chats. With code mode, Codex runs
+  tools from `exec` scripts; the chat lists each browser or app action
+  inside a script as its own step.
 - **One `deck.json` per user.** Every Codex Deck of the user shares it, so a
   Codex Deck replaces the address only when the one recorded there no longer
   answers: a dev server or a test run never takes the side panel away from

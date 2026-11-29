@@ -1,4 +1,4 @@
-import { BRIDGE_ORIGIN, DEFAULT_DECK_URL, type PageContext } from "../shared";
+import { BRIDGE_ORIGIN, DEFAULT_DECK_URL } from "../shared";
 
 /** What the bridge reports (see browser-control/bridge.mjs). */
 export interface BridgeStatus {
@@ -210,33 +210,5 @@ export class DeckClient {
 /* Page context                                                        */
 /* ------------------------------------------------------------------ */
 
-const CONTEXT_OPEN = "<browser_context>";
-const CONTEXT_CLOSE = "</browser_context>";
-
-/** Appends what the model needs to work on the page the user is looking at. */
-export function withPageContext(
-  text: string,
-  page: PageContext | null,
-): string {
-  if (!page) return text;
-  return `${text}\n\n${CONTEXT_OPEN}
-The user is chatting from the Codex Deck side panel in their browser, looking at tab ${page.tabId}: "${page.title}" (${page.url}).
-To read or act on that page, use the Codex Deck browser tools (browser_snapshot, browser_click, browser_type, …) with tab_id ${page.tabId}. Answer in the user's language.
-${CONTEXT_CLOSE}`;
-}
-
-/** Splits a user message into what the user typed and the page it was about. */
-export function splitPageContext(text: string): {
-  text: string;
-  page: { title: string; url: string } | null;
-} {
-  const start = text.indexOf(CONTEXT_OPEN);
-  if (start < 0) return { text, page: null };
-  const end = text.indexOf(CONTEXT_CLOSE, start);
-  const block = text.slice(start, end < 0 ? undefined : end);
-  const match = /tab \d+: "([\s\S]*?)" \(([^)\s]*)\)/.exec(block);
-  return {
-    text: text.slice(0, start).trimEnd(),
-    page: match ? { title: match[1]!, url: match[2]! } : null,
-  };
-}
+// The format lives in ../page-context.ts, shared with the Codex Deck web app.
+export { splitPageContext, withPageContext } from "../page-context";

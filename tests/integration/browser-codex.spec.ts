@@ -72,6 +72,8 @@ const outputText = (output: unknown): string =>
 function scriptedModel() {
   let seq = 0;
   const sawContext: boolean[] = [];
+  /** Every user message Codex sent the model, as the model saw it. */
+  const userTexts: string[] = [];
   const message = (text: string) => {
     const id = `msg_${++seq}`;
     return [
@@ -109,6 +111,9 @@ function scriptedModel() {
         (item.content ?? []).map((part: any) => part.text ?? "").join(""),
       )
       .join("\n");
+    if (user) userTexts.push(user);
+    if (user.includes("heading of this page"))
+      return message("The heading is “Join the club”.");
     if (!user.includes("Grace Hopper")) return message("OK.");
     sawContext.push(user.includes("<browser_context>"));
     const calls = input.filter((item) => item.type === "function_call").length;
@@ -189,7 +194,7 @@ function scriptedModel() {
       );
     response.end();
   });
-  return { server, sawContext };
+  return { server, sawContext, userTexts };
 }
 
 const codex = codexBinary();
@@ -198,6 +203,8 @@ let model: ReturnType<typeof scriptedModel>;
 let site: Server;
 let siteUrl = "";
 let extension: TestExtension;
+let workDir = "";
+let deckBase = "";
 const children: ChildProcess[] = [];
 const dirs: string[] = [];
 
@@ -215,6 +222,7 @@ test.beforeAll(async () => {
     (name) => mkdtempSync(join(tmpdir(), `codex-deck-browser-codex-${name}-`)),
   ) as [string, string, string, string];
   dirs.push(home, state, work, profile);
+  workDir = work;
 
   model = scriptedModel();
   await new Promise<void>((resolve) =>
@@ -256,6 +264,7 @@ test.beforeAll(async () => {
 
   const deckPort = await freePort();
   const deckUrl = `http://127.0.0.1:${deckPort}`;
+  deckBase = deckUrl;
   writeFileSync(
     join(state, "deck.json"),
     JSON.stringify({ url: deckUrl, defaultCwd: work }),
@@ -301,6 +310,8 @@ test.beforeAll(async () => {
     channel: "chromium",
     executablePath: chromiumExecutable(),
     headless: true,
+    colorScheme:
+      (process.env.CODEX_DECK_TEST_SCHEME as "light" | "dark") ?? "light",
     args: [
       `--disable-extensions-except=${extension.dir}`,
       `--load-extension=${extension.dir}`,
@@ -350,6 +361,8 @@ test("Codex fills a form from the side panel through the browser MCP", async () 
   const worker =
     context.serviceWorkers()[0] ??
     (await context.waitForEvent("serviceworker"));
+  // This test drives the compact chat (the panel shows Codex Deck by default).
+  await worker.evaluate(() => chrome.storage.local.set({ panelView: "chat" }));
   const opened = context.waitForEvent("page");
   await worker.evaluate(
     (url) => chrome.windows.create({ url, type: "popup" }),
@@ -398,4 +411,83 @@ test("Codex fills a form from the side panel through the browser MCP", async () 
   // The side panel sent the page along with the request.
   expect(model.sawContext.length).toBeGreaterThan(0);
   expect(model.sawContext.every(Boolean)).toBe(true);
+  await panel.close();
+});
+
+test("the side panel shows Codex Deck itself and sends the page along", async () => {
+  const shots = process.env.CODEX_DECK_TEST_SHOTS;
+  const page = context.pages()[0] ?? (await context.newPage());
+  await page.goto(siteUrl);
+  const worker =
+    context.serviceWorkers()[0] ??
+    (await context.waitForEvent("serviceworker"));
+  await worker.evaluate(() => chrome.storage.local.set({ panelView: "deck" }));
+  const opened = context.waitForEvent("page");
+  await worker.evaluate(
+    (url) => chrome.windows.create({ url, type: "popup" }),
+    `chrome-extension://${EXTENSION_ID}/sidepanel.html`,
+  );
+  const panel = await opened;
+  await panel.setViewportSize({ width: 400, height: 760 });
+
+  // Codex Deck in the panel, laid out for the narrow width: the session list
+  // starts folded into its rail.
+  const deck = panel.frameLocator("iframe.deck-frame");
+  await expect(
+    deck.getByRole("button", { name: "Expand left pane" }),
+  ).toBeVisible({ timeout: 30_000 });
+  await deck.getByRole("button", { name: "New session" }).first().click();
+  // With no recent project the rail asks for a folder; otherwise it opens one.
+  const dialog = deck.getByRole("dialog", { name: "New session" });
+  if (
+    await dialog.waitFor({ timeout: 2_000 }).then(
+      () => true,
+      () => false,
+    )
+  ) {
+    await dialog.getByRole("textbox").fill(workDir);
+    await dialog.getByRole("button", { name: "Create session" }).click();
+  }
+
+  // Its composer offers the tab the user is looking at, icon kept small.
+  const chip = deck.getByTestId("browser-page-chip");
+  await expect(chip).toContainText("Join the club", { timeout: 15_000 });
+  const icon = await chip.locator("img, svg").first().boundingBox();
+  expect(icon?.width).toBeLessThanOrEqual(16);
+  if (shots) await panel.screenshot({ path: join(shots, "deck-panel.png") });
+
+  const composer = deck.getByPlaceholder("Ask Codex anything...");
+  await composer.fill("What is the heading of this page?");
+  await composer.press("Enter");
+
+  // Codex got the page with the question; Codex Deck shows it as a tag.
+  await expect
+    .poll(
+      () =>
+        model.userTexts.some(
+          (text) =>
+            text.includes("What is the heading of this page?") &&
+            text.includes("<browser_context>") &&
+            text.includes('"Join the club"'),
+        ),
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+  await expect(deck.getByText("The heading is “Join the club”.")).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(
+    deck.getByRole("link", { name: "Join the club" }).first(),
+  ).toBeVisible();
+  await expect(deck.getByText("<browser_context>")).toHaveCount(0);
+  if (shots)
+    await panel.screenshot({ path: join(shots, "deck-panel-answer.png") });
+
+  // Codex Deck lets only itself and this extension frame it.
+  const policy = (await fetch(`${deckBase}/`)).headers.get(
+    "content-security-policy",
+  );
+  expect(policy).toBe(
+    `frame-ancestors 'self' chrome-extension://${EXTENSION_ID}`,
+  );
 });

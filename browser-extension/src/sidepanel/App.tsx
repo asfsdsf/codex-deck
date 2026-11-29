@@ -34,7 +34,7 @@ import {
   SquareTerminal,
   X,
 } from "lucide-react";
-import type { PageContext } from "../shared";
+import { BRIDGE_PORT, PANEL_VIEW_KEY, type PageContext } from "../shared";
 import {
   DeckClient,
   fetchBridgeStatus,
@@ -917,7 +917,7 @@ function SettingsSheet({
         <div className="row">
           <div className="row-main">
             <div className="row-title">{t("Browser bridge", "浏览器桥接")}</div>
-            <div className="row-sub">127.0.0.1:17860</div>
+            <div className="row-sub">127.0.0.1:{BRIDGE_PORT}</div>
           </div>
           {status(
             bridge ? true : false,
@@ -940,6 +940,28 @@ function SettingsSheet({
             t("On", "开启"),
             t("Off", "关闭"),
           )}
+        </div>
+      </div>
+      <div className="card">
+        <div className="row">
+          <div className="row-main">
+            <div className="row-title">{t("Panel view", "面板视图")}</div>
+            <div className="row-sub">
+              {t(
+                "Show Codex Deck itself here. Right-click the toolbar icon to switch back.",
+                "在此显示 Codex Deck 本身。右键点击工具栏图标可切换回来。",
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="button"
+            onClick={() =>
+              void chrome.storage.local.set({ [PANEL_VIEW_KEY]: "deck" })
+            }
+          >
+            {t("Show Codex Deck", "显示 Codex Deck")}
+          </button>
         </div>
       </div>
       <label className="field">

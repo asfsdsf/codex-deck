@@ -12,13 +12,14 @@ or `edge://extensions` (Developer mode on). The `key` in `manifest.json` pins
 the extension id to `chmieadiakpljdbkbfhibpiojminjidg`; the bridge only
 accepts that origin.
 
-| Source              | What it does                                                                                                                                                                                  |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/background.ts` | Service worker: connects to the bridge (`ws://127.0.0.1:17860/extension`), runs the browser tools, tracks the current tab and the "Codex" tab group, enforces Stop                            |
-| `src/content.ts`    | Injected on demand: the page outline with `[ref=eN]`, actions (click, type, keys, select, hover, scroll, wait), and the overlay (pointer, ripple, highlight, glow, "Codex is working · Stop") |
-| `src/sidepanel/`    | The side panel chat (React): talks to Codex Deck's session API, renders steps, approvals and answers                                                                                          |
-| `src/shared.ts`     | Constants and message types                                                                                                                                                                   |
-| `src/chrome.d.ts`   | The Chrome API typings this extension uses                                                                                                                                                    |
+| Source                | What it does                                                                                                                                                                                  |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/background.ts`   | Service worker: connects to the bridge (`ws://127.0.0.1:17860/extension`), runs the browser tools, tracks the current tab and the "Codex" tab group, enforces Stop                            |
+| `src/content.ts`      | Injected on demand: the page outline with `[ref=eN]`, actions (click, type, keys, select, hover, scroll, wait), and the overlay (pointer, ripple, highlight, glow, "Codex is working · Stop") |
+| `src/sidepanel/`      | The side panel: Codex Deck itself in a frame (`Root.tsx`), or the compact chat (`App.tsx`) on Codex Deck's session API with steps, approvals and answers                                      |
+| `src/shared.ts`       | Constants and message types                                                                                                                                                                   |
+| `src/page-context.ts` | The `<browser_context>` format and the panel ⇄ Codex Deck messages, shared with the Codex Deck web app                                                                                        |
+| `src/chrome.d.ts`     | The Chrome API typings this extension uses                                                                                                                                                    |
 
 The bridge port is baked in when building: `node browser-extension/build.mjs
 --port <n> --out <folder>` makes a copy for another port (17860 by default).

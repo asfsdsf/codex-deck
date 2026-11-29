@@ -8,6 +8,11 @@ import {
   buildTurns,
   scriptCalls,
 } from "../../browser-extension/src/sidepanel/model";
+import {
+  isEmbedMessage,
+  splitPageContext,
+  withPageContext,
+} from "../../browser-extension/src/page-context";
 
 // The side panel's step list, fed the shapes real Codex produces: MCP results
 // behind a "Wall time … Output:" header, and code-mode `exec` scripts that run
@@ -181,4 +186,26 @@ test("leaves scripts without browser or app tools as one step", () => {
     ]),
     ["done Ran a command", "done Ran a command"],
   );
+});
+
+test("page context survives the trip to Codex and back, and embed messages are checked", () => {
+  const page = {
+    tabId: 12,
+    title: 'Docs "v2" — Guide',
+    url: "https://example.com/docs?a=1",
+  };
+  const sent = withPageContext("Summarize this", page);
+  assert.match(sent, /tab_id 12/);
+  assert.deepEqual(splitPageContext(sent), {
+    text: "Summarize this",
+    page: { title: page.title, url: page.url },
+  });
+  // Without a page the text goes as typed.
+  assert.equal(withPageContext("Hi", null), "Hi");
+  assert.deepEqual(splitPageContext("Hi"), { text: "Hi", page: null });
+
+  assert.equal(isEmbedMessage({ type: "codex-deck:page", page: null }), true);
+  assert.equal(isEmbedMessage({ type: "codex-deck:sending", tabId: 3 }), true);
+  assert.equal(isEmbedMessage({ type: "something-else" }), false);
+  assert.equal(isEmbedMessage("codex-deck:page"), false);
 });

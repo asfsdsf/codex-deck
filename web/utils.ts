@@ -321,6 +321,8 @@ const SANITIZE_PATTERNS = [
   /<terminal-restart-message>[\s\S]*?<\/terminal-restart-message>/g,
   /<terminal-command-output>[\s\S]*?<\/terminal-command-output>/g,
   /<system-reminder>[\s\S]*?<\/system-reminder>/g,
+  // The page a browser side panel message is about (shown as a tag instead).
+  /<browser_context>[\s\S]*?(?:<\/browser_context>|$)/g,
   /^\s*Caveat:.*?unless the user explicitly asks you to\./s,
 ];
 

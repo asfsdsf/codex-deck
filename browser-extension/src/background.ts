@@ -1,9 +1,12 @@
 import {
   AGENT_GROUP_TITLE,
   BRIDGE_SOCKET,
+  PANEL_VIEW_KEY,
+  panelViewOf,
   type ContentRequest,
   type ContentResponse,
   type PageContext,
+  type PanelView,
   type ToolResult,
 } from "./shared";
 
@@ -582,11 +585,50 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabId === currentTabId) currentTabId = null;
 });
 
+/* ------------------------------------------------------------------ */
+/* Side panel view (right-click the toolbar icon)                     */
+/* ------------------------------------------------------------------ */
+
+const VIEW_MENU: Array<{ id: string; title: string; view: PanelView }> = [
+  { id: "panel-view-deck", title: "Side panel: Codex Deck", view: "deck" },
+  { id: "panel-view-chat", title: "Side panel: compact chat", view: "chat" },
+];
+
+async function setUpViewMenu() {
+  const view = panelViewOf(
+    (await chrome.storage.local.get(PANEL_VIEW_KEY))[PANEL_VIEW_KEY],
+  );
+  chrome.contextMenus.removeAll(() => {
+    for (const item of VIEW_MENU)
+      chrome.contextMenus.create({
+        id: item.id,
+        title: item.title,
+        type: "radio",
+        checked: item.view === view,
+        contexts: ["action"],
+      });
+  });
+}
+
+chrome.contextMenus.onClicked.addListener((info) => {
+  const item = VIEW_MENU.find((entry) => entry.id === info.menuItemId);
+  if (item) void chrome.storage.local.set({ [PANEL_VIEW_KEY]: item.view });
+});
+
+// The panel can switch views too (Compact chat on the fallback screen).
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !(PANEL_VIEW_KEY in changes)) return;
+  const view = panelViewOf(changes[PANEL_VIEW_KEY]!.newValue);
+  for (const item of VIEW_MENU)
+    chrome.contextMenus.update(item.id, { checked: item.view === view });
+});
+
 function init() {
   void chrome.sidePanel
     .setPanelBehavior({ openPanelOnActionClick: true })
     .catch(() => {});
   chrome.alarms.create("codex-deck-bridge", { periodInMinutes: 0.5 });
+  void setUpViewMenu().catch(() => {});
   connect();
 }
 

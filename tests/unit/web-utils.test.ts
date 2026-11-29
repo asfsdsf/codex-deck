@@ -160,6 +160,13 @@ test("sanitizeText removes caveat prefix block", () => {
   assert.equal(sanitizeText(input), "Visible text");
 });
 
+test("sanitizeText hides the browser side panel's page context", () => {
+  const input =
+    'What is on this page?\n\n<browser_context>\nThe user is chatting from the Codex Deck side panel in their browser, looking at tab 4: "Docs" (https://example.com/).\n</browser_context>';
+
+  assert.equal(sanitizeText(input), "What is on this page?");
+});
+
 test("getTotalPages returns expected values across boundaries", () => {
   assert.equal(getTotalPages(0, 100), 1);
   assert.equal(getTotalPages(1, 100), 1);

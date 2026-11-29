@@ -33,6 +33,7 @@
     "sidePanel",
     "storage",
     "alarms",
+    "contextMenus",
     "debugger"
   ],
   "host_permissions": ["<all_urls>"]

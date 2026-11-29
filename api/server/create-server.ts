@@ -251,6 +251,7 @@ import {
   resolveSessionProjectPath,
   resolveWorkflowProjectPath,
 } from "./route-helpers";
+import { allowedExtensionOrigins } from "../../browser-control/protocol.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -2228,6 +2229,15 @@ export function createServer(options: ServerOptions) {
       }),
     );
   }
+
+  // Only Codex Deck itself and the Codex Deck Browser extension's side panel
+  // may frame these pages; other sites cannot embed (and clickjack) them.
+  const frameAncestors = ["'self'", ...allowedExtensionOrigins()].join(" ");
+  app.use("*", async (c, next) => {
+    await next();
+    if (!c.res.headers.has("Content-Security-Policy"))
+      c.header("Content-Security-Policy", `frame-ancestors ${frameAncestors}`);
+  });
 
   const llm = registerLlmRoutes(
     app,

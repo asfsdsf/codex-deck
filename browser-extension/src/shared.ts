@@ -11,6 +11,12 @@ export const BRIDGE_SOCKET = `ws://127.0.0.1:${BRIDGE_PORT}/extension`;
 export const DEFAULT_DECK_URL = "http://127.0.0.1:12001";
 export const AGENT_GROUP_TITLE = "Codex";
 
+/** What the side panel shows: Codex Deck itself (default) or the compact chat. */
+export type PanelView = "deck" | "chat";
+export const PANEL_VIEW_KEY = "panelView";
+export const panelViewOf = (value: unknown): PanelView =>
+  value === "chat" ? "chat" : "deck";
+
 /** Tool result the background sends back to the bridge (→ MCP content). */
 export interface ToolResult {
   text: string;
@@ -42,9 +48,4 @@ export type ContentResponse =
   | { ok: false; error: string };
 
 /** The tab the side panel is showing, for the chat's context. */
-export interface PageContext {
-  tabId: number;
-  title: string;
-  url: string;
-  favIconUrl?: string;
-}
+export type { PageContext } from "./page-context";

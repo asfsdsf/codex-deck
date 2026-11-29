@@ -230,6 +230,11 @@ test.afterAll(async () => {
 
 test("chats with Codex, shows steps and approvals, and renders the answer", async () => {
   const shots = process.env.CODEX_DECK_TEST_SHOTS;
+  // This spec drives the compact chat (the panel shows Codex Deck by default).
+  const worker =
+    context.serviceWorkers()[0] ??
+    (await context.waitForEvent("serviceworker"));
+  await worker.evaluate(() => chrome.storage.local.set({ panelView: "chat" }));
   const panel = await context.newPage();
   await panel.setViewportSize({ width: 400, height: 760 });
   await panel.goto(`chrome-extension://${EXTENSION_ID}/sidepanel.html`);

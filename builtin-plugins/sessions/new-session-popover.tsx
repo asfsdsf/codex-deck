@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Folder, Plus } from "lucide-react";
 import { abbreviateHomePath } from "../../web/session-list-model";
 import { anchorBelow, FloatingPanel, type PopoverAnchor } from "./popover";
@@ -23,6 +23,8 @@ export function NewSessionPopover({
   onCreate,
   creating,
   recentProjects,
+  openRequested = false,
+  onOpenRequestHandled,
 }: {
   cwd: string;
   placeholder: string;
@@ -30,9 +32,17 @@ export function NewSessionPopover({
   onCreate: (cwdOverride?: string) => Promise<boolean>;
   creating: boolean;
   recentProjects: readonly string[];
+  /** Open as soon as shown (asked for elsewhere, e.g. the collapsed rail). */
+  openRequested?: boolean;
+  onOpenRequestHandled?: () => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
+  useEffect(() => {
+    if (!openRequested || !triggerRef.current) return;
+    setAnchor(anchorBelow(triggerRef.current, "end"));
+    onOpenRequestHandled?.();
+  }, [openRequested, onOpenRequestHandled]);
   const inputId = useId();
   const create = (cwdOverride?: string) => {
     void onCreate(cwdOverride).then((created) => {

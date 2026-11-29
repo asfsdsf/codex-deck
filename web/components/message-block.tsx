@@ -104,6 +104,8 @@ import { GeneratedImage } from "./generated-image";
 import { ApprovalRequestRenderer } from "./approval-request";
 import { McpAppWidget } from "./mcp-app-widget";
 import { MessageTurnActions } from "./message-turn-actions";
+import { BrowserPageTag } from "./browser-page-chip";
+import { splitPageContext } from "../../browser-extension/src/page-context";
 import type {
   ConversationTurnAction,
   MessageTurnBusyState,
@@ -2207,6 +2209,9 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
   const hasAuxiliary = auxiliaryBlocks.length > 0;
   const messageCopyText = getMessageCopyText(content);
   const rawMessageText = getMessageRawText(content);
+  // A browser side panel message names its page in a block the text hides.
+  const browserPage =
+    isUser && rawMessageText ? splitPageContext(rawMessageText).page : null;
   const reviewReport = parseReviewReport(
     translatedMessageText ?? rawMessageText ?? "",
   );
@@ -2828,6 +2833,11 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
             : "w-full min-w-0"
         }
       >
+        {browserPage && !editing ? (
+          <div className="flex justify-end">
+            <BrowserPageTag page={browserPage} />
+          </div>
+        ) : null}
         <div className="group relative">
           <div
             className={`overflow-hidden ${

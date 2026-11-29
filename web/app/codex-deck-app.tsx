@@ -441,6 +441,7 @@ import MessageComposer, {
 import RemoteAdminApp from "../components/remote-admin-app";
 import PasswordField from "../components/password-field";
 import { detectMobilePhone } from "../detect-mobile-phone";
+import { isBrowserSidePanel } from "../browser-embed";
 import {
   loadRemoteBootstrapConfig,
   rawInputIncludesBootstrapPinHints,
@@ -1458,7 +1459,8 @@ export default function CodexDeckApp() {
   const [loadingTerminals, setLoadingTerminals] = useState(true);
   const [loadingWorkflows, setLoadingWorkflows] = useState(true);
   const [isMobilePhone, setIsMobilePhone] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  // In the browser side panel the conversation gets the narrow width first.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(isBrowserSidePanel);
   const [leftPaneWidth, setLeftPaneWidth] = useState(LEFT_PANE_DEFAULT_WIDTH);
   const [diffPaneCollapsed, setDiffPaneCollapsed] = useState(true);
   const [rightPaneWidth, setRightPaneWidth] = useState(
@@ -1579,6 +1581,14 @@ export default function CodexDeckApp() {
   const [connectionFailureNotice, setConnectionFailureNotice] =
     useState<ConnectionFailureNotice | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
+  // The collapsed rail asks the sidebar's New session popover to open when it
+  // has no folder to start a session in.
+  const [newSessionPromptRequested, setNewSessionPromptRequested] =
+    useState(false);
+  const handleNewSessionPromptHandled = useCallback(
+    () => setNewSessionPromptRequested(false),
+    [],
+  );
   const [interactionError, setInteractionError] = useState<string | null>(null);
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const [railCollapsedByDefault, setRailCollapsedByDefault] = useState(true);
@@ -2740,7 +2750,8 @@ export default function CodexDeckApp() {
 
   useEffect(() => {
     const updateMobilePhoneState = () => {
-      setIsMobilePhone(detectMobilePhone());
+      // The browser side panel is as narrow as a phone: one pane at a time.
+      setIsMobilePhone(detectMobilePhone() || isBrowserSidePanel());
     };
 
     updateMobilePhoneState();
@@ -12657,6 +12668,18 @@ export default function CodexDeckApp() {
                       setInteractionError(null);
                       setWorkflowIdPromptDraft("");
                       setShowWorkflowIdPromptModal(true);
+                    } else if (
+                      centerView !== "terminal" &&
+                      !resolveNewSessionCwdForCreate(
+                        newSessionCwd,
+                        sessionCurrentCwd,
+                      )
+                    ) {
+                      // No folder to start in yet: ask for one where the
+                      // sidebar does, instead of failing.
+                      setInteractionError(null);
+                      setNewSessionPromptRequested(true);
+                      openLeftPane();
                     } else {
                       void (centerView === "terminal"
                         ? handleCreateTerminal()
@@ -12870,6 +12893,8 @@ export default function CodexDeckApp() {
                       onCreate={(cwd) => handleCreateSession(cwd)}
                       creating={creatingSession}
                       recentProjects={recentSessionProjects}
+                      openRequested={newSessionPromptRequested}
+                      onOpenRequestHandled={handleNewSessionPromptHandled}
                     />
                   ) : undefined
                 }

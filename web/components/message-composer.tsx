@@ -57,6 +57,9 @@ import {
 import { resolveComposerPrimaryActionState } from "../message-composer-actions";
 import { searchSessionFiles, getSessionSkills, translateText } from "../api";
 import { detectMobilePhone } from "../detect-mobile-phone";
+import { useBrowserSidePanelPage } from "../browser-embed";
+import { withPageContext } from "../../browser-extension/src/page-context";
+import { BrowserPageChip } from "./browser-page-chip";
 
 const FILE_MENTION_LOADING_ITEM_ID = "__loading__";
 const FILE_MENTION_EMPTY_ITEM_ID = "__empty__";
@@ -260,6 +263,18 @@ const MessageComposer = memo(function MessageComposer(
   >([]);
   const [isDragActive, setIsDragActive] = useState(false);
   const [isMobilePhone, setIsMobilePhone] = useState(false);
+  // In the browser extension's side panel: the tab the user is looking at,
+  // sent along with the message unless they leave it out.
+  const sidePanel = useBrowserSidePanelPage();
+  const [attachSidePanelPage, setAttachSidePanelPage] = useState(true);
+  const sidePanelPageKey = sidePanel.page
+    ? `${sidePanel.page.tabId}:${sidePanel.page.url}`
+    : "";
+  useEffect(() => {
+    setAttachSidePanelPage(true);
+  }, [sidePanelPageKey]);
+  const sidePanelPage =
+    !textOnly && attachSidePanelPage ? sidePanel.page : null;
   const [showMobileAttachMenu, setShowMobileAttachMenu] = useState(false);
   const [cursorPosition, setCursorPosition] = useState(0);
   const [slashPaletteDismissed, setSlashPaletteDismissed] = useState(false);
@@ -1105,10 +1120,11 @@ const MessageComposer = memo(function MessageComposer(
         return;
       }
 
+      if (sidePanelPage) sidePanel.announceSending(sidePanelPage.tabId);
       // Audio rides in `images` as data:audio URLs; the send path maps them
       // to `{ type: "audio" }` inputs.
       const sent = await submit({
-        text: draft,
+        text: withPageContext(draft, sidePanelPage),
         images: [
           ...imageDataUrls,
           ...(audioInput && !audioInput.unavailableReason
@@ -1141,6 +1157,8 @@ const MessageComposer = memo(function MessageComposer(
       executeSlashCommand,
       audioInput,
       audio.attachments,
+      sidePanelPage,
+      sidePanel.announceSending,
     ],
   );
   const handleIdlePrimaryAction = useCallback(
@@ -1260,6 +1278,13 @@ const MessageComposer = memo(function MessageComposer(
           onDragLeave={textOnly ? undefined : handleComposerDragLeave}
           onDrop={textOnly ? undefined : handleComposerDrop}
         >
+          {!textOnly && sidePanel.page && (
+            <BrowserPageChip
+              page={sidePanel.page}
+              attached={attachSidePanelPage}
+              onToggle={() => setAttachSidePanelPage((value) => !value)}
+            />
+          )}
           {imageAttachments.length > 0 && (
             <div className="flex flex-wrap gap-2 px-3 pt-2">
               {imageAttachments.map((attachment, index) => (

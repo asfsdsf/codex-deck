@@ -21,6 +21,7 @@ declare namespace chrome {
           sendResponse: (response?: unknown) => void,
         ) => boolean | void,
       ): void;
+      removeListener(callback: (...args: any[]) => unknown): void;
     };
     const onInstalled: { addListener(callback: () => void): void };
     const onStartup: { addListener(callback: () => void): void };
@@ -136,6 +137,26 @@ declare namespace chrome {
       windowId?: number;
       tabId?: number;
     }): Promise<void>;
+  }
+
+  export namespace contextMenus {
+    function create(
+      properties: {
+        id: string;
+        title: string;
+        type?: "normal" | "radio" | "checkbox" | "separator";
+        checked?: boolean;
+        contexts?: string[];
+      },
+      callback?: () => void,
+    ): void;
+    function update(id: string, properties: { checked?: boolean }): void;
+    function removeAll(callback?: () => void): void;
+    const onClicked: {
+      addListener(
+        callback: (info: { menuItemId: string | number }) => void,
+      ): void;
+    };
   }
 
   export namespace storage {
