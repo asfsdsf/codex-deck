@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "Codex Deck Browser",
+  "short_name": "Codex Deck",
+  "version": "1.0.0",
+  "description": "Chat with Codex beside any page and let it read, click and type in your browser. Works with Codex Deck on this computer.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6iCHxQeVO0aFqZzRd5f2leZRZVGida/7wcQA32vYyu/RsgtTFwrETY+swzwfjyYWUG9sULndykmQ+GPNjhxufl7sjRiZFYx8toz8Dg0VLRDEX3FK83S3vfiG5vDU7N6o+RavkW2ot8IBthD3wKHH4YnApDxM8CFlEBQOLT+ZqTm2FoRSi0O2VtbmmOI/sSS12RQHiFBhYAnIk3427yJjt3ljvbhbY2ajfD74Ao65U19v9lHbCKUd4dR7wf35DmUweKHdv5bnTiuYAhB3lnawalj89jxpKUcHIxrmIlnIa968Qe1jZFHIqKwITOHaJKcDlXA9hewt7BlvhcZBi8blfQIDAQAB",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Open Codex Deck",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "sidePanel",
+    "storage",
+    "alarms",
+    "debugger"
+  ],
+  "host_permissions": ["<all_urls>"]
+}

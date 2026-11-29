@@ -11,14 +11,20 @@
   "files": [
     "dist",
     "plugin-sdk",
-    "scripts/install-daemon.sh"
+    "scripts/install-daemon.sh",
+    "scripts/build-computer-use.mjs",
+    "native/computer-use/Package.swift",
+    "native/computer-use/Sources",
+    "browser-control"
   ],
   "scripts": {
     "build:wire": "pnpm --dir wire build",
     "dev": "concurrently \"pnpm dev:web\" \"pnpm dev:server\"",
     "dev:server": "tsx watch api/index.ts --dev",
     "dev:web": "vite --config web/vite.config.ts",
-    "build": "pnpm build:server && pnpm build:web",
+    "build": "pnpm build:server && pnpm build:web && pnpm build:extension",
+    "build:extension": "pnpm exec tsc -p browser-extension/tsconfig.json && node browser-extension/build.mjs",
+    "build:computer-use": "node scripts/build-computer-use.mjs",
     "build:packages": "./scripts/build-packages.sh",
     "prebuild:server": "pnpm build:wire",
     "typecheck:surface": "node scripts/typecheck-refactor-surface.mjs",

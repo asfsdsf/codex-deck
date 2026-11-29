@@ -1,0 +1,157 @@
+import Foundation
+
+/// Version of the helper; Codex Deck compares it with the source it ships.
+enum HelperInfo {
+  static let version = "1.0.0"
+  static let bundleIdentifier = "dev.codexdeck.computer-use"
+  static let displayName = "Codex Deck Computer Use"
+}
+
+/// Files the helper keeps under ~/Library/Application Support/Codex Deck/Computer Use.
+enum Paths {
+  static let supportDirectory: URL = {
+    let base = FileManager.default.urls(
+      for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    let directory = base.appendingPathComponent(
+      "Codex Deck/Computer Use", isDirectory: true)
+    try? FileManager.default.createDirectory(
+      at: directory, withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700])
+    return directory
+  }()
+
+  static var socket: String {
+    ProcessInfo.processInfo.environment["CODEX_DECK_CU_SOCKET"]
+      ?? supportDirectory.appendingPathComponent("service.sock").path
+  }
+  static var settings: URL { supportDirectory.appendingPathComponent("settings.json") }
+  static var log: URL { supportDirectory.appendingPathComponent("service.log") }
+}
+
+/// Errors carry a code the MCP layer and Codex Deck can act on.
+struct HelperError: Error, CustomStringConvertible {
+  let code: String
+  let message: String
+  init(_ code: String, _ message: String) {
+    self.code = code
+    self.message = message
+  }
+  var description: String { message }
+}
+
+/// User switches, shared with the control panel and Codex Deck.
+struct HelperSettings: Codable, Equatable {
+  /// Whether Codex may act in desktop apps.
+  var computerUse: Bool = true
+  /// Whether Codex may act in the browser (read by the browser bridge).
+  var browser: Bool = true
+  /// Show the cursor overlay while Codex acts.
+  var showCursor: Bool = true
+  /// The built browser extension folder, for the "Set up" button.
+  var extensionDirectory: String?
+  /// The Codex Deck page to open from the panel's Settings button.
+  var deckURL: String?
+
+  static func load() -> HelperSettings {
+    guard let data = try? Data(contentsOf: Paths.settings),
+      let settings = try? JSONDecoder().decode(HelperSettings.self, from: data)
+    else { return HelperSettings() }
+    return settings
+  }
+
+  func save() {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    guard let data = try? encoder.encode(self) else { return }
+    let temporary = Paths.settings.appendingPathExtension("tmp")
+    try? data.write(to: temporary, options: .atomic)
+    _ = try? FileManager.default.replaceItemAt(Paths.settings, withItemAt: temporary)
+  }
+}
+
+typealias JSONObject = [String: Any]
+
+enum JSON {
+  static func encode(_ value: Any) -> Data {
+    (try? JSONSerialization.data(
+      withJSONObject: value, options: [.withoutEscapingSlashes])) ?? Data("{}".utf8)
+  }
+
+  static func decodeObject(_ data: Data) -> JSONObject? {
+    (try? JSONSerialization.jsonObject(with: data)) as? JSONObject
+  }
+
+  static func string(_ value: Any) -> String {
+    String(decoding: encode(value), as: UTF8.self)
+  }
+}
+
+/// Small accessors for tool arguments.
+extension Dictionary where Key == String, Value == Any {
+  func string(_ key: String) -> String? {
+    guard let value = self[key] as? String else { return nil }
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : value
+  }
+  func int(_ key: String) -> Int? {
+    if let value = self[key] as? Int { return value }
+    if let value = self[key] as? Double { return Int(value) }
+    if let value = self[key] as? NSNumber { return value.intValue }
+    if let value = self[key] as? String { return Int(value) }
+    return nil
+  }
+  func double(_ key: String) -> Double? {
+    if let value = self[key] as? Double { return value }
+    if let value = self[key] as? Int { return Double(value) }
+    if let value = self[key] as? NSNumber { return value.doubleValue }
+    if let value = self[key] as? String { return Double(value) }
+    return nil
+  }
+  func bool(_ key: String) -> Bool? {
+    if let value = self[key] as? Bool { return value }
+    if let value = self[key] as? NSNumber { return value.boolValue }
+    if let value = self[key] as? String { return ["true", "1", "yes"].contains(value.lowercased()) }
+    return nil
+  }
+  func requireString(_ key: String) throws -> String {
+    guard let value = string(key) else {
+      throw HelperError("invalid-input", "\(key) is required.")
+    }
+    return value
+  }
+}
+
+enum Log {
+  private static let queue = DispatchQueue(label: "codex-deck-cu.log")
+  static func write(_ message: String) {
+    let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+    queue.async {
+      guard let data = line.data(using: .utf8) else { return }
+      if let handle = try? FileHandle(forWritingTo: Paths.log) {
+        handle.seekToEndOfFile()
+        handle.write(data)
+        try? handle.close()
+      } else {
+        try? data.write(to: Paths.log)
+      }
+    }
+  }
+}
+
+/// Runs an async operation from a background thread and waits for it.
+func blocking<T>(_ operation: @escaping () async throws -> T) throws -> T {
+  let semaphore = DispatchSemaphore(value: 0)
+  var result: Result<T, Error>!
+  Task.detached {
+    do { result = .success(try await operation()) } catch { result = .failure(error) }
+    semaphore.signal()
+  }
+  semaphore.wait()
+  return try result.get()
+}
+
+/// Runs a closure on the main thread and returns its value.
+func onMain<T>(_ work: () -> T) -> T {
+  if Thread.isMainThread { return work() }
+  return DispatchQueue.main.sync(execute: work)
+}

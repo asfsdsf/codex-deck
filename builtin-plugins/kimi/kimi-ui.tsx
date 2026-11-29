@@ -27,10 +27,7 @@ const POLL_MS = 4_000;
 export const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-export function useKimiStatus<T extends KimiStatus>(
-  call: ServerCall,
-  active: boolean,
-) {
+export function useKimiStatus<T>(call: ServerCall, active: boolean) {
   const [status, setStatus] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
@@ -289,19 +286,25 @@ export function CodeBlock({ children }: { children: ReactNode }) {
   );
 }
 
-export function LoadingState({ error }: { error: string | null }) {
+export function LoadingState({
+  error,
+  label = "Checking Kimi Computer Use",
+}: {
+  error: string | null;
+  label?: string;
+}) {
   return error ? (
     <NoticeLine notice={{ tone: "error", text: error }} />
   ) : (
     <div className="flex min-h-32 items-center justify-center text-xs text-zinc-500">
       <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />
-      Checking Kimi Computer Use
+      {label}
     </div>
   );
 }
 
 /** Where windows open: the machine running Codex Deck, maybe not this browser's. */
-export function HostNote({ status }: { status: KimiStatus }) {
+export function HostNote({ status }: { status: { host: string } }) {
   return (
     <p className="text-xs leading-5 text-zinc-500">
       Buttons act on{" "}

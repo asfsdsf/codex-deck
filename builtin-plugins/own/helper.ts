@@ -1,0 +1,517 @@
+import { join } from "node:path";
+import { PluginError } from "../../api/plugins/errors";
+import {
+  findKimiMcpServers,
+  kimiPaths,
+  nodeKimiSystem,
+  type CodexMcpConfigAccess,
+  type KimiSystem,
+  type LaunchedProcess,
+} from "../kimi/kimi-cu";
+import type { KimiActionResult, KimiPermissionKind } from "../kimi/types";
+import { packageRoot } from "./package-root";
+import {
+  CU_MCP_SERVER_NAME,
+  HELPER_APP_NAME,
+  type CodexConnection,
+  type ComputerUseStatus,
+  type HelperSwitches,
+  type JobState,
+  type OwnCheck,
+} from "./types";
+
+const PROBE_MS = 5_000;
+const STATUS_MS = 12_000;
+const BUILD_MS = 15 * 60_000;
+const CACHE_MS = 1_500;
+
+/** A long-running command (a build) whose progress the settings page polls. */
+export class Job {
+  readonly startedAt: number;
+  finishedAt: number | null = null;
+  exitCode: number | null = null;
+
+  constructor(
+    readonly process: LaunchedProcess,
+    now: () => number,
+    onDone: () => void,
+  ) {
+    this.startedAt = now();
+    void process.done.then((code) => {
+      this.finishedAt = now();
+      this.exitCode = code;
+      onDone();
+    });
+  }
+
+  get running() {
+    return this.process.running();
+  }
+
+  static idle(): JobState {
+    return {
+      running: false,
+      startedAt: null,
+      finishedAt: null,
+      exitCode: null,
+      log: "",
+    };
+  }
+
+  state(): JobState {
+    return {
+      running: this.running,
+      startedAt: this.startedAt,
+      finishedAt: this.finishedAt,
+      exitCode: this.exitCode,
+      log: this.process.output(),
+    };
+  }
+}
+
+const errorText = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+function parseJson(text: string): Record<string, any> | null {
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  try {
+    return JSON.parse(text.slice(start));
+  } catch {
+    return null;
+  }
+}
+
+/** The `[mcp_servers]` entry matching `matches`, as the settings pages show it. */
+export function connectionOf(
+  servers: Record<string, Record<string, unknown>> | null,
+  matches: (name: string, entry: Record<string, unknown>) => boolean,
+  configPath: string,
+  available: boolean,
+  error: string | null = null,
+): CodexConnection {
+  const found = Object.entries(servers ?? {}).filter(([name, entry]) =>
+    matches(name, entry),
+  );
+  const enabled = found.find(([, entry]) => entry.enabled !== false);
+  const entry = enabled ?? found[0];
+  return {
+    available,
+    connected: Boolean(enabled),
+    serverName: entry?.[0] ?? null,
+    disabled: Boolean(entry && !enabled),
+    configPath,
+    error,
+  };
+}
+
+/**
+ * Codex Deck's own computer use: the "Codex Deck Computer Use.app" helper
+ * built from native/computer-use and installed in ~/Applications.
+ */
+export class ComputerUseHelper {
+  readonly root: string;
+  readonly appPath: string;
+  readonly binary: string;
+  private job: Job | null = null;
+  private cached: {
+    at: number;
+    value: Promise<
+      Omit<ComputerUseStatus, "codex" | "kimiConnected" | "build" | "checkedAt">
+    >;
+  } | null = null;
+  private sourceHash: { at: number; value: string | null } | null = null;
+  private swift: boolean | null = null;
+  private computerName: Promise<string> | null = null;
+  private readonly now: () => number;
+
+  constructor(
+    private readonly system: KimiSystem = nodeKimiSystem(),
+    options: { root?: string; now?: () => number } = {},
+  ) {
+    this.root = options.root ?? packageRoot();
+    this.appPath = join(
+      system.homedir(),
+      "Applications",
+      `${HELPER_APP_NAME}.app`,
+    );
+    this.binary = join(this.appPath, "Contents", "MacOS", "codex-deck-cu");
+    this.now = options.now ?? Date.now;
+  }
+
+  get supported() {
+    return this.system.platform === "darwin";
+  }
+
+  invalidate() {
+    this.cached = null;
+  }
+
+  private requireSupported() {
+    if (!this.supported)
+      throw new PluginError(
+        "conflict",
+        `Codex Deck Computer Use runs on macOS; this Codex Deck runs on ${this.system.platform}.`,
+      );
+  }
+
+  private async requireInstalled() {
+    this.requireSupported();
+    if (!(await this.system.isExecutable(this.binary)))
+      throw new PluginError(
+        "not-found",
+        `${HELPER_APP_NAME} is not installed. Click Install first.`,
+      );
+  }
+
+  hostName(): Promise<string> {
+    this.computerName ??= (
+      this.supported
+        ? this.system
+            .run("/usr/sbin/scutil", ["--get", "ComputerName"], {
+              timeoutMs: PROBE_MS,
+            })
+            .then((result) =>
+              result.code === 0 ? result.stdout.trim() || null : null,
+            )
+            .catch(() => null)
+        : Promise.resolve(null)
+    ).then((name) => name ?? this.system.hostname());
+    return this.computerName;
+  }
+
+  /** Hash of the shipped Swift sources (scripts/build-computer-use.mjs --hash). */
+  private async shippedHash(): Promise<string | null> {
+    if (this.sourceHash && this.now() - this.sourceHash.at < 60_000)
+      return this.sourceHash.value;
+    const script = join(this.root, "scripts", "build-computer-use.mjs");
+    let value: string | null = null;
+    if (
+      await this.system.exists(
+        join(this.root, "native", "computer-use", "Package.swift"),
+      )
+    ) {
+      const result = await this.system
+        .run(process.execPath, [script, "--hash"], { timeoutMs: PROBE_MS })
+        .catch(() => null);
+      value =
+        result?.code === 0
+          ? (parseJson(result.stdout)?.sourceHash ?? null)
+          : null;
+    }
+    this.sourceHash = { at: this.now(), value };
+    return value;
+  }
+
+  private async canBuild(): Promise<boolean> {
+    if (this.swift !== null) return this.swift;
+    const result = await this.system
+      .run("/usr/bin/xcrun", ["--find", "swift"], { timeoutMs: PROBE_MS })
+      .catch(() => null);
+    this.swift =
+      result?.code === 0 &&
+      (await this.system.exists(
+        join(this.root, "native", "computer-use", "Package.swift"),
+      ));
+    return this.swift;
+  }
+
+  private async plistValue(key: string): Promise<string | null> {
+    const result = await this.system
+      .run(
+        "/usr/bin/plutil",
+        [
+          "-extract",
+          key,
+          "raw",
+          "-o",
+          "-",
+          join(this.appPath, "Contents", "Info.plist"),
+        ],
+        { timeoutMs: PROBE_MS },
+      )
+      .catch(() => null);
+    return result?.code === 0 ? result.stdout.trim() || null : null;
+  }
+
+  private async probe() {
+    const host = await this.hostName();
+    const base = {
+      host,
+      supported: this.supported,
+      unsupportedReason: this.supported
+        ? null
+        : `Codex Deck Computer Use runs on macOS; this Codex Deck runs on ${this.system.platform}.`,
+    };
+    const installed =
+      this.supported && (await this.system.isExecutable(this.binary));
+    const [installedHash, shipped, canBuild, version] = await Promise.all([
+      installed
+        ? this.plistValue("CodexDeckSourceHash")
+        : Promise.resolve(null),
+      this.supported ? this.shippedHash() : Promise.resolve(null),
+      this.supported ? this.canBuild() : Promise.resolve(false),
+      installed
+        ? this.plistValue("CFBundleShortVersionString")
+        : Promise.resolve(null),
+    ]);
+    const helper = {
+      installed,
+      appPath: this.appPath,
+      version,
+      upToDate: installed && shipped ? installedHash === shipped : null,
+      canBuild,
+    };
+    let service = { running: false, error: null as string | null };
+    let permissions = {
+      accessibility: null as boolean | null,
+      screenRecording: null as boolean | null,
+    };
+    let switches: HelperSwitches | null = null;
+    if (installed) {
+      // `status` starts the helper's service when it is not running.
+      const result = await this.system
+        .run(this.binary, ["status"], { timeoutMs: STATUS_MS })
+        .catch((error) => ({
+          code: 1,
+          stdout: "",
+          stderr: errorText(error),
+        }));
+      const json = parseJson(result.stdout);
+      if (json?.running) {
+        service = { running: true, error: null };
+        permissions = {
+          accessibility: json.permissions?.accessibility ?? null,
+          screenRecording: json.permissions?.screenRecording ?? null,
+        };
+        switches = {
+          computerUse: json.settings?.computerUse !== false,
+          browser: json.settings?.browser !== false,
+          showCursor: json.settings?.showCursor !== false,
+        };
+      } else {
+        service.error =
+          json?.error ?? (result.stderr.trim() || "The helper did not start.");
+      }
+    }
+    return { ...base, helper, service, permissions, switches };
+  }
+
+  async status(
+    codex: CodexMcpConfigAccess | null,
+    configPath: string,
+  ): Promise<ComputerUseStatus> {
+    const at = this.now();
+    if (!this.cached || at - this.cached.at > CACHE_MS) {
+      const value = this.probe();
+      this.cached = { at, value };
+      value.catch(() => {
+        if (this.cached?.value === value) this.cached = null;
+      });
+    }
+    const local = await this.cached.value;
+    let servers: Record<string, Record<string, unknown>> | null = null;
+    let error: string | null = null;
+    try {
+      servers = (await codex?.readMcpServerConfigs?.()) ?? null;
+    } catch (reason) {
+      error = errorText(reason);
+    }
+    const kimi = kimiPaths(this.system.env, this.system.homedir());
+    return {
+      ...local,
+      codex: connectionOf(
+        servers,
+        (name, entry) =>
+          name === CU_MCP_SERVER_NAME || entry.command === this.binary,
+        configPath,
+        Boolean(codex?.writeMcpServerConfig) && !error,
+        error,
+      ),
+      kimiConnected: findKimiMcpServers(servers ?? {}, kimi).some(
+        (server) => server.enabled,
+      ),
+      build: this.job?.state() ?? Job.idle(),
+      checkedAt: this.now(),
+    };
+  }
+
+  async install(): Promise<KimiActionResult> {
+    this.requireSupported();
+    if (this.job?.running)
+      return { message: "The helper is already being built." };
+    if (!(await this.canBuild()))
+      throw new PluginError(
+        "conflict",
+        "Building the helper needs the Xcode Command Line Tools. Click Install Command Line Tools, then try again.",
+      );
+    const process_ = this.system.launch(
+      process.execPath,
+      [join(this.root, "scripts", "build-computer-use.mjs"), "--install"],
+      { timeoutMs: BUILD_MS },
+    );
+    this.job = new Job(process_, this.now, () => {
+      this.sourceHash = null;
+      this.invalidate();
+    });
+    return {
+      message: `Building ${HELPER_APP_NAME} on ${await this.hostName()}…`,
+    };
+  }
+
+  async installCommandLineTools(): Promise<KimiActionResult> {
+    this.requireSupported();
+    await this.system
+      .run("/usr/bin/xcode-select", ["--install"], { timeoutMs: PROBE_MS })
+      .catch(() => null);
+    this.swift = null;
+    return {
+      message:
+        "macOS is asking to install the Command Line Tools. Follow its window, then click Install.",
+    };
+  }
+
+  private async command(
+    args: string[],
+    timeoutMs = STATUS_MS,
+  ): Promise<Record<string, any>> {
+    await this.requireInstalled();
+    const result = await this.system.run(this.binary, args, { timeoutMs });
+    const json = parseJson(result.stdout);
+    if (result.code !== 0 || !json || json.error)
+      throw new PluginError(
+        "upstream",
+        json?.error?.message ??
+          (result.stderr.trim() ||
+            result.stdout.trim() ||
+            `Exit code ${result.code}.`),
+      );
+    this.invalidate();
+    return json;
+  }
+
+  async openPanel(
+    options: {
+      deckUrl?: string | null;
+      extensionDir?: string | null;
+      /** Open on the browser setup step (the folder to drag) rather than the main panel. */
+      browserSetup?: boolean;
+    } = {},
+  ): Promise<KimiActionResult> {
+    const args = ["panel"];
+    if (options.extensionDir)
+      args.push("--extension-dir", options.extensionDir);
+    if (options.deckUrl) args.push("--deck-url", options.deckUrl);
+    if (options.browserSetup) args.push("--browser-setup");
+    await this.command(args);
+    return {
+      message: options.browserSetup
+        ? `Opened the extension setup guide on ${await this.hostName()}: drag the folder onto the extensions page.`
+        : `Opened the ${HELPER_APP_NAME} panel on ${await this.hostName()}.`,
+    };
+  }
+
+  async previewCursor(): Promise<KimiActionResult> {
+    await this.command(["preview-cursor"]);
+    return { message: `Playing Codex's pointer on ${await this.hostName()}.` };
+  }
+
+  async openGuide(): Promise<KimiActionResult> {
+    await this.command(["guide"]);
+    return {
+      message: `Opened the permission guide on ${await this.hostName()}.`,
+    };
+  }
+
+  async requestPermission(kind: KimiPermissionKind): Promise<KimiActionResult> {
+    const result = await this.command(["request-permission", kind]);
+    return {
+      message: result.granted
+        ? "Already allowed."
+        : `Opened the permission guide on ${await this.hostName()}. Drag the app into the list, then switch it on.`,
+    };
+  }
+
+  async openSystemSettings(
+    kind: KimiPermissionKind,
+  ): Promise<KimiActionResult> {
+    await this.command(["open-settings", kind]);
+    return { message: `Opened System Settings on ${await this.hostName()}.` };
+  }
+
+  async setSwitch(
+    name: keyof HelperSwitches,
+    value: boolean,
+  ): Promise<KimiActionResult> {
+    await this.command(["settings", JSON.stringify({ [name]: value })]);
+    return { message: value ? "Turned on." : "Turned off." };
+  }
+
+  async check(): Promise<OwnCheck> {
+    const json = await this.command(["check"], 30_000);
+    return {
+      ok: json.ok === true,
+      message: typeof json.message === "string" ? json.message : null,
+      items: Array.isArray(json.items) ? json.items : [],
+    };
+  }
+
+  async connectCodex(
+    codex: CodexMcpConfigAccess | null,
+    configPath: string,
+  ): Promise<KimiActionResult> {
+    await this.requireInstalled();
+    if (!codex?.writeMcpServerConfig || !codex.readMcpServerConfigs)
+      throw new PluginError(
+        "service-unavailable",
+        "This Codex Deck cannot edit Codex config.",
+      );
+    const servers = await codex.readMcpServerConfigs();
+    const existing = servers[CU_MCP_SERVER_NAME];
+    if (
+      existing &&
+      existing.enabled !== false &&
+      existing.command === this.binary
+    )
+      return { message: `Codex already uses ${HELPER_APP_NAME}.` };
+    await codex.writeMcpServerConfig(CU_MCP_SERVER_NAME, {
+      command: this.binary,
+      args: ["mcp"],
+      startup_timeout_sec: 30,
+    });
+    this.invalidate();
+    return {
+      message: `Added "${CU_MCP_SERVER_NAME}" to ${configPath}. New Codex sessions can use your apps.`,
+    };
+  }
+
+  async disconnectCodex(
+    codex: CodexMcpConfigAccess | null,
+    configPath: string,
+  ): Promise<KimiActionResult> {
+    if (!codex?.writeMcpServerConfig || !codex.readMcpServerConfigs)
+      throw new PluginError(
+        "service-unavailable",
+        "This Codex Deck cannot edit Codex config.",
+      );
+    const servers = await codex.readMcpServerConfigs();
+    const names = Object.entries(servers)
+      .filter(
+        ([name, entry]) =>
+          name === CU_MCP_SERVER_NAME || entry.command === this.binary,
+      )
+      .map(([name]) => name);
+    if (names.length === 0)
+      return { message: "Codex is not connected to the helper." };
+    for (const name of names) await codex.writeMcpServerConfig(name, null);
+    return {
+      message: `Removed ${names.map((name) => `"${name}"`).join(", ")} from ${configPath}.`,
+    };
+  }
+}
+
+let shared: ComputerUseHelper | null = null;
+export function sharedHelper(): ComputerUseHelper {
+  shared ??= new ComputerUseHelper();
+  return shared;
+}

@@ -1,92 +1,193 @@
 # Computer use and browser use
 
-Codex Deck lets Codex operate the Mac it runs on through
-[Kimi Computer Use](https://www.kimi.com/) (KimiCU.app, by Moonshot AI): apps
-in the background, without moving your mouse or bringing them to the front,
-and pages in your own Chrome or Edge. Two built-in plugins set it up, each
-with a page under **Settings**:
+Codex Deck lets Codex operate the computer it runs on, with open source parts
+that ship in this repository:
 
-- **Computer use** (`codex-deck.computer-use`): KimiCU.app, its background
-  service, its macOS permissions, its "Computer apps" switch and the Codex
-  connection, plus an end-to-end check.
-- **Browser use** (`codex-deck.browser-use`): the Kimi browser extension, its
-  local bridge (`kimi-webbridge`), KimiCU's "Browser" switch and the same Codex
-  connection.
+- **Computer use (macOS):** _Codex Deck Computer Use.app_, a native helper
+  (`native/computer-use`, Swift) that reads app windows through the
+  accessibility tree and screenshots, and clicks, types and scrolls, usually
+  in the background without taking over the user's mouse. An animated
+  pointer shows what Codex is doing.
+- **Browser use (Chrome, Edge):** the _Codex Deck Browser_ extension
+  (`browser-extension`) and a local bridge (`browser-control`). Codex reads
+  and operates the user's real pages (their logins too); the extension draws
+  Codex's pointer on the page and adds a chat to the browser's side panel.
 
-`/computer-use` and `/browser-use` open the pages.
+Two built-in plugins set them up, each with a page under **Settings**
+(`/computer-use`, `/browser-use`). Both pages also offer Moonshot's Kimi
+Computer Use as an alternative engine (see the end of this document).
 
 ## How it fits together
 
 ```text
-Codex (app-server) ── stdio MCP ──▶ kimi-cu-mcp ──▶ KimiCU service (launchd)
-      ▲                                                 │ holds Accessibility and
-      │ [mcp_servers.kimi-cu] in config.toml            │ Screen Recording
-Codex Deck settings pages ── service calls ──▶ KimiCU CLI (status, windows)
-                                                        │
-                                   kimi-webbridge ◀──▶ Kimi extension (Chrome/Edge)
+                 ┌──────────── Codex (app-server or CLI) ───────────┐
+                 │ [mcp_servers.codex-deck-computer-use]            │
+                 │ [mcp_servers.codex-deck-browser]                 │
+                 └───────┬───────────────────────────────┬──────────┘
+            stdio MCP    │                               │ stdio MCP
+     codex-deck-cu mcp ──┘                               └── node browser-control/mcp.mjs
+            │ Unix socket (0600)                                │ ws://127.0.0.1:17860/client (token)
+  Codex Deck Computer Use.app (service)          browser-control/bridge.mjs (daemon)
+   permissions · AX · ScreenCaptureKit                          │ ws /extension (pinned origin)
+   CGEvent · pointer overlay · panel · guide      Codex Deck Browser extension (Chrome/Edge)
+                                                  content script · pointer · side panel chat
+                                                                │ HTTP
+                                                        Codex Deck (/api/codex/threads/…)
 ```
 
-- **Permissions belong to KimiCU.app**, not to Codex, Codex Deck or your
-  terminal. KimiCU's launchd service performs every action, so it does not
-  matter how Codex or Codex Deck was started.
-- **Codex gets the tools from one MCP server**, KimiCU's CodeAct surface
-  (`js` and `js_reset`: the model writes short scripts against KimiCU's `cua`
-  API). **Connect to Codex** writes it to the Codex home's `config.toml`
-  through Codex's own config API:
+### The helper (computer use)
 
-  ```toml
-  [mcp_servers.kimi-cu]
-  command = "/Applications/KimiCU.app/Contents/Resources/kimi-cu-mcp"
-  args = ["mcp", "-s", "user", "--surface", "codeact"]
-  ```
+- **One app, several modes.** `codex-deck-cu service` runs in the background,
+  started through LaunchServices so macOS attributes Accessibility and Screen
+  Recording to the app itself, whatever launched Codex. `codex-deck-cu mcp` is
+  the stdio MCP server Codex launches; it forwards each call to the service
+  over a Unix socket only this user can open
+  (`~/Library/Application Support/Codex Deck/Computer Use/service.sock`) and
+  starts the service when needed.
+- **Tools.** `list_apps`, `get_app_state` (an indexed accessibility tree with
+  element centres in screenshot pixels, the menu bar, and a screenshot of the
+  window), `click`, `type_text`, `press_key`, `scroll`, `drag`, `set_value`,
+  `perform_action`, `select_menu_item`, `open_app`. Observations are marked
+  read-only and actions non-destructive, so Codex's default approval mode
+  does not prompt for each step.
+- **Background first.** A click on an element uses its accessibility action
+  (`AXPress`); a click at a point first looks for a pressable element there;
+  keys and text go to the app's process (`postToPid`). Only with
+  `foreground: true` does the helper bring the app forward and use the real
+  mouse, putting the cursor back afterwards.
+- **What the user sees.** A blue pointer tagged "Codex" glides to each target
+  and ripples on clicks, the target is outlined, and a banner says "Codex is
+  using Safari · Esc to stop". Esc stops Codex: actions fail for 20 seconds
+  with a message telling Codex to ask the user. The overlay never appears in
+  Codex's screenshots. It can be turned off (Show Codex's pointer).
+- **Panel and permission guide.** Double-clicking the app, or **Open panel**,
+  shows its panel: the Computer apps, Browser and pointer switches, the
+  permissions, and a guided browser-extension setup with the extension folder
+  to drag onto the extensions page. **Allow** opens the permission guide: it
+  registers the app with macOS, opens the right page of System Settings and
+  floats a small window with the app icon to drag into the list. It watches
+  the permissions and offers **Restart helper** when Screen Recording needs a
+  restart to apply.
+- **Building.** **Install** builds the app from the shipped Swift sources
+  (`scripts/build-computer-use.mjs`, about a minute; it needs the Xcode
+  Command Line Tools, which the page can install) into
+  `~/Applications/Codex Deck Computer Use.app`, signed ad hoc. The page
+  offers **Update** when the shipped sources change. After an update macOS
+  treats the helper as a new app, so the permissions must be allowed again.
+  The old entry stays in System Settings, still switched on but no longer
+  matching, and macOS keeps it when the new copy is dragged in. The
+  permission guide's **Reset and add again** removes the helper's own entry
+  (`tccutil reset <service> dev.codexdeck.computer-use`) and adds the current
+  copy afresh.
 
-  This is the entry KimiCU's own "Connect local agents" makes, so either one
-  can add it and the pages recognize both. Because it lives in the home's
-  config, the Codex CLI and other apps that use the same home get it too. New
-  sessions get the tools; sessions already running keep the tools they
-  started with. **Disconnect** removes every entry that launches KimiCU.
+### Browser control
 
-- **Computer use and Browser use share that server.** KimiCU's own switches
-  (its control panel) decide whether Kimi may act in apps, in the browser, or
-  both; the pages show the switches and open the panel to change them.
+- **Bridge.** `browser-control/bridge.mjs` listens on `127.0.0.1:17860`. The
+  extension connects to `/extension`, which accepts only the pinned extension
+  origin (`chrome-extension://chmieadiakpljdbkbfhibpiojminjidg`, fixed by the
+  `key` in the manifest). MCP servers connect to `/client` with the token in
+  `~/.codex-deck/browser/bridge-token` (0600). `GET /status` refuses every
+  website origin. The Browser switch of the helper turns browser control off.
+- **Tools.** `browser_tabs`, `browser_snapshot` (title, URL, scroll position
+  and an outline with `[ref=eN]` on interactive elements), `browser_screenshot`,
+  `browser_get_text`, `browser_navigate`, `browser_open_tab` (a background tab
+  in a blue "Codex" tab group), `browser_switch_tab`, `browser_close_tab`
+  (only tabs Codex opened), `browser_history`, `browser_click`,
+  `browser_type`, `browser_press_key`, `browser_select_option`,
+  `browser_hover`, `browser_scroll`, `browser_wait`.
+- **On the page.** Each action scrolls the target into view, moves Codex's
+  pointer there, outlines the element, then acts. While Codex works, the page
+  glows blue and shows "Codex is working on this page · Stop"; Stop (or Stop
+  in the side panel) blocks further actions until the user sends a new
+  message. `javascript:`, `data:` and `file:` URLs and browser pages are
+  refused.
+- **Side panel chat.** The toolbar icon opens a chat beside the page. It
+  reaches Codex Deck at the address the plugin publishes in
+  `~/.codex-deck/browser/deck.json` (or one set in its settings), starts
+  chats in the home folder by default, attaches the current tab (title, URL,
+  tab id) so Codex works on that page, and shows each step ("Clicked button
+  'Sign in'"), approvals and the answer. History keeps recent chats. With
+  code mode, Codex runs tools from `exec` scripts; the panel lists each
+  browser or app action inside a script as its own step.
+- **One `deck.json` per user.** Every Codex Deck of the user shares it, so a
+  Codex Deck replaces the address only when the one recorded there no longer
+  answers: a dev server or a test run never takes the side panel away from
+  the Codex Deck the user runs. Tests point `CODEX_DECK_BROWSER_STATE_DIR` at
+  a temporary folder (`scripts/run-unit-tests.mjs`, `playwright.config.ts`),
+  and the browser specs refuse to run while another bridge holds port 17860.
 
 ## Setting up
 
-1. **Install KimiCU.** The Computer use page offers **Install**, which runs
-   Moonshot's official installer on the Mac after you confirm the command:
-   `curl -fsSL https://cdn.kimi.com/kimi-computer-use/latest/setup_macos.sh | bash`.
-   Installing the Kimi Computer Use plugin in Kimi Code installs the same app.
-2. **Grant permissions.** For each missing permission, **Authorize with
-   Kimi** opens KimiCU's guide, which opens System Settings and shows the app
-   to drag into the list; **System Settings** opens the pane directly, and
-   **Open permission guide** opens KimiCU's full walkthrough at any time. The
-   page re-reads the state every few seconds while it is shown.
-3. **Connect to Codex**, then start a new session.
-4. For the browser: **Install with Kimi's guide** opens KimiCU's panel, whose
-   Browser row installs, enables and pins the extension; **Open store page**
-   opens the extension in the Chrome Web Store or Edge Add-ons instead.
-   **Start** runs the bridge; the page shows when the extension is connected.
-5. **Run check** asks KimiCU to verify its service, permissions and runtime
-   and to make one read-only call. Nothing is clicked or typed.
+1. **Settings → Computer use → Install.** Then **Allow** Accessibility and
+   Screen Recording through the guide, and **Connect to Codex**.
+2. **Settings → Browser use.** The extension is built into
+   `dist/browser-extension`. Click **Google Chrome** or **Microsoft Edge** to
+   open the extensions page, turn on Developer mode, and **Load unpacked**
+   the folder (**Show folder**, or the **Drag-and-drop guide**, which opens
+   the helper panel with the folder to drag). **Connect to Codex** adds the
+   MCP server and starts the bridge.
+3. Start a new Codex session, or open the side panel from the toolbar icon.
+
+Connecting writes to the Codex home's `config.toml`:
+
+```toml
+[mcp_servers.codex-deck-computer-use]
+command = "/Users/you/Applications/Codex Deck Computer Use.app/Contents/MacOS/codex-deck-cu"
+args = ["mcp"]
+startup_timeout_sec = 30
+
+[mcp_servers.codex-deck-browser]
+command = "/path/to/node"
+args = ["/path/to/codex-deck/browser-control/mcp.mjs"]
+startup_timeout_sec = 20
+```
+
+The Codex CLI using the same home gets the tools too. Running sessions keep
+the tools they started with.
 
 ## Remote and mobile use
 
-Every button acts on the Mac that runs Codex Deck (in remote mode, the
-machine running the `cli`), never on the device showing the page. The pages
-name that Mac, so it is clear where windows and System Settings open. Granting
-permissions and installing the extension need someone at that Mac.
+Every button acts on the machine that runs Codex Deck (in remote mode, the
+machine running the `cli`), never on the device showing the page; the pages
+name that machine. Granting permissions and loading the extension need
+someone at that machine.
+
+## Alternative: Kimi Computer Use
+
+Both pages keep an **Alternative** section for Moonshot's proprietary Kimi
+Computer Use (KimiCU.app and the Kimi browser extension). It shows KimiCU's
+state, opens Kimi's own panel and permission guide, runs its health check
+(`kimi-cu fix --check --json`) and connects its CodeAct MCP server as
+`[mcp_servers.kimi-cu]`. The pages warn when both engines are connected,
+since Codex would then see two sets of tools.
+
+## Prior art
+
+Both engines follow patterns from open source projects, and Kimi's behaviour
+(the floating panel, the drag-to-allow guide, the in-page pointer and the
+side panel chat) set the bar for the experience.
+
+| Project                                                                                                                             | What we took                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Playwright MCP](https://playwright.dev/mcp/snapshots)                                                                              | Text accessibility snapshots with `[ref=eN]` handles instead of screenshots; stale refs fail and ask for a new snapshot                                    |
+| [Browser MCP](https://github.com/browsermcp/mcp), [Chrome MCP Server](https://github.com/hangwin/mcp-chrome)                        | An MCP server plus an extension in the user's own browser, keeping their logins; a local bridge between them                                               |
+| [Open Claude in Chrome](https://github.com/noemica-io/open-claude-in-chrome)                                                        | A side panel chat beside the page, steps shown as they run                                                                                                 |
+| [cua](https://github.com/trycua/cua), [mac-cua](https://github.com/hyprcat/mac-cua), [OpenAra](https://github.com/Aradotso/OpenAra) | Background input to one app without moving the user's pointer; the `get_app_state` → act → verify loop with an indexed accessibility tree and a screenshot |
+| [Macbeth](https://mcpservers.org/servers/wende/macbeth), [Daemon OS](https://github.com/hammadxcm/daemon-os)                        | Accessibility tree first, ScreenCaptureKit screenshots alongside                                                                                           |
+
+What is our own: one native helper app that owns the permissions (so they do
+not depend on which terminal started Codex), a pointer and banner drawn over
+the screen but hidden from capture, the drag-to-allow guide, a bridge that only
+the pinned extension id and token holders can reach, and the side panel built
+on Codex Deck's session API so chats are ordinary Codex sessions.
 
 ## Limits
 
-- macOS only. On other systems both pages say why they are unavailable.
-- KimiCU.app is proprietary software from Moonshot AI and is installed and
-  updated by Moonshot's installer; Codex Deck only calls its documented CLI
-  (`service-status`, `xpc-ping`, `fix --check --json`, `request-permissions`,
-  `install`) and its window commands (`preview-control-panel`,
-  `preview-onboarding`). A KimiCU release that changes them can break the
-  pages until Codex Deck follows.
-- The "Computer apps" and "Browser" switches are read from
-  `~/.kimi-cu/cua-settings.json`; change them in KimiCU's panel.
-- Codex may ask for approval before each MCP tool call, depending on the
-  session's approval policy. Do not hand Codex anything involving money,
-  accounts or publishing through computer use.
+- Computer use is macOS only (14 or later). Browser use works in Chromium
+  browsers; its setup buttons and the helper panel are macOS conveniences.
+- Background input works with most native apps; some apps (games, some
+  Electron apps) only react to real input, which `foreground: true` provides.
+- Synthetic page events cover forms, links and most web apps; sites that
+  require trusted input may not react.
+- Do not hand Codex anything involving money, accounts or publishing; the
+  tool instructions tell Codex to ask first.

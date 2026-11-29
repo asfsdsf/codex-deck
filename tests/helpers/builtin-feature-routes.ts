@@ -30,8 +30,10 @@ export function registerBuiltinPluginRoutes(
         return getClient();
       },
       get: (name: string) => (name === "codex" ? getClient() : undefined),
-      // Built-ins that only provide services (no routes) still register them.
+      // Built-ins that only provide services (no routes) still register them;
+      // children (runner-only work) do not run without a host.
       provide: () => () => {},
+      child: () => () => {},
     } as unknown as PluginContext;
     void definition.apply(ctx, undefined);
     app.route(`${PLUGIN_API_BASE}/${id}/routes`, routes);

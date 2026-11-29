@@ -17,7 +17,7 @@ const client: ClientModule = {
     ctx.settings.register({
       title: TITLE,
       description:
-        "Let Codex operate macOS apps in the background through Kimi Computer Use (KimiCU.app). Kimi holds the macOS permissions; Codex gets its tools through an MCP server.",
+        "Let Codex operate macOS apps through Codex Deck Computer Use, an open source helper that holds the macOS permissions and shows Codex's pointer. Codex gets its tools through an MCP server.",
       icon: MousePointerClick,
       order: 10,
       component: Settings,
@@ -25,7 +25,7 @@ const client: ClientModule = {
     ctx.commands.register({
       id: "computer-use",
       title: TITLE,
-      description: "Set up Kimi Computer Use for Codex",
+      description: "Set up computer use for Codex",
       run: () => ctx.navigate.settings(),
     });
   },

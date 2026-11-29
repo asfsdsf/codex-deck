@@ -24,6 +24,8 @@ export interface BuiltinServerOptions {
   /** Subscribe the server to app-server events before a route reads live state. */
   subscribe?: () => void;
   getTranslationCommand?: () => string | undefined;
+  /** This Codex Deck's local address (for the browser extension's side panel). */
+  deckUrl?: () => string | null;
   /** Backends of the pane built-ins; without them those built-ins are client-only. */
   panes?: PaneServerDeps;
 }
@@ -75,8 +77,8 @@ export function builtinServerDefinitions(
         registerMemoryInsightRoutes(ctx.routes, codexOf(ctx));
       },
     },
-    "codex-deck.computer-use": computerUseServer(),
-    "codex-deck.browser-use": browserUseServer(),
+    "codex-deck.computer-use": computerUseServer({ deckUrl: options.deckUrl }),
+    "codex-deck.browser-use": browserUseServer({ deckUrl: options.deckUrl }),
     ...(options.panes ? paneServerDefinitions(options.panes) : {}),
   };
 }

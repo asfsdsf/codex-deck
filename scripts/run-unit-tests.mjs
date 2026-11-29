@@ -1,4 +1,5 @@
-import { readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -28,6 +29,12 @@ if (testFiles.length === 0) {
   process.exit(1);
 }
 
+// Servers started by tests must not touch the user's browser-control state
+// (~/.codex-deck/browser): the side panel reads where Codex Deck is from there.
+const browserStateDir =
+  process.env.CODEX_DECK_BROWSER_STATE_DIR ??
+  mkdtempSync(join(tmpdir(), "codex-deck-unit-browser-"));
+
 const runnerCommand = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const result = spawnSync(
   runnerCommand,
@@ -42,10 +49,13 @@ const result = spawnSync(
   ],
   {
     stdio: "inherit",
-    env: process.env,
+    env: { ...process.env, CODEX_DECK_BROWSER_STATE_DIR: browserStateDir },
     shell: process.platform === "win32",
   },
 );
+
+if (!process.env.CODEX_DECK_BROWSER_STATE_DIR)
+  rmSync(browserStateDir, { recursive: true, force: true });
 
 if (result.error) {
   throw result.error;

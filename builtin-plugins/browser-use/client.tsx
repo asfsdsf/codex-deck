@@ -25,7 +25,7 @@ const client: ClientModule = {
     ctx.settings.register({
       title: TITLE,
       description:
-        "Let Codex read and operate pages in your Chrome or Edge through the Kimi browser extension and KimiCU's local bridge.",
+        "Let Codex read and operate pages in your Chrome or Edge through the Codex Deck Browser extension, and chat with Codex in the browser side panel.",
       icon: Globe,
       order: 11,
       component: Settings,
@@ -33,7 +33,7 @@ const client: ClientModule = {
     ctx.commands.register({
       id: "browser-use",
       title: TITLE,
-      description: "Set up Kimi browser control for Codex",
+      description: "Set up browser control for Codex",
       run: () => ctx.navigate.settings(),
     });
   },

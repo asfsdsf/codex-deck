@@ -19,15 +19,15 @@ function kimiPlugin(
   };
 }
 
-/** Built-ins backed by Moonshot's Kimi Computer Use (KimiCU.app, macOS). */
+/** Computer use and Browser use: Codex Deck's open source engines, with Kimi as an alternative. */
 export const computerUsePlugin = kimiPlugin(
   "computer-use",
   "Computer use",
-  "Let Codex operate macOS apps in the background through Kimi Computer Use.",
+  "Let Codex operate macOS apps through Codex Deck's open source helper (or Kimi Computer Use).",
 );
 
 export const browserUsePlugin = kimiPlugin(
   "browser-use",
   "Browser use",
-  "Let Codex read and operate pages in Chrome or Edge through the Kimi browser extension.",
+  "Let Codex read and operate pages in Chrome or Edge, with a chat in the browser side panel.",
 );

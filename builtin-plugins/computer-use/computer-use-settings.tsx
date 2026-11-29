@@ -1,21 +1,20 @@
-import { useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import {
   AppWindow,
   Download,
   ExternalLink,
   Eye,
   HeartPulse,
+  Hammer,
   MousePointerClick,
   PanelTop,
+  RefreshCw,
   ServerCog,
   ShieldCheck,
-  Wrench,
 } from "lucide-react";
 import type { ViewProps } from "../../plugin-sdk";
 import {
   ActionButton,
-  CodeBlock,
-  CodexConnectionSection,
   HostNote,
   LoadingState,
   NoticeLine,
@@ -28,188 +27,168 @@ import {
   type KimiActions,
   type ServerCall,
 } from "../kimi/kimi-ui";
-import type {
-  KimiHealthCheck,
-  KimiPermissionKind,
-  KimiServiceState,
-  KimiStatus,
-} from "../kimi/types";
+import {
+  Collapsible,
+  JobLog,
+  McpConnectionSection,
+  Toggle,
+} from "../own/own-ui";
+import {
+  CU_MCP_SERVER_NAME,
+  type ComputerUseStatus,
+  type OwnCheck,
+} from "../own/types";
 
-const SERVICE_LABEL: Record<KimiServiceState, string> = {
-  enabled: "Running",
-  "requires-approval": "Needs approval",
-  "not-registered": "Not registered",
-  "not-found": "Missing",
-  unknown: "Unknown",
-};
+const KimiComputerUse = lazy(() => import("./kimi-computer-use"));
 
-/** KimiCU.app itself: install, version and its background service. */
-export function KimiAppSection({
+function HelperSection({
   status,
   actions,
 }: {
-  status: KimiStatus;
+  status: ComputerUseStatus;
   actions: KimiActions;
 }) {
-  const [confirmInstall, setConfirmInstall] = useState(false);
-  const { app, service, install } = status;
-  const installing = install.running;
-  const installFailed =
-    !installing && install.finishedAt !== null && install.exitCode !== 0;
+  const { helper, service, build } = status;
+  const building = build.running;
+  const failed = !building && build.finishedAt !== null && build.exitCode !== 0;
+  const pill = building ? (
+    <Pill tone="warn">Building</Pill>
+  ) : !helper.installed ? (
+    <Pill tone="error">Not installed</Pill>
+  ) : helper.upToDate === false ? (
+    <Pill tone="warn">Update available</Pill>
+  ) : (
+    <Pill tone="ok">{helper.version ? `v${helper.version}` : "Installed"}</Pill>
+  );
   return (
-    <Section title="KimiCU app">
+    <Section title="Helper app">
       <Row
         icon={AppWindow}
-        title="Kimi Computer Use"
-        status={
-          app.installed ? (
-            <Pill tone="ok">
-              {app.version ? `v${app.version}` : "Installed"}
-            </Pill>
-          ) : installing ? (
-            <Pill tone="warn">Installing</Pill>
-          ) : (
-            <Pill tone="error">Not installed</Pill>
-          )
-        }
+        title="Codex Deck Computer Use"
+        status={pill}
         description={
-          app.installed ? (
-            <code className="font-mono">{app.path}</code>
+          helper.installed ? (
+            <code className="font-mono">{helper.appPath}</code>
           ) : (
-            "Moonshot's macOS helper that reads app UIs and clicks, types and scrolls in the background without taking over your mouse."
+            "Open source helper, built on this Mac from Codex Deck's Swift sources. It reads app windows and clicks, types and scrolls for Codex, usually without taking over your mouse."
           )
         }
       >
-        {!app.installed && !confirmInstall ? (
+        {helper.installed ? (
           <ActionButton
-            variant="primary"
-            icon={Download}
-            busy={installing}
+            icon={PanelTop}
+            busy={actions.busy === "panel"}
             disabled={actions.busy !== null}
-            onClick={() => setConfirmInstall(true)}
+            onClick={() => void actions.run("panel", "openPanel")}
           >
-            {installing ? "Installing" : "Install"}
+            Open panel
           </ActionButton>
         ) : null}
-      </Row>
-      {confirmInstall && !app.installed ? (
-        <div className="space-y-2 py-3">
-          <p className="text-xs leading-5 text-zinc-400">
-            This downloads and runs Moonshot's official installer on{" "}
-            {status.host}. macOS may ask for your password to place KimiCU.app
-            in /Applications.
-          </p>
-          <CodeBlock>{status.installCommand}</CodeBlock>
-          <div className="flex flex-wrap gap-2">
+        {!helper.installed || helper.upToDate === false ? (
+          helper.canBuild ? (
             <ActionButton
               variant="primary"
-              icon={Download}
-              busy={actions.busy === "install"}
-              disabled={installing || actions.busy !== null}
-              onClick={() => {
-                void actions
-                  .run("install", "install")
-                  .then(() => setConfirmInstall(false));
-              }}
+              icon={helper.installed ? RefreshCw : Download}
+              busy={building || actions.busy === "install"}
+              disabled={actions.busy !== null}
+              onClick={() => void actions.run("install", "install")}
             >
-              Run installer
+              {helper.installed ? "Update" : "Install"}
             </ActionButton>
-            <ActionButton onClick={() => setConfirmInstall(false)}>
-              Cancel
+          ) : (
+            <ActionButton
+              icon={Hammer}
+              busy={actions.busy === "clt"}
+              disabled={actions.busy !== null}
+              onClick={() => void actions.run("clt", "installCommandLineTools")}
+            >
+              Install Command Line Tools
             </ActionButton>
-          </div>
-        </div>
+          )
+        ) : null}
+      </Row>
+      {!helper.canBuild && (!helper.installed || helper.upToDate === false) ? (
+        <p className="pb-3 text-xs leading-5 text-zinc-500">
+          Building the helper needs Apple's Command Line Tools (Swift). Install
+          them once, then click Install.
+        </p>
       ) : null}
-      {installing || installFailed ? (
-        <div className="space-y-2 py-3">
-          <p
-            className={`text-xs ${installFailed ? "text-rose-300" : "text-zinc-400"}`}
-          >
-            {installFailed
-              ? `The installer stopped (exit code ${install.exitCode ?? "unknown"}).`
-              : "The installer is running…"}
-          </p>
-          {install.log ? <CodeBlock>{install.log.trim()}</CodeBlock> : null}
-        </div>
+      {helper.installed && helper.upToDate === false ? (
+        <p className="pb-3 text-xs leading-5 text-amber-300">
+          After an update macOS treats the helper as a new app: allow
+          Accessibility and Screen Recording again.
+        </p>
       ) : null}
-      {app.installed ? (
+      <JobLog
+        running={building}
+        failed={failed}
+        exitCode={build.exitCode}
+        log={build.log}
+        runningText="Building and installing the helper… (about a minute)"
+      />
+      {helper.installed ? (
         <Row
           icon={ServerCog}
           title="Background service"
           status={
-            <Pill tone={service.state === "enabled" ? "ok" : "warn"}>
-              {SERVICE_LABEL[service.state]}
+            <Pill tone={service.running ? "ok" : "warn"}>
+              {service.running ? "Running" : "Not running"}
             </Pill>
           }
           description={
-            service.state === "requires-approval"
-              ? "Allow KimiCU under System Settings → General → Login Items & Extensions."
-              : (service.detail ??
-                "KimiCU's launchd service holds the permissions and performs the actions.")
+            service.error ??
+            "Holds the macOS permissions and draws Codex's pointer. It starts when Codex needs it."
           }
-        >
-          {service.state !== "enabled" ? (
-            <ActionButton
-              icon={Wrench}
-              busy={actions.busy === "repair"}
-              disabled={actions.busy !== null}
-              onClick={() => void actions.run("repair", "repairService")}
-            >
-              Register service
-            </ActionButton>
-          ) : null}
-        </Row>
+        />
       ) : null}
     </Section>
   );
 }
 
-const PERMISSIONS: Array<{
-  kind: KimiPermissionKind;
-  title: string;
-  description: string;
-  icon: typeof ShieldCheck;
-  key: "accessibility" | "screenRecording";
-}> = [
+const PERMISSIONS = [
   {
     kind: "accessibility",
     key: "accessibility",
     title: "Accessibility",
-    description: "Lets Kimi click, type and scroll in apps.",
+    description: "Click, type and scroll in apps.",
     icon: MousePointerClick,
   },
   {
     kind: "screen-recording",
     key: "screenRecording",
     title: "Screen Recording",
-    description: "Lets Kimi read windows and take screenshots.",
+    description: "See windows and take screenshots.",
     icon: Eye,
   },
-];
+] as const;
 
 function PermissionsSection({
   status,
   actions,
 }: {
-  status: KimiStatus;
+  status: ComputerUseStatus;
   actions: KimiActions;
 }) {
-  const { permissions } = status;
-  const disabled = !status.app.installed || actions.busy !== null;
+  const usable = status.helper.installed && actions.busy === null;
   return (
     <Section
       title="macOS permissions"
-      description="macOS grants these to KimiCU.app, not to Codex or Codex Deck. Kimi's guide opens System Settings and shows the app to drag into the list."
+      description="macOS grants these to Codex Deck Computer Use.app, not to Codex or your terminal. Allow opens System Settings and a small window with the app icon to drag into the list."
     >
       {PERMISSIONS.map((permission) => {
-        const granted = permissions[permission.key];
+        const granted = status.permissions[permission.key];
         return (
           <Row
             key={permission.kind}
             icon={permission.icon}
             title={permission.title}
             status={
-              <StatePill value={granted} yes="Granted" no="Not granted" />
+              <StatePill
+                value={granted}
+                yes="Allowed"
+                no="Not allowed"
+                unknown={status.helper.installed ? "Unknown" : "Install first"}
+              />
             }
             description={permission.description}
           >
@@ -218,7 +197,7 @@ function PermissionsSection({
                 variant="primary"
                 icon={ShieldCheck}
                 busy={actions.busy === `request:${permission.kind}`}
-                disabled={disabled}
+                disabled={!usable}
                 onClick={() =>
                   void actions.run(
                     `request:${permission.kind}`,
@@ -227,13 +206,13 @@ function PermissionsSection({
                   )
                 }
               >
-                Authorize with Kimi
+                Allow
               </ActionButton>
             ) : null}
             <ActionButton
               icon={ExternalLink}
               busy={actions.busy === `settings:${permission.kind}`}
-              disabled={!status.supported || actions.busy !== null}
+              disabled={!usable}
               onClick={() =>
                 void actions.run(
                   `settings:${permission.kind}`,
@@ -247,17 +226,12 @@ function PermissionsSection({
           </Row>
         );
       })}
-      {permissions.error && status.app.installed ? (
-        <p className="py-2 text-xs leading-5 text-amber-300 [overflow-wrap:anywhere]">
-          KimiCU's service did not answer: {permissions.error}
-        </p>
-      ) : null}
       <div className="flex flex-wrap gap-2 py-3">
         <ActionButton
           icon={ShieldCheck}
           busy={actions.busy === "guide"}
-          disabled={disabled}
-          onClick={() => void actions.run("guide", "openPermissionGuide")}
+          disabled={!usable}
+          onClick={() => void actions.run("guide", "openGuide")}
         >
           Open permission guide
         </ActionButton>
@@ -266,59 +240,90 @@ function PermissionsSection({
   );
 }
 
-function KimiSwitchSection({
+function SwitchesSection({
   status,
   actions,
 }: {
-  status: KimiStatus;
+  status: ComputerUseStatus;
   actions: KimiActions;
 }) {
+  const switches = status.switches;
+  const disabled = !switches || actions.busy !== null;
   return (
     <Section
-      title="Kimi switches"
-      description="KimiCU's own panel decides which kinds of control Kimi allows. Codex Deck shows them; change them in the panel."
+      title="Switches"
+      description="The helper's own switches; its panel shows the same ones."
     >
       <Row
         icon={MousePointerClick}
         title="Computer apps"
         status={
-          <StatePill
-            value={status.features.computerUse}
-            yes="On"
-            no="Off"
-            noTone="warn"
-          />
+          switches ? (
+            <StatePill
+              value={switches.computerUse}
+              yes="On"
+              no="Off"
+              noTone="warn"
+            />
+          ) : null
         }
-        description="Allow Kimi to read the screen, click, and type in apps."
+        description="Allow Codex to read the screen, click and type in apps."
+      >
+        <Toggle
+          label="Computer apps"
+          checked={switches?.computerUse ?? false}
+          disabled={disabled}
+          onChange={(value) =>
+            void actions.run("switch", "setSwitch", {
+              name: "computerUse",
+              value,
+            })
+          }
+        />
+      </Row>
+      <Row
+        icon={PanelTop}
+        title="Show Codex's pointer"
+        description="An animated pointer travels to each target, with a ripple on clicks and an “Esc to stop” banner."
       >
         <ActionButton
-          icon={PanelTop}
-          busy={actions.busy === "panel"}
-          disabled={!status.app.installed || actions.busy !== null}
-          onClick={() => void actions.run("panel", "openControlPanel")}
+          busy={actions.busy === "preview"}
+          disabled={!status.helper.installed || actions.busy !== null}
+          onClick={() => void actions.run("preview", "previewCursor")}
         >
-          Open Kimi panel
+          Preview
         </ActionButton>
+        <Toggle
+          label="Show Codex's pointer"
+          checked={switches?.showCursor ?? false}
+          disabled={disabled}
+          onChange={(value) =>
+            void actions.run("switch", "setSwitch", {
+              name: "showCursor",
+              value,
+            })
+          }
+        />
       </Row>
     </Section>
   );
 }
 
-function HealthSection({
+function CheckSection({
   status,
   call,
 }: {
-  status: KimiStatus;
+  status: ComputerUseStatus;
   call: ServerCall;
 }) {
   const [checking, setChecking] = useState(false);
-  const [result, setResult] = useState<KimiHealthCheck | null>(null);
+  const [result, setResult] = useState<OwnCheck | null>(null);
   const [error, setError] = useState<string | null>(null);
   const run = async () => {
     setChecking(true);
     setError(null);
     try {
-      setResult(await call<KimiHealthCheck>("check"));
+      setResult(await call<OwnCheck>("check"));
     } catch (reason) {
       setResult(null);
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -329,7 +334,7 @@ function HealthSection({
   return (
     <Section
       title="Check"
-      description="Asks KimiCU to verify its service, permissions and runtime, and to make one read-only call. Nothing is clicked or typed."
+      description="Reads Finder's menu bar and lists windows, without clicking or typing anything."
     >
       <Row
         icon={HeartPulse}
@@ -346,7 +351,7 @@ function HealthSection({
         <ActionButton
           variant="primary"
           busy={checking}
-          disabled={!status.app.installed}
+          disabled={!status.helper.installed}
           onClick={() => void run()}
         >
           Run check
@@ -358,6 +363,7 @@ function HealthSection({
             <li
               key={item.id}
               className="flex min-w-0 items-center justify-between gap-2 rounded border border-zinc-800 bg-zinc-900/45 px-2.5 py-1.5 text-xs text-zinc-300"
+              title={item.detail}
             >
               <span className="min-w-0 truncate">{item.label}</span>
               <StatePill value={item.ok} yes="OK" no="Failed" />
@@ -373,10 +379,19 @@ function HealthSection({
 export default function ComputerUseSettings({
   active,
   call,
+  ...props
 }: ViewProps & { call: ServerCall }) {
-  const { status, error, refresh } = useKimiStatus<KimiStatus>(call, active);
+  const { status, error, refresh } = useKimiStatus<ComputerUseStatus>(
+    call,
+    active,
+  );
   const actions = useKimiActions(call, refresh);
-  if (!status) return <LoadingState error={error} />;
+  const kimiCall = useCallback<ServerCall>(
+    (method, params) => call(`kimi_${method}`, params),
+    [call],
+  );
+  if (!status)
+    return <LoadingState error={error} label="Checking computer use" />;
   if (!status.supported)
     return (
       <NoticeLine
@@ -387,19 +402,41 @@ export default function ComputerUseSettings({
         }}
       />
     );
+  const ready =
+    status.helper.installed && status.permissions.accessibility === true;
   return (
     <div className="min-w-0 space-y-4">
       <HostNote status={status} />
       <NoticeLine notice={actions.notice} />
-      <KimiAppSection status={status} actions={actions} />
+      <HelperSection status={status} actions={actions} />
       <PermissionsSection status={status} actions={actions} />
-      <KimiSwitchSection status={status} actions={actions} />
-      <CodexConnectionSection
-        status={status}
+      <SwitchesSection status={status} actions={actions} />
+      <McpConnectionSection
+        connection={status.codex}
         actions={actions}
-        sharedWith="Browser use"
+        serverName={CU_MCP_SERVER_NAME}
+        description="Codex gets the computer-use tools from the helper's MCP server, added to this Codex home's config (the Codex CLI using this home gets it too)."
+        canConnect={status.helper.installed}
+        blockedReason="Install the helper first"
+        warning={
+          status.codex.connected && status.kimiConnected
+            ? "Kimi Computer Use is connected as well, so Codex sees two sets of computer-use tools. Disconnect one of them."
+            : !ready && status.codex.connected
+              ? "Connected, but the helper still needs Accessibility before Codex can act."
+              : null
+        }
       />
-      <HealthSection status={status} call={call} />
+      <CheckSection status={status} call={call} />
+      <Collapsible
+        title="Alternative: Kimi Computer Use"
+        description="Use Moonshot's proprietary KimiCU.app instead of the open source helper."
+      >
+        {() => (
+          <Suspense fallback={<LoadingState error={null} />}>
+            <KimiComputerUse {...props} active={active} call={kimiCall} />
+          </Suspense>
+        )}
+      </Collapsible>
     </div>
   );
 }

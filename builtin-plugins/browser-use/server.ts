@@ -7,6 +7,9 @@ import {
   type KimiBrowser,
   type KimiBrowserStatus,
 } from "../kimi/types";
+import { sharedBrowserControl, type BrowserControl } from "../own/browser";
+import { sharedHelper, type ComputerUseHelper } from "../own/helper";
+import { OWN_BROWSER_METHODS } from "../own/types";
 import { serviceInput } from "../panes/service-input";
 
 export const BROWSER_USE_PLUGIN_ID = "codex-deck.browser-use";
@@ -23,22 +26,73 @@ function browserOf(params: unknown): KimiBrowser {
   return browser as KimiBrowser;
 }
 
+export interface BrowserUseServerOptions {
+  kimi?: () => KimiHost;
+  helper?: () => ComputerUseHelper;
+  control?: () => BrowserControl;
+  /** This Codex Deck's address, published for the extension's side panel. */
+  deckUrl?: () => string | null;
+}
+
 /**
- * The Browser use built-in: Codex reads and operates pages in the user's
- * Chrome or Edge through the Kimi browser extension, its local bridge daemon
- * (kimi-webbridge) and the same KimiCU MCP server as Computer use.
+ * The Browser use built-in. Codex reads and operates pages in the user's
+ * Chrome or Edge through Codex Deck's own extension, bridge and MCP server
+ * (browser-control/, browser-extension/), or, as an alternative, through the
+ * Kimi browser extension.
  */
 export function browserUseServer(
-  host: () => KimiHost = sharedKimiHost,
+  options: BrowserUseServerOptions = {},
 ): PluginDefinition {
   return {
     inject: { optional: ["codex"] },
     provides: [BROWSER_USE_PLUGIN_ID],
     apply(ctx) {
-      const kimi = host();
+      const kimi = (options.kimi ?? sharedKimiHost)();
+      const helper = (options.helper ?? sharedHelper)();
+      const control = (options.control ?? sharedBrowserControl)();
       const { codex, configPath } = kimiCodexAccess(ctx);
+      const deckUrl = () => options.deckUrl?.() ?? null;
+      const publish = async () => {
+        const url = deckUrl();
+        if (!url || !ctx.home.isMain) return;
+        await control
+          .publishDeck(url)
+          .catch((error) =>
+            ctx.logger.warn("Could not publish deck.json", String(error)),
+          );
+      };
       const service = {
-        status: async (): Promise<KimiBrowserStatus> => {
+        status: async () => {
+          await publish();
+          return control.status(
+            codex(),
+            configPath,
+            deckUrl(),
+            await helper.hostName(),
+          );
+        },
+        buildExtension: () => control.buildExtension(),
+        startBridge: async () => {
+          await publish();
+          return control.startBridge(false);
+        },
+        restartBridge: async () => {
+          await publish();
+          return control.startBridge(true);
+        },
+        openExtensionsPage: (params: unknown) =>
+          control.openExtensionsPage(browserOf(params)),
+        revealExtension: () => control.revealExtension(),
+        openSetupGuide: () => control.openSetupGuide(helper, deckUrl()),
+        connectCodex: async () => {
+          await publish();
+          const result = await control.connectCodex(codex(), configPath);
+          await control.startBridge(false).catch(() => {});
+          return result;
+        },
+        disconnectCodex: () => control.disconnectCodex(codex(), configPath),
+        // Kimi browser extension, as an alternative.
+        kimi_status: async (): Promise<KimiBrowserStatus> => {
           const [status, bridge, browsers] = await Promise.all([
             kimi.status(codex(), configPath),
             kimi.bridgeStatus(),
@@ -46,17 +100,40 @@ export function browserUseServer(
           ]);
           return { ...status, bridge, browsers };
         },
-        openControlPanel: () => kimi.openControlPanel(),
-        openExtensionStore: (params: unknown) =>
+        kimi_openControlPanel: () => kimi.openControlPanel(),
+        kimi_openExtensionStore: (params: unknown) =>
           kimi.openExtensionStore(browserOf(params)),
-        startBridge: () => kimi.startBridge(false),
-        restartBridge: () => kimi.startBridge(true),
-        connectCodex: () => kimi.connectCodex(codex(), configPath),
-        disconnectCodex: () => kimi.disconnectCodex(codex(), configPath),
+        kimi_startBridge: () => kimi.startBridge(false),
+        kimi_restartBridge: () => kimi.startBridge(true),
+        kimi_connectCodex: () => kimi.connectCodex(codex(), configPath),
+        kimi_disconnectCodex: () => kimi.disconnectCodex(codex(), configPath),
       };
       ctx.provide(BROWSER_USE_PLUGIN_ID, service as unknown as ServiceObject, {
-        expose: BROWSER_USE_METHODS,
+        expose: [
+          ...OWN_BROWSER_METHODS,
+          ...BROWSER_USE_METHODS.map((method) => `kimi_${method}`),
+        ],
       });
+
+      // In the runner of the main home: keep the bridge up for users who set
+      // it up before (bridge.json exists), so the extension reconnects.
+      if (ctx.home.isMain)
+        ctx.child({
+          inject: ["lease"],
+          apply(run) {
+            run.setTimeout(() => {
+              if (!control.wasUsed()) return;
+              void publish()
+                .then(() => control.startBridge(false))
+                .catch((error) =>
+                  run.logger.warn(
+                    "Browser bridge did not start",
+                    String(error),
+                  ),
+                );
+            }, 0);
+          },
+        });
     },
   };
 }

@@ -1,183 +1,189 @@
+import { lazy, Suspense, useCallback } from "react";
 import {
   AppWindow,
+  FolderOpen,
   Globe,
-  PanelTop,
+  Hammer,
+  MessageSquare,
+  MousePointerClick,
   Play,
   Plug,
   RotateCcw,
-  Store,
 } from "lucide-react";
 import type { ViewProps } from "../../plugin-sdk";
 import {
   ActionButton,
-  CodexConnectionSection,
   HostNote,
   LoadingState,
   NoticeLine,
   Pill,
   Row,
   Section,
-  StatePill,
   useKimiActions,
   useKimiStatus,
   type KimiActions,
   type ServerCall,
 } from "../kimi/kimi-ui";
-import type { KimiBrowserStatus } from "../kimi/types";
+import { Collapsible, JobLog, McpConnectionSection } from "../own/own-ui";
+import {
+  BROWSER_MCP_SERVER_NAME,
+  type BrowserControlStatus,
+} from "../own/types";
+
+const KimiBrowserUse = lazy(() => import("./kimi-browser-use"));
 
 function ExtensionSection({
   status,
   actions,
 }: {
-  status: KimiBrowserStatus;
+  status: BrowserControlStatus;
   actions: KimiActions;
 }) {
-  const { bridge } = status;
+  const { extension, bridge, build } = status;
   const connected = bridge.extensionConnected;
+  const building = build.running;
+  const failed = !building && build.finishedAt !== null && build.exitCode !== 0;
+  const where = bridge.browsers.map((entry) => entry.browser).join(", ");
   return (
     <Section
       title="Browser extension"
-      description={`Install the Kimi extension in Chrome or Edge on ${status.host}. Kimi's panel walks you through adding, enabling and pinning it; the store buttons open the extension page directly.`}
+      description={`Codex Deck Browser runs in Chrome or Edge on ${status.host}. It reads and operates pages for Codex, shows Codex's pointer on the page, and adds a chat in the browser's side panel.`}
     >
       <Row
         icon={Plug}
-        title="Kimi extension"
+        title="Codex Deck Browser"
         status={
-          connected === null ? (
-            <Pill tone="muted">Bridge stopped</Pill>
+          connected ? (
+            <Pill tone="ok">{`Connected${where ? ` · ${where}` : ""}`}</Pill>
+          ) : extension.built ? (
+            <Pill tone="warn">Not connected</Pill>
           ) : (
-            <StatePill
-              value={connected}
-              yes={
-                bridge.extensionVersion
-                  ? `Connected · v${bridge.extensionVersion}`
-                  : "Connected"
-              }
-              no="Not connected"
-              noTone="warn"
-            />
+            <Pill tone="error">Not built</Pill>
           )
         }
         description={
-          connected === null
-            ? "Start the browser bridge to see whether the extension is connected."
-            : connected
-              ? "The extension is talking to the bridge."
-              : "Install or enable the extension, then open the browser."
-        }
-      >
-        <ActionButton
-          variant="primary"
-          icon={PanelTop}
-          busy={actions.busy === "panel"}
-          disabled={!status.app.installed || actions.busy !== null}
-          onClick={() => void actions.run("panel", "openControlPanel")}
-        >
-          Install with Kimi's guide
-        </ActionButton>
-      </Row>
-      {status.browsers.map((browser) => (
-        <Row
-          key={browser.id}
-          icon={Globe}
-          title={browser.name}
-          status={
-            browser.installed ? null : <Pill tone="muted">Not installed</Pill>
-          }
-          description={
-            <a
-              href={browser.storeUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="text-cyan-300 underline-offset-2 hover:underline"
-            >
-              {browser.storeUrl}
-            </a>
-          }
-        >
-          <ActionButton
-            icon={Store}
-            busy={actions.busy === `store:${browser.id}`}
-            disabled={!browser.installed || actions.busy !== null}
-            onClick={() =>
-              void actions.run(`store:${browser.id}`, "openExtensionStore", {
-                browser: browser.id,
-              })
-            }
-          >
-            Open store page
-          </ActionButton>
-        </Row>
-      ))}
-    </Section>
-  );
-}
-
-function BridgeSection({
-  status,
-  actions,
-}: {
-  status: KimiBrowserStatus;
-  actions: KimiActions;
-}) {
-  const { bridge } = status;
-  return (
-    <Section
-      title="Browser bridge"
-      description="kimi-webbridge is the local daemon between Kimi and the extension. It listens on this Mac only."
-    >
-      <Row
-        icon={AppWindow}
-        title="kimi-webbridge"
-        status={
-          !bridge.available ? (
-            <Pill tone="error">Not installed</Pill>
-          ) : bridge.running ? (
-            <Pill tone="ok">Running</Pill>
-          ) : (
-            <Pill tone="warn">Stopped</Pill>
-          )
-        }
-        description={
-          bridge.error ? (
-            <span className="text-rose-300">{bridge.error}</span>
-          ) : bridge.available ? (
+          extension.built ? (
             <>
-              {bridge.addr ? (
-                <code className="font-mono">{bridge.addr}</code>
-              ) : null}
-              {bridge.version ? ` · v${bridge.version}` : ""}
-              {bridge.versionMismatch
-                ? " · The extension and bridge versions differ; update the extension."
-                : ""}
+              <code className="font-mono">{extension.path}</code>
+              {extension.version ? ` · v${extension.version}` : ""}
             </>
           ) : (
-            "Comes with KimiCU.app. Install KimiCU first."
+            "Build the extension once, then load it in your browser."
           )
         }
       >
-        {bridge.available && !bridge.running ? (
+        {extension.built ? (
           <ActionButton
-            variant="primary"
-            icon={Play}
-            busy={actions.busy === "bridge"}
+            icon={FolderOpen}
+            busy={actions.busy === "reveal"}
             disabled={actions.busy !== null}
-            onClick={() => void actions.run("bridge", "startBridge")}
+            onClick={() => void actions.run("reveal", "revealExtension")}
           >
-            Start
+            Show folder
           </ActionButton>
         ) : null}
-        {bridge.running ? (
+        {extension.canBuild ? (
           <ActionButton
-            icon={RotateCcw}
-            busy={actions.busy === "bridge"}
+            variant={extension.built ? "secondary" : "primary"}
+            icon={Hammer}
+            busy={building || actions.busy === "build"}
             disabled={actions.busy !== null}
-            onClick={() => void actions.run("bridge", "restartBridge")}
+            onClick={() => void actions.run("build", "buildExtension")}
           >
-            Restart
+            {extension.built ? "Rebuild" : "Build"}
           </ActionButton>
         ) : null}
       </Row>
+      <JobLog
+        running={building}
+        failed={failed}
+        exitCode={build.exitCode}
+        log={build.log}
+        runningText="Building the extension…"
+      />
+      {!connected && extension.built ? (
+        <div className="space-y-3 py-3">
+          <ol className="space-y-3 text-xs leading-5 text-zinc-400">
+            <li className="flex gap-3">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cyan-500/15 text-[11px] font-semibold text-cyan-200">
+                1
+              </span>
+              <span className="min-w-0 space-y-2">
+                <span className="block text-zinc-200">
+                  Open the extensions page
+                </span>
+                <span className="flex flex-wrap gap-2">
+                  {status.browsers.map((browser) => (
+                    <ActionButton
+                      key={browser.id}
+                      icon={Globe}
+                      busy={actions.busy === `page:${browser.id}`}
+                      disabled={!browser.installed || actions.busy !== null}
+                      title={
+                        browser.installed
+                          ? undefined
+                          : `${browser.name} is not installed`
+                      }
+                      onClick={() =>
+                        void actions.run(
+                          `page:${browser.id}`,
+                          "openExtensionsPage",
+                          { browser: browser.id },
+                        )
+                      }
+                    >
+                      {browser.name}
+                    </ActionButton>
+                  ))}
+                </span>
+              </span>
+            </li>
+            <li className="flex gap-3">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cyan-500/15 text-[11px] font-semibold text-cyan-200">
+                2
+              </span>
+              <span className="text-zinc-200">
+                Turn on Developer mode (top right of the page).
+              </span>
+            </li>
+            <li className="flex gap-3">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cyan-500/15 text-[11px] font-semibold text-cyan-200">
+                3
+              </span>
+              <span className="min-w-0 space-y-2">
+                <span className="block text-zinc-200">
+                  Click Load unpacked and choose the folder, or drag the folder
+                  onto the page.
+                </span>
+                <span className="flex flex-wrap gap-2">
+                  <ActionButton
+                    icon={FolderOpen}
+                    busy={actions.busy === "reveal2"}
+                    disabled={actions.busy !== null}
+                    onClick={() =>
+                      void actions.run("reveal2", "revealExtension")
+                    }
+                  >
+                    Show folder
+                  </ActionButton>
+                  <ActionButton
+                    icon={MousePointerClick}
+                    busy={actions.busy === "guide"}
+                    disabled={actions.busy !== null}
+                    onClick={() => void actions.run("guide", "openSetupGuide")}
+                  >
+                    Drag-and-drop guide
+                  </ActionButton>
+                </span>
+              </span>
+            </li>
+          </ol>
+          <p className="text-xs leading-5 text-zinc-500">
+            The extension connects only to this Mac's bridge; its id is pinned,
+            so websites cannot talk to the bridge.
+          </p>
+        </div>
+      ) : null}
     </Section>
   );
 }
@@ -186,75 +192,117 @@ export default function BrowserUseSettings({
   active,
   call,
   openComputerUse,
+  ...props
 }: ViewProps & { call: ServerCall; openComputerUse: () => void }) {
-  const { status, error, refresh } = useKimiStatus<KimiBrowserStatus>(
+  const { status, error, refresh } = useKimiStatus<BrowserControlStatus>(
     call,
     active,
   );
   const actions = useKimiActions(call, refresh);
-  if (!status) return <LoadingState error={error} />;
-  if (!status.supported)
-    return (
-      <NoticeLine
-        notice={{
-          tone: "error",
-          text:
-            status.unsupportedReason ?? "Browser use is not available here.",
-        }}
-      />
-    );
+  const kimiCall = useCallback<ServerCall>(
+    (method, params) => call(`kimi_${method}`, params),
+    [call],
+  );
+  if (!status)
+    return <LoadingState error={error} label="Checking browser control" />;
+  const { bridge } = status;
   return (
     <div className="min-w-0 space-y-4">
       <HostNote status={status} />
       <NoticeLine notice={actions.notice} />
-      {!status.app.installed ? (
-        <Section title="KimiCU app">
-          <Row
-            icon={AppWindow}
-            title="Kimi Computer Use"
-            status={<Pill tone="error">Not installed</Pill>}
-            description="Browser use runs through KimiCU.app. Install it from the Computer use page."
-          >
-            <ActionButton variant="primary" onClick={openComputerUse}>
-              Set up Computer use
-            </ActionButton>
-          </Row>
-        </Section>
-      ) : null}
       <ExtensionSection status={status} actions={actions} />
-      <BridgeSection status={status} actions={actions} />
+      <Section title="Side panel chat">
+        <Row
+          icon={MessageSquare}
+          title="Chat beside any page"
+          description={
+            <>
+              Click the Codex Deck icon in the browser toolbar to open the side
+              panel. It talks to this Codex Deck
+              {status.deckUrl ? (
+                <>
+                  {" "}
+                  at <code className="font-mono">{status.deckUrl}</code>
+                </>
+              ) : null}
+              , starts chats in your home folder, and shows each step Codex
+              takes on the page.
+            </>
+          }
+        />
+      </Section>
       <Section
-        title="Kimi switches"
-        description="KimiCU's own panel decides which kinds of control Kimi allows. Codex Deck shows them; change them in the panel."
+        title="Browser bridge"
+        description="A small local service between the extension and Codex. It listens on 127.0.0.1 only and accepts just this extension and Codex."
       >
         <Row
-          icon={Globe}
-          title="Browser"
+          icon={AppWindow}
+          title="Bridge"
           status={
-            <StatePill
-              value={status.features.browserUse}
-              yes="On"
-              no="Off"
-              noTone="warn"
-            />
+            bridge.running ? (
+              <Pill tone="ok">Running</Pill>
+            ) : (
+              <Pill tone="warn">Stopped</Pill>
+            )
           }
-          description="Allow Kimi to read pages, click, and fill in forms in your browser."
+          description={
+            <>
+              <code className="font-mono">127.0.0.1:{bridge.port}</code>
+              {bridge.running && !bridge.browserControl
+                ? " · Page control is switched off in the helper panel."
+                : ""}
+            </>
+          }
         >
-          <ActionButton
-            icon={PanelTop}
-            busy={actions.busy === "panel"}
-            disabled={!status.app.installed || actions.busy !== null}
-            onClick={() => void actions.run("panel", "openControlPanel")}
-          >
-            Open Kimi panel
-          </ActionButton>
+          {bridge.running ? (
+            <ActionButton
+              icon={RotateCcw}
+              busy={actions.busy === "bridge"}
+              disabled={actions.busy !== null}
+              onClick={() => void actions.run("bridge", "restartBridge")}
+            >
+              Restart
+            </ActionButton>
+          ) : (
+            <ActionButton
+              variant="primary"
+              icon={Play}
+              busy={actions.busy === "bridge"}
+              disabled={actions.busy !== null}
+              onClick={() => void actions.run("bridge", "startBridge")}
+            >
+              Start
+            </ActionButton>
+          )}
         </Row>
       </Section>
-      <CodexConnectionSection
-        status={status}
+      <McpConnectionSection
+        connection={status.codex}
         actions={actions}
-        sharedWith="Computer use"
+        serverName={BROWSER_MCP_SERVER_NAME}
+        description="Codex gets the browser tools (browser_snapshot, browser_click, …) from Codex Deck's browser MCP server, added to this Codex home's config. Connecting also starts the bridge."
+        canConnect
+        warning={
+          status.codex.connected && status.kimiConnected
+            ? "Kimi Computer Use is connected as well and also offers browser tools. Disconnect one of them to avoid confusing Codex."
+            : null
+        }
       />
+      <Collapsible
+        title="Alternative: Kimi browser extension"
+        description="Use Moonshot's Kimi extension and KimiCU.app instead."
+      >
+        {() => (
+          <Suspense fallback={<LoadingState error={null} />}>
+            <KimiBrowserUse
+              {...props}
+              active={active}
+              call={kimiCall}
+              openComputerUse={openComputerUse}
+            />
+          </Suspense>
+        )}
+      </Collapsible>
     </div>
   );
 }

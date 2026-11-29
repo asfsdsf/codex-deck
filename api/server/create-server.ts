@@ -2260,6 +2260,7 @@ export function createServer(options: ServerOptions) {
   const pluginServerDefinitions = builtinServerDefinitions({
     subscribe: () => ensureAppServerEventSourceSubscribed(),
     getTranslationCommand: () => runtimeTranslationCommand,
+    deckUrl: () => `http://127.0.0.1:${port}`,
     panes: {
       resolveSessionProjectPath,
       resolveWorkflowProjectPath,

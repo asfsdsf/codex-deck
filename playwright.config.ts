@@ -1,4 +1,14 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
+
+// Codex Deck servers started by the specs must not touch the user's
+// browser-control state (~/.codex-deck/browser), where the side panel reads
+// which Codex Deck to talk to. Workers inherit this from the runner.
+process.env.CODEX_DECK_BROWSER_STATE_DIR ??= mkdtempSync(
+  join(tmpdir(), "codex-deck-e2e-browser-"),
+);
 
 export default defineConfig({
   testDir: "./tests/integration",
