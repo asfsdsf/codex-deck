@@ -26,7 +26,13 @@ import {
 const ASK =
   "Sign me up on this page as Grace Hopper on the Pro plan, accept the terms, submit, and tell me the message that appears.";
 
-const PAGE = `<!doctype html><html><head><title>Join the club</title></head>
+// A 512 px page icon, as some sites serve: the panel must still draw it small.
+const BIG_ICON = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" rx="96" fill="#111"/><circle cx="200" cy="256" r="90" fill="#fff"/></svg>',
+)}`;
+
+const PAGE = `<!doctype html><html><head><title>Join the club</title>
+<link rel="icon" href="${BIG_ICON}"></head>
 <body style="font-family: sans-serif; padding: 32px 40px; max-width: 520px">
 <h1>Join the club</h1><p>Fill in the form below.</p>
 <form style="display:grid; gap:10px" onsubmit="event.preventDefault(); document.getElementById('result').textContent = 'Welcome, ' + document.getElementById('name').value + ' (' + document.getElementById('plan').value + ')' + (document.getElementById('terms').checked ? '' : ' (terms not accepted)');">
@@ -352,8 +358,15 @@ test("Codex fills a form from the side panel through the browser MCP", async () 
   const panel = await opened;
   await panel.setViewportSize({ width: 400, height: 720 });
   await expect(panel.getByText("Connected")).toBeVisible({ timeout: 20_000 });
-  // The composer offers the page Codex will work on.
+  // The composer offers the page Codex will work on, with its icon kept small.
   await expect(panel.getByText("Join the club").first()).toBeVisible();
+  const icon = panel.locator(".context-chip :is(img, .favicon-fallback)");
+  await expect(icon).toBeVisible({ timeout: 10_000 });
+  const box = await icon.boundingBox();
+  expect(box?.width).toBeLessThanOrEqual(16);
+  expect(box?.height).toBeLessThanOrEqual(16);
+  if (shots)
+    await panel.screenshot({ path: join(shots, "codex-panel-composer.png") });
 
   await panel.getByRole("textbox").fill(ASK);
   await panel.keyboard.press("Enter");

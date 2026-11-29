@@ -88,10 +88,20 @@ function Favicon({ page }: { page: { url: string; favIconUrl?: string } }) {
   } catch {
     host = "";
   }
+  // Sites serve icons of any size (some are 512 px): always draw them small.
   if (page.favIconUrl && !failed && /^https?:|^data:/.test(page.favIconUrl))
-    return <img src={page.favIconUrl} alt="" onError={() => setFailed(true)} />;
+    return (
+      <img
+        className="favicon"
+        src={page.favIconUrl}
+        width={14}
+        height={14}
+        alt=""
+        onError={() => setFailed(true)}
+      />
+    );
   return (
-    <span className="favicon-fallback">
+    <span className="favicon favicon-fallback">
       {(host.replace(/^www\./, "")[0] ?? "•").toUpperCase()}
     </span>
   );

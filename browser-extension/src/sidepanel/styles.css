@@ -222,12 +222,18 @@ button {
   border: 1px solid var(--border);
 }
 
-.page-chip img,
-.page-chip .favicon-fallback {
+/* Page icons, wherever they appear: a fixed square whatever the site serves.
+   Inside chips this must beat the chips' text-span rules. */
+.favicon,
+:is(.page-chip, .context-chip) .favicon {
   width: 14px;
   height: 14px;
+  min-width: 14px;
+  max-width: 14px;
+  max-height: 14px;
   border-radius: 3px;
   flex: none;
+  object-fit: contain;
 }
 
 .favicon-fallback {
