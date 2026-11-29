@@ -17,8 +17,24 @@ import {
   readPinnedSessionIds,
   readSessionListViewOptions,
   togglePinnedSessionId,
+  withoutBrowserContext,
   type SessionListModelItem,
 } from "../../web/session-list-model";
+
+test("session titles drop the side panel's page context", () => {
+  assert.equal(
+    withoutBrowserContext(
+      'Summarize this page\n\n<browser_context>\nThe user is chatting from the Codex Deck side panel, looking at tab 7: "Docs".\n</browser_context>',
+    ),
+    "Summarize this page",
+  );
+  // A preview cut off inside the block.
+  assert.equal(
+    withoutBrowserContext("Fill the form <browser_context> The user is chat"),
+    "Fill the form",
+  );
+  assert.equal(withoutBrowserContext("  plain   title "), "plain title");
+});
 
 function session(
   id: string,

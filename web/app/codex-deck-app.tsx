@@ -428,6 +428,7 @@ import {
   persistPinnedSessionIds,
   readPinnedSessionIds,
   togglePinnedSessionId,
+  withoutBrowserContext,
   type PendingRequestIdsByThread,
 } from "../session-list-model";
 import {
@@ -850,7 +851,7 @@ function getThreadSummaryDisplay(thread: CodexThreadSummary): string {
     return name;
   }
 
-  const preview = thread.preview.trim();
+  const preview = withoutBrowserContext(thread.preview);
   if (preview) {
     return preview;
   }

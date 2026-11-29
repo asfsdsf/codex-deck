@@ -29,6 +29,18 @@ export const SESSION_PINS_STORAGE_KEY = "codex-deck:session-pins:v1";
 const MAIN_CODEX_HOME_ID = "main";
 
 /** Sessions a project group shows before "Show more". */
+/**
+ * A session title without the page context the browser side panel appends
+ * to its messages (`<browser_context>…`, possibly cut off by truncation).
+ * Matches normalizeDisplayText in api/storage/runtime.ts.
+ */
+export function withoutBrowserContext(text: string): string {
+  return text
+    .replace(/<browser_context>[\s\S]*?(?:<\/browser_context>|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export const SESSION_GROUP_INITIAL_LIMIT = 5;
 export const SESSION_GROUP_SHOW_MORE_STEP = 10;
 /** Running, waiting, unread and selected rows this deep stay visible. */
