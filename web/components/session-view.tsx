@@ -9,7 +9,7 @@ import {
   useImperativeHandle,
   forwardRef,
 } from "react";
-import type { MouseEvent, UIEvent } from "react";
+import type { MouseEvent, ReactNode, UIEvent } from "react";
 import {
   defaultRangeExtractor,
   useVirtualizer,
@@ -116,6 +116,7 @@ import QueuedMessageActions from "./queued-message-actions";
 import { mergePendingConversationMessages } from "../pending-conversation-messages";
 import { getCompletedTaskAnswers } from "../task-answer";
 import { TaskAnswerActions } from "./task-answer-actions";
+import { getTurnEndAnchors, type TurnEndAnchor } from "../turn-end-anchors";
 import {
   collectTurnPrompts,
   getMessageTurnRole,
@@ -352,6 +353,8 @@ interface SessionViewProps {
     message: ConversationMessage,
     action: ConversationTurnAction,
   ) => void;
+  /** Content after the last message of each ended turn (the `session.turn-end` slot). */
+  renderTurnEnd?: (turn: TurnEndAnchor) => ReactNode;
 }
 
 function areUserInputRequestsEqual(
@@ -651,6 +654,7 @@ const SessionView = memo(
         onRejectAiTerminalStep,
         turnActionsRunning = false,
         onTurnAction,
+        renderTurnEnd,
       } = props;
 
       const [streamMessages, setMessages] = useState<ConversationMessage[]>([]);
@@ -1966,6 +1970,10 @@ const SessionView = memo(
         () => getCompletedTaskAnswers(messages),
         [messages],
       );
+      const turnEndAnchors = useMemo(
+        () => (renderTurnEnd ? getTurnEndAnchors(messages) : null),
+        [messages, renderTurnEnd !== undefined],
+      );
       const visibleMessageEntries = useMemo<PagedMessageEntry[]>(() => {
         let transientCount = 0;
         return visibleConversationMessages.map((displayEntry, visibleIndex) => {
@@ -2636,6 +2644,7 @@ const SessionView = memo(
           }
 
           const taskCompletion = completedTaskAnswers.get(message);
+          const turnEnd = turnEndAnchors?.get(message);
           return (
             <div
               key={entry.entryKey}
@@ -2714,6 +2723,7 @@ const SessionView = memo(
                   onFilePathLinkClick={onFilePathLinkClick}
                 />
               )}
+              {turnEnd && renderTurnEnd ? renderTurnEnd(turnEnd) : null}
               {timestampText && (
                 <div
                   className={`mt-1 flex ${timestampAlignment} text-[10px] font-mono leading-none text-zinc-500/90`}
@@ -2730,6 +2740,8 @@ const SessionView = memo(
           aiTerminalTerminalId,
           agentsBootstrapMessage,
           completedTaskAnswers,
+          turnEndAnchors,
+          renderTurnEnd,
           forceSendingPendingId,
           handleChangeUserInputOtherText,
           handleEditMessage,

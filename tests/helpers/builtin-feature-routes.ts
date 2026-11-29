@@ -5,7 +5,10 @@ import type { PluginContext } from "../../api/plugins/types";
 import { builtinServerDefinitions } from "../../builtin-plugins/server";
 import { registerNativeWorkflowRoutes as mcp } from "../../api/server/native-workflow-routes";
 
-/** Built-in plugin routes mounted where the host serves them, without a host. */
+/**
+ * Built-in plugin routes mounted where the host serves them, without a host.
+ * Services the built-ins provide are not registered anywhere.
+ */
 export function registerBuiltinPluginRoutes(
   app: Hono,
   options: {

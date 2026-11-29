@@ -40,9 +40,9 @@ use the test kit.
 the core services, the plugin manager, the session list, the left and right
 panes, Terminal, Workflow, Files, Git, Tasks, Skills, Hooks, Process,
 Diagnostics, Daybreak, experimental settings, transcript export, recaps,
-usage, translation, memory insights, and computer and browser use. Built-ins
-and installed packages use the same server context and the same client
-context. A built-in differs only
+turn changes, usage, translation, memory insights, and computer and browser
+use. Built-ins and installed packages use the same server context and the
+same client context. A built-in differs only
 in where its code comes from (bundled with Codex Deck), in its client pieces
 (React components instead of mountables), and in being allowed to provide
 services under any name. Core, the plugin manager and Sessions are required;
@@ -481,6 +481,14 @@ take a `threadId` work in that session's working directory and fail with
 | `workflow` | Workflow | `list({ project? })`, `get({ key })`. Plugin-only in remote mode.                                                                                                                                                                                                     |
 | `hooks`    | Hooks    | `list({ threadId })` (hooks that apply to the session's cwd), `runs({ threadId })`                                                                                                                                                                                    |
 
+The Turn changes built-in provides `codex-deck.turn-changes` (also
+browser-callable) with the files each turn changed, read from the session's
+rollout (Codex's `FileChange` items, or the `apply_patch` calls of older
+rollouts): `turns({ threadId, turnIds? })` returns per-file `+`/`-` counts for
+the named turns (or for every turn that changed files) and whether the
+rollout records the turn's end yet; `diff({ threadId, turnId })` returns a
+Git-style diff per file.
+
 ## Guarded submissions
 
 `sessions.submitGuarded` answers a **failed last turn** of a user session with
@@ -756,12 +764,13 @@ turned into jobs reject with a `PluginServiceError` that also has `code`).
 Every registration with a `component` also takes
 [`isolation`](#ui-pieces-react-or-mount).
 
-| Slot              | Location                       |
-| ----------------- | ------------------------------ |
-| `app.sidebar`     | The bottom of the left sidebar |
-| `session.toolbar` | Above the conversation header  |
-| `session.footer`  | Below the conversation         |
-| `memory.settings` | Inside the Memories dialog     |
+| Slot               | Location                                                                                                                                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app.sidebar`      | The bottom of the left sidebar                                                                                                                                                                                            |
+| `session.toolbar`  | Above the conversation header                                                                                                                                                                                             |
+| `session.footer`   | Below the conversation                                                                                                                                                                                                    |
+| `session.turn-end` | In the conversation, after the last message of each turn that ended. Pieces also receive `{ threadId, turnId, status }` (`status`: `"completed"` or `"interrupted"`). The Turn changes built-in shows its file list here. |
+| `memory.settings`  | Inside the Memories dialog                                                                                                                                                                                                |
 
 Icons (`IconSpec`) are lucide names: `activity`, `bar-chart-3`, `bell`,
 `bookmark`, `bot`, `brain`, `calendar`, `clock`, `code`, `eye`, `file-text`,

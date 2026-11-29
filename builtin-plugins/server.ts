@@ -17,6 +17,7 @@ import type {
 } from "./server-context";
 import { terminalServer } from "./terminal/server";
 import { registerTranslationRoutes } from "./translation/server";
+import { turnChangesServer } from "./turn-changes/server";
 import { registerFeatureRoutes as usage } from "./usage/server";
 import { workflowServer } from "./workflow/server";
 
@@ -62,6 +63,7 @@ export function builtinServerDefinitions(
     "codex-deck.daybreak": codexRoutes(daybreak, options),
     "codex-deck.experimental": codexRoutes(experimental, options),
     "codex-deck.recap": codexRoutes(recap, options),
+    "codex-deck.turn-changes": turnChangesServer(),
     "codex-deck.usage": codexRoutes(usage, options),
     "codex-deck.translation": {
       apply(ctx) {
