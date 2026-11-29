@@ -139,11 +139,15 @@ dev.codexdeck.computer-use`) and adds the current copy afresh.
   and the answer. History keeps recent chats. With code mode, Codex runs
   tools from `exec` scripts; the chat lists each browser or app action
   inside a script as its own step.
-- **One `deck.json` per user.** Every Codex Deck of the user shares it, so a
-  Codex Deck replaces the address only when the one recorded there no longer
-  answers: a dev server or a test run never takes the side panel away from
-  the Codex Deck the user runs. Tests point `CODEX_DECK_BROWSER_STATE_DIR` at
-  a temporary folder (`scripts/run-unit-tests.mjs`, `playwright.config.ts`).
+- **One `deck.json` per user.** Every Codex Deck of the user shares it, so
+  who may write it is restricted. Only a Codex Deck whose main home is the
+  user's own Codex home (`$CODEX_HOME`, else `~/.codex`) publishes there;
+  dev servers and test runs on other homes never do. Among those, the
+  installed daemon (`CODEX_DECK_DAEMON_MANAGED=1`) takes over from one
+  started by hand. Otherwise the address is replaced only when the Codex Deck
+  recorded there no longer answers. Tests also point
+  `CODEX_DECK_BROWSER_STATE_DIR` at a temporary folder
+  (`scripts/run-unit-tests.mjs`, `playwright.config.ts`).
 - **Tests never meet the user's browser.** The extension's bridge port is
   baked in at build time (`browser-extension/build.mjs --port`; 17860 by
   default). The browser specs build their own copy for a free port and run

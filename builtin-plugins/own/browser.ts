@@ -154,21 +154,43 @@ export class BrowserControl {
    */
   async publishDeck(url: string): Promise<boolean> {
     const file = join(this.stateDir(), "deck.json");
-    let current: unknown;
+    // The Codex Deck the user installed as a daemon outranks ones started by
+    // hand (dev servers), even while those still answer.
+    const managed = this.system.env.CODEX_DECK_DAEMON_MANAGED === "1";
+    let current: { url?: unknown; managed?: unknown } = {};
     try {
-      current = JSON.parse(readFileSync(file, "utf8"))?.url;
+      current = JSON.parse(readFileSync(file, "utf8")) ?? {};
     } catch {
-      current = undefined;
+      current = {};
     }
-    if (typeof current === "string" && current !== url) {
-      if (await this.deckAlive(current)) return false;
+    if (typeof current.url === "string" && current.url !== url) {
+      const outranks = managed && current.managed !== true;
+      if (!outranks && (await this.deckAlive(current.url))) return false;
     }
     writeFileSync(
       file,
-      `${JSON.stringify({ url, defaultCwd: this.system.homedir(), updatedAt: this.now() }, null, 2)}\n`,
+      `${JSON.stringify({ url, defaultCwd: this.system.homedir(), managed, updatedAt: this.now() }, null, 2)}\n`,
       { mode: 0o600 },
     );
     return true;
+  }
+
+  /**
+   * Whether `path` is the user's own Codex home ($CODEX_HOME, else ~/.codex).
+   * Only a Codex Deck serving it speaks for the user in the side panel; dev
+   * and test servers run on other homes.
+   */
+  isDefaultCodexHome(path: string): boolean {
+    const resolve = (value: string) => {
+      try {
+        return realpathSync(value);
+      } catch {
+        return value.replace(/\/+$/, "");
+      }
+    };
+    const home =
+      this.system.env.CODEX_HOME || join(this.system.homedir(), ".codex");
+    return resolve(path) === resolve(home);
   }
 
   private extensionVersion(): string | null {

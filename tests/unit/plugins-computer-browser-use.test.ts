@@ -371,7 +371,10 @@ test("Browser use reports the extension and bridge and connects the browser MCP 
       `${ROOT}/node_modules/vite`,
     ],
   });
-  system.env = { CODEX_DECK_BROWSER_STATE_DIR: state };
+  // The Codex home this Codex Deck serves is the user's own ($CODEX_HOME).
+  const codexHome = mkdtempSync(join(tmpdir(), "codex-deck-browser-home-"));
+  t.after(() => rmSync(codexHome, { recursive: true, force: true }));
+  system.env = { CODEX_DECK_BROWSER_STATE_DIR: state, CODEX_HOME: codexHome };
   const spawned: string[] = [];
   let bridgeUp = false;
   const control = new BrowserControl(system, {
@@ -404,6 +407,8 @@ test("Browser use reports the extension and bridge and connects the browser MCP 
       builtin: true,
       services: { codex: codex.service },
       runner: false,
+      // The user's own Codex home: only it speaks for the side panel.
+      home: { path: codexHome },
     },
   );
   t.after(() => harness.dispose());
@@ -538,6 +543,30 @@ test("a Codex Deck does not take the side panel from another one that is running
   alive.clear();
   assert.equal(await control.publishDeck("http://127.0.0.1:13182"), true);
   assert.equal(published(), "http://127.0.0.1:13182");
+
+  // The installed daemon takes over from a dev server even while it answers.
+  alive.add("http://127.0.0.1:13182");
+  system.env = {
+    CODEX_DECK_BROWSER_STATE_DIR: state,
+    CODEX_DECK_DAEMON_MANAGED: "1",
+  };
+  assert.equal(await control.publishDeck("http://127.0.0.1:12001"), true);
+  assert.equal(published(), "http://127.0.0.1:12001");
+  // …but not from another daemon that still answers.
+  alive.add("http://127.0.0.1:12001");
+  assert.equal(await control.publishDeck("http://127.0.0.1:12002"), false);
+});
+
+test("only a Codex Deck on the user's own Codex home speaks for the side panel", () => {
+  const { system } = fakeSystem();
+  system.env = {};
+  const control = new BrowserControl(system, { root: ROOT });
+  assert.equal(control.isDefaultCodexHome(`${HOME}/.codex`), true);
+  assert.equal(control.isDefaultCodexHome(`${HOME}/.codex/`), true);
+  assert.equal(control.isDefaultCodexHome("/tmp/codex-deck-preview"), false);
+  system.env = { CODEX_HOME: "/Users/test/homes/work" };
+  assert.equal(control.isDefaultCodexHome("/Users/test/homes/work"), true);
+  assert.equal(control.isDefaultCodexHome(`${HOME}/.codex`), false);
 });
 
 test("finds the local signing identity, trusted or not", async () => {

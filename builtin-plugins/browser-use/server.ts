@@ -54,7 +54,10 @@ export function browserUseServer(
       const deckUrl = () => options.deckUrl?.() ?? null;
       const publish = async () => {
         const url = deckUrl();
+        // Only for the user's own Codex home: a dev or test server on another
+        // home must not become the side panel's Codex Deck.
         if (!url || !ctx.home.isMain) return;
+        if (!control.isDefaultCodexHome(ctx.home.path)) return;
         await control
           .publishDeck(url)
           .catch((error) =>
