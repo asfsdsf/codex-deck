@@ -24,20 +24,15 @@ import {
   computerUseServer,
 } from "../../builtin-plugins/computer-use/server";
 import {
-  KimiHost,
-  type CommandResult,
-  type KimiSystem,
-  type LaunchedProcess,
-} from "../../builtin-plugins/kimi/kimi-cu";
-import type {
-  KimiBrowserStatus,
-  KimiStatus,
-} from "../../builtin-plugins/kimi/types";
-import {
   BrowserControl,
   stableNodePath,
 } from "../../builtin-plugins/own/browser";
 import { ComputerUseHelper } from "../../builtin-plugins/own/helper";
+import type {
+  CommandResult,
+  HostSystem,
+  LaunchedProcess,
+} from "../../builtin-plugins/own/system";
 import type {
   BrowserControlStatus,
   ComputerUseStatus,
@@ -46,9 +41,6 @@ import { builtinServerDefinitions } from "../../builtin-plugins/server";
 
 const HOME = "/Users/test";
 const ROOT = "/opt/codex-deck";
-const KIMI_CLI = "/Applications/KimiCU.app/Contents/MacOS/kimi-cu";
-const KIMI_BRIDGE =
-  "/Applications/KimiCU.app/Contents/Resources/webbridge/kimi-webbridge";
 const HELPER = `${HOME}/Applications/Codex Deck Computer Use.app/Contents/MacOS/codex-deck-cu`;
 const HELPER_PLIST = `${HOME}/Applications/Codex Deck Computer Use.app/Contents/Info.plist`;
 
@@ -67,26 +59,17 @@ interface FakeOptions {
 const SIGNING_NAME = "Codex Deck Computer Use (local signing)";
 const BUILD_SCRIPT = `node ${ROOT}/scripts/build-computer-use.mjs`;
 
-/** A Mac with KimiCU and (optionally) the Codex Deck helper installed. */
+/** A Mac with (optionally) the Codex Deck helper installed. */
 function fakeSystem(options: FakeOptions = {}) {
   const runs: string[] = [];
   const launches: string[][] = [];
-  const executables = new Set([
-    KIMI_CLI,
-    KIMI_BRIDGE,
-    ...(options.helperInstalled ? [HELPER] : []),
-  ]);
+  const executables = new Set(options.helperInstalled ? [HELPER] : []);
   const existing = new Set([
     "/Applications/Microsoft Edge.app",
     `${ROOT}/native/computer-use/Package.swift`,
     ...(options.files ?? []),
   ]);
   const outputs: Record<string, string> = {
-    "kimi-cu service-status": "SMAppService status=1",
-    "kimi-cu xpc-ping":
-      "permissionStatus: accessibility=true screenRecording=true\nruntimeSocket: listening",
-    "kimi-webbridge status":
-      '{"addr":"127.0.0.1:10086","running":true,"extension_connected":true}',
     "scutil --get ComputerName": "Studio Mac",
     "xcrun --find swift": "/usr/bin/swift",
     [`plutil -extract CodexDeckSourceHash raw -o - ${HELPER_PLIST}`]:
@@ -125,7 +108,7 @@ function fakeSystem(options: FakeOptions = {}) {
       '{"shown":true}',
     "xcode-select --install": "",
   };
-  const system: KimiSystem = {
+  const system: HostSystem = {
     platform: "darwin",
     hostname: () => "studio",
     homedir: () => HOME,
@@ -158,7 +141,6 @@ function fakeSystem(options: FakeOptions = {}) {
     },
     isExecutable: async (path) => executables.has(path),
     exists: async (path) => existing.has(path),
-    readFile: async () => '{"enabled_domains":["computer-use","browser-use"]}',
   };
   return { system, runs, launches, outputs };
 }
@@ -209,7 +191,6 @@ test("Computer use installs, connects and controls the open source helper", asyn
   const harness = await createTestHarness(
     computerUseServer({
       helper: () => helper,
-      kimi: () => new KimiHost(system),
       deckUrl: () => "http://127.0.0.1:12001",
     }),
     {
@@ -317,20 +298,6 @@ test("Computer use installs, connects and controls the open source helper", asyn
 
   await harness.callExposed(COMPUTER_USE_PLUGIN_ID, "disconnectCodex");
   assert.deepEqual(codex.servers, {});
-
-  // Kimi stays available as an alternative engine.
-  const kimi = (await harness.callExposed(
-    COMPUTER_USE_PLUGIN_ID,
-    "kimi_status",
-  )) as KimiStatus;
-  assert.equal(kimi.app.installed, true);
-  await harness.callExposed(COMPUTER_USE_PLUGIN_ID, "kimi_connectCodex");
-  assert.ok(codex.servers["kimi-cu"]);
-  const both = (await harness.callExposed(
-    COMPUTER_USE_PLUGIN_ID,
-    "status",
-  )) as ComputerUseStatus;
-  assert.equal(both.kimiConnected, true);
 });
 
 test("the helper reports what is missing before it is installed", async () => {
@@ -399,7 +366,6 @@ test("Browser use reports the extension and bridge and connects the browser MCP 
     browserUseServer({
       control: () => control,
       helper: () => new ComputerUseHelper(system, { root: ROOT }),
-      kimi: () => new KimiHost(system),
       deckUrl: () => "http://127.0.0.1:12001",
     }),
     {
@@ -475,12 +441,6 @@ test("Browser use reports the extension and bridge and connects the browser MCP 
 
   await harness.callExposed(BROWSER_USE_PLUGIN_ID, "disconnectCodex");
   assert.deepEqual(codex.servers, {});
-
-  const kimi = (await harness.callExposed(
-    BROWSER_USE_PLUGIN_ID,
-    "kimi_status",
-  )) as KimiBrowserStatus;
-  assert.equal(kimi.bridge.extensionConnected, true);
 });
 
 test("the app-server client reads and writes one MCP server table", async () => {
@@ -495,7 +455,7 @@ test("the app-server client reads and writes one MCP server table", async () => 
     if (method === "config/read")
       return {
         config: {
-          mcp_servers: { "kimi-cu": { command: "/k" }, broken: "nope" },
+          mcp_servers: { "other-mcp": { command: "/k" }, broken: "nope" },
         },
       };
     if (method === "config/value/write") return { status: "ok" };
@@ -503,13 +463,17 @@ test("the app-server client reads and writes one MCP server table", async () => 
   };
 
   assert.deepEqual(await client.readMcpServerConfigs(), {
-    "kimi-cu": { command: "/k" },
+    "other-mcp": { command: "/k" },
   });
-  await client.writeMcpServerConfig("kimi-cu", null);
+  await client.writeMcpServerConfig("other-mcp", null);
   assert.deepEqual(requests.slice(1), [
     [
       "config/value/write",
-      { keyPath: "mcp_servers.kimi-cu", value: null, mergeStrategy: "replace" },
+      {
+        keyPath: "mcp_servers.other-mcp",
+        value: null,
+        mergeStrategy: "replace",
+      },
     ],
     ["config/mcpServer/reload", {}],
   ]);

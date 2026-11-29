@@ -4,7 +4,7 @@ import { diagnosticsPlugin } from "./diagnostics/manifest";
 import { experimentalPlugin } from "./experimental/manifest";
 import { exportPlugin } from "./export/manifest";
 import { managerPlugin } from "./manager/manifest";
-import { browserUsePlugin, computerUsePlugin } from "./kimi/manifests";
+import { browserUsePlugin, computerUsePlugin } from "./own/manifests";
 import { memoryPlugin } from "./memory/manifest";
 import { panePlugins } from "./panes/manifests";
 import { recapPlugin } from "./recap/manifest";

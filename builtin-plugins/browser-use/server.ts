@@ -1,33 +1,27 @@
 import { PluginError } from "../../api/plugins/errors";
 import type { PluginDefinition, ServiceObject } from "../../api/plugins/types";
-import { kimiCodexAccess } from "../computer-use/server";
-import { sharedKimiHost, type KimiHost } from "../kimi/kimi-cu";
-import {
-  BROWSER_USE_METHODS,
-  type KimiBrowser,
-  type KimiBrowserStatus,
-} from "../kimi/types";
+import { codexAccess } from "../computer-use/server";
 import { sharedBrowserControl, type BrowserControl } from "../own/browser";
 import { sharedHelper, type ComputerUseHelper } from "../own/helper";
+import type { Browser } from "../own/system";
 import { OWN_BROWSER_METHODS } from "../own/types";
 import { serviceInput } from "../panes/service-input";
 
 export const BROWSER_USE_PLUGIN_ID = "codex-deck.browser-use";
 
-const BROWSERS: readonly KimiBrowser[] = ["chrome", "edge"];
+const BROWSERS: readonly Browser[] = ["chrome", "edge"];
 
-function browserOf(params: unknown): KimiBrowser {
+function browserOf(params: unknown): Browser {
   const browser = serviceInput(params).browser;
-  if (!BROWSERS.includes(browser as KimiBrowser))
+  if (!BROWSERS.includes(browser as Browser))
     throw new PluginError(
       "invalid-input",
       `browser must be one of ${BROWSERS.join(", ")}.`,
     );
-  return browser as KimiBrowser;
+  return browser as Browser;
 }
 
 export interface BrowserUseServerOptions {
-  kimi?: () => KimiHost;
   helper?: () => ComputerUseHelper;
   control?: () => BrowserControl;
   /** This Codex Deck's address, published for the extension's side panel. */
@@ -37,8 +31,7 @@ export interface BrowserUseServerOptions {
 /**
  * The Browser use built-in. Codex reads and operates pages in the user's
  * Chrome or Edge through Codex Deck's own extension, bridge and MCP server
- * (browser-control/, browser-extension/), or, as an alternative, through the
- * Kimi browser extension.
+ * (browser-control/, browser-extension/).
  */
 export function browserUseServer(
   options: BrowserUseServerOptions = {},
@@ -47,10 +40,9 @@ export function browserUseServer(
     inject: { optional: ["codex"] },
     provides: [BROWSER_USE_PLUGIN_ID],
     apply(ctx) {
-      const kimi = (options.kimi ?? sharedKimiHost)();
       const helper = (options.helper ?? sharedHelper)();
       const control = (options.control ?? sharedBrowserControl)();
-      const { codex, configPath } = kimiCodexAccess(ctx);
+      const { codex, configPath } = codexAccess(ctx);
       const deckUrl = () => options.deckUrl?.() ?? null;
       const publish = async () => {
         const url = deckUrl();
@@ -94,28 +86,9 @@ export function browserUseServer(
           return result;
         },
         disconnectCodex: () => control.disconnectCodex(codex(), configPath),
-        // Kimi browser extension, as an alternative.
-        kimi_status: async (): Promise<KimiBrowserStatus> => {
-          const [status, bridge, browsers] = await Promise.all([
-            kimi.status(codex(), configPath),
-            kimi.bridgeStatus(),
-            kimi.browsers(),
-          ]);
-          return { ...status, bridge, browsers };
-        },
-        kimi_openControlPanel: () => kimi.openControlPanel(),
-        kimi_openExtensionStore: (params: unknown) =>
-          kimi.openExtensionStore(browserOf(params)),
-        kimi_startBridge: () => kimi.startBridge(false),
-        kimi_restartBridge: () => kimi.startBridge(true),
-        kimi_connectCodex: () => kimi.connectCodex(codex(), configPath),
-        kimi_disconnectCodex: () => kimi.disconnectCodex(codex(), configPath),
       };
       ctx.provide(BROWSER_USE_PLUGIN_ID, service as unknown as ServiceObject, {
-        expose: [
-          ...OWN_BROWSER_METHODS,
-          ...BROWSER_USE_METHODS.map((method) => `kimi_${method}`),
-        ],
+        expose: [...OWN_BROWSER_METHODS],
       });
 
       // In the runner of the main home: keep the bridge up for users who set

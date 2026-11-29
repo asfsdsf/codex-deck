@@ -3,15 +3,42 @@
  * browser control: the native helper "Codex Deck Computer Use.app" and the
  * Codex Deck Browser extension with its local bridge.
  */
-import type { KimiCodexConnection, KimiInstallState } from "../kimi/types";
 
 export const CU_MCP_SERVER_NAME = "codex-deck-computer-use";
 export const BROWSER_MCP_SERVER_NAME = "codex-deck-browser";
 export const HELPER_APP_NAME = "Codex Deck Computer Use";
 export const BRIDGE_PORT = 17860;
 
-export type CodexConnection = KimiCodexConnection;
-export type JobState = KimiInstallState;
+export type PermissionKind = "accessibility" | "screen-recording";
+
+/** What a settings button did, shown as the page's notice. */
+export interface ActionResult {
+  message: string;
+}
+
+/** The `[mcp_servers]` entry that gives Codex the tools. */
+export interface CodexConnection {
+  /** False when this Codex Deck cannot read or write Codex config. */
+  available: boolean;
+  connected: boolean;
+  /** Name of the entry that points at the tools, if any. */
+  serverName: string | null;
+  /** The entry exists but has `enabled = false`. */
+  disabled: boolean;
+  /** The config file the entry lives in. */
+  configPath: string;
+  error: string | null;
+}
+
+/** A background job (building the helper or the extension). */
+export interface JobState {
+  running: boolean;
+  startedAt: number | null;
+  finishedAt: number | null;
+  exitCode: number | null;
+  /** The last lines the job printed. */
+  log: string;
+}
 
 export interface HelperSwitches {
   computerUse: boolean;
@@ -46,8 +73,6 @@ export interface ComputerUseStatus {
   };
   switches: HelperSwitches | null;
   codex: CodexConnection;
-  /** Whether Kimi Computer Use is connected to Codex as well. */
-  kimiConnected: boolean;
   build: JobState;
   checkedAt: number;
 }
@@ -71,7 +96,6 @@ export interface BrowserControlStatus {
   };
   browsers: Array<{ id: "chrome" | "edge"; name: string; installed: boolean }>;
   codex: CodexConnection;
-  kimiConnected: boolean;
   build: JobState;
   checkedAt: number;
 }

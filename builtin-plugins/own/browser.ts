@@ -8,20 +8,18 @@ import {
 } from "node:fs";
 import { delimiter, join } from "node:path";
 import { PluginError } from "../../api/plugins/errors";
-import {
-  EXTENSION_STORES,
-  findKimiMcpServers,
-  kimiPaths,
-  nodeKimiSystem,
-  type CodexMcpConfigAccess,
-  type KimiSystem,
-} from "../kimi/kimi-cu";
-import type { KimiActionResult } from "../kimi/types";
 import { connectionOf, Job, type ComputerUseHelper } from "./helper";
 import { packageRoot } from "./package-root";
 import {
+  BROWSERS,
+  nodeHostSystem,
+  type CodexMcpConfigAccess,
+  type HostSystem,
+} from "./system";
+import {
   BRIDGE_PORT,
   BROWSER_MCP_SERVER_NAME,
+  type ActionResult,
   type BrowserControlStatus,
 } from "./types";
 
@@ -73,7 +71,7 @@ export class BrowserControl {
   private readonly now: () => number;
 
   constructor(
-    private readonly system: KimiSystem = nodeKimiSystem(),
+    private readonly system: HostSystem = nodeHostSystem(),
     options: {
       root?: string;
       now?: () => number;
@@ -217,19 +215,15 @@ export class BrowserControl {
       this.system.exists(join(this.root, "node_modules", "vite")),
       Promise.all(
         (["chrome", "edge"] as const).map(async (id) => {
-          const store = EXTENSION_STORES[id];
+          const app = BROWSERS[id];
           const installed =
             this.system.platform === "darwin"
-              ? (await this.system.exists(`/Applications/${store.app}.app`)) ||
+              ? (await this.system.exists(`/Applications/${app.app}.app`)) ||
                 (await this.system.exists(
-                  join(
-                    this.system.homedir(),
-                    "Applications",
-                    `${store.app}.app`,
-                  ),
+                  join(this.system.homedir(), "Applications", `${app.app}.app`),
                 ))
               : true;
-          return { id, name: store.name, installed };
+          return { id, name: app.name, installed };
         }),
       ),
     ]);
@@ -240,7 +234,6 @@ export class BrowserControl {
     } catch (reason) {
       error = reason instanceof Error ? reason.message : String(reason);
     }
-    const kimi = kimiPaths(this.system.env, this.system.homedir());
     return {
       host,
       deckUrl,
@@ -274,15 +267,12 @@ export class BrowserControl {
         Boolean(codex?.writeMcpServerConfig) && !error,
         error,
       ),
-      kimiConnected: findKimiMcpServers(servers ?? {}, kimi).some(
-        (server) => server.enabled,
-      ),
       build: this.job?.state() ?? Job.idle(),
       checkedAt: this.now(),
     };
   }
 
-  async buildExtension(): Promise<KimiActionResult> {
+  async buildExtension(): Promise<ActionResult> {
     if (this.job?.running)
       return { message: "The extension is already being built." };
     if (!(await this.system.exists(join(this.root, "node_modules", "vite"))))
@@ -302,7 +292,7 @@ export class BrowserControl {
   }
 
   /** Starts the bridge daemon when no bridge answers (restart replaces a running one). */
-  async startBridge(restart = false): Promise<KimiActionResult> {
+  async startBridge(restart = false): Promise<ActionResult> {
     if (restart) {
       try {
         const info = JSON.parse(
@@ -333,33 +323,31 @@ export class BrowserControl {
     );
   }
 
-  async openExtensionsPage(
-    browser: "chrome" | "edge",
-  ): Promise<KimiActionResult> {
+  async openExtensionsPage(browser: "chrome" | "edge"): Promise<ActionResult> {
     if (this.system.platform !== "darwin")
       throw new PluginError(
         "conflict",
         `Open ${browser === "edge" ? "edge" : "chrome"}://extensions in the browser.`,
       );
-    const store = EXTENSION_STORES[browser];
+    const app = BROWSERS[browser];
     const page =
       browser === "edge" ? "edge://extensions" : "chrome://extensions";
     const result = await this.system.run(
       "/usr/bin/open",
-      ["-a", store.app, page],
+      ["-a", app.app, page],
       { timeoutMs: 5000 },
     );
     if (result.code !== 0)
       throw new PluginError(
         "upstream",
-        result.stderr.trim() || `Could not open ${store.name}.`,
+        result.stderr.trim() || `Could not open ${app.name}.`,
       );
     return {
-      message: `Opened ${page} in ${store.name}. Turn on Developer mode, then load the folder.`,
+      message: `Opened ${page} in ${app.name}. Turn on Developer mode, then load the folder.`,
     };
   }
 
-  async revealExtension(): Promise<KimiActionResult> {
+  async revealExtension(): Promise<ActionResult> {
     if (!(await this.system.exists(join(this.extensionDir, "manifest.json"))))
       throw new PluginError("not-found", "Build the extension first.");
     if (this.system.platform === "darwin") {
@@ -376,7 +364,7 @@ export class BrowserControl {
   async openSetupGuide(
     helper: ComputerUseHelper,
     deckUrl: string | null,
-  ): Promise<KimiActionResult> {
+  ): Promise<ActionResult> {
     return helper.openPanel({
       deckUrl,
       extensionDir: this.extensionDir,
@@ -387,7 +375,7 @@ export class BrowserControl {
   async connectCodex(
     codex: CodexMcpConfigAccess | null,
     configPath: string,
-  ): Promise<KimiActionResult> {
+  ): Promise<ActionResult> {
     if (!codex?.writeMcpServerConfig || !codex.readMcpServerConfigs)
       throw new PluginError(
         "service-unavailable",
@@ -416,7 +404,7 @@ export class BrowserControl {
   async disconnectCodex(
     codex: CodexMcpConfigAccess | null,
     configPath: string,
-  ): Promise<KimiActionResult> {
+  ): Promise<ActionResult> {
     if (!codex?.writeMcpServerConfig || !codex.readMcpServerConfigs)
       throw new PluginError(
         "service-unavailable",

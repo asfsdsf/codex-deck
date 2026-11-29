@@ -5,19 +5,18 @@ import type {
   PluginDefinition,
   ServiceObject,
 } from "../../api/plugins/types";
-import {
-  sharedKimiHost,
-  type CodexMcpConfigAccess,
-  type KimiHost,
-} from "../kimi/kimi-cu";
-import { COMPUTER_USE_METHODS, type KimiPermissionKind } from "../kimi/types";
 import { sharedHelper, type ComputerUseHelper } from "../own/helper";
-import { OWN_COMPUTER_USE_METHODS, type HelperSwitches } from "../own/types";
+import type { CodexMcpConfigAccess } from "../own/system";
+import {
+  OWN_COMPUTER_USE_METHODS,
+  type HelperSwitches,
+  type PermissionKind,
+} from "../own/types";
 import { serviceInput } from "../panes/service-input";
 
 export const COMPUTER_USE_PLUGIN_ID = "codex-deck.computer-use";
 
-const PERMISSION_KINDS: readonly KimiPermissionKind[] = [
+const PERMISSION_KINDS: readonly PermissionKind[] = [
   "accessibility",
   "screen-recording",
 ];
@@ -27,14 +26,14 @@ const SWITCHES: ReadonlyArray<keyof HelperSwitches> = [
   "showCursor",
 ];
 
-export function permissionKind(params: unknown): KimiPermissionKind {
+export function permissionKind(params: unknown): PermissionKind {
   const kind = serviceInput(params).kind;
-  if (!PERMISSION_KINDS.includes(kind as KimiPermissionKind))
+  if (!PERMISSION_KINDS.includes(kind as PermissionKind))
     throw new PluginError(
       "invalid-input",
       `kind must be one of ${PERMISSION_KINDS.join(", ")}.`,
     );
-  return kind as KimiPermissionKind;
+  return kind as PermissionKind;
 }
 
 function switchInput(params: unknown): {
@@ -54,37 +53,14 @@ function switchInput(params: unknown): {
 }
 
 /** How a built-in reaches Codex config for the home it serves. */
-export function kimiCodexAccess(ctx: PluginContext) {
+export function codexAccess(ctx: PluginContext) {
   return {
     codex: () => (ctx.get("codex") ?? null) as CodexMcpConfigAccess | null,
     configPath: join(ctx.home.path, "config.toml"),
   };
 }
 
-/** The Kimi Computer Use methods, offered as an alternative engine (`kimi_<method>`). */
-export function kimiMethods(
-  kimi: KimiHost,
-  codex: () => CodexMcpConfigAccess | null,
-  configPath: string,
-) {
-  return {
-    kimi_status: () => kimi.status(codex(), configPath),
-    kimi_check: () => kimi.healthCheck(),
-    kimi_openControlPanel: () => kimi.openControlPanel(),
-    kimi_openPermissionGuide: () => kimi.openPermissionGuide(),
-    kimi_requestPermission: (params: unknown) =>
-      kimi.requestPermission(permissionKind(params)),
-    kimi_openSystemSettings: (params: unknown) =>
-      kimi.openSystemSettings(permissionKind(params)),
-    kimi_connectCodex: () => kimi.connectCodex(codex(), configPath),
-    kimi_disconnectCodex: () => kimi.disconnectCodex(codex(), configPath),
-    kimi_repairService: () => kimi.repairService(),
-    kimi_install: () => kimi.install(),
-  };
-}
-
 export interface ComputerUseServerOptions {
-  kimi?: () => KimiHost;
   helper?: () => ComputerUseHelper;
   /** This Codex Deck's address, for the helper panel's Settings button. */
   deckUrl?: () => string | null;
@@ -93,7 +69,7 @@ export interface ComputerUseServerOptions {
 /**
  * The Computer use built-in. Codex operates macOS apps through Codex Deck's
  * own open source helper (native/computer-use, installed as "Codex Deck
- * Computer Use.app"), or, as an alternative, through Moonshot's KimiCU.app.
+ * Computer Use.app").
  */
 export function computerUseServer(
   options: ComputerUseServerOptions = {},
@@ -102,9 +78,8 @@ export function computerUseServer(
     inject: { optional: ["codex"] },
     provides: [COMPUTER_USE_PLUGIN_ID],
     apply(ctx) {
-      const kimi = (options.kimi ?? sharedKimiHost)();
       const helper = (options.helper ?? sharedHelper)();
-      const { codex, configPath } = kimiCodexAccess(ctx);
+      const { codex, configPath } = codexAccess(ctx);
       const service = {
         status: () => helper.status(codex(), configPath),
         check: () => helper.check(),
@@ -128,13 +103,9 @@ export function computerUseServer(
         },
         connectCodex: () => helper.connectCodex(codex(), configPath),
         disconnectCodex: () => helper.disconnectCodex(codex(), configPath),
-        ...kimiMethods(kimi, codex, configPath),
       };
       ctx.provide(COMPUTER_USE_PLUGIN_ID, service as unknown as ServiceObject, {
-        expose: [
-          ...OWN_COMPUTER_USE_METHODS,
-          ...COMPUTER_USE_METHODS.map((method) => `kimi_${method}`),
-        ],
+        expose: [...OWN_COMPUTER_USE_METHODS],
       });
     },
   };

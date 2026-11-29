@@ -1,6 +1,6 @@
 import type { BuiltinPluginMeta } from "../types";
 
-function kimiPlugin(
+function builtin(
   id: string,
   name: string,
   description: string,
@@ -19,15 +19,15 @@ function kimiPlugin(
   };
 }
 
-/** Computer use and Browser use: Codex Deck's open source engines, with Kimi as an alternative. */
-export const computerUsePlugin = kimiPlugin(
+/** Computer use and Browser use: Codex Deck's own open source engines. */
+export const computerUsePlugin = builtin(
   "computer-use",
   "Computer use",
-  "Let Codex operate macOS apps through Codex Deck's open source helper (or Kimi Computer Use).",
+  "Let Codex operate macOS apps through Codex Deck's open source helper.",
 );
 
-export const browserUsePlugin = kimiPlugin(
+export const browserUsePlugin = builtin(
   "browser-use",
   "Browser use",
-  "Let Codex read and operate pages in Chrome or Edge, with a chat in the browser side panel.",
+  "Let Codex read and operate pages in Chrome or Edge, with Codex Deck in the browser side panel.",
 );

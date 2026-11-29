@@ -1,12 +1,4 @@
-import { useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
-import {
-  ActionButton,
-  Pill,
-  Row,
-  Section,
-  type KimiActions,
-} from "../kimi/kimi-ui";
+import { ActionButton, Pill, Row, Section, type Actions } from "./settings-ui";
 import type { CodexConnection } from "./types";
 
 /** An accessible on/off switch in the settings style. */
@@ -55,7 +47,7 @@ export function McpConnectionSection({
   warning,
 }: {
   connection: CodexConnection;
-  actions: KimiActions;
+  actions: Actions;
   serverName: string;
   description: string;
   canConnect: boolean;
@@ -121,46 +113,6 @@ export function McpConnectionSection({
 }
 
 /** A section whose content mounts only while expanded. */
-export function Collapsible({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: () => ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <section className="min-w-0 border-t border-zinc-800 pt-4">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        className="flex w-full items-center justify-between gap-3 rounded text-left"
-      >
-        <span className="min-w-0">
-          <span className="block text-xs font-semibold uppercase tracking-wide text-zinc-400">
-            {title}
-          </span>
-          <span className="mt-1 block text-xs leading-5 text-zinc-500">
-            {description}
-          </span>
-        </span>
-        <ChevronDown
-          className={`h-4 w-4 shrink-0 text-zinc-500 transition-transform ${open ? "rotate-180" : ""}`}
-          aria-hidden
-        />
-      </button>
-      {open ? (
-        <div className="mt-3 rounded-md border border-zinc-800 bg-zinc-900/30 p-3">
-          {children()}
-        </div>
-      ) : null}
-    </section>
-  );
-}
-
 /** The output of a build or install job. */
 export function JobLog({
   running,

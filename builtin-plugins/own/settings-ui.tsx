@@ -13,7 +13,12 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
-import type { KimiActionResult, KimiStatus } from "./types";
+import type { ActionResult } from "./types";
+
+/**
+ * Building blocks of the Computer use and Browser use settings pages: status
+ * polling, action buttons with a notice line, and the row and section layout.
+ */
 
 /** `ctx.server.call` of the built-in that renders the page. */
 export type ServerCall = <T = unknown>(
@@ -27,7 +32,7 @@ const POLL_MS = 4_000;
 export const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-export function useKimiStatus<T>(call: ServerCall, active: boolean) {
+export function useStatus<T>(call: ServerCall, active: boolean) {
   const [status, setStatus] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
@@ -61,21 +66,21 @@ export function useKimiStatus<T>(call: ServerCall, active: boolean) {
   return { status, error, refresh };
 }
 
-export interface KimiNotice {
+export interface Notice {
   tone: "ok" | "error";
   text: string;
 }
 
 /** Runs one action at a time and keeps its outcome for the page to show. */
-export function useKimiActions(call: ServerCall, refresh: () => unknown) {
+export function useActions(call: ServerCall, refresh: () => unknown) {
   const [busy, setBusy] = useState<string | null>(null);
-  const [notice, setNotice] = useState<KimiNotice | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const run = useCallback(
     async (key: string, method: string, params?: unknown) => {
       setBusy(key);
       setNotice(null);
       try {
-        const result = await call<KimiActionResult>(method, params);
+        const result = await call<ActionResult>(method, params);
         setNotice({ tone: "ok", text: result?.message || "Done." });
         return true;
       } catch (reason) {
@@ -91,7 +96,7 @@ export function useKimiActions(call: ServerCall, refresh: () => unknown) {
   return { busy, notice, run, setNotice };
 }
 
-export type KimiActions = ReturnType<typeof useKimiActions>;
+export type Actions = ReturnType<typeof useActions>;
 
 /* ------------------------------------------------------------------ */
 /* Pieces                                                             */
@@ -258,7 +263,7 @@ export function Row({
   );
 }
 
-export function NoticeLine({ notice }: { notice: KimiNotice | null }) {
+export function NoticeLine({ notice }: { notice: Notice | null }) {
   return (
     <div aria-live="polite" className="min-h-0">
       {notice ? (
@@ -277,18 +282,9 @@ export function NoticeLine({ notice }: { notice: KimiNotice | null }) {
   );
 }
 
-/** Read-only text such as a command or a log (the subtle surface in both themes). */
-export function CodeBlock({ children }: { children: ReactNode }) {
-  return (
-    <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border border-zinc-800 bg-zinc-900/45 px-3 py-2 font-mono text-[11px] leading-5 text-zinc-300 [overflow-wrap:anywhere]">
-      {children}
-    </pre>
-  );
-}
-
 export function LoadingState({
   error,
-  label = "Checking Kimi Computer Use",
+  label = "Checking",
 }: {
   error: string | null;
   label?: string;
@@ -311,81 +307,5 @@ export function HostNote({ status }: { status: { host: string } }) {
       <span className="font-medium text-zinc-300">{status.host}</span>, the Mac
       that runs Codex Deck; windows and System Settings open there.
     </p>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Codex connection (shared by both pages)                            */
-/* ------------------------------------------------------------------ */
-
-export function CodexConnectionSection({
-  status,
-  actions,
-  sharedWith,
-}: {
-  status: KimiStatus;
-  actions: KimiActions;
-  /** The other built-in that uses the same MCP server. */
-  sharedWith: string;
-}) {
-  const { codex } = status;
-  const pill = codex.connected ? (
-    <Pill tone="ok">Connected</Pill>
-  ) : codex.disabled ? (
-    <Pill tone="warn">Disabled</Pill>
-  ) : (
-    <Pill tone="muted">Not connected</Pill>
-  );
-  return (
-    <Section
-      title="Codex"
-      description={`Codex reaches KimiCU through one MCP server, shared with ${sharedWith}. It is written to this Codex home's config, so the Codex CLI and other apps using this home get it too.`}
-    >
-      <Row
-        title="KimiCU MCP server"
-        status={pill}
-        description={
-          codex.error ? (
-            <span className="text-rose-300">{codex.error}</span>
-          ) : codex.serverName ? (
-            <>
-              <code className="font-mono">
-                [mcp_servers.{codex.serverName}]
-              </code>{" "}
-              in <code className="font-mono">{codex.configPath}</code>. New
-              sessions get the tools; running ones keep their current tools.
-            </>
-          ) : (
-            <>
-              Adds <code className="font-mono">[mcp_servers.kimi-cu]</code> to{" "}
-              <code className="font-mono">{codex.configPath}</code>.
-            </>
-          )
-        }
-      >
-        {codex.connected ? (
-          <ActionButton
-            variant="danger"
-            busy={actions.busy === "disconnect"}
-            disabled={!codex.available || actions.busy !== null}
-            onClick={() => void actions.run("disconnect", "disconnectCodex")}
-          >
-            Disconnect
-          </ActionButton>
-        ) : (
-          <ActionButton
-            variant="primary"
-            busy={actions.busy === "connect"}
-            disabled={
-              !codex.available || !status.app.installed || actions.busy !== null
-            }
-            title={status.app.installed ? undefined : "Install KimiCU first"}
-            onClick={() => void actions.run("connect", "connectCodex")}
-          >
-            Connect to Codex
-          </ActionButton>
-        )}
-      </Row>
-    </Section>
   );
 }

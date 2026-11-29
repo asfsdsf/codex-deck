@@ -1,7 +1,7 @@
 import { lazy } from "react";
 import { MousePointerClick } from "lucide-react";
 import type { ClientModule, ViewProps } from "../../plugin-sdk";
-import type { ServerCall } from "../kimi/kimi-ui";
+import type { ServerCall } from "../own/settings-ui";
 
 const ComputerUseSettings = lazy(() => import("./computer-use-settings"));
 

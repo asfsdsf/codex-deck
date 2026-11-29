@@ -1,7 +1,7 @@
 import { lazy } from "react";
 import { Globe } from "lucide-react";
 import type { ClientModule, ViewProps } from "../../plugin-sdk";
-import type { ServerCall } from "../kimi/kimi-ui";
+import type { ServerCall } from "../own/settings-ui";
 
 const BrowserUseSettings = lazy(() => import("./browser-use-settings"));
 
@@ -11,16 +11,8 @@ const client: ClientModule = {
   apply(ctx) {
     const call: ServerCall = <T,>(method: string, params?: unknown) =>
       ctx.server.call<T>(method, params, { signal: ctx.signal });
-    const openComputerUse = () =>
-      ctx.navigate.settings("codex-deck.computer-use");
     function Settings(props: ViewProps) {
-      return (
-        <BrowserUseSettings
-          {...props}
-          call={call}
-          openComputerUse={openComputerUse}
-        />
-      );
+      return <BrowserUseSettings {...props} call={call} />;
     }
     ctx.settings.register({
       title: TITLE,

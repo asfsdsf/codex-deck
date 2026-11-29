@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useState } from "react";
+import { useState } from "react";
 import {
   AppWindow,
   Download,
@@ -23,31 +23,24 @@ import {
   Row,
   Section,
   StatePill,
-  useKimiActions,
-  useKimiStatus,
-  type KimiActions,
+  useActions,
+  useStatus,
+  type Actions,
   type ServerCall,
-} from "../kimi/kimi-ui";
-import {
-  Collapsible,
-  JobLog,
-  McpConnectionSection,
-  Toggle,
-} from "../own/own-ui";
+} from "../own/settings-ui";
+import { JobLog, McpConnectionSection, Toggle } from "../own/own-ui";
 import {
   CU_MCP_SERVER_NAME,
   type ComputerUseStatus,
   type OwnCheck,
 } from "../own/types";
 
-const KimiComputerUse = lazy(() => import("./kimi-computer-use"));
-
 function HelperSection({
   status,
   actions,
 }: {
   status: ComputerUseStatus;
-  actions: KimiActions;
+  actions: Actions;
 }) {
   const { helper, service, build } = status;
   const building = build.running;
@@ -159,7 +152,7 @@ function SigningRow({
   actions,
 }: {
   status: ComputerUseStatus;
-  actions: KimiActions;
+  actions: Actions;
 }) {
   const { helper, signing, build } = status;
   if (!status.supported) return null;
@@ -230,7 +223,7 @@ function PermissionsSection({
   actions,
 }: {
   status: ComputerUseStatus;
-  actions: KimiActions;
+  actions: Actions;
 }) {
   const usable = status.helper.installed && actions.busy === null;
   return (
@@ -308,7 +301,7 @@ function SwitchesSection({
   actions,
 }: {
   status: ComputerUseStatus;
-  actions: KimiActions;
+  actions: Actions;
 }) {
   const switches = status.switches;
   const disabled = !switches || actions.busy !== null;
@@ -442,17 +435,9 @@ function CheckSection({
 export default function ComputerUseSettings({
   active,
   call,
-  ...props
 }: ViewProps & { call: ServerCall }) {
-  const { status, error, refresh } = useKimiStatus<ComputerUseStatus>(
-    call,
-    active,
-  );
-  const actions = useKimiActions(call, refresh);
-  const kimiCall = useCallback<ServerCall>(
-    (method, params) => call(`kimi_${method}`, params),
-    [call],
-  );
+  const { status, error, refresh } = useStatus<ComputerUseStatus>(call, active);
+  const actions = useActions(call, refresh);
   if (!status)
     return <LoadingState error={error} label="Checking computer use" />;
   if (!status.supported)
@@ -482,24 +467,12 @@ export default function ComputerUseSettings({
         canConnect={status.helper.installed}
         blockedReason="Install the helper first"
         warning={
-          status.codex.connected && status.kimiConnected
-            ? "Kimi Computer Use is connected as well, so Codex sees two sets of computer-use tools. Disconnect one of them."
-            : !ready && status.codex.connected
-              ? "Connected, but the helper still needs Accessibility before Codex can act."
-              : null
+          !ready && status.codex.connected
+            ? "Connected, but the helper still needs Accessibility before Codex can act."
+            : null
         }
       />
       <CheckSection status={status} call={call} />
-      <Collapsible
-        title="Alternative: Kimi Computer Use"
-        description="Use Moonshot's proprietary KimiCU.app instead of the open source helper."
-      >
-        {() => (
-          <Suspense fallback={<LoadingState error={null} />}>
-            <KimiComputerUse {...props} active={active} call={kimiCall} />
-          </Suspense>
-        )}
-      </Collapsible>
     </div>
   );
 }

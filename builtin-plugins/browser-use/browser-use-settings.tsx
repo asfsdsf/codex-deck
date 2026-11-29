@@ -1,4 +1,3 @@
-import { lazy, Suspense, useCallback } from "react";
 import {
   AppWindow,
   FolderOpen,
@@ -19,25 +18,23 @@ import {
   Pill,
   Row,
   Section,
-  useKimiActions,
-  useKimiStatus,
-  type KimiActions,
+  useActions,
+  useStatus,
+  type Actions,
   type ServerCall,
-} from "../kimi/kimi-ui";
-import { Collapsible, JobLog, McpConnectionSection } from "../own/own-ui";
+} from "../own/settings-ui";
+import { JobLog, McpConnectionSection } from "../own/own-ui";
 import {
   BROWSER_MCP_SERVER_NAME,
   type BrowserControlStatus,
 } from "../own/types";
-
-const KimiBrowserUse = lazy(() => import("./kimi-browser-use"));
 
 function ExtensionSection({
   status,
   actions,
 }: {
   status: BrowserControlStatus;
-  actions: KimiActions;
+  actions: Actions;
 }) {
   const { extension, bridge, build } = status;
   const connected = bridge.extensionConnected;
@@ -191,18 +188,12 @@ function ExtensionSection({
 export default function BrowserUseSettings({
   active,
   call,
-  openComputerUse,
-  ...props
-}: ViewProps & { call: ServerCall; openComputerUse: () => void }) {
-  const { status, error, refresh } = useKimiStatus<BrowserControlStatus>(
+}: ViewProps & { call: ServerCall }) {
+  const { status, error, refresh } = useStatus<BrowserControlStatus>(
     call,
     active,
   );
-  const actions = useKimiActions(call, refresh);
-  const kimiCall = useCallback<ServerCall>(
-    (method, params) => call(`kimi_${method}`, params),
-    [call],
-  );
+  const actions = useActions(call, refresh);
   if (!status)
     return <LoadingState error={error} label="Checking browser control" />;
   const { bridge } = status;
@@ -282,27 +273,7 @@ export default function BrowserUseSettings({
         serverName={BROWSER_MCP_SERVER_NAME}
         description="Codex gets the browser tools (browser_snapshot, browser_click, …) from Codex Deck's browser MCP server, added to this Codex home's config. Connecting also starts the bridge."
         canConnect
-        warning={
-          status.codex.connected && status.kimiConnected
-            ? "Kimi Computer Use is connected as well and also offers browser tools. Disconnect one of them to avoid confusing Codex."
-            : null
-        }
       />
-      <Collapsible
-        title="Alternative: Kimi browser extension"
-        description="Use Moonshot's Kimi extension and KimiCU.app instead."
-      >
-        {() => (
-          <Suspense fallback={<LoadingState error={null} />}>
-            <KimiBrowserUse
-              {...props}
-              active={active}
-              call={kimiCall}
-              openComputerUse={openComputerUse}
-            />
-          </Suspense>
-        )}
-      </Collapsible>
     </div>
   );
 }

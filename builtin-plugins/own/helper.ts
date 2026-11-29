@@ -1,18 +1,17 @@
 import { join } from "node:path";
 import { PluginError } from "../../api/plugins/errors";
-import {
-  findKimiMcpServers,
-  kimiPaths,
-  nodeKimiSystem,
-  type CodexMcpConfigAccess,
-  type KimiSystem,
-  type LaunchedProcess,
-} from "../kimi/kimi-cu";
-import type { KimiActionResult, KimiPermissionKind } from "../kimi/types";
 import { packageRoot } from "./package-root";
+import {
+  nodeHostSystem,
+  type CodexMcpConfigAccess,
+  type HostSystem,
+  type LaunchedProcess,
+} from "./system";
 import {
   CU_MCP_SERVER_NAME,
   HELPER_APP_NAME,
+  type ActionResult,
+  type PermissionKind,
   type CodexConnection,
   type ComputerUseStatus,
   type HelperSwitches,
@@ -120,9 +119,7 @@ export class ComputerUseHelper {
   private job: Job | null = null;
   private cached: {
     at: number;
-    value: Promise<
-      Omit<ComputerUseStatus, "codex" | "kimiConnected" | "build" | "checkedAt">
-    >;
+    value: Promise<Omit<ComputerUseStatus, "codex" | "build" | "checkedAt">>;
   } | null = null;
   private sourceHash: { at: number; value: string | null } | null = null;
   private identity: { at: number; value: boolean } | null = null;
@@ -131,7 +128,7 @@ export class ComputerUseHelper {
   private readonly now: () => number;
 
   constructor(
-    private readonly system: KimiSystem = nodeKimiSystem(),
+    private readonly system: HostSystem = nodeHostSystem(),
     options: { root?: string; now?: () => number } = {},
   ) {
     this.root = options.root ?? packageRoot();
@@ -367,7 +364,6 @@ export class ComputerUseHelper {
     } catch (reason) {
       error = errorText(reason);
     }
-    const kimi = kimiPaths(this.system.env, this.system.homedir());
     return {
       ...local,
       codex: connectionOf(
@@ -378,15 +374,12 @@ export class ComputerUseHelper {
         Boolean(codex?.writeMcpServerConfig) && !error,
         error,
       ),
-      kimiConnected: findKimiMcpServers(servers ?? {}, kimi).some(
-        (server) => server.enabled,
-      ),
       build: this.job?.state() ?? Job.idle(),
       checkedAt: this.now(),
     };
   }
 
-  async install(): Promise<KimiActionResult> {
+  async install(): Promise<ActionResult> {
     this.requireSupported();
     if (this.job?.running)
       return { message: "The helper is already being built." };
@@ -413,7 +406,7 @@ export class ComputerUseHelper {
    * Creates the local signing identity in the user's login keychain, so
    * helper updates keep the macOS permissions. Runs only on the user's click.
    */
-  async setUpSigning(): Promise<KimiActionResult> {
+  async setUpSigning(): Promise<ActionResult> {
     this.requireSupported();
     const result = await this.system
       .run(
@@ -440,7 +433,7 @@ export class ComputerUseHelper {
     };
   }
 
-  async installCommandLineTools(): Promise<KimiActionResult> {
+  async installCommandLineTools(): Promise<ActionResult> {
     this.requireSupported();
     await this.system
       .run("/usr/bin/xcode-select", ["--install"], { timeoutMs: PROBE_MS })
@@ -478,7 +471,7 @@ export class ComputerUseHelper {
       /** Open on the browser setup step (the folder to drag) rather than the main panel. */
       browserSetup?: boolean;
     } = {},
-  ): Promise<KimiActionResult> {
+  ): Promise<ActionResult> {
     const args = ["panel"];
     if (options.extensionDir)
       args.push("--extension-dir", options.extensionDir);
@@ -492,19 +485,19 @@ export class ComputerUseHelper {
     };
   }
 
-  async previewCursor(): Promise<KimiActionResult> {
+  async previewCursor(): Promise<ActionResult> {
     await this.command(["preview-cursor"]);
     return { message: `Playing Codex's pointer on ${await this.hostName()}.` };
   }
 
-  async openGuide(): Promise<KimiActionResult> {
+  async openGuide(): Promise<ActionResult> {
     await this.command(["guide"]);
     return {
       message: `Opened the permission guide on ${await this.hostName()}.`,
     };
   }
 
-  async requestPermission(kind: KimiPermissionKind): Promise<KimiActionResult> {
+  async requestPermission(kind: PermissionKind): Promise<ActionResult> {
     const result = await this.command(["request-permission", kind]);
     return {
       message: result.granted
@@ -513,9 +506,7 @@ export class ComputerUseHelper {
     };
   }
 
-  async openSystemSettings(
-    kind: KimiPermissionKind,
-  ): Promise<KimiActionResult> {
+  async openSystemSettings(kind: PermissionKind): Promise<ActionResult> {
     await this.command(["open-settings", kind]);
     return { message: `Opened System Settings on ${await this.hostName()}.` };
   }
@@ -523,7 +514,7 @@ export class ComputerUseHelper {
   async setSwitch(
     name: keyof HelperSwitches,
     value: boolean,
-  ): Promise<KimiActionResult> {
+  ): Promise<ActionResult> {
     await this.command(["settings", JSON.stringify({ [name]: value })]);
     return { message: value ? "Turned on." : "Turned off." };
   }
@@ -540,7 +531,7 @@ export class ComputerUseHelper {
   async connectCodex(
     codex: CodexMcpConfigAccess | null,
     configPath: string,
-  ): Promise<KimiActionResult> {
+  ): Promise<ActionResult> {
     await this.requireInstalled();
     if (!codex?.writeMcpServerConfig || !codex.readMcpServerConfigs)
       throw new PluginError(
@@ -569,7 +560,7 @@ export class ComputerUseHelper {
   async disconnectCodex(
     codex: CodexMcpConfigAccess | null,
     configPath: string,
-  ): Promise<KimiActionResult> {
+  ): Promise<ActionResult> {
     if (!codex?.writeMcpServerConfig || !codex.readMcpServerConfigs)
       throw new PluginError(
         "service-unavailable",

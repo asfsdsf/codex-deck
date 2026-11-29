@@ -14,8 +14,7 @@ that ship in this repository:
   Codex's pointer on the page and adds a chat to the browser's side panel.
 
 Two built-in plugins set them up, each with a page under **Settings**
-(`/computer-use`, `/browser-use`). Both pages also offer Moonshot's Kimi
-Computer Use as an alternative engine (see the end of this document).
+(`/computer-use`, `/browser-use`).
 
 ## How it fits together
 
@@ -190,20 +189,11 @@ machine running the `cli`), never on the device showing the page; the pages
 name that machine. Granting permissions and loading the extension need
 someone at that machine.
 
-## Alternative: Kimi Computer Use
-
-Both pages keep an **Alternative** section for Moonshot's proprietary Kimi
-Computer Use (KimiCU.app and the Kimi browser extension). It shows KimiCU's
-state, opens Kimi's own panel and permission guide, runs its health check
-(`kimi-cu fix --check --json`) and connects its CodeAct MCP server as
-`[mcp_servers.kimi-cu]`. The pages warn when both engines are connected,
-since Codex would then see two sets of tools.
-
 ## Prior art
 
-Both engines follow patterns from open source projects, and Kimi's behaviour
-(the floating panel, the drag-to-allow guide, the in-page pointer and the
-side panel chat) set the bar for the experience.
+Computer use and browser use follow patterns from open source projects, and
+Kimi Computer Use's behaviour (the floating panel, the drag-to-allow guide, the
+in-page pointer and the side panel chat) set the bar for the experience.
 
 | Project                                                                                                                             | What we took                                                                                                                                               |
 | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
