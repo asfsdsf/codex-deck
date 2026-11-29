@@ -6,6 +6,7 @@ import {
   Eye,
   HeartPulse,
   Hammer,
+  KeyRound,
   MousePointerClick,
   PanelTop,
   RefreshCw,
@@ -113,10 +114,13 @@ function HelperSection({
           them once, then click Install.
         </p>
       ) : null}
-      {helper.installed && helper.upToDate === false ? (
+      {helper.installed &&
+      helper.upToDate === false &&
+      !status.signing.identity ? (
         <p className="pb-3 text-xs leading-5 text-amber-300">
           After an update macOS treats the helper as a new app: allow
-          Accessibility and Screen Recording again.
+          Accessibility and Screen Recording again, or set up signing below so
+          updates keep them.
         </p>
       ) : null}
       <JobLog
@@ -141,7 +145,66 @@ function HelperSection({
           }
         />
       ) : null}
+      <SigningRow status={status} actions={actions} />
     </Section>
+  );
+}
+
+/**
+ * Signing with a local certificate, so that updates keep the permissions.
+ * Ad hoc builds are new apps to macOS each time.
+ */
+function SigningRow({
+  status,
+  actions,
+}: {
+  status: ComputerUseStatus;
+  actions: KimiActions;
+}) {
+  const { helper, signing, build } = status;
+  if (!status.supported) return null;
+  const signed = helper.signing === "local";
+  const ready = signing.identity && !signed;
+  const pill = signed ? (
+    <Pill tone="ok">On</Pill>
+  ) : ready ? (
+    <Pill tone="warn">Update needed</Pill>
+  ) : (
+    <Pill tone="muted">Off</Pill>
+  );
+  const description = signed
+    ? `Signed with "${signing.name}" from your login keychain, so updates keep Accessibility and Screen Recording.`
+    : ready
+      ? `"${signing.name}" is in your login keychain. Update the helper once and allow its permissions one last time; later updates keep them. macOS may ask whether codesign can use the key: choose Always Allow.`
+      : `Each update currently needs the permissions again. Set up creates a code-signing certificate, "${signing.name}", in your login keychain. Its private key stays on this Mac and only codesign may use it, so only helpers built here keep your permissions.`;
+  return (
+    <Row
+      icon={KeyRound}
+      title="Keep permissions across updates"
+      status={pill}
+      description={description}
+    >
+      {!signing.identity ? (
+        <ActionButton
+          icon={KeyRound}
+          busy={actions.busy === "signing"}
+          disabled={actions.busy !== null}
+          onClick={() => void actions.run("signing", "setUpSigning")}
+        >
+          Set up
+        </ActionButton>
+      ) : ready && helper.installed && helper.canBuild ? (
+        <ActionButton
+          variant="primary"
+          icon={RefreshCw}
+          busy={build.running || actions.busy === "install"}
+          disabled={actions.busy !== null || build.running}
+          onClick={() => void actions.run("install", "install")}
+        >
+          Update and sign
+        </ActionButton>
+      ) : null}
+    </Row>
   );
 }
 

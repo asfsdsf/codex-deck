@@ -1,10 +1,28 @@
 import Foundation
+import Security
 
 /// Version of the helper; Codex Deck compares it with the source it ships.
 enum HelperInfo {
   static let version = "1.0.0"
   static let bundleIdentifier = "dev.codexdeck.computer-use"
   static let displayName = "Codex Deck Computer Use"
+
+  /// How this copy is signed: "local" (a certificate, so macOS permissions
+  /// carry over to later builds signed with it) or "adhoc" (this build only).
+  static let signing: String = {
+    var code: SecCode?
+    var staticCode: SecStaticCode?
+    var information: CFDictionary?
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+      SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+      SecCodeCopySigningInformation(
+        staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
+        == errSecSuccess,
+      let details = information as? [String: Any]
+    else { return "unknown" }
+    let certificates = details[kSecCodeInfoCertificates as String] as? [Any] ?? []
+    return certificates.isEmpty ? "adhoc" : "local"
+  }()
 }
 
 /// Files the helper keeps under ~/Library/Application Support/Codex Deck/Computer Use.

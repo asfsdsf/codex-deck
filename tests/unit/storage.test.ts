@@ -3039,6 +3039,34 @@ test("getCodexConfigDefaults reads top-level configured model and efforts", asyn
   }
 });
 
+test("getSessions titles side panel chats without their page context", async () => {
+  const { rootDir, sessionsDir, cleanup } = await createTempCodexDir(
+    "storage-browser-context",
+  );
+  const sessionId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+
+  try {
+    await writeSessionFile(sessionsDir, `${sessionId}.jsonl`, [
+      sessionMetaLine(sessionId, "/Users/someone", Date.now()),
+      responseItemMessageLine(
+        "user",
+        'Summarize this page\n\n<browser_context>\nThe user is chatting from the Codex Deck side panel, looking at tab 7: "Docs" (https://example.com/).\n</browser_context>',
+      ),
+    ]);
+
+    setStorageDir(rootDir);
+    await loadStorage();
+
+    const session = (await getSessions()).find(
+      (entry) => entry.id === sessionId,
+    );
+    assert.ok(session);
+    assert.equal(session.display, "Summarize this page");
+  } finally {
+    await cleanup();
+  }
+});
+
 test("getSessions falls back to no-prompt display when no user message exists", async () => {
   const { rootDir, sessionsDir, cleanup } =
     await createTempCodexDir("storage-no-prompt");

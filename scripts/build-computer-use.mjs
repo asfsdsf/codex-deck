@@ -1,18 +1,29 @@
 #!/usr/bin/env node
 // Builds "Codex Deck Computer Use.app" from native/computer-use (Swift) on
-// macOS, signs it ad hoc and, with --install, puts it in ~/Applications.
+// macOS, signs it and, with --install, puts it in ~/Applications.
 //
 //   node scripts/build-computer-use.mjs [--install] [--out DIR] [--hash]
+//   node scripts/build-computer-use.mjs --signing-status | --setup-signing
 //
-// Prints one JSON line: { appPath, installedPath?, sourceHash, version }.
+// Prints one JSON line: { appPath, installedPath?, sourceHash, version, signing }.
 // --hash only prints { sourceHash } (Codex Deck compares it with the
 // installed app's CodexDeckSourceHash to offer updates).
+//
+// Signing: macOS ties Accessibility and Screen Recording to the app's
+// designated requirement. Signed ad hoc, that is the build's own hash, so
+// every update needs the permissions again. With the local signing identity
+// (created once by --setup-signing, when the user asks for it in Settings),
+// it is "this bundle id, signed by this certificate", which every later build
+// on this Mac meets, so the permissions carry over. The certificate is
+// self-signed and not trusted system-wide; codesign and TCC need no trust,
+// only the same certificate.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -136,6 +147,162 @@ export function installedAppPath() {
   return join(homedir(), "Applications", `${APP_NAME}.app`);
 }
 
+/** The certificate --setup-signing creates in the login keychain. */
+export const SIGNING_NAME = "Codex Deck Computer Use (local signing)";
+
+/** Picks our identity's SHA-1 out of `security find-identity` output. */
+export function findIdentityIn(listing, name = SIGNING_NAME) {
+  for (const line of listing.split("\n")) {
+    const match = /^\s*\d+\)\s+([0-9A-F]{40})\s+"([^"]+)"/.exec(line);
+    if (match && match[2] === name) return match[1];
+  }
+  return null;
+}
+
+/**
+ * The local signing identity's SHA-1, or null when there is none. Looks in
+ * the keychain search list, or only in `keychain` (tests use a throwaway one).
+ */
+export function signingIdentity({ keychain } = {}) {
+  if (process.platform !== "darwin") return null;
+  try {
+    // Without -v: the self-signed certificate is not trusted, and need not be.
+    return findIdentityIn(
+      run("/usr/bin/security", [
+        "find-identity",
+        "-p",
+        "codesigning",
+        ...(keychain ? [keychain] : []),
+      ]),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Creates the local signing identity: a self-signed code-signing certificate
+ * whose private key goes into the login keychain (or `keychain`), usable by
+ * codesign only (other apps must ask). Only run when the user asks for it.
+ */
+export function createSigningIdentity({ keychain: target } = {}) {
+  if (process.platform !== "darwin")
+    throw new Error("Signing is only needed on macOS.");
+  const existing = signingIdentity({ keychain: target });
+  if (existing)
+    return { identity: existing, created: false, name: SIGNING_NAME };
+  const keychain =
+    target ??
+    run("/usr/bin/security", ["default-keychain", "-d", "user"])
+      .trim()
+      .replace(/^"|"$/g, "");
+  const work = mkdtempSync(join(tmpdir(), "codex-deck-signing-"));
+  try {
+    const key = join(work, "key.pem");
+    const certificate = join(work, "certificate.pem");
+    const bundle = join(work, "identity.p12");
+    // A throwaway password for the moment the key travels to the keychain.
+    const password = randomBytes(24).toString("hex");
+    // macOS's own LibreSSL: its PKCS#12 format is the one `security` reads.
+    run("/usr/bin/openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "3650",
+      "-keyout",
+      key,
+      "-out",
+      certificate,
+      "-subj",
+      `/CN=${SIGNING_NAME}`,
+      "-addext",
+      "keyUsage=critical,digitalSignature",
+      "-addext",
+      "extendedKeyUsage=critical,codeSigning",
+      "-addext",
+      "basicConstraints=critical,CA:false",
+    ]);
+    run("/usr/bin/openssl", [
+      "pkcs12",
+      "-export",
+      "-inkey",
+      key,
+      "-in",
+      certificate,
+      "-out",
+      bundle,
+      "-name",
+      SIGNING_NAME,
+      "-passout",
+      `pass:${password}`,
+    ]);
+    run("/usr/bin/security", [
+      "import",
+      bundle,
+      "-k",
+      keychain,
+      "-P",
+      password,
+      "-T",
+      "/usr/bin/codesign",
+    ]);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+  const identity = signingIdentity({ keychain: target });
+  if (!identity)
+    throw new Error(
+      "The signing certificate was imported but cannot be found.",
+    );
+  return { identity, created: true, name: SIGNING_NAME };
+}
+
+/**
+ * Signs the app with the local identity when there is one, else ad hoc. If
+ * the identity cannot be used (the keychain prompt was declined), the build
+ * still completes ad hoc and says why.
+ */
+function sign(app) {
+  const adHoc = () =>
+    run("/usr/bin/codesign", [
+      "--force",
+      "--sign",
+      "-",
+      "--identifier",
+      BUNDLE_ID,
+      app,
+    ]);
+  const identity = signingIdentity();
+  if (!identity) {
+    adHoc();
+    return { signing: "adhoc" };
+  }
+  try {
+    run("/usr/bin/codesign", [
+      "--force",
+      "--sign",
+      identity,
+      "--identifier",
+      BUNDLE_ID,
+      app,
+    ]);
+    return { signing: "local" };
+  } catch (error) {
+    adHoc();
+    return {
+      signing: "adhoc",
+      signingError: `Could not sign with "${SIGNING_NAME}" (${
+        String(error?.stderr ?? error)
+          .trim()
+          .split("\n")[0]
+      }); signed ad hoc instead.`,
+    };
+  }
+}
+
 export function build({ out, install } = {}) {
   if (process.platform !== "darwin")
     throw new Error("Codex Deck Computer Use builds on macOS only.");
@@ -185,16 +352,14 @@ export function build({ out, install } = {}) {
   writeFileSync(join(contents, "Info.plist"), plist(hash));
   writeFileSync(join(contents, "PkgInfo"), "APPL????");
   buildIcon(join(contents, "MacOS", EXECUTABLE), join(contents, "Resources"));
-  run("/usr/bin/codesign", [
-    "--force",
-    "--sign",
-    "-",
-    "--identifier",
-    BUNDLE_ID,
-    app,
-  ]);
+  const signed = sign(app);
 
-  const result = { appPath: app, sourceHash: hash, version: VERSION };
+  const result = {
+    appPath: app,
+    sourceHash: hash,
+    version: VERSION,
+    ...signed,
+  };
   if (install) {
     const target = installedAppPath();
     mkdirSync(dirname(target), { recursive: true });
@@ -219,6 +384,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     if (args.includes("--hash")) {
       console.log(JSON.stringify({ sourceHash: sourceHash() }));
+    } else if (args.includes("--signing-status")) {
+      console.log(
+        JSON.stringify({ identity: signingIdentity(), name: SIGNING_NAME }),
+      );
+    } else if (args.includes("--setup-signing")) {
+      console.log(JSON.stringify(createSigningIdentity()));
     } else {
       const outIndex = args.indexOf("--out");
       console.log(

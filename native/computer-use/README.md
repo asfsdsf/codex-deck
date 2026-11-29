@@ -40,8 +40,12 @@ another socket with `CODEX_DECK_CU_SOCKET=<path>`. With
 `CODEX_DECK_CU_OVERLAY_DUMP=<folder>`, the service also writes each pointer
 frame to a PNG there, since the overlay is hidden from screen capture.
 
-The app is signed ad hoc, so macOS ties its permissions to this build:
-after a rebuild, allow Accessibility and Screen Recording again. If System
-Settings shows the helper switched on but `status` says not allowed, the entry
-belongs to an earlier build: use the guide's **Reset and add again** (or
-`reset-permission`).
+Signing: with the local signing identity (`node scripts/build-computer-use.mjs
+--setup-signing`, or **Set up** in Settings → Computer use), every build is
+signed with the same self-signed certificate from the login keychain and keeps
+its macOS permissions; `--signing-status` shows whether it exists. Without it
+the app is signed ad hoc, macOS ties the permissions to that one build, and
+after a rebuild Accessibility and Screen Recording must be allowed again. If
+System Settings shows the helper switched on but `status` says not allowed,
+the entry belongs to an earlier build: use the guide's **Reset and add again**
+(or `reset-permission`).

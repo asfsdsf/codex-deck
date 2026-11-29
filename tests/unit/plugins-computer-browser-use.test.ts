@@ -59,7 +59,13 @@ interface FakeOptions {
   swift?: boolean;
   helperStatus?: Record<string, unknown>;
   files?: string[];
+  /** Whether the local signing identity exists, and how the installed app is signed. */
+  signingIdentity?: boolean;
+  installedSigning?: "local" | "adhoc";
 }
+
+const SIGNING_NAME = "Codex Deck Computer Use (local signing)";
+const BUILD_SCRIPT = `node ${ROOT}/scripts/build-computer-use.mjs`;
 
 /** A Mac with KimiCU and (optionally) the Codex Deck helper installed. */
 function fakeSystem(options: FakeOptions = {}) {
@@ -102,6 +108,19 @@ function fakeSystem(options: FakeOptions = {}) {
     "codex-deck-cu check":
       '{"ok":true,"message":"Computer use is ready.","items":[{"id":"accessibility","label":"Accessibility permission","ok":true}]}',
     "codex-deck-cu guide": '{"shown":true}',
+    [`${BUILD_SCRIPT} --signing-status`]: JSON.stringify({
+      identity: options.signingIdentity ? "AB12" : null,
+      name: SIGNING_NAME,
+    }),
+    [`${BUILD_SCRIPT} --setup-signing`]: JSON.stringify({
+      identity: "AB12",
+      created: true,
+      name: SIGNING_NAME,
+    }),
+    [`codesign -d -r - ${HOME}/Applications/Codex Deck Computer Use.app`]:
+      options.installedSigning === "local"
+        ? 'designated => identifier "dev.codexdeck.computer-use" and certificate leaf = H"ab12"'
+        : '# designated => cdhash H"0123"',
     [`codex-deck-cu panel --extension-dir ${ROOT}/dist/browser-extension --deck-url http://127.0.0.1:12001 --browser-setup`]:
       '{"shown":true}',
     "xcode-select --install": "",
@@ -141,7 +160,7 @@ function fakeSystem(options: FakeOptions = {}) {
     exists: async (path) => existing.has(path),
     readFile: async () => '{"enabled_domains":["computer-use","browser-use"]}',
   };
-  return { system, runs, launches };
+  return { system, runs, launches, outputs };
 }
 
 function fakeCodex() {
@@ -180,7 +199,7 @@ test("the computer and browser built-ins are in the catalog with server definiti
 });
 
 test("Computer use installs, connects and controls the open source helper", async (t) => {
-  const { system, launches, runs } = fakeSystem({
+  const { system, launches, runs, outputs } = fakeSystem({
     helperInstalled: true,
     installedHash: "old",
     shippedHash: "new",
@@ -212,7 +231,9 @@ test("Computer use installs, connects and controls the open source helper", asyn
     version: "1.0.0",
     upToDate: false,
     canBuild: true,
+    signing: "adhoc",
   });
+  assert.deepEqual(status.signing, { identity: false, name: SIGNING_NAME });
   assert.deepEqual(status.service, { running: true, error: null });
   assert.deepEqual(status.permissions, {
     accessibility: true,
@@ -224,6 +245,38 @@ test("Computer use installs, connects and controls the open source helper", asyn
     showCursor: true,
   });
   assert.equal(status.codex.connected, false);
+
+  // Set up signing creates the identity (only on the user's click); the next
+  // status sees it, and the ad hoc helper then needs one update to use it.
+  const signing = (await harness.callExposed(
+    COMPUTER_USE_PLUGIN_ID,
+    "setUpSigning",
+  )) as { message: string };
+  assert.match(signing.message, /Created .* login keychain/);
+  assert.ok(runs.includes(`${BUILD_SCRIPT} --setup-signing`));
+  outputs[`${BUILD_SCRIPT} --signing-status`] = JSON.stringify({
+    identity: "AB12",
+    name: SIGNING_NAME,
+  });
+  const signed = (await harness.callExposed(
+    COMPUTER_USE_PLUGIN_ID,
+    "status",
+  )) as ComputerUseStatus;
+  assert.equal(signed.signing.identity, true);
+  assert.equal(signed.helper.signing, "adhoc");
+  // After "Update and sign" the installed app carries the certificate.
+  outputs[`codesign -d -r - ${HOME}/Applications/Codex Deck Computer Use.app`] =
+    'designated => identifier "dev.codexdeck.computer-use" and certificate leaf = H"ab12"';
+  helper.invalidate();
+  assert.equal(
+    (
+      (await harness.callExposed(
+        COMPUTER_USE_PLUGIN_ID,
+        "status",
+      )) as ComputerUseStatus
+    ).helper.signing,
+    "local",
+  );
 
   await harness.callExposed(COMPUTER_USE_PLUGIN_ID, "connectCodex");
   assert.deepEqual(codex.servers["codex-deck-computer-use"], {
@@ -485,6 +538,26 @@ test("a Codex Deck does not take the side panel from another one that is running
   alive.clear();
   assert.equal(await control.publishDeck("http://127.0.0.1:13182"), true);
   assert.equal(published(), "http://127.0.0.1:13182");
+});
+
+test("finds the local signing identity, trusted or not", async () => {
+  const { findIdentityIn } =
+    await import("../../scripts/build-computer-use.mjs");
+  const listing = `
+Policy: Code Signing
+  Matching identities
+  1) 1111111111111111111111111111111111111111 "Apple Development: someone (TEAM)"
+  2) C8C82C90EC4A071644DF59E7D6BF1C26D55966EB "${SIGNING_NAME}" (CSSMERR_TP_NOT_TRUSTED)
+     2 identities found
+
+  Valid identities only
+  1) 1111111111111111111111111111111111111111 "Apple Development: someone (TEAM)"
+     1 valid identities found`;
+  assert.equal(
+    findIdentityIn(listing),
+    "C8C82C90EC4A071644DF59E7D6BF1C26D55966EB",
+  );
+  assert.equal(findIdentityIn("     0 identities found"), null);
 });
 
 test("connects Codex through a Node.js link that survives upgrades", () => {

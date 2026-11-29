@@ -2398,8 +2398,19 @@ function getProjectName(projectPath: string): string {
   return parts[parts.length - 1] || projectPath;
 }
 
+/**
+ * Page context the browser side panel appends to a message for Codex
+ * (browser-extension/src/sidepanel/deck.ts); not what the user typed. A
+ * truncated copy may lack its closing tag.
+ */
+const BROWSER_CONTEXT_BLOCK =
+  /<browser_context>[\s\S]*?(?:<\/browser_context>|$)/g;
+
 function normalizeDisplayText(text: string): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
+  const normalized = text
+    .replace(BROWSER_CONTEXT_BLOCK, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!normalized) {
     return "(no prompt text)";
   }

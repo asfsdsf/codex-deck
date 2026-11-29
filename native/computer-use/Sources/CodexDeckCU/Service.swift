@@ -57,6 +57,7 @@ final class Service: NSObject, NSApplicationDelegate {
     [
       "running": true,
       "version": HelperInfo.version,
+      "signing": HelperInfo.signing,
       "pid": ProcessInfo.processInfo.processIdentifier,
       "bundlePath": Bundle.main.bundleURL.path,
       "permissions": Permissions.snapshot,

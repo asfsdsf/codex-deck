@@ -24,6 +24,10 @@ const PROBE_MS = 5_000;
 const STATUS_MS = 12_000;
 const BUILD_MS = 15 * 60_000;
 const CACHE_MS = 1_500;
+// Creating the identity may wait on a keychain prompt.
+const SIGNING_MS = 2 * 60_000;
+/** Matches SIGNING_NAME in scripts/build-computer-use.mjs. */
+export const SIGNING_NAME = "Codex Deck Computer Use (local signing)";
 
 /** A long-running command (a build) whose progress the settings page polls. */
 export class Job {
@@ -121,6 +125,7 @@ export class ComputerUseHelper {
     >;
   } | null = null;
   private sourceHash: { at: number; value: string | null } | null = null;
+  private identity: { at: number; value: boolean } | null = null;
   private swift: boolean | null = null;
   private computerName: Promise<string> | null = null;
   private readonly now: () => number;
@@ -203,6 +208,39 @@ export class ComputerUseHelper {
     return value;
   }
 
+  /** Whether the local signing identity exists (build-computer-use.mjs --signing-status). */
+  private async signingIdentity(): Promise<boolean> {
+    if (this.identity && this.now() - this.identity.at < 60_000)
+      return this.identity.value;
+    const result = await this.system
+      .run(
+        process.execPath,
+        [
+          join(this.root, "scripts", "build-computer-use.mjs"),
+          "--signing-status",
+        ],
+        { timeoutMs: PROBE_MS },
+      )
+      .catch(() => null);
+    const value =
+      result?.code === 0 && Boolean(parseJson(result.stdout)?.identity);
+    this.identity = { at: this.now(), value };
+    return value;
+  }
+
+  /** How the installed app is signed, from its designated requirement. */
+  private async installedSigning(): Promise<"local" | "adhoc" | null> {
+    const result = await this.system
+      .run("/usr/bin/codesign", ["-d", "-r", "-", this.appPath], {
+        timeoutMs: PROBE_MS,
+      })
+      .catch(() => null);
+    const text = `${result?.stdout ?? ""}\n${result?.stderr ?? ""}`;
+    if (/certificate leaf = H"/.test(text)) return "local";
+    if (/cdhash H"/.test(text)) return "adhoc";
+    return null;
+  }
+
   private async canBuild(): Promise<boolean> {
     if (this.swift !== null) return this.swift;
     const result = await this.system
@@ -245,23 +283,28 @@ export class ComputerUseHelper {
     };
     const installed =
       this.supported && (await this.system.isExecutable(this.binary));
-    const [installedHash, shipped, canBuild, version] = await Promise.all([
-      installed
-        ? this.plistValue("CodexDeckSourceHash")
-        : Promise.resolve(null),
-      this.supported ? this.shippedHash() : Promise.resolve(null),
-      this.supported ? this.canBuild() : Promise.resolve(false),
-      installed
-        ? this.plistValue("CFBundleShortVersionString")
-        : Promise.resolve(null),
-    ]);
+    const [installedHash, shipped, canBuild, version, signing, identity] =
+      await Promise.all([
+        installed
+          ? this.plistValue("CodexDeckSourceHash")
+          : Promise.resolve(null),
+        this.supported ? this.shippedHash() : Promise.resolve(null),
+        this.supported ? this.canBuild() : Promise.resolve(false),
+        installed
+          ? this.plistValue("CFBundleShortVersionString")
+          : Promise.resolve(null),
+        installed ? this.installedSigning() : Promise.resolve(null),
+        this.supported ? this.signingIdentity() : Promise.resolve(false),
+      ]);
     const helper = {
       installed,
       appPath: this.appPath,
       version,
       upToDate: installed && shipped ? installedHash === shipped : null,
       canBuild,
+      signing,
     };
+    const signingInfo = { identity, name: SIGNING_NAME };
     let service = { running: false, error: null as string | null };
     let permissions = {
       accessibility: null as boolean | null,
@@ -294,7 +337,14 @@ export class ComputerUseHelper {
           json?.error ?? (result.stderr.trim() || "The helper did not start.");
       }
     }
-    return { ...base, helper, service, permissions, switches };
+    return {
+      ...base,
+      helper,
+      signing: signingInfo,
+      service,
+      permissions,
+      switches,
+    };
   }
 
   async status(
@@ -356,6 +406,37 @@ export class ComputerUseHelper {
     });
     return {
       message: `Building ${HELPER_APP_NAME} on ${await this.hostName()}…`,
+    };
+  }
+
+  /**
+   * Creates the local signing identity in the user's login keychain, so
+   * helper updates keep the macOS permissions. Runs only on the user's click.
+   */
+  async setUpSigning(): Promise<KimiActionResult> {
+    this.requireSupported();
+    const result = await this.system
+      .run(
+        process.execPath,
+        [
+          join(this.root, "scripts", "build-computer-use.mjs"),
+          "--setup-signing",
+        ],
+        { timeoutMs: SIGNING_MS },
+      )
+      .catch((error) => ({ code: 1, stdout: "", stderr: errorText(error) }));
+    const json = parseJson(result.stdout);
+    if (result.code !== 0 || !json?.identity)
+      throw new PluginError(
+        "upstream",
+        `Could not create the signing certificate: ${result.stderr.trim() || "unknown error"}`,
+      );
+    this.identity = null;
+    this.invalidate();
+    return {
+      message: json.created
+        ? `Created "${SIGNING_NAME}" in your login keychain on ${await this.hostName()}. Update the helper once and allow its permissions one last time; later updates keep them.`
+        : `"${SIGNING_NAME}" is already set up. Update the helper to sign it with it.`,
     };
   }
 

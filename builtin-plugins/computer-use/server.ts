@@ -110,6 +110,7 @@ export function computerUseServer(
         check: () => helper.check(),
         install: () => helper.install(),
         installCommandLineTools: () => helper.installCommandLineTools(),
+        setUpSigning: () => helper.setUpSigning(),
         openPanel: () =>
           helper.openPanel({
             deckUrl: options.deckUrl?.() ?? null,

@@ -31,7 +31,14 @@ export interface ComputerUseStatus {
     upToDate: boolean | null;
     /** Whether this Mac can build the helper (Xcode Command Line Tools). */
     canBuild: boolean;
+    /**
+     * How the installed app is signed: "local" (the local signing identity,
+     * so permissions survive updates) or "adhoc" (they reset on each update).
+     */
+    signing: "local" | "adhoc" | null;
   };
+  /** The local signing identity in the login keychain (see build-computer-use.mjs). */
+  signing: { identity: boolean; name: string };
   service: { running: boolean; error: string | null };
   permissions: {
     accessibility: boolean | null;
@@ -88,6 +95,7 @@ export const OWN_COMPUTER_USE_METHODS = [
   "connectCodex",
   "disconnectCodex",
   "installCommandLineTools",
+  "setUpSigning",
 ] as const;
 
 export const OWN_BROWSER_METHODS = [

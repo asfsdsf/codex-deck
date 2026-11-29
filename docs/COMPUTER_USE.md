@@ -71,14 +71,29 @@ Computer Use as an alternative engine (see the end of this document).
 - **Building.** **Install** builds the app from the shipped Swift sources
   (`scripts/build-computer-use.mjs`, about a minute; it needs the Xcode
   Command Line Tools, which the page can install) into
-  `~/Applications/Codex Deck Computer Use.app`, signed ad hoc. The page
-  offers **Update** when the shipped sources change. After an update macOS
-  treats the helper as a new app, so the permissions must be allowed again.
-  The old entry stays in System Settings, still switched on but no longer
-  matching, and macOS keeps it when the new copy is dragged in. The
-  permission guide's **Reset and add again** removes the helper's own entry
-  (`tccutil reset <service> dev.codexdeck.computer-use`) and adds the current
-  copy afresh.
+  `~/Applications/Codex Deck Computer Use.app`. The page offers **Update**
+  when the shipped sources change.
+- **Keeping permissions across updates.** macOS ties Accessibility and
+  Screen Recording to the app's designated requirement. Signed ad hoc, that
+  is the build's own hash, so every update is a new app that needs the
+  permissions again. **Keep permissions across updates → Set up** creates a
+  self-signed code-signing certificate, "Codex Deck Computer Use (local
+  signing)", in the user's login keychain (`build-computer-use.mjs
+--setup-signing`; its private key stays on the Mac and only `codesign` may
+  use it without asking). Builds are then signed with it, and the requirement
+  becomes `identifier "dev.codexdeck.computer-use" and certificate leaf =
+H"…"`, which every later build on that Mac meets, so the permissions carry
+  over. The certificate is not added to any trust settings; code signing and
+  TCC need only the same certificate. Another app cannot inherit the
+  permissions without that private key; an identifier-only requirement would
+  allow that, which is why ad hoc stays the fallback. After setting it up,
+  update once and allow the permissions one last time; macOS may ask once
+  whether `codesign` can use the key ("Always Allow").
+- **Stale permission entries.** After an ad hoc update the old entry stays
+  in System Settings, still switched on but no longer matching, and macOS
+  keeps it when the new copy is dragged in. The permission guide's **Reset
+  and add again** removes the helper's own entry (`tccutil reset <service>
+dev.codexdeck.computer-use`) and adds the current copy afresh.
 
 ### Browser control
 
