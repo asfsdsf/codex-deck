@@ -20,7 +20,12 @@ accepts that origin.
 | `src/shared.ts`     | Constants and message types                                                                                                                                                                   |
 | `src/chrome.d.ts`   | The Chrome API typings this extension uses                                                                                                                                                    |
 
-Tests (Chromium with the built extension; run `pnpm build` first):
+The bridge port is baked in when building: `node browser-extension/build.mjs
+--port <n> --out <folder>` makes a copy for another port (17860 by default).
+
+Tests (Chromium; each run builds its own copy of the extension for a free
+port, so a copy loaded in your browser is never involved; the Codex spec needs
+`pnpm build` first):
 
 | Spec                                          | What it covers                                                                                                                                 |
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |

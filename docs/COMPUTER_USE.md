@@ -113,8 +113,12 @@ Computer Use as an alternative engine (see the end of this document).
   Codex Deck replaces the address only when the one recorded there no longer
   answers: a dev server or a test run never takes the side panel away from
   the Codex Deck the user runs. Tests point `CODEX_DECK_BROWSER_STATE_DIR` at
-  a temporary folder (`scripts/run-unit-tests.mjs`, `playwright.config.ts`),
-  and the browser specs refuse to run while another bridge holds port 17860.
+  a temporary folder (`scripts/run-unit-tests.mjs`, `playwright.config.ts`).
+- **Tests never meet the user's browser.** The extension's bridge port is
+  baked in at build time (`browser-extension/build.mjs --port`; 17860 by
+  default). The browser specs build their own copy for a free port and run
+  their bridge and MCP server there, so a copy installed in the user's Chrome
+  never joins a test bridge and test runs never reach the user's bridge.
 
 ## Setting up
 

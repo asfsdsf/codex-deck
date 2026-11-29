@@ -1,17 +1,18 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { chromium, expect, test, type BrowserContext } from "@playwright/test";
 import {
-  assertNoOtherBridge,
+  bridgeStatus,
   chromiumExecutable,
   EXTENSION_ID,
-  extensionDir,
   repoRoot as root,
+  testExtension,
   waitForOwnBridge,
+  type TestExtension,
 } from "./helpers/browser-extension";
 
 /**
@@ -77,18 +78,20 @@ let client: McpClient;
 let bridge: ChildProcessWithoutNullStreams;
 let stateDir = "";
 let profileDir = "";
+let extension: TestExtension;
 
 test.describe.configure({ mode: "serial" });
 test.setTimeout(120_000);
 
 test.beforeAll(async () => {
-  test.skip(
-    !existsSync(join(extensionDir, "manifest.json")),
-    "Run `node browser-extension/build.mjs` first.",
-  );
+  extension = await testExtension();
   stateDir = mkdtempSync(join(tmpdir(), "codex-deck-browser-state-"));
   profileDir = mkdtempSync(join(tmpdir(), "codex-deck-browser-profile-"));
-  const env = { ...process.env, CODEX_DECK_BROWSER_STATE_DIR: stateDir };
+  const env = {
+    ...process.env,
+    ...extension.env,
+    CODEX_DECK_BROWSER_STATE_DIR: stateDir,
+  };
 
   site = createServer((request, response) => {
     response.writeHead(200, { "Content-Type": "text/html" });
@@ -102,29 +105,26 @@ test.beforeAll(async () => {
   const address = site.address();
   siteUrl = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/`;
 
-  await assertNoOtherBridge();
   bridge = spawn(
     process.execPath,
     [join(root, "browser-control", "bridge.mjs")],
     { env },
   );
-  await waitForOwnBridge(bridge.pid);
+  await waitForOwnBridge(bridge.pid, extension.port);
 
   context = await chromium.launchPersistentContext(profileDir, {
     channel: "chromium",
     executablePath: chromiumExecutable(),
     headless: true,
     args: [
-      `--disable-extensions-except=${extensionDir}`,
-      `--load-extension=${extensionDir}`,
+      `--disable-extensions-except=${extension.dir}`,
+      `--load-extension=${extension.dir}`,
     ],
   });
   // The extension connects to the bridge by itself.
   await expect
     .poll(
-      async () =>
-        (await fetch("http://127.0.0.1:17860/status").then((r) => r.json()))
-          .extensionConnected,
+      async () => (await bridgeStatus(extension.port))?.extensionConnected,
       { timeout: 20_000 },
     )
     .toBe(true);
@@ -270,17 +270,17 @@ test("refuses unsafe URLs and stops when the user presses Stop", async () => {
 test("the bridge refuses web pages", async () => {
   const page = await context.newPage();
   await page.goto(siteUrl);
-  const result = await page.evaluate(async () => {
-    const status = await fetch("http://127.0.0.1:17860/status")
+  const result = await page.evaluate(async (port) => {
+    const status = await fetch(`http://127.0.0.1:${port}/status`)
       .then((r) => r.status)
       .catch(() => "blocked");
     const socket = await new Promise<string>((resolve) => {
-      const ws = new WebSocket("ws://127.0.0.1:17860/extension");
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/extension`);
       ws.onopen = () => resolve("open");
       ws.onerror = () => resolve("refused");
     });
     return { status, socket };
-  });
+  }, extension.port);
   expect(result.status === 403 || result.status === "blocked").toBe(true);
   expect(result.socket).toBe("refused");
 });

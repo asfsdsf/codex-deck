@@ -1,6 +1,11 @@
 /** Shared between the background worker, the content script and the side panel. */
 
-export const BRIDGE_PORT = 17860;
+/** Set by build.mjs: 17860, or another port for the copies the tests build. */
+declare const __CODEX_DECK_BRIDGE_PORT__: number;
+export const BRIDGE_PORT: number =
+  typeof __CODEX_DECK_BRIDGE_PORT__ === "number"
+    ? __CODEX_DECK_BRIDGE_PORT__
+    : 17860;
 export const BRIDGE_ORIGIN = `http://127.0.0.1:${BRIDGE_PORT}`;
 export const BRIDGE_SOCKET = `ws://127.0.0.1:${BRIDGE_PORT}/extension`;
 export const DEFAULT_DECK_URL = "http://127.0.0.1:12001";

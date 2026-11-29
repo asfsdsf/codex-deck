@@ -16,16 +16,25 @@ import react from "@vitejs/plugin-react";
 import { build } from "vite";
 
 const root = dirname(fileURLToPath(import.meta.url));
-export const outDir = join(root, "..", "dist", "browser-extension");
+export const defaultOutDir = join(root, "..", "dist", "browser-extension");
+export const DEFAULT_BRIDGE_PORT = 17860;
 
-const common = {
-  root,
-  configFile: false,
-  logLevel: "warn",
-  publicDir: false,
-};
-
-export async function buildExtension() {
+/**
+ * Builds the extension. Tests build a copy for a port of their own, so a
+ * copy installed in the user's browser (which talks to 17860) never joins a
+ * test bridge, and test runs never reach the user's bridge.
+ */
+export async function buildExtension({
+  outDir = defaultOutDir,
+  port = DEFAULT_BRIDGE_PORT,
+} = {}) {
+  const common = {
+    root,
+    configFile: false,
+    logLevel: "warn",
+    publicDir: false,
+    define: { __CODEX_DECK_BRIDGE_PORT__: JSON.stringify(port) },
+  };
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
 
@@ -76,7 +85,15 @@ export async function buildExtension() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  buildExtension().then(
+  const option = (name) => {
+    const index = process.argv.indexOf(name);
+    return index > 0 ? process.argv[index + 1] : undefined;
+  };
+  const port = option("--port");
+  buildExtension({
+    outDir: option("--out"),
+    port: port ? Number(port) : undefined,
+  }).then(
     (directory) => console.log(directory),
     (error) => {
       console.error(error);

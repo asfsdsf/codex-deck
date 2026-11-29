@@ -1,15 +1,15 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, expect, test, type BrowserContext } from "@playwright/test";
 import {
-  assertNoOtherBridge,
+  bridgeStatus,
   chromiumExecutable,
   EXTENSION_ID,
-  extensionDir,
   repoRoot as root,
+  testExtension,
   waitForOwnBridge,
 } from "./helpers/browser-extension";
 
@@ -177,10 +177,7 @@ test.describe.configure({ mode: "serial" });
 test.setTimeout(90_000);
 
 test.beforeAll(async () => {
-  test.skip(
-    !existsSync(join(extensionDir, "manifest.json")),
-    "Run `pnpm build:extension` first.",
-  );
+  const extension = await testExtension();
   stateDir = mkdtempSync(join(tmpdir(), "codex-deck-panel-state-"));
   profileDir = mkdtempSync(join(tmpdir(), "codex-deck-panel-profile-"));
   deck = fakeDeck();
@@ -193,25 +190,22 @@ test.beforeAll(async () => {
     join(stateDir, "deck.json"),
     JSON.stringify({ url: deckUrl, defaultCwd: tmpdir() }),
   );
-  await assertNoOtherBridge();
   bridge = spawn(
     process.execPath,
     [join(root, "browser-control", "bridge.mjs")],
     {
-      env: { ...process.env, CODEX_DECK_BROWSER_STATE_DIR: stateDir },
+      env: {
+        ...process.env,
+        ...extension.env,
+        CODEX_DECK_BROWSER_STATE_DIR: stateDir,
+      },
     },
   );
-  await waitForOwnBridge(bridge.pid);
+  await waitForOwnBridge(bridge.pid, extension.port);
   await expect
-    .poll(
-      async () =>
-        (
-          await fetch("http://127.0.0.1:17860/status")
-            .then((r) => r.json())
-            .catch(() => null)
-        )?.deck?.url,
-      { timeout: 10_000 },
-    )
+    .poll(async () => (await bridgeStatus(extension.port))?.deck?.url, {
+      timeout: 10_000,
+    })
     .toBe(deckUrl);
   context = await chromium.launchPersistentContext(profileDir, {
     channel: "chromium",
@@ -220,8 +214,8 @@ test.beforeAll(async () => {
     colorScheme:
       (process.env.CODEX_DECK_TEST_SCHEME as "light" | "dark") ?? "light",
     args: [
-      `--disable-extensions-except=${extensionDir}`,
-      `--load-extension=${extensionDir}`,
+      `--disable-extensions-except=${extension.dir}`,
+      `--load-extension=${extension.dir}`,
     ],
   });
 });

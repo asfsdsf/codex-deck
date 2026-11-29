@@ -1,24 +1,18 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import {
-  existsSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, expect, test, type BrowserContext } from "@playwright/test";
 import {
-  assertNoOtherBridge,
   bridgeStatus,
   chromiumExecutable,
   EXTENSION_ID,
-  extensionDir,
+  freePort,
   repoRoot as root,
+  testExtension,
   waitForOwnBridge,
+  type TestExtension,
 } from "./helpers/browser-extension";
 
 /**
@@ -46,14 +40,6 @@ function codexBinary(): string | null {
   if (process.env.CODEX_CLI_PATH) return process.env.CODEX_CLI_PATH;
   const found = spawnSync("which", ["codex"], { encoding: "utf8" });
   return found.status === 0 ? found.stdout.trim() || null : null;
-}
-
-async function freePort(): Promise<number> {
-  const server = createNetServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return typeof address === "object" && address ? address.port : 0;
 }
 
 type Tool = { name: string; namespace?: string };
@@ -205,6 +191,7 @@ let context: BrowserContext;
 let model: ReturnType<typeof scriptedModel>;
 let site: Server;
 let siteUrl = "";
+let extension: TestExtension;
 const children: ChildProcess[] = [];
 const dirs: string[] = [];
 
@@ -214,15 +201,12 @@ test.setTimeout(150_000);
 test.beforeAll(async () => {
   test.skip(!codex, "Needs the codex CLI on PATH or CODEX_CLI_PATH.");
   test.skip(
-    !existsSync(join(extensionDir, "manifest.json")) ||
-      !existsSync(join(root, "dist", "index.js")),
+    !existsSync(join(root, "dist", "index.js")),
     "Run `pnpm build` first.",
   );
-  // The resolved temp path: Codex Deck does not yet find new sessions when the
-  // Codex home path goes through a symlink (macOS's /var → /private/var).
-  const temp = realpathSync(tmpdir());
+  extension = await testExtension();
   const [home, state, work, profile] = ["home", "state", "work", "profile"].map(
-    (name) => mkdtempSync(join(temp, `codex-deck-browser-codex-${name}-`)),
+    (name) => mkdtempSync(join(tmpdir(), `codex-deck-browser-codex-${name}-`)),
   ) as [string, string, string, string];
   dirs.push(home, state, work, profile);
 
@@ -251,7 +235,7 @@ test.beforeAll(async () => {
       `command = ${JSON.stringify(process.execPath)}`,
       `args = [${JSON.stringify(join(root, "browser-control", "mcp.mjs"))}]`,
       "startup_timeout_sec = 20",
-      `env = { CODEX_DECK_BROWSER_STATE_DIR = ${JSON.stringify(state)} }`,
+      `env = { CODEX_DECK_BROWSER_STATE_DIR = ${JSON.stringify(state)}, CODEX_DECK_BROWSER_PORT = "${extension.port}" }`,
       "",
     ].join("\n"),
   );
@@ -272,17 +256,17 @@ test.beforeAll(async () => {
   );
   const env = {
     ...process.env,
+    ...extension.env,
     CODEX_DECK_BROWSER_STATE_DIR: state,
     CODEX_CLI_PATH: codex!,
   };
-  await assertNoOtherBridge();
   const bridge = spawn(
     process.execPath,
     [join(root, "browser-control", "bridge.mjs")],
     { env, stdio: "ignore" },
   );
   children.push(bridge);
-  await waitForOwnBridge(bridge.pid);
+  await waitForOwnBridge(bridge.pid, extension.port);
   children.push(
     spawn(
       process.execPath,
@@ -312,8 +296,8 @@ test.beforeAll(async () => {
     executablePath: chromiumExecutable(),
     headless: true,
     args: [
-      `--disable-extensions-except=${extensionDir}`,
-      `--load-extension=${extensionDir}`,
+      `--disable-extensions-except=${extension.dir}`,
+      `--load-extension=${extension.dir}`,
     ],
   });
 });
@@ -348,9 +332,12 @@ test("Codex fills a form from the side panel through the browser MCP", async () 
   const page = context.pages()[0] ?? (await context.newPage());
   await page.goto(siteUrl);
   await expect
-    .poll(async () => (await bridgeStatus())?.extensionConnected, {
-      timeout: 20_000,
-    })
+    .poll(
+      async () => (await bridgeStatus(extension.port))?.extensionConnected,
+      {
+        timeout: 20_000,
+      },
+    )
     .toBe(true);
 
   // The panel in its own window, so the page stays the active tab it reads.

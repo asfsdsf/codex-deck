@@ -1,7 +1,8 @@
-import { existsSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "@playwright/test";
 
 /** Shared setup for the Codex Deck Browser extension specs. */
@@ -22,10 +23,8 @@ export const repoRoot = join(
   "..",
   "..",
 );
-export const extensionDir = join(repoRoot, "dist", "browser-extension");
 /** Pinned by the manifest's `key`. */
 export const EXTENSION_ID = "chmieadiakpljdbkbfhibpiojminjidg";
-export const BRIDGE_STATUS_URL = "http://127.0.0.1:17860/status";
 
 /** Playwright's Chromium, or the newest complete cached build when that one is broken. */
 export function chromiumExecutable(): string | undefined {
@@ -68,38 +67,70 @@ export function chromiumExecutable(): string | undefined {
   return undefined;
 }
 
-/** The bridge's /status, or null while it is not up. */
-export async function bridgeStatus(): Promise<Record<string, any> | null> {
-  return fetch(BRIDGE_STATUS_URL)
+export async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return typeof address === "object" && address ? address.port : 0;
+}
+
+export interface TestExtension {
+  /** The unpacked extension, built for `port`. */
+  dir: string;
+  /** The bridge port this copy talks to; never the user's 17860. */
+  port: number;
+  /** Environment for the bridge and MCP server of this copy. */
+  env: Record<string, string>;
+}
+
+let built: Promise<TestExtension> | undefined;
+
+/**
+ * A copy of the extension built for a free port of its own (once per test
+ * worker). A copy the user installed talks to 17860 only, so it never joins a
+ * test bridge, and test runs, including parallel ones, never reach the
+ * user's bridge or each other.
+ */
+export function testExtension(): Promise<TestExtension> {
+  built ??= (async () => {
+    const port = await freePort();
+    const dir = mkdtempSync(join(tmpdir(), "codex-deck-test-extension-"));
+    const { buildExtension } = (await import(
+      pathToFileURL(join(repoRoot, "browser-extension", "build.mjs")).href
+    )) as {
+      buildExtension(options: {
+        outDir: string;
+        port: number;
+      }): Promise<string>;
+    };
+    await buildExtension({ outDir: dir, port });
+    return { dir, port, env: { CODEX_DECK_BROWSER_PORT: String(port) } };
+  })();
+  return built;
+}
+
+/** The bridge's /status on `port`, or null while it is not up. */
+export async function bridgeStatus(
+  port: number,
+): Promise<Record<string, any> | null> {
+  return fetch(`http://127.0.0.1:${port}/status`)
     .then((response) => response.json())
     .catch(() => null);
 }
 
-/**
- * The extension always connects to 127.0.0.1:17860. When a real Codex Deck's
- * bridge already holds that port, the test bridge cannot start and the test
- * extension would drive the real Codex Deck (and the user's real Codex), so
- * refuse to run.
- */
-export async function assertNoOtherBridge(): Promise<void> {
-  const status = await bridgeStatus();
-  if (status)
-    throw new Error(
-      `A browser bridge is already running on 127.0.0.1:17860 (pid ${status.pid}, ` +
-        `Codex Deck ${status.deck?.url ?? "unknown"}). Stop it before running the ` +
-        "browser specs: their extension would talk to that Codex Deck instead.",
-    );
-}
-
-/** Waits until the bridge on the port is the one this test started. */
-export async function waitForOwnBridge(pid: number | undefined): Promise<void> {
+/** Waits until the bridge on `port` is the one this test started. */
+export async function waitForOwnBridge(
+  pid: number | undefined,
+  port: number,
+): Promise<void> {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
-    const status = await bridgeStatus();
+    const status = await bridgeStatus(port);
     if (status && status.pid === pid) return;
     if (status && status.pid !== pid)
       throw new Error(
-        `Another browser bridge (pid ${status.pid}) answered on 127.0.0.1:17860.`,
+        `Another browser bridge (pid ${status.pid}) answered on 127.0.0.1:${port}.`,
       );
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
