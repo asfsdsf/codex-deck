@@ -2421,7 +2421,7 @@ test("getSessionContext computes context percentage from token_count", async () 
     const context = await getSessionContext(SESSION_A);
     assert.equal(context.modelContextWindow, 100000);
     assert.equal(context.contextLeftPercent, 91);
-    assert.equal(context.usedTokens, null);
+    assert.equal(context.usedTokens, 20000);
     assert.deepEqual(context.tokenUsage, {
       totalTokens: 16000,
       inputTokens: 11000,

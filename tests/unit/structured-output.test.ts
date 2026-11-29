@@ -5,10 +5,6 @@ import {
   MAX_OUTPUT_SCHEMA_BYTES,
   parseOutputSchemaInput,
 } from "../../api/codex-output-schema";
-import {
-  parseOutputSchemaDraft,
-  summarizeOutputSchema,
-} from "../../web/output-schema";
 
 const schema = {
   type: "object",
@@ -39,27 +35,6 @@ test("the send-message route accepts only a JSON object output schema", () => {
     parseOutputSchemaInput({ big: "x".repeat(MAX_OUTPUT_SCHEMA_BYTES) }).ok,
     false,
   );
-});
-
-test("the composer validates and summarizes an attached schema", () => {
-  assert.equal(parseOutputSchemaDraft("  ").ok, false);
-  const invalidJson = parseOutputSchemaDraft("{ type: object }");
-  assert.equal(invalidJson.ok, false);
-  assert.match(invalidJson.ok ? "" : invalidJson.error, /^Invalid JSON/);
-  assert.deepEqual(parseOutputSchemaDraft("[1]"), {
-    ok: false,
-    error: "The schema must be a JSON object.",
-  });
-  assert.deepEqual(parseOutputSchemaDraft(JSON.stringify(schema)), {
-    ok: true,
-    value: schema,
-  });
-  assert.equal(summarizeOutputSchema(schema), "object · 1 property");
-  assert.equal(
-    summarizeOutputSchema({ title: "Report", type: "object", properties: {} }),
-    "Report · object · 0 properties",
-  );
-  assert.equal(summarizeOutputSchema({}), "custom schema");
 });
 
 test("turn/start carries outputSchema and a schema send never steers", async () => {

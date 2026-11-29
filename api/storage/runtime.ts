@@ -795,6 +795,7 @@ export interface CodexApprovalResponsePayload {
 export interface CodexSessionContextResponse {
   sessionId: string;
   contextLeftPercent: number | null;
+  /** Tokens in the context window after the latest turn, when reported. */
   usedTokens: number | null;
   modelContextWindow: number | null;
   tokenUsage: CodexSessionTokenUsage | null;
@@ -6909,10 +6910,7 @@ export async function getSessionContext(
       return {
         sessionId,
         contextLeftPercent,
-        usedTokens:
-          contextLeftPercent === null && latestUsedTokens !== null
-            ? latestUsedTokens
-            : null,
+        usedTokens: latestUsedTokens,
         modelContextWindow: latestModelContextWindow,
         tokenUsage: latestTokenUsageSummary,
       };

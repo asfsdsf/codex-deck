@@ -6,12 +6,6 @@ import {
 } from "./audio-attachments";
 import RunningTurnComposerActions from "./running-turn-composer-actions";
 import {
-  OutputSchemaChip,
-  OutputSchemaPanel,
-  OutputSchemaToggleButton,
-  type AttachedOutputSchema,
-} from "./output-schema-attachment";
-import {
   memo,
   useState,
   useEffect,
@@ -75,8 +69,6 @@ interface HistoryNavigationState {
 export interface MessageComposerSubmitPayload {
   text: string;
   images: string[];
-  /** Final-answer JSON schema for the turn this message starts. */
-  outputSchema?: Record<string, unknown>;
 }
 
 interface ComposerImageAttachment {
@@ -117,8 +109,6 @@ interface MessageComposerProps {
     | null;
   onRunSlashCommand?: (commandName: string, args: string) => Promise<boolean>;
   onStopConversation?: () => Promise<void>;
-  /** Offer attaching a final-answer JSON schema to the next turn. */
-  allowOutputSchema?: boolean;
   /** Shows audio attachments; a non-null reason disables them. */
   audioInput?: { unavailableReason: string | null };
 }
@@ -228,20 +218,11 @@ const MessageComposer = memo(function MessageComposer(
     onInterruptAndSend,
     onRunSlashCommand,
     onStopConversation,
-    allowOutputSchema = false,
     audioInput,
   } = props;
   const audio = useAudioAttachments();
   const clearAudioAttachments = audio.clear;
   const composerResetKey = draftResetKey ?? sessionId ?? "";
-  const [outputSchema, setOutputSchema] = useState<AttachedOutputSchema | null>(
-    null,
-  );
-  const [outputSchemaEditorOpen, setOutputSchemaEditorOpen] = useState(false);
-  useEffect(() => {
-    setOutputSchema(null);
-    setOutputSchemaEditorOpen(false);
-  }, [composerResetKey]);
   const [draft, setDraft] = useState("");
   const [draftTranslation, setDraftTranslation] = useState<{
     status: "idle" | "loading" | "active" | "error";
@@ -596,8 +577,6 @@ const MessageComposer = memo(function MessageComposer(
     setDismissedSkillSelectorQuery(null);
     setSelectedSkillSelectorIndex(0);
     clearImageAttachments();
-    setOutputSchema(null);
-    setOutputSchemaEditorOpen(false);
     clearAudioAttachments();
   }, [clearAudioAttachments, clearImageAttachments, resetDraftTranslation]);
 
@@ -1131,9 +1110,6 @@ const MessageComposer = memo(function MessageComposer(
             ? audio.attachments.map((attachment) => attachment.dataUrl)
             : []),
         ],
-        ...(allowOutputSchema && outputSchema
-          ? { outputSchema: outputSchema.value }
-          : {}),
       });
       if (!sent) {
         return;
@@ -1145,14 +1121,12 @@ const MessageComposer = memo(function MessageComposer(
       }
     },
     [
-      allowOutputSchema,
       clearAfterSendSuccess,
       draft,
       focusComposerInput,
       hasMessageContent,
       normalizedImageFiles,
       onSendMessage,
-      outputSchema,
       slashCommands,
       executeSlashCommand,
       audioInput,
@@ -1310,29 +1284,6 @@ const MessageComposer = memo(function MessageComposer(
               ))}
             </div>
           )}
-          {allowOutputSchema && outputSchemaEditorOpen ? (
-            <OutputSchemaPanel
-              key={outputSchema?.text ?? "new"}
-              attached={outputSchema}
-              onAttach={(schema) => {
-                setOutputSchema(schema);
-                setOutputSchemaEditorOpen(false);
-                focusComposerInput();
-              }}
-              onRemove={() => {
-                setOutputSchema(null);
-                setOutputSchemaEditorOpen(false);
-              }}
-              onClose={() => setOutputSchemaEditorOpen(false)}
-            />
-          ) : allowOutputSchema && outputSchema ? (
-            <OutputSchemaChip
-              schema={outputSchema}
-              disabled={composerBusy}
-              onEdit={() => setOutputSchemaEditorOpen(true)}
-              onRemove={() => setOutputSchema(null)}
-            />
-          ) : null}
           {showRunningTurnActions && (
             <RunningTurnComposerActions
               touch={isMobilePhone}
@@ -1772,14 +1723,6 @@ const MessageComposer = memo(function MessageComposer(
               </button>
             </div>
           )}
-          {allowOutputSchema ? (
-            <OutputSchemaToggleButton
-              attached={!!outputSchema}
-              open={outputSchemaEditorOpen}
-              disabled={isSendingLocked || composerBusy}
-              onClick={() => setOutputSchemaEditorOpen((open) => !open)}
-            />
-          ) : null}
           <button
             type="button"
             onClick={handleTranslateDraft}

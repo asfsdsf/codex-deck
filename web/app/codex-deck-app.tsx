@@ -47,6 +47,7 @@ import WorktreePanel from "../components/worktree-panel";
 import { AutoReviewDenials } from "../components/auto-review";
 import { parsePermissionArgs } from "../permission-args";
 import VoiceSessionBar from "../components/voice-session-bar";
+import { ContextUsageMeter } from "../components/context-usage-meter";
 import VoiceSettings from "../components/voice-settings";
 import { getVoiceController } from "../voice/voice-controller";
 import {
@@ -71,7 +72,6 @@ import OperationalNotices from "../components/operational-notices";
 import ConversationCanvas from "../components/conversation-canvas";
 import SideChatTabs from "../components/side-chat-tabs";
 import { publishCodexRuntimeEvent } from "../codex-runtime-events";
-import { OUTPUT_SCHEMA_RUNNING_TURN_ERROR } from "../output-schema";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
 import {
   mergeSharedQueueIntoPending,
@@ -8161,10 +8161,6 @@ export default function CodexDeckApp() {
           intent: options?.intent ?? "default",
         });
         steerRunningTurn = steerRunningTurn || route === "steer";
-        if (payload.outputSchema && route !== "start") {
-          setInteractionError(OUTPUT_SCHEMA_RUNNING_TURN_ERROR);
-          return false;
-        }
         // The app-server drains its shared queue itself; a local backlog
         // keeps using the local queue so the two never interleave.
         if (
@@ -8447,9 +8443,6 @@ export default function CodexDeckApp() {
             : {}),
           collaborationMode,
           ...serviceTierInput(effectiveModelIdForRequest),
-          ...(payload.outputSchema
-            ? { outputSchema: payload.outputSchema }
-            : {}),
           ...(steerRunningTurn
             ? {
                 steerActiveTurn: true,
@@ -12247,7 +12240,6 @@ export default function CodexDeckApp() {
       | null;
     onRunSlashCommand: (commandName: string, args: string) => Promise<boolean>;
     onStopConversation: () => Promise<void>;
-    allowOutputSchema?: boolean;
     idlePrimaryActionLabel?: string;
     idlePrimaryActionBusy?: boolean;
     idlePrimaryActionBusyLabel?: string;
@@ -12319,7 +12311,6 @@ export default function CodexDeckApp() {
             onInterruptAndSend={input.onInterruptAndSend}
             onRunSlashCommand={input.onRunSlashCommand}
             onStopConversation={input.onStopConversation}
-            allowOutputSchema={input.allowOutputSchema}
             audioInput={input.audioInput}
           />
         )}
@@ -12365,9 +12356,13 @@ export default function CodexDeckApp() {
                   {selectedEffort || effortControlLabel}
                 </span>
               </div>
-              <span className="text-xs text-zinc-500 whitespace-nowrap">
-                {contextWindowText}
-              </span>
+              <ContextUsageMeter
+                contextLeftPercent={contextLeftPercent}
+                usedTokens={contextUsedTokens}
+                modelContextWindow={contextModelWindow}
+                tokenUsage={statusTokenUsage}
+                measureOnly
+              />
             </div>
 
             {isToolbarCompact ? (
@@ -12417,9 +12412,14 @@ export default function CodexDeckApp() {
                     Plan
                   </span>
                 </button>
-                <span className="ml-auto text-xs text-zinc-500">
-                  {contextWindowText}
-                </span>
+                <div className="ml-auto">
+                  <ContextUsageMeter
+                    contextLeftPercent={contextLeftPercent}
+                    usedTokens={contextUsedTokens}
+                    modelContextWindow={contextModelWindow}
+                    tokenUsage={statusTokenUsage}
+                  />
+                </div>
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
@@ -12458,9 +12458,14 @@ export default function CodexDeckApp() {
                   inputPlaceholder="Search or enter a reasoning mode"
                 />
                 {tierControl}
-                <span className="ml-auto text-xs text-zinc-500">
-                  {contextWindowText}
-                </span>
+                <div className="ml-auto">
+                  <ContextUsageMeter
+                    contextLeftPercent={contextLeftPercent}
+                    usedTokens={contextUsedTokens}
+                    modelContextWindow={contextModelWindow}
+                    tokenUsage={statusTokenUsage}
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -14905,7 +14910,6 @@ export default function CodexDeckApp() {
                 onSendMessage: handleSendMessage,
                 onQueueMessage: handleQueueMessage,
                 onInterruptAndSend: handleInterruptAndSendMessage,
-                allowOutputSchema: true,
                 onRunSlashCommand: handleRunSlashCommand,
                 onStopConversation: handleStopConversation,
                 composerDisabledReason:
