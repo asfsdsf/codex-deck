@@ -1,7 +1,15 @@
 import { createReadStream, createWriteStream, rmSync } from "node:fs";
-import { mkdtemp, open, rm, stat, link, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  open,
+  realpath,
+  rm,
+  stat,
+  link,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -10,6 +18,27 @@ import { Decompress } from "fzstd";
 
 export const isRolloutFile = (path: string) => /\.jsonl(?:\.zst)?$/i.test(path);
 export const plainRolloutPath = (path: string) => path.replace(/\.zst$/i, "");
+
+/**
+ * The plain rollout path with symlinks in its directory resolved, so two paths
+ * naming one file through different aliases compare equal. Codex canonicalizes
+ * CODEX_HOME (macOS `/var/folders` is `/private/var/folders`), so its state DB
+ * may not use the path codex-deck scans. Pass `realDirectories` to share
+ * lookups across many rollouts; missing directories fall back to `resolve`.
+ */
+export async function canonicalRolloutPath(
+  path: string,
+  realDirectories = new Map<string, Promise<string>>(),
+): Promise<string> {
+  const plain = resolve(plainRolloutPath(path));
+  const directory = dirname(plain);
+  let real = realDirectories.get(directory);
+  if (!real) {
+    real = realpath(directory).catch(() => directory);
+    realDirectories.set(directory, real);
+  }
+  return join(await real, basename(plain));
+}
 
 /** Prefer the writable representation, tolerating an upstream compression transition. */
 export async function resolveRolloutSource(path: string): Promise<string> {

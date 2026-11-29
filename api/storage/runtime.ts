@@ -64,6 +64,7 @@ import type { CodexDeckConfig } from "../config";
 export type { CodexModelServiceTier } from "../service-tiers";
 export type { CodexReviewTarget, CodexReviewResult } from "../codex-review";
 import {
+  canonicalRolloutPath,
   isRolloutFile,
   openRollout,
   statRollout,
@@ -81,13 +82,22 @@ import {
 import {
   readdir,
   readFile,
+  realpath,
   stat,
   appendFile,
   writeFile,
   rm,
   rename,
 } from "fs/promises";
-import { basename, isAbsolute, join, resolve } from "path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "path";
 import { homedir } from "os";
 import { randomUUID } from "node:crypto";
 import { mergeGeneratedImage, parseGeneratedImage } from "../generated-images";
@@ -3272,6 +3282,39 @@ async function collectSessionFiles(
   }
 }
 
+/**
+ * Re-key Codex's summaries by the scanned path of the same rollout. Codex
+ * canonicalizes CODEX_HOME, so behind a symlinked home its state DB names
+ * rollouts by another path than this scan; later lookups use scanned paths.
+ */
+async function alignSummariesWithScannedRollouts(
+  summaries: Map<string, SessionSummary>,
+  scannedPaths: Set<string>,
+): Promise<Map<string, SessionSummary>> {
+  const unmatched = [...summaries].filter(([path]) => !scannedPaths.has(path));
+  if (unmatched.length === 0) return summaries;
+  // Scans never descend through symlinks, so a scanned path is canonical once
+  // the sessions root is: compare below the resolved root, not file by file.
+  const root = await realpath(codexSessionsDir).catch(() =>
+    resolve(codexSessionsDir),
+  );
+  const realDirectories = new Map<string, Promise<string>>();
+  const aligned = new Map(summaries);
+  for (const [key, summary] of unmatched) {
+    const local = relative(
+      root,
+      await canonicalRolloutPath(summary.path, realDirectories),
+    );
+    if (!local || local === ".." || local.startsWith(`..${sep}`)) continue;
+    if (isAbsolute(local)) continue;
+    const scanned = join(codexSessionsDir, local);
+    if (!scannedPaths.has(scanned) || aligned.has(scanned)) continue;
+    aligned.delete(key);
+    aligned.set(scanned, { ...summary, path: scanned });
+  }
+  return aligned;
+}
+
 async function buildFileIndex(invalidateSessionList = true): Promise<void> {
   if (invalidateSessionList) invalidateSessionsCache();
   const nextFileIndex = new Map<string, string>();
@@ -3285,10 +3328,13 @@ async function buildFileIndex(invalidateSessionList = true): Promise<void> {
     STATE_DB_FILE_REGEX,
     LEGACY_STATE_DB_FILE,
   );
-  const summaries = stateDb
-    ? await readSessionSummaryIndex(stateDb)
-    : new Map<string, SessionSummary>();
   const availablePaths = new Set(files.map(plainRolloutPath));
+  const summaries = stateDb
+    ? await alignSummariesWithScannedRollouts(
+        await readSessionSummaryIndex(stateDb),
+        availablePaths,
+      )
+    : new Map<string, SessionSummary>();
   const selectedRollouts = new Map(
     [...summaries.values()]
       .filter(
@@ -5714,17 +5760,28 @@ async function updateSessionFileIndex(
     throw new Error("session id is required");
   }
 
-  const normalizedFilePath = filePath.trim();
+  let normalizedFilePath = filePath.trim();
   if (normalizedFilePath && (await sessionFileExists(normalizedFilePath))) {
     const currentPath = fileIndex.get(normalizedSessionId);
     if (
       currentPath &&
       plainRolloutPath(currentPath) !== plainRolloutPath(normalizedFilePath)
     ) {
-      // A changed ancestor is still owned by the logical thread, but must not
-      // replace its selected rollout. Re-read the pointer on a possible revert.
-      await buildFileIndex();
-      return fileIndex.has(normalizedSessionId) ? "updated" : "removed";
+      if (
+        (await canonicalRolloutPath(currentPath)) !==
+        (await canonicalRolloutPath(normalizedFilePath))
+      ) {
+        // A changed ancestor is still owned by the logical thread, but must not
+        // replace its selected rollout. Re-read the pointer on a possible revert.
+        await buildFileIndex();
+        return fileIndex.has(normalizedSessionId) ? "updated" : "removed";
+      }
+      // The same rollout through a symlink alias: keep the indexed directory so
+      // summary lookups stay keyed by scanned paths.
+      normalizedFilePath = join(
+        dirname(currentPath),
+        basename(normalizedFilePath),
+      );
     }
     await addToFileIndex(normalizedSessionId, normalizedFilePath);
     return "updated";

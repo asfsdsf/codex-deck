@@ -3,7 +3,15 @@ import test from "node:test";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { execFileSync, spawnSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readSessionSummaryIndex } from "../../api/session-summary-index";
 import {
@@ -13,6 +21,7 @@ import {
 } from "../../api/rollout-files";
 import {
   getConversationMessageWindow,
+  getSessionSearchFileEntries,
   getSessions,
   initStorage,
   loadStorage,
@@ -91,6 +100,103 @@ test(
       await loadStorage();
       assert.deepEqual(await getSessions(), []);
     } finally {
+      await cleanup();
+    }
+  },
+);
+
+test(
+  "a Codex home reached through a symlink still matches the state DB's rollout paths",
+  { skip: !hasSqlite || process.platform === "win32" },
+  async () => {
+    const { rootDir, sessionsDir, cleanup } =
+      await createTempCodexDir("symlinked-home");
+    const linkParent = await mkdtemp(join(tmpdir(), "symlinked-home-link-"));
+    const linkedHome = join(linkParent, "codex-home");
+    const realHome = await realpath(rootDir);
+    const db = join(rootDir, "state_5.sqlite");
+    const thread = id(20);
+    const archived = id(21);
+    const rolloutName = (sessionId: string) =>
+      join(
+        "2026",
+        "11",
+        "28",
+        `rollout-2026-11-28T00-00-00-${sessionId}.jsonl`,
+      );
+    const rollout = (home: string, sessionId: string) =>
+      join(home, "sessions", rolloutName(sessionId));
+    try {
+      await symlink(realHome, linkedHome, "dir");
+      await mkdir(join(sessionsDir, "2026", "11", "28"), { recursive: true });
+      for (const [sessionId, text] of [
+        [thread, "Prompt through a symlinked home"],
+        [archived, "Archived through a symlinked home"],
+      ]) {
+        await writeFile(
+          join(sessionsDir, rolloutName(sessionId)),
+          sessionMetaLine(sessionId, "/repo", Date.now()) +
+            "\n" +
+            responseItemMessageLine("user", text) +
+            "\n",
+        );
+      }
+
+      // Codex canonicalizes CODEX_HOME, so its state DB can name rollouts by
+      // the resolved path while codex-deck scans through the link, or the
+      // other way round when codex-deck is given the resolved path.
+      for (const [deckHome, dbHome] of [
+        [linkedHome, realHome],
+        [realHome, linkedHome],
+      ]) {
+        const label = `codex-deck ${deckHome}, state DB ${dbHome}`;
+        await rm(db, { force: true });
+        execFileSync("sqlite3", [
+          db,
+          [
+            "CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT, archived INTEGER, archived_at INTEGER, history_mode TEXT);",
+            `INSERT INTO threads VALUES (${sqlString(thread)}, ${sqlString(rollout(dbHome, thread))}, '/repo', 0, NULL, 'paginated');`,
+            `INSERT INTO threads VALUES (${sqlString(archived)}, ${sqlString(rollout(dbHome, archived))}, '/repo', 1, 1700000000, 'paginated');`,
+          ].join("\n"),
+        ]);
+        initStorage(deckHome);
+        await loadStorage();
+        const assertIndexed = async () => {
+          assert.match(
+            JSON.stringify(
+              (await getConversationMessageWindow(thread)).messages,
+            ),
+            /Prompt through a symlinked home/,
+            label,
+          );
+          // The archive flag only lives in the DB, so it must survive the alias too.
+          assert.deepEqual(
+            (await getSessions()).map((s) => s.id),
+            [thread],
+            label,
+          );
+          assert.equal(
+            getSessionSearchFileEntries().find(
+              (entry) => entry.sessionId === thread,
+            )?.filePath,
+            rollout(deckHome, thread),
+            label,
+          );
+        };
+        await assertIndexed();
+        // A change event naming the same file through the other alias is not a
+        // different (reverted or ancestor) rollout of the thread.
+        for (const home of [deckHome, dbHome]) {
+          assert.equal(
+            await syncSessionFileIndex(thread, rollout(home, thread)),
+            "updated",
+            label,
+          );
+          await assertIndexed();
+        }
+      }
+    } finally {
+      await rm(linkParent, { recursive: true, force: true });
       await cleanup();
     }
   },
