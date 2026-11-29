@@ -7,7 +7,8 @@ test("settings display effective config values without saving inherited fields",
   page,
   app,
 }) => {
-  // Model a higher-priority local file without changing the developer's config.
+  // Model effective values that differ from the file without changing the
+  // developer's config.
   await page.route("**/api/codex-deck/config", async (route) => {
     const response = await route.fetch();
     const file = await response.json();
@@ -15,7 +16,6 @@ test("settings display effective config values without saving inherited fields",
       response,
       json: {
         ...file,
-        configPaths: ["/project/config.toml", file.path],
         effectiveConfig: {
           ...file.effectiveConfig,
           port: 14000,
@@ -55,11 +55,6 @@ test("settings display effective config values without saving inherited fields",
   await expect(
     settings.getByRole("button", { name: "Apply changes", exact: true }),
   ).toBeDisabled();
-  await expect(
-    settings.getByText(
-      "Values from /project/config.toml take priority over this file.",
-    ),
-  ).toBeVisible();
 
   await settings
     .getByRole("button", { name: "Translation", exact: true })

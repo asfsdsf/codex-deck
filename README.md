@@ -274,19 +274,15 @@ Options:
 
 ### Config file
 
-codex-deck also reads optional TOML config files:
+codex-deck reads one optional TOML config file: `<main-codex-home>/codex-deck/config.toml`. A `config.toml` in the directory where codex-deck starts is not read.
 
-1. `./config.toml` (current working directory)
-2. `<main-codex-home>/codex-deck/config.toml`
+The main Codex home is the first of these that is set: `--dir`, `CODEX_HOME`, `~/.codex`. No config file selects it; a `dir` key in the config file is ignored, with a warning at startup and in Settings.
 
-The main Codex home is the directory selected when the server starts, using `--dir`, the configured `dir`, `CODEX_HOME`, or `~/.codex`. Both files are read when present and merged per key: a key set in `./config.toml` wins, and keys only set in the main Codex home's config still apply.
-
-When the same option is set in multiple places, the priority is: command-line arguments > environment variables > config file > built-in defaults.
+When the same option is set in multiple places, the priority is: command-line arguments > `CODEXDECK_*` environment variables > config file > built-in defaults.
 Proxy values in the `[proxy]` table explicitly override matching proxy environment variables passed to the Codex app-server, including their lowercase spellings.
 
 ```toml
 port = 12001
-dir = "/path/to/codex-home"
 dev = false
 open = true
 translation_command = "translate-command $PROMPT"
@@ -318,13 +314,13 @@ All keys are optional. The `[remote]` keys mirror the `--remote-*` flags and `CO
 
 Additional Codex homes are declared only by the main config with named `[codex_homes.<id>]` tables. Each available home appears in the selector at the top of the left pane. Missing directories, duplicate paths, reserved IDs, and other invalid entries remain visible but disabled.
 
-The web app's Settings button at the bottom of the left pane opens a structured editor for server startup, the floating message tip, translation, proxy, additional Codex homes, remote connection settings, and daemon updates. Structured controls initially show the merged config file values, including higher-priority `./config.toml` overrides. Only edited fields are written to the main home's file; inherited values are not copied into it. Values set in `./config.toml` continue to take priority, and Settings identifies that file when present. The Updates tab can check npm for a newer release or rebuild a selected source checkout, then activate the result and restart the daemon. An Advanced section remains available for direct TOML editing of the main home's file. Applying changes writes `<main-codex-home>/codex-deck/config.toml`, updates `[conversation_hover]`, `translation_command` and the additional Codex home catalog immediately, and preserves unrelated TOML when structured controls are used. Startup, remote, and proxy settings (`port`, `dir`, `dev`, `open`, `[remote]`, and `[proxy]`) are saved but require restarting codex-deck; the UI lists the affected keys after applying. Proxy entries are passed to the Codex app-server as `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`, overriding matching variables inherited from the shell. A configured proxy starts a dedicated app-server so the settings reach the Codex process.
+The web app's Settings button at the bottom of the left pane opens a structured editor for server startup, the floating message tip, translation, proxy, additional Codex homes, remote connection settings, and daemon updates. Structured controls show the values in the main home's file, and only edited fields are written back to it. The Updates tab can check npm for a newer release or rebuild a selected source checkout, then activate the result and restart the daemon. An Advanced section remains available for direct TOML editing of the main home's file. Applying changes writes `<main-codex-home>/codex-deck/config.toml`, updates `[conversation_hover]`, `translation_command` and the additional Codex home catalog immediately, and preserves unrelated TOML when structured controls are used. Startup, remote, and proxy settings (`port`, `dev`, `open`, `[remote]`, and `[proxy]`) are saved but require restarting codex-deck; the UI lists the affected keys after applying. Settings shows the main Codex home read-only, with what selected it; change it with `--dir` or `CODEX_HOME`, then restart. Two tabs at the top separate **Main settings**, described above, from **Current home settings** for the selected Codex home; both use the same layout. **Current home settings** always has Translation and Proxy sections. For an additional home they edit that home's own `codex-deck/config.toml`, and an empty field uses Main settings, whose value is shown as the placeholder; for the main home they are the same values as Main settings. The settings pages of package plugins, such as auto-recovery, prompt-allocator and session-memory, are listed under **Current home settings** because each Codex home installs and configures its own plugins; built-in plugin pages stay under **Main settings**. Translation changes apply immediately without restarting anything; proxy changes apply after restarting codex-deck. Proxy entries are passed to the Codex app-server as `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`, overriding matching variables inherited from the shell. A configured proxy starts a dedicated app-server so the settings reach the Codex process.
 
 **Settings → Floating tip** controls each hover field independently and can disable the tip entirely. Available details include numbering, local time, token counts, cache reuse percentage, context usage, model, reasoning effort, service tier, tool duration, command exit code, original tool output tokens, output truncation, and goal usage. Model, reasoning effort, and service tier are off by default; other fields are on. Missing values stay hidden, and collapsed text-mode rows do not show the tip. Context usage uses that call's recorded token count and context capacity; model settings come from the historical turn rather than the current composer selection. Tool measurements come from recorded tool envelopes, with timestamps used as a fallback for duration.
 
 The right pane's **Process** entry lists the selected session's background processes, available CPU/memory metrics, and captured output. Select a process to inspect its output as it updates. Processes observed finishing remain available in the pane for reviewing final output. Refresh defaults to **0.5 seconds locally** and **2 seconds remotely**. Change either interval under **Settings → General → Process refresh** (0.1–60 seconds); these browser preferences save automatically and apply immediately without restarting the daemon. Refreshing pauses while the page is hidden and resumes with a fresh snapshot when it becomes visible.
 
-The floating tip switches are also available in TOML. All are optional, and `./config.toml` overrides the main home's file per field. For example:
+The floating tip switches are also available in TOML. All are optional. For example:
 
 ```toml
 [conversation_hover]
@@ -342,7 +338,7 @@ See [config.toml.example](config.toml.example) for every field name. These displ
 
 Each home runs in an isolated runtime with its own sessions, Codex app-server process, terminals, workflows, skills, pets, memories, live updates, and browser state. Only the main codex-deck process opens a network port; additional homes communicate with it over internal process IPC. Switching homes resets model, reasoning effort, and collaboration mode controls to the target home's Codex defaults.
 
-Startup and remote settings (`port`, `dir`, `dev`, `open`, and `[remote]`) always come from the main config. Runtime settings may be overridden by the selected home's own `codex-deck/config.toml`; this applies to `translation_command` and `[proxy]`. If the selected home does not set a value, the main config value is used.
+Startup and remote settings (`port`, `dev`, `open`, and `[remote]`) always come from the main config, as do `[conversation_hover]` and `[codex_homes.*]`; each home's runtime reads the same main config. Runtime settings may be overridden by the selected home's own `codex-deck/config.toml`; this applies to `translation_command` and `[proxy]`. If the selected home does not set a value, the main config value is used. Other keys in an additional home's file are ignored, with a warning at startup and in Settings. Edit a home's overrides in Settings → **Current home settings** or in the file itself. Every runtime reads `translation_command` from the config files each time it translates, so edits to either file, including edits made by hand, apply on the next translation; `[proxy]` edits apply after restarting codex-deck.
 
 ## Installation (Remote mode)
 

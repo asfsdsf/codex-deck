@@ -1,20 +1,17 @@
 # codex-deck configuration
 #
-# Location (both files are read and merged per key; ./config.toml wins
-# for keys set in both):
-#   1. ./config.toml (current working directory)
-#   2. $CODEX_HOME/codex-deck/config.toml ($CODEX_HOME defaults to ~/.codex)
+# Location: <main Codex home>/codex-deck/config.toml. A config.toml in the
+# directory where codex-deck starts is not read.
 #
-# Option priority: command-line arguments > environment variables >
-# config file > built-in defaults.
+# The main Codex home is the first of: --dir, $CODEX_HOME, ~/.codex.
+#
+# Option priority: command-line arguments > CODEXDECK_* environment
+# variables > config file > built-in defaults.
 #
 # All keys are optional; delete or comment out what you don't need.
 
 # Port to listen on (--port).
 # port = 12001
-
-# Codex directory path (--dir). Defaults to $CODEX_HOME or ~/.codex.
-# dir = "/path/to/codex-home"
 
 # Enable CORS for development, frontend at localhost:12000 (--dev).
 # dev = false

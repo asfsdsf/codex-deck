@@ -4,8 +4,14 @@ import {
   Field,
   INPUT_CLASS,
   REMOVE_BUTTON,
+  SectionHeader,
   SETTINGS_CARD,
+  StatusBadge,
 } from "./settings-fields";
+import {
+  ProxySettingsSection,
+  TranslationSettingsSection,
+} from "./runtime-settings-sections";
 import { PluginMount } from "../plugin-host/mount";
 import { useDeckContext, useSettingsPages } from "../plugin-host/react";
 import { resolvePluginIcon } from "../plugins/plugin-icon";
@@ -16,9 +22,9 @@ import {
   useRef,
   useState,
   type ComponentType,
-  type ReactNode,
 } from "react";
 import type {
+  CodexDeckConfigFileResponse,
   CodexDeckConfigWriteResponse,
   CodexDeckUpdateMethod,
   CodexDeckUpdateOutputResponse,
@@ -58,6 +64,7 @@ import {
   type EditableRemoteConfig,
 } from "../codex-deck-config";
 import { useCodexDeckConfigEditor } from "../hooks/use-codex-deck-config-editor";
+import { useCodexHomeConfigEditor } from "../hooks/use-codex-home-config-editor";
 import { usePageVisibility } from "../hooks/use-page-visibility";
 import {
   UnsavedChangesScope,
@@ -80,8 +87,17 @@ interface ConfigModalProps {
   ) => void;
   onProviderRemoved: (id: string) => void;
   onClose: () => void;
-  onApplied: (response: CodexDeckConfigWriteResponse) => void;
+  /** The selected Codex home; its own settings get a tab of their own. */
+  currentCodexHome?: import("@codex-deck/api").CodexHomeDescriptor | null;
+  onApplied: (
+    response: Pick<CodexDeckConfigWriteResponse, "homes" | "mainHomeId">,
+  ) => void;
 }
+
+/** Main settings, or the selected Codex home's own settings. */
+type SettingsScope = "main" | "home";
+
+const NOT_SET_IN_MAIN_SETTINGS = "Not set in Main settings";
 
 type ConfigSection =
   | "general"
@@ -92,6 +108,8 @@ type ConfigSection =
   | "remote"
   | "updates"
   | "advanced"
+  | "home-translation"
+  | "home-proxy"
   | `plugin:${string}`;
 
 interface ConfigValidation {
@@ -118,47 +136,20 @@ const SECTIONS: Array<{
   { id: "advanced", label: "Advanced", icon: Code2 },
 ];
 
-function StatusBadge({
-  children,
-  tone,
-}: {
-  children: ReactNode;
-  tone: "live" | "restart";
-}) {
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-        tone === "live"
-          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-          : "border-amber-500/35 bg-amber-500/10 text-amber-300"
-      }`}
-    >
-      {children}
-    </span>
-  );
-}
+/** The selected home's translation_command and [proxy]. */
+const HOME_OVERRIDE_SECTIONS: typeof SECTIONS = [
+  { id: "home-translation", label: "Translation", icon: Languages },
+  { id: "home-proxy", label: "Proxy", icon: Network },
+];
 
-function SectionHeader({
-  title,
-  badge,
-  action,
-}: {
-  title: string;
-  badge?: ReactNode;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="flex min-h-9 items-center justify-between gap-3 border-b border-zinc-800 pb-3">
-      <div className="flex min-w-0 items-center gap-2">
-        <h2 className="truncate text-sm font-semibold text-zinc-100">
-          {title}
-        </h2>
-        {badge}
-      </div>
-      {action}
-    </div>
-  );
-}
+const MAIN_HOME_SOURCE_LABELS: Record<
+  NonNullable<CodexDeckConfigFileResponse["mainCodexHome"]>["source"],
+  string
+> = {
+  cli: "Set by --dir",
+  env: "Set by CODEX_HOME",
+  default: "Default location",
+};
 
 function OptionalBooleanControl({
   value,
@@ -306,12 +297,63 @@ export default function ConfigModal(props: ConfigModalProps) {
     onClose,
     onApplied,
     pluginPageOnOpen = null,
+    currentCodexHome = null,
   } = props;
   const pluginPages = useSettingsPages();
   const deckContext = useDeckContext();
-  const [activeSection, setActiveSection] = useState<ConfigSection>("general");
   const [addingProvider, setAddingProvider] = useState(false);
   const editor = useCodexDeckConfigEditor({ open, addHomeOnOpen, onApplied });
+  // An additional home overrides translation and proxy in its own file. The
+  // main home's own file is Main settings, so its tab edits that draft.
+  const homeHasOverrides = Boolean(
+    currentCodexHome && !currentCodexHome.isMain,
+  );
+  const homeEditor = useCodexHomeConfigEditor({
+    open,
+    homeId: homeHasOverrides ? (currentCodexHome?.id ?? null) : null,
+    onApplied,
+  });
+  const homeDisabled = homeEditor.loading || homeEditor.saving;
+  const homeMainSettings = homeEditor.file?.mainSettings;
+  const toPluginSection = (page: (typeof pluginPages)[number]) => ({
+    id: `plugin:${page.id}` as ConfigSection,
+    label: page.title,
+    icon: page.icon ? resolvePluginIcon(page.icon) : Package,
+  });
+  // Package plugins are installed in each Codex home, so their settings
+  // pages belong to that home. Built-in pages stay with Main settings.
+  const mainSections = [
+    ...SECTIONS,
+    ...pluginPages
+      .filter((page) => page.source !== "package")
+      .map(toPluginSection),
+  ];
+  const homeSections = currentCodexHome
+    ? [
+        ...HOME_OVERRIDE_SECTIONS,
+        ...pluginPages
+          .filter((page) => page.source === "package")
+          .map(toPluginSection),
+      ]
+    : [];
+  const [settingsScope, setSettingsScope] = useState<SettingsScope>("main");
+  const scope: SettingsScope = homeSections.length > 0 ? settingsScope : "main";
+  const [mainSection, setMainSection] = useState<ConfigSection>("general");
+  const [homeSection, setHomeSection] =
+    useState<ConfigSection>("home-translation");
+  const activeSection: ConfigSection =
+    scope === "main"
+      ? mainSection
+      : homeSections.some((section) => section.id === homeSection)
+        ? homeSection
+        : homeSections[0]!.id;
+  const setActiveSection = (section: ConfigSection) =>
+    scope === "main" ? setMainSection(section) : setHomeSection(section);
+  const usesHomeEditor = scope === "home" && homeHasOverrides;
+  const homeOverrideSection =
+    activeSection === "home-translation" || activeSection === "home-proxy";
+  const pluginPagesRef = useRef(pluginPages);
+  pluginPagesRef.current = pluginPages;
   const {
     content,
     config,
@@ -323,7 +365,8 @@ export default function ConfigModal(props: ConfigModalProps) {
     isDirty,
   } = editor;
   const path = editor.file?.path ?? "";
-  const configPaths = editor.file?.configPaths ?? [];
+  const configWarnings = editor.file?.warnings ?? [];
+  const mainCodexHome = editor.file?.mainCodexHome;
   const effectiveHoverSettings =
     editor.file?.hoverSettings ?? DEFAULT_CONVERSATION_HOVER_SETTINGS;
   const updateStructuredConfig = editor.setConfig;
@@ -355,10 +398,11 @@ export default function ConfigModal(props: ConfigModalProps) {
   // modal is hidden, so only closing or reloading can drop it. Section-local
   // editors (provider forms, plugin views) report through `unsaved.scope` and
   // are dropped by switching sections too.
-  const unsaved = useUnsavedChangesGuard(isDirty);
-  const closeBusy = saving || applyingUpdate;
+  const unsaved = useUnsavedChangesGuard(isDirty || homeEditor.isDirty);
+  const closeBusy = saving || homeEditor.saving || applyingUpdate;
   const discardDrafts = () => {
     editor.discard();
+    homeEditor.discard();
     setAddingProvider(false);
   };
   const requestClose = () =>
@@ -366,11 +410,29 @@ export default function ConfigModal(props: ConfigModalProps) {
   const requestCloseRef = useRef(requestClose);
   requestCloseRef.current = requestClose;
   const requestReload = () =>
-    unsaved.requestLeave(editor.reload, {
+    usesHomeEditor
+      ? unsaved.requestLeave(homeEditor.reload, {
+          hasUnsavedChanges: homeEditor.isDirty,
+          message:
+            "Reloading replaces your unsaved changes with the saved settings.",
+        })
+      : unsaved.requestLeave(editor.reload, {
+          hasUnsavedChanges: isDirty || unsaved.hasNestedUnsavedChanges,
+          discard: () => setAddingProvider(false),
+          message:
+            "Reloading replaces your unsaved changes with the saved settings.",
+        });
+
+  // Both drafts survive a tab switch; section-local editors do not.
+  const requestScope = (next: SettingsScope) => {
+    if (next === scope) return;
+    unsaved.requestLeave(() => setSettingsScope(next), {
+      hasUnsavedChanges: unsaved.hasNestedUnsavedChanges,
       discard: () => setAddingProvider(false),
       message:
-        "Reloading replaces your unsaved changes with the saved settings.",
+        "Leaving this section discards the changes you have not saved here.",
     });
+  };
   const requestSection = (section: ConfigSection) => {
     if (section === activeSection) return;
     unsaved.requestLeave(() => setActiveSection(section), {
@@ -463,13 +525,22 @@ export default function ConfigModal(props: ConfigModalProps) {
 
   useEffect(() => {
     if (!open) return;
-    setActiveSection(
-      addHomeOnOpen || addProviderOnOpen
-        ? "homes"
-        : pluginPageOnOpen
-          ? `plugin:${pluginPageOnOpen}`
-          : "general",
+    const pageOnOpen = pluginPagesRef.current.find(
+      (page) => page.id === pluginPageOnOpen,
     );
+    if (pageOnOpen?.source === "package") {
+      setSettingsScope("home");
+      setHomeSection(`plugin:${pageOnOpen.id}`);
+    } else {
+      setSettingsScope("main");
+      setMainSection(
+        addHomeOnOpen || addProviderOnOpen
+          ? "homes"
+          : pluginPageOnOpen
+            ? `plugin:${pluginPageOnOpen}`
+            : "general",
+      );
+    }
     setAddingProvider(addProviderOnOpen);
     setUpdateStatus(null);
     setUpdateError(null);
@@ -542,6 +613,10 @@ export default function ConfigModal(props: ConfigModalProps) {
       remote: { ...config.remote, [property]: value },
     });
   };
+
+  const activeError = usesHomeEditor ? homeEditor.error : error;
+  const activeResult = usesHomeEditor ? homeEditor.result : result;
+  const activeSaving = usesHomeEditor ? homeEditor.saving : saving;
 
   const handleApply = () => {
     if (!hasBlockingValidation) void editor.apply();
@@ -672,19 +747,21 @@ export default function ConfigModal(props: ConfigModalProps) {
               Settings
             </div>
             <div className="mt-1 truncate font-mono text-[10px] text-zinc-500">
-              {path || "Main Codex home"}
+              {usesHomeEditor
+                ? homeEditor.file?.path || currentCodexHome?.label
+                : path || "Main Codex home"}
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={requestReload}
-              disabled={disabled}
+              disabled={usesHomeEditor ? homeDisabled : disabled}
               className="h-8 w-8 rounded border border-zinc-700 bg-zinc-900 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
               title="Reload settings"
               aria-label="Reload settings"
             >
-              {loading ? (
+              {(usesHomeEditor ? homeEditor.loading : loading) ? (
                 <Loader2 className="mx-auto h-4 w-4 animate-spin" />
               ) : (
                 <RotateCcw className="mx-auto h-4 w-4" />
@@ -703,19 +780,62 @@ export default function ConfigModal(props: ConfigModalProps) {
           </div>
         </header>
 
+        <div
+          role="tablist"
+          aria-label="Settings scope"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-800 bg-zinc-900/40 px-2 py-1.5 sm:px-3"
+        >
+          {(
+            [
+              { id: "main", label: "Main settings", dirty: isDirty },
+              {
+                id: "home",
+                label: currentCodexHome
+                  ? `Current home settings · ${currentCodexHome.label}`
+                  : "Current home settings",
+                dirty: homeHasOverrides ? homeEditor.isDirty : isDirty,
+              },
+            ] as const
+          ).map((tab) => {
+            const selected = scope === tab.id;
+            const unavailable = tab.id === "home" && homeSections.length === 0;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => requestScope(tab.id)}
+                disabled={unavailable}
+                title={
+                  unavailable
+                    ? "Select a Codex home to see its settings."
+                    : undefined
+                }
+                className={`inline-flex h-8 shrink-0 items-center gap-2 rounded px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  selected
+                    ? "bg-cyan-500/12 text-cyan-200 ring-1 ring-inset ring-cyan-500/25"
+                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-200"
+                }`}
+              >
+                <span className="max-w-[16rem] truncate">{tab.label}</span>
+                {tab.dirty ? (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-amber-400"
+                    aria-label="Unsaved changes"
+                  />
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <nav
             className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-800 bg-zinc-900/40 p-2 sm:w-48 sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r sm:p-3"
             aria-label="Settings sections"
           >
-            {[
-              ...SECTIONS,
-              ...pluginPages.map((page) => ({
-                id: `plugin:${page.id}` as ConfigSection,
-                label: page.title,
-                icon: page.icon ? resolvePluginIcon(page.icon) : Package,
-              })),
-            ].map((section) => {
+            {(scope === "home" ? homeSections : mainSections).map((section) => {
               const Icon = section.icon;
               const selected = activeSection === section.id;
               const sectionHasError =
@@ -745,22 +865,38 @@ export default function ConfigModal(props: ConfigModalProps) {
           </nav>
 
           <div className="min-h-0 flex-1 overflow-y-auto">
-            {loading ? (
+            {(
+              usesHomeEditor
+                ? homeOverrideSection && homeEditor.loading
+                : loading
+            ) ? (
               <div className="flex h-full min-h-64 items-center justify-center text-sm text-zinc-500">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                 Loading settings
               </div>
             ) : (
               <div className="mx-auto w-full max-w-3xl p-4 sm:p-6">
-                {configPaths.some((configPath) => configPath !== path) ? (
+                {homeOverrideSection ? (
                   <p className="mb-4 text-xs leading-5 text-zinc-500">
-                    Values from{" "}
-                    {configPaths
-                      .filter((configPath) => configPath !== path)
-                      .join(", ")}{" "}
-                    take priority over this file.
+                    {homeHasOverrides
+                      ? `These settings apply only to ${currentCodexHome?.label}. Empty fields use Main settings, shown as placeholders.`
+                      : "The main home's translation and proxy are Main settings: changes here also change Main settings, and the reverse."}
                   </p>
                 ) : null}
+                {(scope === "main"
+                  ? configWarnings
+                  : homeOverrideSection
+                    ? (homeEditor.file?.warnings ?? [])
+                    : []
+                ).map((warning) => (
+                  <p
+                    key={warning}
+                    role="status"
+                    className="mb-4 text-xs leading-5 text-amber-300"
+                  >
+                    {warning}
+                  </p>
+                ))}
                 {activePluginPage && deckContext ? (
                   <section
                     aria-label={activePluginPage.title}
@@ -817,27 +953,21 @@ export default function ConfigModal(props: ConfigModalProps) {
                           className={INPUT_CLASS}
                         />
                       </Field>
-                      <Field
-                        label="Main Codex home"
-                        badge={
-                          <StatusBadge tone="restart">Restart</StatusBadge>
-                        }
-                      >
-                        <input
-                          type="text"
-                          value={config.dir}
-                          onChange={(event) =>
-                            updateStructuredConfig({
-                              ...config,
-                              dir: event.target.value,
-                            })
-                          }
-                          disabled={disabled}
-                          placeholder="$CODEX_HOME or ~/.codex"
-                          spellCheck={false}
-                          className={`${INPUT_CLASS} font-mono text-xs`}
-                        />
-                      </Field>
+                      {mainCodexHome ? (
+                        <Field label="Main Codex home">
+                          <input
+                            type="text"
+                            value={mainCodexHome.path}
+                            readOnly
+                            spellCheck={false}
+                            className={`${INPUT_CLASS} font-mono text-xs`}
+                          />
+                          <span className="mt-1.5 block text-[11px] leading-4 text-zinc-500">
+                            {MAIN_HOME_SOURCE_LABELS[mainCodexHome.source]}.
+                            Change it with --dir or CODEX_HOME, then restart.
+                          </span>
+                        </Field>
+                      ) : null}
                     </div>
                     <div className="divide-y divide-zinc-800 border-y border-zinc-800">
                       <div className="grid gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_15rem] sm:items-center">
@@ -979,94 +1109,81 @@ export default function ConfigModal(props: ConfigModalProps) {
                 ) : null}
 
                 {activeSection === "translation" ? (
-                  <div>
-                    <SectionHeader
-                      title="Translation"
-                      badge={<StatusBadge tone="live">Applies now</StatusBadge>}
-                    />
-                    <div className="py-5">
-                      <Field
-                        label="Translation command"
-                        badge={
-                          <StatusBadge tone="live">Applies now</StatusBadge>
-                        }
-                      >
-                        <textarea
-                          value={config.translationCommand}
-                          onChange={(event) =>
-                            updateStructuredConfig({
-                              ...config,
-                              translationCommand: event.target.value,
-                            })
-                          }
-                          disabled={disabled}
-                          placeholder="translate-command $PROMPT"
-                          rows={5}
-                          spellCheck={false}
-                          className="w-full resize-y rounded border border-zinc-700 bg-zinc-950 px-3 py-2.5 font-mono text-xs leading-5 text-zinc-100 outline-none transition-colors placeholder:text-zinc-500 focus:border-cyan-500 disabled:cursor-not-allowed disabled:opacity-60"
-                        />
-                      </Field>
-                      <div className="mt-3 flex flex-wrap gap-1.5">
-                        {["$PROMPT", "$INPUT_LANG", "$OUTPUT_LANG"].map(
-                          (variable) => (
-                            <code
-                              key={variable}
-                              className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-1 text-[10px] text-zinc-400"
-                            >
-                              {variable}
-                            </code>
-                          ),
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                  <TranslationSettingsSection
+                    value={config.translationCommand}
+                    onChange={(translationCommand) =>
+                      updateStructuredConfig({ ...config, translationCommand })
+                    }
+                    disabled={disabled}
+                  />
                 ) : null}
 
                 {activeSection === "proxy" ? (
-                  <div>
-                    <SectionHeader
-                      title="Proxy"
-                      badge={<StatusBadge tone="restart">Restart</StatusBadge>}
-                    />
-                    <p className="py-4 text-xs leading-5 text-zinc-500">
-                      These values are passed to the Codex app-server as
-                      environment variables. Restart codex-deck to apply
-                      changes.
-                    </p>
-                    <div className="grid gap-4 pb-5">
-                      {[
-                        ["HTTP_PROXY", "httpProxy", "http://127.0.0.1:7890"],
-                        ["HTTPS_PROXY", "httpsProxy", "http://127.0.0.1:7890"],
-                        ["NO_PROXY", "noProxy", "localhost,127.0.0.1,::1"],
-                      ].map(([label, property, placeholder]) => (
-                        <Field key={label} label={label}>
-                          <input
-                            type="text"
-                            value={
-                              config.proxy[
-                                property as keyof typeof config.proxy
-                              ]
-                            }
-                            onChange={(event) =>
-                              updateStructuredConfig({
-                                ...config,
-                                proxy: {
-                                  ...config.proxy,
-                                  [property]: event.target.value,
-                                },
-                              })
-                            }
-                            disabled={disabled}
-                            placeholder={placeholder}
-                            spellCheck={false}
-                            autoCapitalize="off"
-                            autoCorrect="off"
-                            className={`${INPUT_CLASS} font-mono text-xs`}
-                          />
-                        </Field>
-                      ))}
-                    </div>
-                  </div>
+                  <ProxySettingsSection
+                    value={config.proxy}
+                    onChange={(proxy) =>
+                      updateStructuredConfig({ ...config, proxy })
+                    }
+                    disabled={disabled}
+                  />
+                ) : null}
+
+                {activeSection === "home-translation" && !homeHasOverrides ? (
+                  <TranslationSettingsSection
+                    value={config.translationCommand}
+                    onChange={(translationCommand) =>
+                      updateStructuredConfig({ ...config, translationCommand })
+                    }
+                    disabled={disabled}
+                  />
+                ) : null}
+
+                {activeSection === "home-proxy" && !homeHasOverrides ? (
+                  <ProxySettingsSection
+                    value={config.proxy}
+                    onChange={(proxy) =>
+                      updateStructuredConfig({ ...config, proxy })
+                    }
+                    disabled={disabled}
+                  />
+                ) : null}
+
+                {activeSection === "home-translation" && homeEditor.settings ? (
+                  <TranslationSettingsSection
+                    value={homeEditor.settings.translationCommand}
+                    onChange={(translationCommand) =>
+                      homeEditor.setSettings({
+                        ...homeEditor.settings!,
+                        translationCommand,
+                      })
+                    }
+                    disabled={homeDisabled}
+                    placeholder={
+                      homeMainSettings?.translationCommand ??
+                      NOT_SET_IN_MAIN_SETTINGS
+                    }
+                  />
+                ) : null}
+
+                {activeSection === "home-proxy" && homeEditor.settings ? (
+                  <ProxySettingsSection
+                    value={homeEditor.settings.proxy}
+                    onChange={(proxy) =>
+                      homeEditor.setSettings({ ...homeEditor.settings!, proxy })
+                    }
+                    disabled={homeDisabled}
+                    placeholders={{
+                      httpProxy:
+                        homeMainSettings?.proxy?.httpProxy ??
+                        NOT_SET_IN_MAIN_SETTINGS,
+                      httpsProxy:
+                        homeMainSettings?.proxy?.httpsProxy ??
+                        NOT_SET_IN_MAIN_SETTINGS,
+                      noProxy:
+                        homeMainSettings?.proxy?.noProxy ??
+                        NOT_SET_IN_MAIN_SETTINGS,
+                    }}
+                  />
                 ) : null}
 
                 {activeSection === "homes" ? (
@@ -1599,24 +1716,26 @@ export default function ConfigModal(props: ConfigModalProps) {
           </div>
         </div>
 
-        {(error || result) && (
+        {(activeError || activeResult) && (
           <div className="border-t border-zinc-800 px-4 py-2.5 text-xs sm:px-5">
-            {error ? (
+            {activeError ? (
               <div className="text-red-300" role="alert">
-                {error}
+                {activeError}
               </div>
-            ) : result ? (
+            ) : activeResult ? (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-zinc-400">
                 <span className="inline-flex items-center gap-1.5 text-emerald-300">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   Settings applied
                 </span>
-                {result.appliedKeys.length > 0 ? (
-                  <span>Applied now: {result.appliedKeys.join(", ")}</span>
+                {activeResult.appliedKeys.length > 0 ? (
+                  <span>
+                    Applied now: {activeResult.appliedKeys.join(", ")}
+                  </span>
                 ) : null}
-                {result.restartRequiredKeys.length > 0 ? (
+                {activeResult.restartRequiredKeys.length > 0 ? (
                   <span className="text-amber-300">
-                    Restart: {result.restartRequiredKeys.join(", ")}
+                    Restart: {activeResult.restartRequiredKeys.join(", ")}
                   </span>
                 ) : null}
               </div>
@@ -1626,11 +1745,15 @@ export default function ConfigModal(props: ConfigModalProps) {
 
         <footer className="flex min-h-[58px] items-center justify-between gap-3 border-t border-zinc-800 bg-zinc-900/70 px-4">
           <div className="min-w-0 text-[11px] text-zinc-500">
-            {hasBlockingValidation
-              ? `${validation.count} setting${validation.count === 1 ? "" : "s"} need attention`
-              : isDirty
+            {usesHomeEditor
+              ? homeEditor.isDirty
                 ? "Unsaved changes"
-                : "No changes"}
+                : "No changes"
+              : hasBlockingValidation
+                ? `${validation.count} setting${validation.count === 1 ? "" : "s"} need attention`
+                : isDirty
+                  ? "Unsaved changes"
+                  : "No changes"}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
@@ -1643,21 +1766,27 @@ export default function ConfigModal(props: ConfigModalProps) {
             </button>
             <button
               type="button"
-              onClick={() => void handleApply()}
+              onClick={() =>
+                usesHomeEditor ? void homeEditor.apply() : void handleApply()
+              }
               disabled={
-                disabled ||
-                !editor.file?.revision ||
-                !isDirty ||
-                hasBlockingValidation
+                usesHomeEditor
+                  ? homeDisabled ||
+                    !homeEditor.file?.revision ||
+                    !homeEditor.isDirty
+                  : disabled ||
+                    !editor.file?.revision ||
+                    !isDirty ||
+                    hasBlockingValidation
               }
               className="inline-flex h-8 items-center gap-1.5 rounded border border-cyan-600/70 bg-cyan-600/25 px-3 text-xs font-medium text-cyan-100 transition-colors hover:bg-cyan-600/35 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {saving ? (
+              {activeSaving ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Save className="h-3.5 w-3.5" />
               )}
-              {saving ? "Applying" : "Apply changes"}
+              {activeSaving ? "Applying" : "Apply changes"}
             </button>
           </div>
         </footer>

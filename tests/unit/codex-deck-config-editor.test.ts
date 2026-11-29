@@ -4,7 +4,9 @@ import {
   applyCodexDeckConfigFormChanges,
   parseCodexDeckConfigContent,
   readCodexDeckConfigForm,
+  readCodexHomeConfigForm,
   updateCodexDeckConfigContent,
+  updateCodexHomeConfigContent,
 } from "../../web/codex-deck-config";
 
 test("settings form shows effective file values, including overrides and explicit false", () => {
@@ -29,7 +31,8 @@ test("settings form shows effective file values, including overrides and explici
     },
   });
   assert.equal(form.port, "14000");
-  assert.equal(form.dir, "/configured/home");
+  // Settings shows the main home read-only; the form never writes dir.
+  assert.equal("dir" in form, false);
   assert.equal(form.dev, false);
   assert.equal(form.open, false);
   assert.equal(form.translationCommand, "printf local");
@@ -167,7 +170,6 @@ test("config editor parses every supported Codex Deck setting", () => {
 
   assert.deepEqual(parsed, {
     port: "13000",
-    dir: "/data/main",
     dev: true,
     open: false,
     translationCommand: "translate $PROMPT",
@@ -281,5 +283,38 @@ test("structured config edits add, update, and remove Codex homes", () => {
   assert.match(
     updated,
     /\[codex_homes\.personal\]\npath = "\/data\/personal"\nlabel = "Personal"/,
+  );
+});
+
+test("current home settings edit only translation and proxy in the home file", () => {
+  const content = [
+    "# work home",
+    "port = 1234",
+    'translation_command = "old"',
+    "",
+    "[proxy]",
+    'http_proxy = "http://old:1"',
+    'no_proxy = "localhost"',
+    "",
+  ].join("\n");
+  assert.deepEqual(readCodexHomeConfigForm(content), {
+    translationCommand: "old",
+    proxy: { httpProxy: "http://old:1", httpsProxy: "", noProxy: "localhost" },
+  });
+
+  const next = updateCodexHomeConfigContent(content, {
+    translationCommand: "",
+    proxy: { httpProxy: "http://new:2", httpsProxy: "", noProxy: "localhost" },
+  });
+  assert.match(next, /^# work home$/m);
+  assert.match(next, /^port = 1234$/m);
+  assert.doesNotMatch(next, /translation_command/);
+  assert.deepEqual(readCodexHomeConfigForm(next), {
+    translationCommand: "",
+    proxy: { httpProxy: "http://new:2", httpsProxy: "", noProxy: "localhost" },
+  });
+  assert.equal(
+    updateCodexHomeConfigContent(content, readCodexHomeConfigForm(content)),
+    content,
   );
 });

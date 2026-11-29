@@ -42,9 +42,23 @@ export interface CodexDeckConfig {
 }
 
 export interface LoadedCodexDeckConfig {
-  /** Config files that were loaded, highest priority first. */
-  paths: string[];
+  /** The config file that was loaded, or null when there is none. */
+  path: string | null;
   config: CodexDeckConfig;
+  /** Keys found in the file that it may not set, and so were ignored. */
+  warnings: string[];
+}
+
+/** What selected the main Codex home, in priority order. */
+export type CodexDeckMainHomeSource = "cli" | "env" | "default";
+
+export interface ResolvedMainCodexHome {
+  path: string;
+  source: CodexDeckMainHomeSource;
+}
+
+export interface LoadedCodexDeckStartupConfig extends LoadedCodexDeckConfig {
+  mainCodexHome: ResolvedMainCodexHome;
 }
 
 /** CLI option values that were explicitly passed on the command line. */
@@ -259,121 +273,100 @@ function parseTomlBoolean(rawValue: string): boolean | undefined {
   return undefined;
 }
 
-/**
- * Returns existing config files in priority order:
- * `./config.toml` (cwd) first, then `$CODEX_HOME/codex-deck/config.toml`.
- */
-export function findConfigFiles(cwd: string, codexHome: string): string[] {
-  const paths: string[] = [];
-  const localPath = join(cwd, "config.toml");
-  if (existsSync(localPath)) {
-    paths.push(localPath);
+function readConfigFileIfPresent(path: string): CodexDeckConfig | null {
+  if (!existsSync(path)) {
+    return null;
   }
-  const homePath = join(codexHome, "codex-deck", "config.toml");
-  if (existsSync(homePath)) {
-    paths.push(homePath);
+  try {
+    return parseConfigToml(readFileSync(path, "utf-8"));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`Failed to read config file ${path}: ${message}`);
+    return null;
   }
-  return paths;
 }
 
 /**
- * Merges two parsed configs per key: values from `high` win, keys only
- * present in `low` still apply. The `[remote]` table merges per key too.
+ * Picks the Codex home the daemon serves: `--dir` > `$CODEX_HOME` >
+ * `~/.codex`. No config file selects it, since config lives inside a home.
  */
-export function mergeCodexDeckConfigs(
-  high: CodexDeckConfig,
-  low: CodexDeckConfig,
-): CodexDeckConfig {
-  const merged: CodexDeckConfig = {};
-  const port = high.port ?? low.port;
-  if (port !== undefined) {
-    merged.port = port;
+export function resolveMainCodexHome(input: {
+  cliDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): ResolvedMainCodexHome {
+  const cliDir = input.cliDir?.trim();
+  if (cliDir) {
+    return { path: cliDir, source: "cli" };
   }
-  const dir = high.dir ?? low.dir;
-  if (dir !== undefined) {
-    merged.dir = dir;
+  const envHome = (input.env ?? process.env).CODEX_HOME?.trim();
+  if (envHome) {
+    return { path: envHome, source: "env" };
   }
-  const dev = high.dev ?? low.dev;
-  if (dev !== undefined) {
-    merged.dev = dev;
-  }
-  const open = high.open ?? low.open;
-  if (open !== undefined) {
-    merged.open = open;
-  }
-  const translationCommand = high.translationCommand ?? low.translationCommand;
-  if (translationCommand !== undefined) {
-    merged.translationCommand = translationCommand;
-  }
-  if (high.proxy || low.proxy) {
-    const proxy: CodexDeckProxyConfig = {};
-    for (const key of Object.values(PROXY_KEY_MAP)) {
-      const value = high.proxy?.[key] ?? low.proxy?.[key];
-      if (value !== undefined) {
-        proxy[key] = value;
-      }
-    }
-    merged.proxy = proxy;
-  }
-  if (high.conversationHover || low.conversationHover) {
-    merged.conversationHover = {
-      ...low.conversationHover,
-      ...high.conversationHover,
-    };
-  }
-  if (high.codexHomes || low.codexHomes) {
-    const codexHomes: Record<string, CodexDeckHomeConfig> = {};
-    const ids = new Set([
-      ...Object.keys(low.codexHomes ?? {}),
-      ...Object.keys(high.codexHomes ?? {}),
-    ]);
-    for (const id of ids) {
-      const highHome = high.codexHomes?.[id];
-      const lowHome = low.codexHomes?.[id];
-      const home: CodexDeckHomeConfig = {
-        path: highHome?.path ?? lowHome?.path,
-        label: highHome?.label ?? lowHome?.label,
-      };
-      if (home.path !== undefined || home.label !== undefined) {
-        codexHomes[id] = home;
-      }
-    }
-    if (Object.keys(codexHomes).length > 0) {
-      merged.codexHomes = codexHomes;
-    }
-  }
-  if (high.remote || low.remote) {
-    const remote: CodexDeckRemoteConfig = {};
-    for (const key of Object.values(REMOTE_KEY_MAP)) {
-      const value = high.remote?.[key] ?? low.remote?.[key];
-      if (value !== undefined) {
-        remote[key] = value;
-      }
-    }
-    merged.remote = remote;
-  }
-  return merged;
+  return { path: resolveDefaultCodexHome(""), source: "default" };
 }
 
-export function loadCodexDeckConfig(
-  cwd = process.cwd(),
-  codexHome = resolveDefaultCodexHome(),
-): LoadedCodexDeckConfig {
-  const paths: string[] = [];
-  let config: CodexDeckConfig = {};
-  for (const path of findConfigFiles(cwd, codexHome)) {
-    try {
-      config = mergeCodexDeckConfigs(
-        config,
-        parseConfigToml(readFileSync(path, "utf-8")),
-      );
-      paths.push(path);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn(`Failed to read config file ${path}: ${message}`);
-    }
+/**
+ * Lists the keys a Codex home's own `codex-deck/config.toml` sets but may not
+ * control. No config file selects the main home (`dir`). An additional
+ * home's file only sets `translation_command` and `[proxy]`; everything else
+ * comes from the main config.
+ */
+export function getIgnoredHomeConfigKeys(
+  config: CodexDeckConfig,
+  scope: "main" | "additional",
+): string[] {
+  const ignored: string[] = [];
+  if (config.dir !== undefined) ignored.push("dir");
+  if (scope === "additional") {
+    if (config.port !== undefined) ignored.push("port");
+    if (config.dev !== undefined) ignored.push("dev");
+    if (config.open !== undefined) ignored.push("open");
+    if (config.conversationHover) ignored.push("[conversation_hover]");
+    if (config.codexHomes) ignored.push("[codex_homes]");
+    if (config.remote) ignored.push("[remote]");
   }
-  return { paths, config };
+  return ignored;
+}
+
+export function describeIgnoredHomeConfigKeys(
+  path: string,
+  config: CodexDeckConfig,
+  scope: "main" | "additional",
+): string | null {
+  const keys = getIgnoredHomeConfigKeys(config, scope);
+  if (keys.length === 0) {
+    return null;
+  }
+  const hint =
+    scope === "main"
+      ? "Set the main Codex home with --dir or CODEX_HOME."
+      : "An additional Codex home's file only sets translation_command and [proxy].";
+  return `Ignoring ${keys.join(", ")} in ${path}. ${hint}`;
+}
+
+/**
+ * Loads the main config: `<codexHome>/codex-deck/config.toml`. A `dir` in it
+ * is dropped and reported in `warnings`.
+ */
+export function loadCodexDeckConfig(codexHome: string): LoadedCodexDeckConfig {
+  const path = getCodexDeckHomeConfigPath(codexHome);
+  const config = readConfigFileIfPresent(path);
+  if (!config) {
+    return { path: null, config: {}, warnings: [] };
+  }
+  const warning = describeIgnoredHomeConfigKeys(path, config, "main");
+  const withoutDir = { ...config };
+  delete withoutDir.dir;
+  return { path, config: withoutDir, warnings: warning ? [warning] : [] };
+}
+
+/** Resolves the main Codex home, then loads the main config from it. */
+export function loadCodexDeckStartupConfig(input: {
+  cliDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): LoadedCodexDeckStartupConfig {
+  const mainCodexHome = resolveMainCodexHome(input);
+  return { ...loadCodexDeckConfig(mainCodexHome.path), mainCodexHome };
 }
 
 export function loadCodexDeckHomeConfig(codexHome: string): CodexDeckConfig {
@@ -475,7 +468,9 @@ export function resolveCodexDeckRuntimeConfig(
 
 /**
  * Merges option sources in priority order:
- * CLI arguments > environment variables > config file > built-in defaults.
+ * CLI arguments > `CODEXDECK_*` environment variables > config file >
+ * built-in defaults. `dir` is `--dir` > `$CODEX_HOME` > `~/.codex` (see
+ * `resolveMainCodexHome`); no config file sets it.
  */
 export function resolveCodexDeckOptions(
   cli: CodexDeckCliOptions,
@@ -492,7 +487,7 @@ export function resolveCodexDeckOptions(
 
   return {
     port,
-    dir: cli.dir ?? config.dir ?? resolveDefaultCodexHome(env.CODEX_HOME),
+    dir: resolveMainCodexHome({ cliDir: cli.dir, env }).path,
     dev: cli.dev ?? config.dev ?? false,
     open: cli.open ?? config.open ?? true,
     remoteServerUrl:

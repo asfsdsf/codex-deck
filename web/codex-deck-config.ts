@@ -29,7 +29,6 @@ export interface EditableProxyConfig {
 
 export interface EditableCodexDeckConfig {
   port: string;
-  dir: string;
   dev: boolean | null;
   open: boolean | null;
   translationCommand: string;
@@ -79,7 +78,6 @@ function emptyProxyConfig(): EditableProxyConfig {
 export function createEmptyCodexDeckConfig(): EditableCodexDeckConfig {
   return {
     port: "",
-    dir: "",
     dev: null,
     open: null,
     translationCommand: "",
@@ -97,7 +95,6 @@ export function readCodexDeckConfigForm(
   if (!config) return parseCodexDeckConfigContent(response.content);
   return {
     port: config.port === undefined ? "" : String(config.port),
-    dir: config.dir ?? "",
     dev: config.dev ?? null,
     open: config.open ?? null,
     translationCommand: config.translationCommand ?? "",
@@ -127,7 +124,7 @@ function applyChangedProperties<T extends object>(
   return result;
 }
 
-/** Apply only edited fields, leaving values inherited from other files alone. */
+/** Apply only edited fields, leaving every other value in the file alone. */
 export function applyCodexDeckConfigFormChanges(
   base: EditableCodexDeckConfig,
   previous: EditableCodexDeckConfig,
@@ -247,8 +244,6 @@ export function parseCodexDeckConfigContent(
         if (portMatch) {
           config.port = portMatch[0];
         }
-      } else if (key === "dir") {
-        config.dir = parseTomlString(rawValue) ?? config.dir;
       } else if (key === "dev") {
         config.dev = parseTomlBoolean(rawValue) ?? config.dev;
       } else if (key === "open") {
@@ -390,6 +385,34 @@ function createHomeSection(home: EditableCodexHome): TomlSection {
   return section;
 }
 
+/** The settings an additional Codex home's own file may set. */
+export interface EditableCodexHomeConfig {
+  translationCommand: string;
+  proxy: EditableProxyConfig;
+}
+
+export function readCodexHomeConfigForm(
+  content: string,
+): EditableCodexHomeConfig {
+  const config = parseCodexDeckConfigContent(content);
+  return {
+    translationCommand: config.translationCommand,
+    proxy: config.proxy,
+  };
+}
+
+/** Sets a home file's per-home settings, keeping the rest of the file. */
+export function updateCodexHomeConfigContent(
+  content: string,
+  settings: EditableCodexHomeConfig,
+): string {
+  return updateCodexDeckConfigContent(content, {
+    ...parseCodexDeckConfigContent(content),
+    translationCommand: settings.translationCommand,
+    proxy: settings.proxy,
+  });
+}
+
 export function updateCodexDeckConfigContent(
   content: string,
   config: EditableCodexDeckConfig,
@@ -398,7 +421,6 @@ export function updateCodexDeckConfigContent(
   const rootSection = sections[0] as TomlSection;
   updateSectionKeys(rootSection, {
     port: config.port.trim() || undefined,
-    dir: optionalString(config.dir),
     dev: config.dev === null ? undefined : String(config.dev),
     open: config.open === null ? undefined : String(config.open),
     translation_command: optionalString(config.translationCommand),

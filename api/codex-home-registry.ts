@@ -11,7 +11,6 @@ export const MAIN_CODEX_HOME_ID = "main";
 
 export interface ResolvedCodexHome extends CodexHomeDescriptor {
   path: string;
-  translationCommand?: string;
   proxy?: CodexDeckConfig["proxy"];
 }
 
@@ -64,7 +63,6 @@ export function buildCodexHomeRegistry(input: {
       isMain: true,
       available: true,
       unavailableReason: null,
-      translationCommand: input.mainConfig.translationCommand,
       proxy: input.mainConfig.proxy,
     },
   ];
@@ -113,7 +111,6 @@ export function buildCodexHomeRegistry(input: {
       isMain: false,
       available: availability.available,
       unavailableReason: availability.unavailableReason,
-      translationCommand: runtimeConfig.translationCommand,
       proxy: runtimeConfig.proxy,
     });
   }

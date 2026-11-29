@@ -164,7 +164,6 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
       '        : "",',
       "      codexHome: process.env.CODEX_HOME,",
       "      mainCodexHome: process.env.CODEXDECK_RUNTIME_MAIN_CODEX_HOME,",
-      "      translationCommand: process.env.CODEXDECK_RUNTIME_TRANSLATION_COMMAND,",
       '      proxy: JSON.parse(process.env.CODEXDECK_RUNTIME_PROXY_CONFIG || "{}"),',
       "      pid: process.pid,",
       '      transport: "ipc",',
@@ -199,7 +198,6 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
     isMain: false,
     available: true,
     unavailableReason: null,
-    translationCommand: "translate-work",
     proxy: {
       httpProxy: "http://main-proxy:7890",
       httpsProxy: "http://work-proxy:7890",
@@ -224,18 +222,16 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
       body: "payload",
       codexHome: home.path,
       mainCodexHome,
-      translationCommand: "translate-work",
       proxy: home.proxy,
       pid: initial.pid,
       transport: "ipc",
     });
 
-    await manager.updateHomes([
-      {
-        ...home,
-        translationCommand: "translate-updated",
-      },
-    ]);
+    const updatedProxy = {
+      httpProxy: "http://main-proxy:7890",
+      httpsProxy: "http://work-updated:7890",
+    };
+    await manager.updateHomes([{ ...home, proxy: updatedProxy }]);
     // updateHomes() resolves only after the replaced runtime has exited.
     assert.equal(isProcessAlive(initial.pid), false);
     const updatedResponse = await manager.fetch(
@@ -251,8 +247,7 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
       body: "",
       codexHome: home.path,
       mainCodexHome,
-      translationCommand: "translate-updated",
-      proxy: home.proxy,
+      proxy: updatedProxy,
       pid: updated.pid,
       transport: "ipc",
     });
@@ -261,10 +256,9 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
     await manager.updateHomes([
       {
         ...home,
-        translationCommand: "translate-updated",
         proxy: {
-          httpsProxy: home.proxy!.httpsProxy,
-          httpProxy: home.proxy!.httpProxy,
+          httpsProxy: updatedProxy.httpsProxy,
+          httpProxy: updatedProxy.httpProxy,
         },
       },
     ]);
@@ -279,7 +273,6 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
     await manager.updateHomes([
       {
         ...home,
-        translationCommand: "translate-updated",
         proxy: { httpsProxy: "http://new-proxy:7890" },
       },
     ]);
@@ -464,7 +457,9 @@ test("updateHomes SIGKILLs a replaced runtime that ignores SIGTERM", async (t) =
   });
 
   pids.push(await fetchRuntimePid(manager));
-  await manager.updateHomes([{ ...home, translationCommand: "changed" }]);
+  await manager.updateHomes([
+    { ...home, proxy: { httpProxy: "http://changed:7890" } },
+  ]);
   assert.equal(isProcessAlive(pids[0]!), false);
   pids.push(await fetchRuntimePid(manager));
   assert.notEqual(pids[1], pids[0]);

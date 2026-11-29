@@ -48,3 +48,45 @@ export function Field({
     </label>
   );
 }
+
+export function StatusBadge({
+  children,
+  tone,
+}: {
+  children: ReactNode;
+  tone: "live" | "restart";
+}) {
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+        tone === "live"
+          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+          : "border-amber-500/35 bg-amber-500/10 text-amber-300"
+      }`}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function SectionHeader({
+  title,
+  badge,
+  action,
+}: {
+  title: string;
+  badge?: ReactNode;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-9 items-center justify-between gap-3 border-b border-zinc-800 pb-3">
+      <div className="flex min-w-0 items-center gap-2">
+        <h2 className="truncate text-sm font-semibold text-zinc-100">
+          {title}
+        </h2>
+        {badge}
+      </div>
+      {action}
+    </div>
+  );
+}

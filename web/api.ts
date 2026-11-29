@@ -52,6 +52,8 @@ import type {
   CodexDeckUpdateOutputResponse,
   CodexDeckUpdateResponse,
   CodexDeckUpdateStatusResponse,
+  CodexHomeConfigFileResponse,
+  CodexHomeConfigWriteResponse,
   CodexHomeDescriptor,
   CodexSessionContextResponse,
   DeleteTerminalResponse,
@@ -300,6 +302,30 @@ export async function applyCodexDeckConfig(
   } finally {
     preloadedCodexDeckConfig = null;
   }
+}
+
+function codexHomeConfigUrl(homeId: string): string {
+  return `/api/codex-deck/config/homes/${encodeURIComponent(homeId)}`;
+}
+
+/** An additional Codex home's own settings file. */
+export async function getCodexHomeConfig(
+  homeId: string,
+): Promise<CodexHomeConfigFileResponse> {
+  return requestJson<CodexHomeConfigFileResponse>(codexHomeConfigUrl(homeId));
+}
+
+export async function applyCodexHomeConfig(
+  homeId: string,
+  input: CodexDeckConfigWriteRequest,
+): Promise<CodexHomeConfigWriteResponse> {
+  return requestJson<CodexHomeConfigWriteResponse>(codexHomeConfigUrl(homeId), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(input),
+  });
 }
 
 export async function getCodexDeckUpdateStatus(): Promise<CodexDeckUpdateStatusResponse> {

@@ -11,9 +11,13 @@ import { registerConfigRoutes } from "../../api/server/config-routes";
 import type {
   CodexDeckConfigFileResponse,
   CodexDeckConfigWriteResponse,
+  CodexHomeConfigFileResponse,
+  CodexHomeConfigWriteResponse,
 } from "../../api/storage";
+import type { CodexDeckConfig } from "../../api/config";
+import type { ResolvedCodexHome } from "../../api/codex-home-registry";
 
-test("config routes return merged settings while preserving the editable home file", async () => {
+test("config routes read only the main home's file, not the working directory", async () => {
   const root = await mkdtemp(join(tmpdir(), "codex-deck-config-sources-"));
   const cwd = process.cwd();
   const codexHome = join(root, "home");
@@ -44,20 +48,12 @@ test("config routes return merged settings while preserving the editable home fi
     const loaded = (await response.json()) as CodexDeckConfigFileResponse;
     assert.equal(loaded.path, homePath);
     assert.equal(loaded.content, homeContent);
-    assert.deepEqual(loaded.configPaths, [
-      join(process.cwd(), "config.toml"),
-      homePath,
-    ]);
+    // The config.toml in the working directory is ignored.
     assert.deepEqual(loaded.effectiveConfig, {
-      port: 14000,
-      open: false,
-      translationCommand: "printf local",
-      proxy: {
-        httpProxy: "http://home-proxy:7890",
-        httpsProxy: "http://local-proxy:7890",
-      },
-      remote: { username: "local-user", password: "home-password" },
-      conversationHover: { model: true },
+      port: 13000,
+      open: true,
+      proxy: { httpProxy: "http://home-proxy:7890" },
+      remote: { username: "home-user", password: "home-password" },
     });
 
     const savedContent =
@@ -73,18 +69,161 @@ test("config routes return merged settings while preserving the editable home fi
     assert.equal(saveResponse.status, 200);
     const saved = (await saveResponse.json()) as CodexDeckConfigWriteResponse;
     assert.equal(saved.content, savedContent);
-    assert.equal(saved.effectiveConfig?.port, 14000);
+    assert.equal(saved.effectiveConfig?.port, 13000);
     assert.deepEqual(saved.effectiveConfig?.conversationHover, {
       timestamp: false,
-      model: true,
     });
     assert.equal(saved.hoverSettings?.timestamp, false);
-    assert.equal(saved.hoverSettings?.model, true);
-    assert.deepEqual(saved.configPaths, loaded.configPaths);
     assert.equal(await readFile(homePath, "utf-8"), savedContent);
     assert.equal(await readFile(localPath, "utf-8"), localContent);
   } finally {
     process.chdir(cwd);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("config routes report the main home source and ignored keys", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-config-home-source-"));
+  const codexHome = join(root, "home");
+  const homePath = join(codexHome, "codex-deck", "config.toml");
+  try {
+    await mkdir(join(codexHome, "codex-deck"), { recursive: true });
+    await writeFile(homePath, 'dir = "/elsewhere"\nport = 13000\n');
+    const app = new Hono();
+    registerConfigRoutes(app, {
+      codexHome,
+      codexHomeSource: "env",
+      applyConfig: async () => ({
+        appliedKeys: [],
+        restartRequiredKeys: [],
+        homes: [],
+        mainHomeId: "main",
+      }),
+    });
+
+    const response = await app.request("/api/codex-deck/config");
+    assert.equal(response.status, 200);
+    const loaded = (await response.json()) as CodexDeckConfigFileResponse;
+    assert.deepEqual(loaded.mainCodexHome, { path: codexHome, source: "env" });
+    assert.deepEqual(loaded.effectiveConfig, { port: 13000 });
+    assert.equal(loaded.warnings?.length, 1);
+    assert.match(loaded.warnings?.[0] ?? "", /^Ignoring dir in /);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("home config routes read and save an additional home's own file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-home-config-"));
+  const mainHome = join(root, "main");
+  const workHome = join(root, "work");
+  const workPath = join(workHome, "codex-deck", "config.toml");
+  try {
+    await mkdir(join(mainHome, "codex-deck"), { recursive: true });
+    await mkdir(join(workHome, "codex-deck"), { recursive: true });
+    await writeFile(
+      join(mainHome, "codex-deck", "config.toml"),
+      'translation_command = "main-cmd"\n[proxy]\nhttp_proxy = "http://main:1"\n',
+    );
+    const workContent = 'port = 1234\ntranslation_command = "work-cmd"\n';
+    await writeFile(workPath, workContent);
+
+    const work: ResolvedCodexHome = {
+      id: "work",
+      label: "Work",
+      path: workHome,
+      isMain: false,
+      available: true,
+      unavailableReason: null,
+    };
+    const gone: ResolvedCodexHome = {
+      ...work,
+      id: "gone",
+      available: false,
+      unavailableReason: "Directory does not exist",
+    };
+    const applied: Array<[string, CodexDeckConfig, CodexDeckConfig]> = [];
+    const app = new Hono();
+    registerConfigRoutes(app, {
+      codexHome: mainHome,
+      applyConfig: async () => {
+        throw new Error("Saving a home file must not apply Main settings");
+      },
+      homes: {
+        get: (homeId) =>
+          [work, gone].find((home) => home.id === homeId) ?? null,
+        apply: async (homeId, previousConfig, nextConfig) => {
+          applied.push([homeId, previousConfig, nextConfig]);
+          return {
+            appliedKeys: ["translation_command"],
+            restartRequiredKeys: [],
+            homes: [],
+            mainHomeId: "main",
+          };
+        },
+      },
+    });
+
+    const response = await app.request("/api/codex-deck/config/homes/work");
+    assert.equal(response.status, 200);
+    const loaded = (await response.json()) as CodexHomeConfigFileResponse;
+    assert.equal(loaded.homeId, "work");
+    assert.equal(loaded.label, "Work");
+    assert.equal(loaded.path, workPath);
+    assert.equal(loaded.content, workContent);
+    assert.deepEqual(loaded.mainSettings, {
+      translationCommand: "main-cmd",
+      proxy: { httpProxy: "http://main:1" },
+    });
+    assert.deepEqual(loaded.warnings, [
+      `Ignoring port in ${workPath}. An additional Codex home's file only sets translation_command and [proxy].`,
+    ]);
+
+    const savedContent = 'port = 1234\ntranslation_command = "work-cmd-2"\n';
+    const saveResponse = await app.request(
+      "/api/codex-deck/config/homes/work",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content: savedContent,
+          revision: loaded.revision,
+        }),
+      },
+    );
+    assert.equal(saveResponse.status, 200);
+    const saved = (await saveResponse.json()) as CodexHomeConfigWriteResponse;
+    assert.equal(saved.content, savedContent);
+    assert.deepEqual(saved.appliedKeys, ["translation_command"]);
+    assert.equal(await readFile(workPath, "utf-8"), savedContent);
+    assert.deepEqual(
+      applied.map(([homeId, previous, next]) => [
+        homeId,
+        previous.translationCommand,
+        next.translationCommand,
+      ]),
+      [["work", "work-cmd", "work-cmd-2"]],
+    );
+
+    const stale = await app.request("/api/codex-deck/config/homes/work", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "", revision: loaded.revision }),
+    });
+    assert.equal(stale.status, 409);
+    assert.equal(await readFile(workPath, "utf-8"), savedContent);
+
+    for (const [homeId, status] of [
+      ["main", 400],
+      ["unknown", 404],
+      ["gone", 409],
+    ] as const) {
+      const rejected = await app.request(
+        `/api/codex-deck/config/homes/${homeId}`,
+      );
+      assert.equal(rejected.status, status, homeId);
+    }
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -303,14 +442,69 @@ test("proxy edits wait for restart across the main and additional runtimes", asy
     assert.equal(mainEnvironments[1].HTTP_PROXY, proxy.httpProxy);
 
     // A later live catalog edit must not activate a pending proxy edit.
-    const renamed = await save(
-      edited.replace('label = "Work"', 'label = "Renamed"'),
-      saved.revision,
+    const renamedContent = edited.replace(
+      'label = "Work"',
+      'label = "Renamed"',
     );
+    const renamed = await save(renamedContent, saved.revision);
     assert.deepEqual(renamed.appliedKeys, ["codex_homes"]);
+    assert.deepEqual(await readWork(), work);
+
+    // Runtimes read translation_command on each use: no restart.
+    const translated = await save(
+      `translation_command = "printf main"\n${renamedContent}`,
+      renamed.revision,
+    );
+    assert.deepEqual(translated.appliedKeys, ["translation_command"]);
     assert.deepEqual(await readWork(), work);
   } finally {
     server.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a home runtime reads translation_command from the config files on each use", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-live-translation-"));
+  const mainHome = join(root, "main");
+  const workHome = join(root, "work");
+  const mainPath = join(mainHome, "codex-deck", "config.toml");
+  const workPath = join(workHome, "codex-deck", "config.toml");
+  await mkdir(join(mainHome, "codex-deck"), { recursive: true });
+  await mkdir(join(workHome, "codex-deck"), { recursive: true });
+  await writeFile(mainPath, 'translation_command = "printf main"\n');
+  // Serves the work home the way a forked home runtime does.
+  const server = createServer({
+    port: 0,
+    codexDir: workHome,
+    conversationHoverCodexHome: mainHome,
+    open: false,
+  });
+  const translate = async () =>
+    (
+      await server.app.request(
+        "/api/plugins/codex-deck.translation/routes/translate",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: "hello" }),
+        },
+      )
+    ).json();
+  try {
+    await server.initialize();
+    assert.deepEqual(await translate(), { translatedText: "main" });
+
+    await writeFile(workPath, 'translation_command = "printf work"\n');
+    assert.deepEqual(await translate(), { translatedText: "work" });
+
+    // The home's own value still wins after a Main settings edit.
+    await writeFile(mainPath, 'translation_command = "printf main-2"\n');
+    assert.deepEqual(await translate(), { translatedText: "work" });
+
+    await writeFile(workPath, "");
+    assert.deepEqual(await translate(), { translatedText: "main-2" });
+  } finally {
+    await server.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

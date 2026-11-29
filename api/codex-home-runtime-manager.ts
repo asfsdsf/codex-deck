@@ -8,7 +8,6 @@ import {
   CODEX_HOME_RUNTIME_CHILD_ENV,
   CODEX_HOME_RUNTIME_MAIN_HOME_ENV,
   CODEX_HOME_RUNTIME_PROXY_ENV,
-  CODEX_HOME_RUNTIME_TRANSLATION_ENV,
   isCodexHomeRuntimeChildMessage,
   type CodexHomeRuntimeAbortMessage,
   type CodexHomeRuntimeParentMessage,
@@ -22,7 +21,6 @@ export {
   CODEX_HOME_RUNTIME_CHILD_ENV,
   CODEX_HOME_RUNTIME_MAIN_HOME_ENV,
   CODEX_HOME_RUNTIME_PROXY_ENV,
-  CODEX_HOME_RUNTIME_TRANSLATION_ENV,
 } from "./codex-home-runtime-ipc";
 
 interface PendingRuntimeRequest {
@@ -200,7 +198,6 @@ export class CodexHomeRuntimeManager {
         !next ||
         current.path !== next.path ||
         current.available !== next.available ||
-        current.translationCommand !== next.translationCommand ||
         !equalCodexProxyConfig(current.proxy, next.proxy)
       ) {
         changedHomeIds.add(homeId);
@@ -568,11 +565,6 @@ export class CodexHomeRuntimeManager {
         env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV] = this.mainCodexHome;
       } else {
         delete env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV];
-      }
-      if (home.translationCommand) {
-        env[CODEX_HOME_RUNTIME_TRANSLATION_ENV] = home.translationCommand;
-      } else {
-        delete env[CODEX_HOME_RUNTIME_TRANSLATION_ENV];
       }
 
       const child = fork(this.entryPath, ["--dir", home.path, "--no-open"], {

@@ -18,14 +18,14 @@ test("Codex home registry validates paths and resolves runtime fallback", async 
   await mkdir(fallbackHome, { recursive: true });
   await writeFile(
     join(workHome, "codex-deck", "config.toml"),
-    'translation_command = "work-command"\n',
+    '[proxy]\nhttps_proxy = "http://work-proxy:7890"\n',
   );
 
   try {
     const homes = buildCodexHomeRegistry({
       mainCodexHome: mainHome,
       mainConfig: {
-        translationCommand: "main-command",
+        proxy: { httpProxy: "http://main-proxy:7890" },
         codexHomes: {
           work: { path: workHome, label: "Work" },
           fallback: { path: fallbackHome },
@@ -51,8 +51,11 @@ test("Codex home registry validates paths and resolves runtime fallback", async 
         { id: "noPath", available: false },
       ],
     );
-    assert.equal(homes[1]?.translationCommand, "work-command");
-    assert.equal(homes[2]?.translationCommand, "main-command");
+    assert.deepEqual(homes[1]?.proxy, {
+      httpProxy: "http://main-proxy:7890",
+      httpsProxy: "http://work-proxy:7890",
+    });
+    assert.deepEqual(homes[2]?.proxy, { httpProxy: "http://main-proxy:7890" });
     assert.match(homes[3]?.unavailableReason ?? "", /another Codex home/i);
     assert.match(homes[4]?.unavailableReason ?? "", /does not exist/i);
     assert.match(homes[5]?.unavailableReason ?? "", /reserved/i);

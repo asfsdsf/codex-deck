@@ -8,7 +8,10 @@ import { dirname } from "path";
 import { createHash } from "crypto";
 import { resolveDefaultCodexHome } from "./codex-home";
 import {
-  loadCodexDeckConfig,
+  describeIgnoredHomeConfigKeys,
+  getCodexDeckHomeConfigPath,
+  loadCodexDeckHomeConfig,
+  loadCodexDeckStartupConfig,
   resolveCodexDeckOptions,
   type CodexDeckCliOptions,
 } from "./config";
@@ -16,7 +19,6 @@ import {
   CODEX_HOME_RUNTIME_CHILD_ENV,
   CODEX_HOME_RUNTIME_MAIN_HOME_ENV,
   CODEX_HOME_RUNTIME_PROXY_ENV,
-  CODEX_HOME_RUNTIME_TRANSLATION_ENV,
 } from "./codex-home-runtime-manager";
 import { startCodexHomeRuntimeWorker } from "./codex-home-runtime-worker";
 import { buildCodexHomeRegistry } from "./codex-home-registry";
@@ -155,26 +157,33 @@ const cliOptions: CodexDeckCliOptions = {
     : undefined,
 };
 
-const bootstrapConfig = loadCodexDeckConfig();
-const bootstrapOptions = resolveCodexDeckOptions(
-  cliOptions,
-  bootstrapConfig.config,
-);
-const { paths: configPaths, config } = loadCodexDeckConfig(
-  process.cwd(),
-  bootstrapOptions.dir,
-);
-for (const path of configPaths) {
-  console.log(`Loaded config from ${path}`);
-}
-
 const isRuntimeChild =
   process.env[CODEX_HOME_RUNTIME_CHILD_ENV]?.trim() === "1";
-const resolvedOptions = resolveCodexDeckOptions(
-  { ...cliOptions, dir: bootstrapOptions.dir },
+// A Codex home runtime serves the home in its `--dir`, but its settings come
+// from the main config, as they do for the daemon that started it.
+const runtimeMainCodexHome = isRuntimeChild
+  ? process.env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV]?.trim() || undefined
+  : undefined;
+const startupConfig = loadCodexDeckStartupConfig({
+  cliDir: runtimeMainCodexHome ?? cliOptions.dir,
+});
+const { config } = startupConfig;
+if (!isRuntimeChild) {
+  if (startupConfig.path) {
+    console.log(`Loaded config from ${startupConfig.path}`);
+  }
+  for (const warning of startupConfig.warnings) {
+    console.warn(warning);
+  }
+}
+
+const opts = resolveCodexDeckOptions(
+  {
+    ...cliOptions,
+    dir: isRuntimeChild ? cliOptions.dir : startupConfig.mainCodexHome.path,
+  },
   config,
 );
-const opts = resolvedOptions;
 
 if (process.env.CODEXDECK_REMOTE_ACCESS_PASSWORD?.trim()) {
   console.error(
@@ -205,6 +214,15 @@ for (const home of additionalCodexHomes) {
     console.warn(
       `Codex home ${home.id} is unavailable: ${home.unavailableReason || "unknown reason"}`,
     );
+    continue;
+  }
+  const warning = describeIgnoredHomeConfigKeys(
+    getCodexDeckHomeConfigPath(home.path),
+    loadCodexDeckHomeConfig(home.path),
+    "additional",
+  );
+  if (warning) {
+    console.warn(warning);
   }
 }
 
@@ -212,6 +230,9 @@ const server = createServer({
   port: opts.port,
   appVersion: getVersion(),
   codexDir: opts.dir,
+  codexDirSource: isRuntimeChild
+    ? undefined
+    : startupConfig.mainCodexHome.source,
   conversationHoverCodexHome: isRuntimeChild
     ? process.env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV]?.trim() || undefined
     : undefined,
@@ -232,9 +253,6 @@ const server = createServer({
   remotePinnedOpaqueServerPublicKey: isRuntimeChild
     ? undefined
     : opts.remotePinnedOpaqueServerKey,
-  translationCommand: isRuntimeChild
-    ? process.env[CODEX_HOME_RUNTIME_TRANSLATION_ENV]?.trim() || undefined
-    : config.translationCommand,
   proxy: isRuntimeChild
     ? JSON.parse(process.env[CODEX_HOME_RUNTIME_PROXY_ENV] || "{}")
     : opts.proxy,

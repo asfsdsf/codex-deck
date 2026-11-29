@@ -60,7 +60,7 @@ import type { CodexHookRun } from "../hook-runs";
 export type { CodexHookRun } from "../hook-runs";
 export type { CodexMemoryStatus, CodexThreadMemory } from "../codex-memory";
 import type { CodexModelServiceTier } from "../service-tiers";
-import type { CodexDeckConfig } from "../config";
+import type { CodexDeckConfig, ResolvedMainCodexHome } from "../config";
 export type { CodexModelServiceTier } from "../service-tiers";
 export type { CodexReviewTarget, CodexReviewResult } from "../codex-review";
 import {
@@ -839,8 +839,38 @@ export interface CodexDeckConfigFileResponse {
   content: string;
   revision: string;
   effectiveConfig?: CodexDeckConfig;
-  configPaths?: string[];
+  /** Keys in the loaded files that those files may not set. */
+  warnings?: string[];
+  /** The main Codex home the daemon serves and what selected it. */
+  mainCodexHome?: ResolvedMainCodexHome;
   hoverSettings?: ConversationHoverSettings;
+}
+
+/** The settings an additional Codex home's own file may set. */
+export type CodexDeckHomeSettings = Pick<
+  CodexDeckConfig,
+  "translationCommand" | "proxy"
+>;
+
+/** An additional Codex home's own `codex-deck/config.toml`. */
+export interface CodexHomeConfigFileResponse {
+  homeId: string;
+  label: string;
+  path: string;
+  content: string;
+  revision: string;
+  /** Main settings values this home uses where its file sets nothing. */
+  mainSettings: CodexDeckHomeSettings;
+  /** Keys in this home's file that it may not set. */
+  warnings: string[];
+}
+
+export interface CodexHomeConfigWriteResponse extends CodexHomeConfigFileResponse {
+  ok: true;
+  appliedKeys: string[];
+  restartRequiredKeys: string[];
+  homes: CodexHomeDescriptor[];
+  mainHomeId: string;
 }
 
 export interface CodexDeckConfigWriteRequest {

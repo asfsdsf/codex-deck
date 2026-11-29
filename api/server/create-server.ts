@@ -233,7 +233,13 @@ import {
   toCodexHomeDescriptor,
   type ResolvedCodexHome,
 } from "../codex-home-registry";
-import { loadCodexDeckConfig, type CodexDeckConfig } from "../config";
+import {
+  loadCodexDeckConfig,
+  loadCodexDeckHomeConfig,
+  resolveCodexDeckRuntimeConfig,
+  type CodexDeckConfig,
+  type CodexDeckMainHomeSource,
+} from "../config";
 import { equalCodexProxyConfig } from "../codex-proxy";
 import { registerConfigRoutes } from "./config-routes";
 import { registerLlmRoutes } from "./llm-routes";
@@ -2069,6 +2075,8 @@ export interface ServerOptions {
   port: number;
   appVersion?: string;
   codexDir?: string;
+  /** What selected `codexDir`, shown in Settings. */
+  codexDirSource?: CodexDeckMainHomeSource;
   /** Main home's shared preferences when serving an additional-home runtime. */
   conversationHoverCodexHome?: string;
   hostname?: string;
@@ -2085,7 +2093,6 @@ export interface ServerOptions {
   remotePinnedRealmId?: string;
   remotePinnedOpaqueServerPublicKey?: string;
   remoteProxyAccessToken?: string;
-  translationCommand?: string;
   proxy?: CodexDeckConfig["proxy"];
   daemonUpdater?: DaemonUpdater;
 }
@@ -2172,7 +2179,6 @@ export function createServer(options: ServerOptions) {
     remotePinnedRealmId,
     remotePinnedOpaqueServerPublicKey,
     remoteProxyAccessToken,
-    translationCommand,
     proxy,
     daemonUpdater: configuredDaemonUpdater,
   } = options;
@@ -2200,7 +2206,19 @@ export function createServer(options: ServerOptions) {
         getCodexDir(),
       )
     : null;
-  let runtimeTranslationCommand = translationCommand;
+  // Read from the config files on each use, so edits apply without
+  // restarting anything. A home runtime layers its own file's
+  // translation_command over the main config.
+  const getTranslationCommand = () => {
+    const mainCodexHome = options.conversationHoverCodexHome ?? getCodexDir();
+    const mainConfig = loadCodexDeckConfig(mainCodexHome).config;
+    return mainCodexHome === getCodexDir()
+      ? mainConfig.translationCommand
+      : resolveCodexDeckRuntimeConfig(
+          mainConfig,
+          loadCodexDeckHomeConfig(getCodexDir()),
+        ).translationCommand;
+  };
   const daemonUpdater =
     configuredDaemonUpdater ??
     new DaemonUpdater(createDaemonUpdaterOptionsFromEnvironment(appVersion));
@@ -2261,15 +2279,13 @@ export function createServer(options: ServerOptions) {
     options.conversationHoverCodexHome
       ? buildCodexHomeRegistry({
           mainCodexHome: options.conversationHoverCodexHome,
-          mainConfig: loadCodexDeckConfig(
-            process.cwd(),
-            options.conversationHoverCodexHome,
-          ).config,
+          mainConfig: loadCodexDeckConfig(options.conversationHoverCodexHome)
+            .config,
         })
       : allCodexHomes;
   const pluginServerDefinitions = builtinServerDefinitions({
     subscribe: () => ensureAppServerEventSourceSubscribed(),
-    getTranslationCommand: () => runtimeTranslationCommand,
+    getTranslationCommand,
     deckUrl: () => `http://127.0.0.1:${port}`,
     panes: {
       resolveSessionProjectPath,
@@ -2383,6 +2399,7 @@ export function createServer(options: ServerOptions) {
   app.use("/api/*", async (c, next) => {
     if (
       c.req.path === "/api/codex-deck/config" ||
+      c.req.path.startsWith("/api/codex-deck/config/") ||
       c.req.path.startsWith("/api/codex-deck/hover-settings") ||
       c.req.path.startsWith("/api/codex-deck/update")
     ) {
@@ -2938,8 +2955,48 @@ export function createServer(options: ServerOptions) {
     app,
     options.conversationHoverCodexHome ?? getCodexDir(),
   );
+  // Rebuilds the additional homes from `mainConfig`. A home whose path or
+  // availability changed restarts on its next request.
+  const rebuildCodexHomes = async (mainConfig: CodexDeckConfig) => {
+    const registry = buildCodexHomeRegistry({
+      mainCodexHome: getCodexDir(),
+      mainConfig: { ...mainConfig, proxy },
+    });
+    // Proxy edits are saved for the next daemon start. Keep the running
+    // homes' startup values even when live settings rebuild the catalog.
+    for (const home of registry) {
+      const runningHome = allCodexHomes.find(
+        (current) => current.id === home.id && current.path === home.path,
+      );
+      if (runningHome) home.proxy = runningHome.proxy;
+    }
+    const nextAdditionalHomes = registry.filter((home) => !home.isMain);
+    await homeRuntimeManager?.updateHomes(nextAdditionalHomes);
+    allCodexHomes.splice(0, allCodexHomes.length, ...registry);
+  };
   registerConfigRoutes(app, {
     codexHome: getCodexDir(),
+    codexHomeSource: options.codexDirSource,
+    homes: {
+      get: (homeId) =>
+        allCodexHomes.find((home) => home.id === homeId && !home.isMain) ??
+        null,
+      apply: async (_homeId, previousConfig, nextConfig) => {
+        // The home's runtime reads translation_command on each use.
+        const changedKeys = getChangedConfigKeys(
+          previousConfig,
+          nextConfig,
+        ).filter((key) => key === "translation_command" || key === "proxy");
+        return {
+          appliedKeys: changedKeys.filter(
+            (key) => key === "translation_command",
+          ),
+          restartRequiredKeys: changedKeys.filter((key) => key === "proxy"),
+          homes: await listOrigins(),
+          mainHomeId: MAIN_CODEX_HOME_ID,
+        };
+      },
+    },
     applyConfig: async (previousConfig, nextConfig) => {
       const changedKeys = getChangedConfigKeys(previousConfig, nextConfig);
       const appliedKeys: string[] = [];
@@ -2949,33 +3006,14 @@ export function createServer(options: ServerOptions) {
         appliedKeys.push("conversation_hover");
       }
 
+      // Every runtime reads translation_command on each use.
       if (changedKeys.includes("translation_command")) {
-        runtimeTranslationCommand = nextConfig.translationCommand;
         appliedKeys.push("translation_command");
       }
 
-      if (
-        changedKeys.includes("codex_homes") ||
-        changedKeys.includes("translation_command")
-      ) {
-        const registry = buildCodexHomeRegistry({
-          mainCodexHome: getCodexDir(),
-          mainConfig: { ...nextConfig, proxy },
-        });
-        // Proxy edits are saved for the next daemon start. Keep the running
-        // homes' startup values even when live settings rebuild the catalog.
-        for (const home of registry) {
-          const runningHome = allCodexHomes.find(
-            (current) => current.id === home.id && current.path === home.path,
-          );
-          if (runningHome) home.proxy = runningHome.proxy;
-        }
-        const nextAdditionalHomes = registry.filter((home) => !home.isMain);
-        await homeRuntimeManager?.updateHomes(nextAdditionalHomes);
-        allCodexHomes.splice(0, allCodexHomes.length, ...registry);
-        if (changedKeys.includes("codex_homes")) {
-          appliedKeys.push("codex_homes");
-        }
+      if (changedKeys.includes("codex_homes")) {
+        await rebuildCodexHomes(nextConfig);
+        appliedKeys.push("codex_homes");
       }
 
       return {

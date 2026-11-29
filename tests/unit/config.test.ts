@@ -7,17 +7,19 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  findConfigFiles,
+  describeIgnoredHomeConfigKeys,
+  getIgnoredHomeConfigKeys,
   loadCodexDeckHomeConfig,
   loadCodexDeckConfig,
-  mergeCodexDeckConfigs,
+  loadCodexDeckStartupConfig,
   parseConfigToml,
   readCodexDeckHomeConfigFile,
   resolveCodexDeckRuntimeConfig,
   resolveCodexDeckOptions,
+  resolveMainCodexHome,
   writeCodexDeckHomeConfigFile,
 } from "../../api/config";
 
@@ -93,21 +95,13 @@ test("parseConfigToml ignores unknown keys, tables, and malformed lines", () => 
   assert.equal(config.remote, undefined);
 });
 
-test("floating tip TOML supports partial per-field preferences and local precedence", () => {
+test("floating tip TOML supports partial per-field preferences", () => {
   const home = parseConfigToml(
     '[conversation_hover]\nenabled = false # hide it\nmodel = true\ntimestamp = false\ninput_tokens = "false"\nunknown = true\n',
   );
   assert.deepEqual(home.conversationHover, {
     enabled: false,
     model: true,
-    timestamp: false,
-  });
-  const local = parseConfigToml(
-    "[conversation_hover]\nenabled = true\nmodel = false\n",
-  );
-  assert.deepEqual(mergeCodexDeckConfigs(local, home).conversationHover, {
-    enabled: true,
-    model: false,
     timestamp: false,
   });
 });
@@ -161,25 +155,34 @@ test("parseConfigToml parses named Codex home tables", () => {
   });
 });
 
-test("findConfigFiles returns existing files in priority order", () => {
+test("loadCodexDeckConfig reads only the home's codex-deck/config.toml", () => {
   const root = makeTempDir();
-  const cwd = join(root, "project");
   const codexHome = join(root, "codex-home");
-  mkdirSync(join(codexHome, "codex-deck"), { recursive: true });
-  mkdirSync(cwd, { recursive: true });
-
   const homeConfig = join(codexHome, "codex-deck", "config.toml");
-  writeFileSync(homeConfig, "port = 13001\n");
-  assert.deepEqual(findConfigFiles(cwd, codexHome), [homeConfig]);
-
-  const localConfig = join(cwd, "config.toml");
-  writeFileSync(localConfig, "port = 13000\n");
-  assert.deepEqual(findConfigFiles(cwd, codexHome), [localConfig, homeConfig]);
+  mkdirSync(join(codexHome, "codex-deck"), { recursive: true });
+  writeFileSync(homeConfig, "port = 13001\nopen = false\n");
+  // A config.toml in the working directory is never read.
+  const cwd = process.cwd();
+  writeFileSync(join(root, "config.toml"), "port = 13000\n");
+  process.chdir(root);
+  try {
+    assert.deepEqual(loadCodexDeckConfig(codexHome), {
+      path: homeConfig,
+      config: { port: 13001, open: false },
+      warnings: [],
+    });
+  } finally {
+    process.chdir(cwd);
+  }
 });
 
-test("findConfigFiles returns an empty list when no config file exists", () => {
+test("loadCodexDeckConfig returns empty results when no config file exists", () => {
   const root = makeTempDir();
-  assert.deepEqual(findConfigFiles(join(root, "cwd"), join(root, "home")), []);
+  assert.deepEqual(loadCodexDeckConfig(join(root, "home")), {
+    path: null,
+    config: {},
+    warnings: [],
+  });
 });
 
 test("Codex Deck home config files are read and written atomically", async () => {
@@ -201,106 +204,101 @@ test("Codex Deck home config files are read and written atomically", async () =>
   assert.deepEqual(await readCodexDeckHomeConfigFile(codexHome), written);
 });
 
-test("loadCodexDeckConfig reads and parses the discovered file", () => {
+test("loadCodexDeckConfig reports and drops a dir set in the home's file", () => {
   const root = makeTempDir();
-  const cwd = join(root, "project");
-  mkdirSync(cwd, { recursive: true });
-  writeFileSync(join(cwd, "config.toml"), 'port = 14000\ndir = "/x/y"\n');
-
-  const { paths, config } = loadCodexDeckConfig(cwd, join(root, "home"));
-  assert.deepEqual(paths, [join(cwd, "config.toml")]);
-  assert.equal(config.port, 14000);
-  assert.equal(config.dir, "/x/y");
-});
-
-test("loadCodexDeckConfig merges both files per key, local file winning", () => {
-  const root = makeTempDir();
-  const cwd = join(root, "project");
   const codexHome = join(root, "codex-home");
+  const homeConfig = join(codexHome, "codex-deck", "config.toml");
   mkdirSync(join(codexHome, "codex-deck"), { recursive: true });
-  mkdirSync(cwd, { recursive: true });
+  writeFileSync(homeConfig, 'dir = "/elsewhere"\nport = 13001\n');
 
+  const loaded = loadCodexDeckConfig(codexHome);
+  assert.equal(loaded.config.dir, undefined);
+  assert.equal(loaded.config.port, 13001);
+  assert.deepEqual(loaded.warnings, [
+    `Ignoring dir in ${homeConfig}. Set the main Codex home with --dir or CODEX_HOME.`,
+  ]);
+});
+
+test("resolveMainCodexHome prioritizes --dir > CODEX_HOME > ~/.codex", () => {
+  const env = { CODEX_HOME: "/from/env" };
+  assert.deepEqual(resolveMainCodexHome({ cliDir: "/from/cli", env }), {
+    path: "/from/cli",
+    source: "cli",
+  });
+  assert.deepEqual(resolveMainCodexHome({ env }), {
+    path: "/from/env",
+    source: "env",
+  });
+  assert.deepEqual(resolveMainCodexHome({ env: { CODEX_HOME: "  " } }), {
+    path: join(homedir(), ".codex"),
+    source: "default",
+  });
+});
+
+test("startup config loads the selected home's file and ignores its dir", () => {
+  const root = makeTempDir();
+  const defaultHome = join(root, "default-home");
+  const otherHome = join(root, "other-home");
+  mkdirSync(join(defaultHome, "codex-deck"), { recursive: true });
+  mkdirSync(join(otherHome, "codex-deck"), { recursive: true });
   writeFileSync(
-    join(codexHome, "codex-deck", "config.toml"),
+    join(defaultHome, "codex-deck", "config.toml"),
+    `dir = "${otherHome}"\nport = 13001\n`,
+  );
+  writeFileSync(join(otherHome, "codex-deck", "config.toml"), "port = 13002\n");
+
+  const loaded = loadCodexDeckStartupConfig({
+    env: { CODEX_HOME: defaultHome },
+  });
+  assert.deepEqual(loaded.mainCodexHome, { path: defaultHome, source: "env" });
+  assert.equal(loaded.path, join(defaultHome, "codex-deck", "config.toml"));
+  assert.equal(loaded.config.port, 13001);
+  assert.equal(loaded.warnings.length, 1);
+
+  const fromCli = loadCodexDeckStartupConfig({
+    cliDir: otherHome,
+    env: { CODEX_HOME: defaultHome },
+  });
+  assert.deepEqual(fromCli.mainCodexHome, { path: otherHome, source: "cli" });
+  assert.equal(fromCli.config.port, 13002);
+});
+
+test("an additional home's file only sets translation_command and [proxy]", () => {
+  const config = parseConfigToml(
     [
-      "port = 13001",
-      'dir = "/from/home"',
+      'dir = "/x"',
+      "port = 13000",
+      "dev = true",
       "open = false",
-      "",
+      'translation_command = "cmd"',
+      "[proxy]",
+      'http_proxy = "http://proxy:7890"',
       "[remote]",
-      'username = "home-user"',
-      'password = "home-pass"',
-    ].join("\n"),
-  );
-  writeFileSync(
-    join(cwd, "config.toml"),
-    ["port = 13000", "", "[remote]", 'username = "local-user"'].join("\n"),
-  );
-
-  const { paths, config } = loadCodexDeckConfig(cwd, codexHome);
-  assert.equal(paths.length, 2);
-  // Set in both files: ./config.toml wins.
-  assert.equal(config.port, 13000);
-  assert.equal(config.remote?.username, "local-user");
-  // Only set in the codex home file: still applies.
-  assert.equal(config.dir, "/from/home");
-  assert.equal(config.open, false);
-  assert.equal(config.remote?.password, "home-pass");
-});
-
-test("mergeCodexDeckConfigs keeps remote undefined when neither file sets it", () => {
-  assert.deepEqual(mergeCodexDeckConfigs({ port: 1 }, { dir: "/x" }), {
-    port: 1,
-    dir: "/x",
-  });
-});
-
-test("mergeCodexDeckConfigs merges translationCommand per key", () => {
-  const high = parseConfigToml('translation_command = "cmd-a $PROMPT"');
-  const low = parseConfigToml('translation_command = "cmd-b $PROMPT"');
-  assert.equal(
-    mergeCodexDeckConfigs(high, low).translationCommand,
-    "cmd-a $PROMPT",
-  );
-  assert.equal(
-    mergeCodexDeckConfigs({}, low).translationCommand,
-    "cmd-b $PROMPT",
-  );
-});
-
-test("mergeCodexDeckConfigs merges proxy values per key", () => {
-  const high = parseConfigToml(
-    '[proxy]\nhttps_proxy = "http://local-proxy:7890"',
-  );
-  const low = parseConfigToml(
-    '[proxy]\nhttp_proxy = "http://home-proxy:7890"\nno_proxy = "localhost"',
-  );
-
-  assert.deepEqual(mergeCodexDeckConfigs(high, low).proxy, {
-    httpProxy: "http://home-proxy:7890",
-    httpsProxy: "http://local-proxy:7890",
-    noProxy: "localhost",
-  });
-});
-
-test("mergeCodexDeckConfigs merges Codex home definitions per field", () => {
-  const high = parseConfigToml(
-    [
+      'username = "user"',
+      "[conversation_hover]",
+      "model = true",
       "[codex_homes.work]",
-      'label = "Work override"',
-      "",
-      "[codex_homes.personal]",
-      'path = "/personal"',
+      'path = "/work"',
     ].join("\n"),
   );
-  const low = parseConfigToml(
-    ["[codex_homes.work]", 'path = "/work"', 'label = "Work"'].join("\n"),
+  assert.deepEqual(getIgnoredHomeConfigKeys(config, "main"), ["dir"]);
+  assert.deepEqual(getIgnoredHomeConfigKeys(config, "additional"), [
+    "dir",
+    "port",
+    "dev",
+    "open",
+    "[conversation_hover]",
+    "[codex_homes]",
+    "[remote]",
+  ]);
+  assert.equal(
+    describeIgnoredHomeConfigKeys(
+      "/work/codex-deck/config.toml",
+      parseConfigToml('translation_command = "cmd"'),
+      "additional",
+    ),
+    null,
   );
-
-  assert.deepEqual(mergeCodexDeckConfigs(high, low).codexHomes, {
-    work: { path: "/work", label: "Work override" },
-    personal: { path: "/personal", label: undefined },
-  });
 });
 
 test("home runtime config overrides selected values and falls back to main", () => {
@@ -355,6 +353,20 @@ test("resolveCodexDeckOptions applies built-in defaults", () => {
   assert.equal(opts.translationCommand, undefined);
 });
 
+test("resolveCodexDeckOptions reads CODEX_HOME only from the env it is given", () => {
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = "/process/codex-home";
+  try {
+    assert.equal(
+      resolveCodexDeckOptions({}, {}, {}).dir,
+      join(homedir(), ".codex"),
+    );
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+  }
+});
+
 test("resolveCodexDeckOptions resolves translationCommand from config file", () => {
   const config = parseConfigToml('translation_command = "cmd $PROMPT"');
   const opts = resolveCodexDeckOptions({}, config, {});
@@ -370,7 +382,8 @@ test("resolveCodexDeckOptions prioritizes CLI > config file > defaults", () => {
 
   const fromConfig = resolveCodexDeckOptions({}, config, {});
   assert.equal(fromConfig.port, 13000);
-  assert.equal(fromConfig.dir, "/from/config");
+  // No config file sets the main Codex home.
+  assert.equal(fromConfig.dir, join(homedir(), ".codex"));
   assert.equal(fromConfig.dev, true);
   assert.equal(fromConfig.open, false);
 

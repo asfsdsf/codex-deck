@@ -12594,6 +12594,14 @@ export default function CodexDeckApp() {
       open={showConfigModal}
       addHomeOnOpen={configModalAction === "add-home"}
       addProviderOnOpen={configModalAction === "add-provider"}
+      currentCodexHome={
+        codexHomes.find(
+          (home) =>
+            home.id === selectedCodexHomeId &&
+            home.kind !== "llm" &&
+            home.available,
+        ) ?? null
+      }
       providers={codexHomes}
       onProviderSaved={(provider) =>
         setCodexHomes((current) => [

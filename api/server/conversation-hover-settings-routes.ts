@@ -13,12 +13,12 @@ export function registerConversationHoverSettingsRoutes(
   const listeners = new Set<(settings: ConversationHoverSettings) => void>();
   const disconnectors = new Set<() => void>();
   let current = resolveConversationHoverSettings(
-    loadCodexDeckConfig(process.cwd(), codexHome).config.conversationHover,
+    loadCodexDeckConfig(codexHome).config.conversationHover,
   );
   let timer: ReturnType<typeof setInterval> | null = null;
   const refresh = () => {
     const next = resolveConversationHoverSettings(
-      loadCodexDeckConfig(process.cwd(), codexHome).config.conversationHover,
+      loadCodexDeckConfig(codexHome).config.conversationHover,
     );
     if (JSON.stringify(current) !== JSON.stringify(next)) {
       current = next;
