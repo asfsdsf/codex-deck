@@ -27,6 +27,7 @@ function packageSnapshot(id: string): PluginSnapshot {
       version: "1.0.0",
       description: "",
       source: "package",
+      scope: "home",
       hash: "h1",
     },
     enabled: true,

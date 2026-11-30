@@ -45,7 +45,7 @@ export class SpriteCubbyStore {
 
   constructor(private readonly ctx: ClientContext) {
     this.frame = new OfficeFrame({
-      openSession: (threadId) => ctx.navigate.session(threadId),
+      openSession: (threadId) => this.openThread(threadId),
     });
     // Registrations through ctx end with this client instance.
     ctx.events.onPush<OfficeStatus>("status", (status) =>
@@ -176,6 +176,15 @@ export class SpriteCubbyStore {
 
   /** Open the agent's session in the Codex pane. */
   openSession(agent: OfficeAgent): void {
-    this.ctx.navigate.session(agent.sessionId);
+    this.openThread(agent.sessionId);
+  }
+
+  /**
+   * The office is shared by every Codex home, but its agents' sessions live
+   * in the home the office runs in: open them there.
+   */
+  private openThread(threadId: string): void {
+    const homeId = this.snapshot.state?.status.homeId ?? undefined;
+    this.ctx.navigate.session(threadId, homeId ? { homeId } : undefined);
   }
 }

@@ -7,7 +7,7 @@
  * endpoint next to the shared local SSE stream (see `pluginSseBatch`).
  */
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { access, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context, Hono } from "hono";
 import { PluginError, pluginErrorBody, pluginErrorStatus } from "./errors";
@@ -33,6 +33,7 @@ import {
 import { createPluginIngest, type PluginIngest } from "./ingest";
 import type { PackageRecord } from "./loader";
 import { PLUGIN_MANIFEST_FILE } from "./manifest";
+import { PluginRegistry } from "./registry";
 import {
   PLUGIN_UPLOAD_MAX_BODY_BYTES,
   installPluginPackage,
@@ -40,7 +41,8 @@ import {
   uninstallPluginPackage,
 } from "./package";
 import { createPluginSecrets } from "./secrets";
-import type { Disposer, Json } from "./types";
+import { PluginUiStore } from "./ui";
+import type { Disposer, Json, PluginScope } from "./types";
 
 /** Upper bound of every long poll (jobs and events). */
 export const PLUGIN_LONG_POLL_MAX_MS = 25_000;
@@ -61,12 +63,25 @@ const CONFIG_BODY = 1024 * 1024;
 const SECRETS_BODY = 64 * 1024;
 const FIRST_MESSAGE_BODY = 300 * 1024;
 
+/** A Codex home whose own plugins a global install must not collide with. */
+export interface PluginRoutesHome {
+  id: string;
+  label: string;
+  /** The Codex home directory. */
+  path: string;
+}
+
 export interface PluginRoutesDeps {
   host: PluginHost | (() => PluginHost);
   firstMessage: FirstMessageJobs;
   /** `<home>/codex-deck` */
   deckDir: string;
   homeId: string;
+  /**
+   * Every Codex home (this one included), checked for a home plugin with the
+   * id of a plugin being installed for all homes. Defaults to this home.
+   */
+  homes?: () => PluginRoutesHome[];
   /** Receives the manual action of a session toggle; defaults to a private ingest. */
   ingest?: PluginIngest;
   /** Service calls answering later than this become jobs (default PLUGIN_CALL_WAIT_MS). */
@@ -214,7 +229,25 @@ function hostResolver(host: PluginHost | (() => PluginHost)): () => PluginHost {
 }
 
 function secretsOf(host: PluginHost, id: string) {
-  return createPluginSecrets(join(host.dataRoot, id, "secrets.json"));
+  return createPluginSecrets(join(host.dataRootOf(id), id, "secrets.json"));
+}
+
+async function exists(path: string): Promise<boolean> {
+  return access(path).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** Whether `<deckDir>/plugins/<id>` holds a package. */
+function installedIn(deckDir: string, id: string): Promise<boolean> {
+  return exists(join(deckDir, "plugins", id, PLUGIN_MANIFEST_FILE));
+}
+
+function parseScope(value: unknown): PluginScope {
+  if (value === undefined || value === null || value === "home") return "home";
+  if (value === "global") return "global";
+  throw new PluginError("invalid-input", 'scope must be "home" or "global".');
 }
 
 /**
@@ -363,18 +396,64 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
     }),
   );
 
+  /** Refuse an install whose id another scope's plugin already uses. */
+  const checkScopeConflict = async (
+    host: PluginHost,
+    id: string,
+    scope: PluginScope,
+  ): Promise<void> => {
+    const globalDir = host.globalDeckDir;
+    if (scope === "home") {
+      if (
+        host.entry(id)?.scope === "global" ||
+        (globalDir !== null && (await installedIn(globalDir, id)))
+      )
+        throw new PluginError(
+          "conflict",
+          `${id} is already installed for all Codex homes. Uninstall it there first, or import it for all Codex homes to replace it.`,
+        );
+      return;
+    }
+    // Every home's folder once, this home's included.
+    const folders = new Map<string, string>();
+    for (const home of deps.homes?.() ?? []) {
+      const folder = join(home.path, "codex-deck");
+      if (!folders.has(folder)) folders.set(folder, home.label || home.id);
+    }
+    if (!folders.has(deps.deckDir)) folders.set(deps.deckDir, deps.homeId);
+    const taken: string[] = [];
+    for (const [folder, label] of folders)
+      if (await installedIn(folder, id)) taken.push(label);
+    if (taken.length)
+      throw new PluginError(
+        "conflict",
+        `${id} is already installed for ${taken.length === 1 ? "the Codex home" : "the Codex homes"} ${taken.join(", ")}. Uninstall it there first, or import it for this Codex home only.`,
+        { homes: taken },
+      );
+  };
+
   app.post(
     `${base}/install`,
     handle(async (c, host): Promise<PluginInstallResponse> => {
       const input = await readBody(c, PLUGIN_UPLOAD_MAX_BODY_BYTES);
       const upload = parsePluginUpload(input.files);
+      const scope = parseScope(input.scope);
       const id = upload.manifest.id;
       if (host.entry(id)?.source === "builtin")
         throw new PluginError(
           "conflict",
           `A built-in plugin already uses the id ${id}.`,
         );
-      await installPluginPackage(deps.deckDir, upload);
+      if (scope === "global" && host.globalDeckDir === null)
+        throw new PluginError(
+          "not-permitted",
+          "This Codex Deck cannot install plugins for all Codex homes.",
+        );
+      await checkScopeConflict(host, id, scope);
+      await installPluginPackage(
+        scope === "global" ? host.globalDeckDir! : deps.deckDir,
+        upload,
+      );
       await host.rescanPackages();
       const snapshot = await host.snapshot();
       const plugin = snapshot.plugins.find((item) => item.info.id === id);
@@ -537,17 +616,28 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
           "not-permitted",
           "Built-in plugins are shipped with Codex Deck and cannot be uninstalled.",
         );
+      const global = entry?.scope === "global" && host.globalDeckDir !== null;
+      // Known before the rescan forgets the plugin and its scope.
+      const statuses = new PluginUiStore(host.dataRootOf(id), host.bus);
       await uninstallPluginPackage({
-        deckDir: deps.deckDir,
+        deckDir: global ? host.globalDeckDir! : deps.deckDir,
         id,
-        registry: host.registry,
-        loader: host.loader,
+        registry: global ? host.globalRegistry! : host.registry,
+        loader: global ? host.globalLoader! : host.loader,
         stop: async () => {
           await host.rescanPackages();
           // Browsers drop the plugin's status tips before its data goes.
-          await host.ui.clearStatuses(id).catch(() => undefined);
+          await statuses.clearStatuses(id).catch(() => undefined);
         },
       });
+      // Each home's choice to disable it goes with it.
+      if (global)
+        for (const home of deps.homes?.() ?? []) {
+          const file = join(home.path, "codex-deck", "plugin-registry.json");
+          if (await exists(file))
+            await new PluginRegistry(file).remove(id).catch(() => undefined);
+        }
+      await host.registry.remove(id).catch(() => undefined);
       host.logs.clear(id);
       return { ok: true };
     }),
@@ -616,7 +706,9 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
             "invalid-input",
             `"${path}" is larger than ${PLUGIN_SOURCE_TEXT_MAX_BYTES / 1024 / 1024} MiB.`,
           );
-        const { base64 } = await host.loader.readAsset(record, path);
+        const { base64 } = await host
+          .loaderOf(record.id)
+          .readAsset(record, path);
         const bytes = Buffer.from(base64, "base64");
         if (bytes.byteLength > PLUGIN_SOURCE_TEXT_MAX_BYTES)
           throw new PluginError(
@@ -727,7 +819,7 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
     handle(async (c, host): Promise<PluginClientModuleResponse> => {
       const id = param(c, "id");
       const record = requirePackage(host, id);
-      const client = await host.loader.readClient(record);
+      const client = await host.loaderOf(id).readClient(record);
       if (!client)
         throw new PluginError(
           "not-found",
@@ -747,7 +839,7 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
           "not-found",
           `Package file "${path}" was not found.`,
         );
-      return host.loader.readAsset(record, path);
+      return host.loaderOf(record.id).readAsset(record, path);
     }),
   );
 

@@ -45,22 +45,28 @@ function validStatus(status: PluginSessionStatus): PluginSessionStatus {
 }
 
 /**
- * Per-plugin UI state shared by every Codex Deck process of a home: session
- * toggles and status tips live on disk, while toasts and pushes are events
- * that reach browsers through the plugin stream.
+ * Per-plugin UI state shared by every Codex Deck process of a home (of every
+ * home, for a global plugin): session toggles and status tips live on disk,
+ * while toasts and pushes are events that reach browsers through the plugin
+ * stream.
  */
 export class PluginUiStore {
   private stores = new Map<string, PluginStorage>();
+  private dataRootOf: (pluginId: string) => string;
   constructor(
-    private dataRoot: string,
+    /** `plugin-data`, or the `plugin-data` of each plugin's scope. */
+    dataRoot: string | ((pluginId: string) => string),
     private bus: PluginEventBus,
-  ) {}
+  ) {
+    this.dataRootOf = typeof dataRoot === "string" ? () => dataRoot : dataRoot;
+  }
 
   private store(pluginId: string): PluginStorage {
-    let store = this.stores.get(pluginId);
+    const dir = join(this.dataRootOf(pluginId), pluginId, "ui");
+    let store = this.stores.get(dir);
     if (!store) {
-      store = createPluginStorage(join(this.dataRoot, pluginId, "ui"));
-      this.stores.set(pluginId, store);
+      store = createPluginStorage(dir);
+      this.stores.set(dir, store);
     }
     return store;
   }

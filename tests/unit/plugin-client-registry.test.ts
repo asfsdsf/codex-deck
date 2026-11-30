@@ -40,6 +40,7 @@ function snapshot(
       version: "1.0.0",
       description: "",
       source,
+      scope: "home",
       hash: options.hash ?? (source === "builtin" ? "builtin" : "h1"),
     },
     enabled: options.enabled ?? true,

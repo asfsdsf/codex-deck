@@ -17,7 +17,11 @@ import type {
   PluginListResponse,
   PluginLogsResponse,
 } from "../../api/plugins/http-types";
-import type { PluginManifest, PluginSnapshot } from "../../plugin-sdk";
+import type {
+  PluginManifest,
+  PluginScope,
+  PluginSnapshot,
+} from "../../plugin-sdk";
 import { createPluginApi } from "../deck-plugins-api";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
 import {
@@ -191,6 +195,18 @@ export function pluginStateBadge(
         ? { label: "UI failed", tone: "error" }
         : { label: "Active", tone: "active" };
   }
+}
+
+/** Marks a plugin shared by every Codex home. */
+function AllHomesBadge() {
+  return (
+    <span
+      title="Installed for all Codex homes: one copy, settings and data shared by every home"
+      className="inline-flex shrink-0 items-center rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-300"
+    >
+      All homes
+    </span>
+  );
 }
 
 function StateBadge({ label, tone }: { label: string; tone: StateTone }) {
@@ -407,6 +423,20 @@ export default function DeckPluginsDirectory({
     }
   };
 
+  const install = (scope: PluginScope) => {
+    if (!imported) return;
+    const id = imported.manifest.id;
+    void run(
+      async () => {
+        await api.install({ files: imported.files, scope });
+        setQuery("");
+        setImported(null);
+        setSelectedId(id);
+      },
+      `Installed ${imported.manifest.name} ${scope === "global" ? "for all Codex homes" : "for this Codex home"}.`,
+    );
+  };
+
   const goBack = () =>
     unsaved.requestLeave(() => {
       setImported(null);
@@ -528,22 +558,43 @@ export default function DeckPluginsDirectory({
           This version is already installed.
         </p>
       )}
-      <button
-        type="button"
-        className={primaryButton}
-        disabled={busy || !data || !!sameVersion || !reviewConfirmed}
-        onClick={() => {
-          const id = imported.manifest.id;
-          void run(async () => {
-            await api.install({ files: imported.files });
-            setQuery("");
-            setImported(null);
-            setSelectedId(id);
-          }, `Installed ${imported.manifest.name}.`);
-        }}
+      <div
+        role="group"
+        aria-label="Where to import the plugin"
+        className={`${panel} space-y-2`}
       >
-        {existing ? `Replace v${existing.info.version}` : "Install plugin"}
-      </button>
+        <p className="text-sm text-zinc-300">
+          {existing
+            ? `v${existing.info.version} is installed ${existing.info.scope === "global" ? "for all Codex homes" : "for this Codex home"}. Importing it again there replaces it and keeps its settings and data.`
+            : "Where should this plugin be installed?"}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {(["global", "home"] as const).map((scope) => {
+            // An installed plugin is replaced where it is installed.
+            const preferred = existing
+              ? existing.info.scope === scope
+              : scope === "global";
+            return (
+              <button
+                key={scope}
+                type="button"
+                className={preferred ? primaryButton : secondaryButton}
+                disabled={busy || !data || !!sameVersion || !reviewConfirmed}
+                onClick={() => install(scope)}
+              >
+                {scope === "global"
+                  ? "Import for all Codex homes"
+                  : "Import for this Codex home"}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-xs text-zinc-400">
+          For all Codex homes, one copy runs in every home with shared settings
+          and data, and each home can disable it. An id already used by a plugin
+          of the other kind cannot be imported.
+        </p>
+      </div>
     </div>
   );
 
@@ -551,6 +602,7 @@ export default function DeckPluginsDirectory({
     selected &&
     (() => {
       const { info, state } = selected;
+      const shared = info.scope === "global";
       const failedClient = clientError(info.id);
       const badge = pluginStateBadge(selected, failedClient);
       const opens = selected.enabled ? opensFor(info.id) : [];
@@ -562,13 +614,17 @@ export default function DeckPluginsDirectory({
                 {info.name}
               </h3>
               <StateBadge {...badge} />
+              {shared && <AllHomesBadge />}
             </div>
             <p className="mt-0.5 break-words text-xs text-zinc-400">
               {[
                 `v${info.version}`,
                 info.source === "builtin" ? "Built-in" : "Package",
+                shared ? "All Codex homes" : null,
                 info.id,
-              ].join(" · ")}
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </p>
             <p className="mt-2 break-words text-sm text-zinc-300">
               {info.description}
@@ -666,6 +722,7 @@ export default function DeckPluginsDirectory({
                 }
               >
                 {selected.enabled ? "Disable" : "Enable"}
+                {shared ? " in this home" : ""}
               </button>
             )}
             <button
@@ -696,13 +753,16 @@ export default function DeckPluginsDirectory({
                 className={secondaryButton}
                 disabled={busy}
                 onClick={() =>
-                  void run(async () => {
-                    await api.uninstall(info.id);
-                    setSelectedId(null);
-                  }, `Uninstalled ${info.name}.`)
+                  void run(
+                    async () => {
+                      await api.uninstall(info.id);
+                      setSelectedId(null);
+                    },
+                    `Uninstalled ${info.name}${shared ? " from all Codex homes" : ""}.`,
+                  )
                 }
               >
-                Uninstall
+                {shared ? "Uninstall from all homes" : "Uninstall"}
               </button>
             )}
             {!selected.canDisable && (
@@ -823,6 +883,7 @@ export default function DeckPluginsDirectory({
                           ? "Built-in"
                           : "Codex Deck"}
                       </span>
+                      {plugin.info.scope === "global" && <AllHomesBadge />}
                       <StateBadge {...badge} />
                     </span>
                   </span>
@@ -902,7 +963,8 @@ export default function DeckPluginsDirectory({
             Codex Deck plugins
           </h3>
           <p className="mt-0.5 text-xs text-zinc-400">
-            Installed plugin packages and settings for this Codex home.
+            Plugins of this Codex home, and plugins installed for all Codex
+            homes.
           </p>
         </div>
         <span className="inline-flex rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-medium text-cyan-300">

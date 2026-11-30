@@ -1,7 +1,10 @@
 import type { BuiltinPluginMeta } from "../types";
 import { SPRITECUBBY_PLUGIN_ID } from "./types";
 
-/** SpriteCubby: a pixel office of agents, run from a checkout and shown as a view. */
+/**
+ * SpriteCubby: a pixel office of agents, run from a checkout and shown as a
+ * view. One office serves every Codex home: its settings and state are global.
+ */
 export const spritecubbyPlugin: BuiltinPluginMeta = {
   manifest: {
     id: SPRITECUBBY_PLUGIN_ID,
@@ -14,4 +17,5 @@ export const spritecubbyPlugin: BuiltinPluginMeta = {
   canDisable: true,
   defaultEnabled: true,
   hasClient: true,
+  scope: "global",
 };

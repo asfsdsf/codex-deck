@@ -40,6 +40,7 @@ export function builtinSnapshot(
       version: meta.manifest.version,
       description: meta.manifest.description,
       source: "builtin",
+      scope: meta.scope ?? "home",
       hash: "builtin",
     },
     enabled: options.enabled ?? true,

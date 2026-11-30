@@ -90,6 +90,11 @@ export interface OfficeStatus {
   /** Missing office features that Codex Deck needs, when the checkout is too old. */
   missingFeatures: string[];
   bridge: OfficeBridgeStatus;
+  /**
+   * The Codex home the office's agents run in (the runner's home), whose
+   * Codex pane their sessions open in.
+   */
+  homeId: string | null;
   /** The last lines of preparation, build and server output. */
   log: string[];
 }
@@ -107,6 +112,7 @@ export const IDLE_STATUS: OfficeStatus = {
   officeVersion: null,
   missingFeatures: [],
   bridge: { connected: false, lastSeenAt: null, routedSessions: 0 },
+  homeId: null,
   log: [],
 };
 

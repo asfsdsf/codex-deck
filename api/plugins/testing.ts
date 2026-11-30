@@ -36,6 +36,11 @@ export interface TestHarnessOptions {
   plugins?: Array<{ id: string; definition: PluginDefinition<any> }>;
   /** Whether this host holds the runner lease (default true). */
   runner?: boolean;
+  /**
+   * Whether this host holds `globalLease`, the lease of work done once for
+   * all Codex homes (default: the value of `runner`).
+   */
+  globalRunner?: boolean;
   home?: Partial<PluginHomeInfo>;
   now?: () => number;
   timing?: PluginHostTiming;
@@ -128,6 +133,10 @@ export async function createTestHarness(
     watch: false,
     runnerLock: false,
     runner: options.runner !== false,
+    global: {
+      deckDir: join(homePath, "codex-deck", "global"),
+      runner: options.globalRunner ?? options.runner !== false,
+    },
     now: options.now,
     timing: { retryBaseMs: 10, retryMaxMs: 50, ...options.timing },
     builtins: [
@@ -243,13 +252,11 @@ export async function createTestHarness(
     toasts: (id = pluginId) => byPlugin("ui/toast", id),
     pushes: (id = pluginId) => byPlugin("ui/push", id),
     logs: (id = pluginId) =>
-      host.logs
-        .list(id)
-        .entries.map(({ level, source, message }) => ({
-          level,
-          source,
-          message,
-        })),
+      host.logs.list(id).entries.map(({ level, source, message }) => ({
+        level,
+        source,
+        message,
+      })),
     state: async (id = pluginId) =>
       (await host.snapshot()).plugins.find((plugin) => plugin.info.id === id)
         ?.state.kind ?? "missing",

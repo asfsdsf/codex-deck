@@ -21,6 +21,7 @@ import type {
   PluginHomeInfo,
   PluginInfo,
   PluginManifest,
+  PluginScope,
   PluginSnapshot,
   PluginState,
 } from "./types";
@@ -35,6 +36,24 @@ export interface BuiltinPlugin {
   hasClient: boolean;
   /** Test harnesses run a plugin under package rules; defaults to "builtin". */
   source?: "builtin" | "package";
+  /**
+   * `global`: one shared configuration, storage and `dataDir` for every Codex
+   * home (under the global directory). Defaults to "home".
+   */
+  scope?: PluginScope;
+}
+
+/** Plugins shared by every Codex home. */
+export interface PluginHostGlobalOptions {
+  /** `<main home>/codex-deck/global` */
+  deckDir: string;
+  /**
+   * The global runner lock, contested only by processes of the main home.
+   * `false` (the default) skips it: the host holds `globalLease` only when
+   * `runner` is true.
+   */
+  runnerLock?: { port?: number | null } | false;
+  runner?: boolean;
 }
 
 export interface PluginHostTiming {
@@ -51,6 +70,11 @@ export interface PluginHostOptions {
   /** `<home>/codex-deck` */
   deckDir: string;
   builtins: BuiltinPlugin[];
+  /**
+   * Plugins shared by every Codex home: packages in `<global>/plugins` and
+   * built-ins whose scope is "global". Without it every plugin is the home's.
+   */
+  global?: PluginHostGlobalOptions;
   /** Load package plugins from `<deckDir>/plugins` (default true). */
   packages?: boolean;
   /** Watch package files and poll the registry (default true). */
@@ -72,6 +96,7 @@ interface Entry {
   id: string;
   manifest: PluginManifest;
   source: "builtin" | "package";
+  scope: PluginScope;
   hash: string;
   definition: PluginDefinition<any> | null;
   loadError: string | null;
@@ -106,6 +131,8 @@ interface Unit {
 }
 
 const HOST_ID = "codex-deck.host";
+const GLOBAL_CONFLICT =
+  "A plugin installed for all Codex homes already uses this id.";
 
 function normalizeInject(definition: PluginDefinition<any>) {
   const inject = definition.inject;
@@ -125,17 +152,22 @@ const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 /**
- * Runs every plugin of one Codex home in this process. Activation follows
- * `inject`: a plugin starts once its required services exist and restarts
- * when a provider it uses changes; dependents always stop before providers.
+ * Runs every plugin of one Codex home in this process, including the global
+ * plugins the home has not disabled. Activation follows `inject`: a plugin
+ * starts once its required services exist and restarts when a provider it
+ * uses changes; dependents always stop before providers.
  */
 export class PluginHost {
   readonly bus: PluginEventBus;
   readonly logs: PluginLogs;
   readonly services: ServiceRegistry;
   readonly ui: PluginUiStore;
+  /** The home's registry: enablement of every plugin, configuration of its own. */
   readonly registry: PluginRegistry;
   readonly loader: PackageLoader;
+  /** Configuration of the global plugins (null without global plugins). */
+  readonly globalRegistry: PluginRegistry | null;
+  readonly globalLoader: PackageLoader | null;
   readonly bootId = randomUUID();
   private entries = new Map<string, Entry>();
   private units = new Map<string, Unit>();
@@ -147,6 +179,8 @@ export class PluginHost {
   private childCounter = 0;
   private lock: RunnerLock | null = null;
   private leaseDispose: Disposer | null = null;
+  private globalLock: RunnerLock | null = null;
+  private globalLeaseDispose: Disposer | null = null;
   private timers = new Set<NodeJS.Timeout>();
   private cleanup: Disposer[] = [];
   private fetcher: (signal?: AbortSignal) => PluginFetch;
@@ -189,7 +223,7 @@ export class PluginHost {
           error,
         ),
     );
-    this.ui = new PluginUiStore(this.dataRoot, this.bus);
+    this.ui = new PluginUiStore((id) => this.dataRootOf(id), this.bus);
     this.registry = new PluginRegistry(
       join(options.deckDir, "plugin-registry.json"),
     );
@@ -197,6 +231,16 @@ export class PluginHost {
       pluginsDir: join(options.deckDir, "plugins"),
       cacheDir: join(options.deckDir, "plugin-cache"),
     });
+    const global = options.global;
+    this.globalRegistry = global
+      ? new PluginRegistry(join(global.deckDir, "plugin-registry.json"))
+      : null;
+    this.globalLoader = global
+      ? new PackageLoader({
+          pluginsDir: join(global.deckDir, "plugins"),
+          cacheDir: join(global.deckDir, "plugin-cache"),
+        })
+      : null;
     this.fetcher = createProxyFetch(options.proxy ?? (() => undefined));
   }
 
@@ -204,12 +248,53 @@ export class PluginHost {
     return this.options.home;
   }
 
+  /** `<home>/codex-deck/plugin-data` */
   get dataRoot(): string {
     return join(this.options.deckDir, "plugin-data");
   }
 
+  /** `<main home>/codex-deck/global`, or null without global plugins. */
+  get globalDeckDir(): string | null {
+    return this.options.global?.deckDir ?? null;
+  }
+
+  /** The directory holding `plugins/`, `plugin-data/`… of a scope. */
+  deckDirOf(scope: PluginScope): string {
+    return scope === "global" && this.options.global
+      ? this.options.global.deckDir
+      : this.options.deckDir;
+  }
+
+  /** The scope of a known plugin (an unknown id reads as "home"). */
+  scopeOf(id: string): PluginScope {
+    return this.entries.get(id)?.scope ?? "home";
+  }
+
+  /** `plugin-data` of the plugin's scope. */
+  dataRootOf(id: string): string {
+    return join(this.deckDirOf(this.scopeOf(id)), "plugin-data");
+  }
+
+  /** The registry holding the plugin's configuration. */
+  configRegistryOf(id: string): PluginRegistry {
+    return this.scopeOf(id) === "global" && this.globalRegistry
+      ? this.globalRegistry
+      : this.registry;
+  }
+
+  loaderOf(id: string): PackageLoader {
+    return this.scopeOf(id) === "global" && this.globalLoader
+      ? this.globalLoader
+      : this.loader;
+  }
+
   get isRunner(): boolean {
     return this.leaseDispose !== null;
+  }
+
+  /** Whether this process runs the work of every home (`globalLease`). */
+  get isGlobalRunner(): boolean {
+    return this.globalLeaseDispose !== null;
   }
 
   /* ---------------------------------------------------------------- */
@@ -222,6 +307,8 @@ export class PluginHost {
     await mkdir(this.options.deckDir, { recursive: true });
     this.cleanup.push(this.services.subscribe(() => this.schedule()));
     this.cleanup.push(this.registry.subscribe(() => this.schedule()));
+    if (this.globalRegistry)
+      this.cleanup.push(this.globalRegistry.subscribe(() => this.schedule()));
     if (this.options.runnerLock === false)
       this.setRunner(this.options.runner !== false);
     else {
@@ -234,14 +321,32 @@ export class PluginHost {
       });
       this.lock.start();
     }
+    const global = this.options.global;
+    if (global) {
+      await mkdir(global.deckDir, { recursive: true });
+      if (global.runnerLock) {
+        this.globalLock = new RunnerLock({
+          file: join(global.deckDir, "runner.lock"),
+          port: global.runnerLock.port ?? null,
+          bootId: this.bootId,
+          now: this.now,
+          onChange: (holder) => this.setGlobalRunner(holder),
+        });
+        this.globalLock.start();
+      } else if (global.runner) this.setGlobalRunner(true);
+    }
     await this.serialize(() => this.refreshEntries());
     if (this.options.watch !== false) {
       if (this.options.packages !== false)
-        this.cleanup.push(
-          this.loader.watch((ids) => {
-            void this.serialize(() => this.refreshEntries(ids)).catch(() => {});
-          }),
-        );
+        for (const loader of [this.loader, this.globalLoader])
+          if (loader)
+            this.cleanup.push(
+              loader.watch((ids) => {
+                void this.serialize(() => this.refreshEntries(ids)).catch(
+                  () => {},
+                );
+              }),
+            );
       const poll = setInterval(
         () => this.schedule(),
         this.timing.registryPollMs,
@@ -270,7 +375,9 @@ export class PluginHost {
     }).catch(() => {});
     this.leaseDispose?.();
     this.leaseDispose = null;
-    await this.lock?.stop();
+    this.globalLeaseDispose?.();
+    this.globalLeaseDispose = null;
+    await Promise.all([this.lock?.stop(), this.globalLock?.stop()]);
     this.bus.dispose();
   }
 
@@ -317,6 +424,19 @@ export class PluginHost {
     );
   }
 
+  private setGlobalRunner(holder: boolean): void {
+    if (holder && !this.globalLeaseDispose && !this.stopped) {
+      this.globalLeaseDispose = this.services.register(HOST_ID, "globalLease", {
+        bootId: this.bootId,
+        since: this.now(),
+        pid: process.pid,
+      });
+    } else if (!holder && this.globalLeaseDispose) {
+      this.globalLeaseDispose();
+      this.globalLeaseDispose = null;
+    }
+  }
+
   /* ---------------------------------------------------------------- */
   /* Entries                                                          */
   /* ---------------------------------------------------------------- */
@@ -330,6 +450,10 @@ export class PluginHost {
           id,
           manifest: builtin.manifest,
           source: builtin.source ?? "builtin",
+          scope:
+            builtin.scope === "global" && this.options.global
+              ? "global"
+              : "home",
           hash: "builtin",
           definition: builtin.definition,
           loadError: null,
@@ -347,10 +471,29 @@ export class PluginHost {
   }
 
   private async refreshPackages(): Promise<void> {
-    const { records, errors } = await this.loader.scan();
-    this.packageErrors = errors;
+    const [home, global] = await Promise.all([
+      this.loader.scan(),
+      this.globalLoader?.scan() ?? { records: [], errors: [] },
+    ]);
+    this.packageErrors = [...global.errors, ...home.errors];
+    const found: Array<{ record: PackageRecord; scope: PluginScope }> = [];
+    const globalIds = new Set<string>();
+    for (const record of global.records) {
+      globalIds.add(record.id);
+      found.push({ record, scope: "global" });
+    }
+    for (const record of home.records) {
+      // One id, one plugin: the copy shared by every home wins.
+      if (globalIds.has(record.id))
+        this.packageErrors.push({
+          id: record.id,
+          dir: record.dir,
+          error: GLOBAL_CONFLICT,
+        });
+      else found.push({ record, scope: "home" });
+    }
     const seen = new Set<string>();
-    for (const record of records) {
+    for (const { record, scope } of found) {
       seen.add(record.id);
       if (this.entries.get(record.id)?.source === "builtin") {
         this.packageErrors.push({
@@ -361,11 +504,21 @@ export class PluginHost {
         continue;
       }
       const current = this.entries.get(record.id);
-      if (current && current.hash === record.hash) continue;
+      if (
+        current &&
+        current.hash === record.hash &&
+        current.scope === scope &&
+        current.record?.dir === record.dir
+      )
+        continue;
+      const loader =
+        scope === "global" && this.globalLoader
+          ? this.globalLoader
+          : this.loader;
       let definition: PluginDefinition<any> | null = null;
       let loadError: string | null = null;
       try {
-        definition = (await this.loader.load(record)).definition;
+        definition = (await loader.load(record)).definition;
       } catch (error) {
         loadError = message(error);
         this.logs.add(record.id, "error", "load", loadError, error);
@@ -374,6 +527,7 @@ export class PluginHost {
         id: record.id,
         manifest: record.manifest,
         source: "package",
+        scope,
         hash: record.hash,
         definition,
         loadError,
@@ -387,6 +541,8 @@ export class PluginHost {
       if (unit) {
         unit.attempts = 0;
         unit.retryAt = null;
+        // A package that moved between scopes restarts with its new data.
+        if (current && current.scope !== scope) unit.hash = "";
       }
       this.bus.publish(
         "plugin/state-changed",
@@ -437,15 +593,33 @@ export class PluginHost {
     return desired;
   }
 
-  private async reconcileNow(): Promise<void> {
-    if (this.stopped) return;
-    const enabled = await this.enabledMap();
-    let configs: Record<string, { config?: Json }> = {};
+  /** Each plugin's stored configuration, from the registry of its scope. */
+  private async configMap(): Promise<Record<string, { config?: Json }>> {
+    let home: Record<string, { config?: Json }> = {};
+    let global: Record<string, { config?: Json }> = {};
     try {
-      configs = await this.registry.read();
+      home = await this.registry.read();
     } catch {
       /* reported by enabledMap */
     }
+    if (this.globalRegistry)
+      try {
+        global = await this.globalRegistry.read();
+      } catch (error) {
+        this.logs.add(HOST_ID, "error", "registry", message(error), error);
+      }
+    const result: Record<string, { config?: Json }> = {};
+    for (const entry of this.entries.values()) {
+      const stored = entry.scope === "global" ? global : home;
+      if (stored[entry.id]) result[entry.id] = stored[entry.id];
+    }
+    return result;
+  }
+
+  private async reconcileNow(): Promise<void> {
+    if (this.stopped) return;
+    const enabled = await this.enabledMap();
+    const configs = await this.configMap();
     for (let round = 0; round < 32; round++) {
       const desired = this.desiredUnits(enabled);
       // 1. Stop units that should not run as they are.
@@ -773,7 +947,8 @@ export class PluginHost {
       ...unit.inject.optional,
     ]);
     const caller = { kind: "plugin" as const, pluginId: owner };
-    const dataDir = join(this.dataRoot, owner, "files");
+    const dataRoot = join(this.deckDirOf(entry.scope), "plugin-data");
+    const dataDir = join(dataRoot, owner, "files");
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
     const info: PluginInfo = {
       id: owner,
@@ -781,6 +956,7 @@ export class PluginHost {
       version: entry.manifest.version,
       description: entry.manifest.description,
       source: entry.source,
+      scope: entry.scope,
       hash: entry.hash,
     };
     let routes: Hono | null = null;
@@ -898,8 +1074,8 @@ export class PluginHost {
         }
         return routes;
       },
-      storage: createPluginStorage(join(this.dataRoot, owner, "kv")),
-      secrets: createPluginSecrets(join(this.dataRoot, owner, "secrets.json")),
+      storage: createPluginStorage(join(dataRoot, owner, "kv")),
+      secrets: createPluginSecrets(join(dataRoot, owner, "secrets.json")),
       http: { fetch: this.fetcher(signal) },
       ui: this.ui.forPlugin(owner),
     };
@@ -978,13 +1154,15 @@ export class PluginHost {
       unit.retryAt = null;
     }
     await this.reconcile();
-    if (!enabled) await this.ui.clearStatuses(id).catch(() => {});
+    // A global plugin's tips are shared with the homes that still run it.
+    if (!enabled && entry.scope !== "global")
+      await this.ui.clearStatuses(id).catch(() => {});
   }
 
   async setConfig(id: string, config: Json | null): Promise<void> {
     if (!this.entries.has(id))
       throw new PluginError("not-found", `Unknown plugin ${id}.`);
-    await this.registry.setConfig(id, config);
+    await this.configRegistryOf(id).setConfig(id, config);
     this.bus.publish(
       "plugin/config-changed",
       { pluginId: id },
@@ -996,7 +1174,7 @@ export class PluginHost {
   async getConfig(id: string): Promise<Json | null> {
     if (!this.entries.has(id))
       throw new PluginError("not-found", `Unknown plugin ${id}.`);
-    return (await this.registry.getConfig(id)) ?? null;
+    return (await this.configRegistryOf(id).getConfig(id)) ?? null;
   }
 
   /** Manual restart; also resets the failure backoff. */
@@ -1067,10 +1245,16 @@ export class PluginHost {
     manifest: PluginManifest;
     record: PackageRecord | null;
     source: "builtin" | "package";
+    scope: PluginScope;
   } | null {
     const entry = this.entries.get(id);
     return entry
-      ? { manifest: entry.manifest, record: entry.record, source: entry.source }
+      ? {
+          manifest: entry.manifest,
+          record: entry.record,
+          source: entry.source,
+          scope: entry.scope,
+        }
       : null;
   }
 
@@ -1103,6 +1287,7 @@ export class PluginHost {
           version: entry.manifest.version,
           description: entry.manifest.description,
           source: entry.source,
+          scope: entry.scope,
           hash: entry.hash,
         },
         enabled: isEnabled,

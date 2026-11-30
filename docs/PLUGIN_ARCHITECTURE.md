@@ -31,10 +31,15 @@ browser ── HTTP / SSE (local) or encrypted relay (remote) ──┐
 codex-deck process (main home)          forked runtime (another home)
   PluginHost(main home)                   PluginHost(that home)
     built-ins + packages                    built-ins + packages
+    + global plugins                        + global plugins
     event bus, services, UI store           event bus, services, UI store
          │                                       │
    <main home>/codex-deck/                 <other home>/codex-deck/
      runner.lock, plugin-registry.json, plugins/, plugin-cache/, plugin-data/
+         │                                       │
+         └──────── <main home>/codex-deck/global/ ┘
+                    runner.lock (main-home processes only), plugin-registry.json,
+                    plugins/, plugin-cache/, plugin-data/
 ```
 
 - **One host per Codex home per process.** `api/server/create-server.ts`
@@ -57,6 +62,42 @@ codex-deck process (main home)          forked runtime (another home)
   children) that inject `lease` therefore run only in the runner; everything
   else runs in every process (passive plugins). Changes publish
   `runner/changed`.
+- **Global plugins** are shared by every home (next section).
+
+## Global plugins
+
+A global plugin is installed once for every Codex home. Its files live under
+`<main home>/codex-deck/global/`, laid out like a home's folder
+(`api/plugins/paths.ts`).
+
+- **Every home runs it.** Each home's host is created with
+  `global: { deckDir }` and loads the global packages (a second
+  `PackageLoader` over `global/plugins` and `global/plugin-cache`) and the
+  built-ins whose metadata says `scope: "global"`. Each home's process runs
+  its own unit, with its own `ctx.home` and core services, so a global plugin
+  sees every home's sessions. `ctx.plugin.scope` is `"global"`.
+- **Shared files.** Storage, secrets, `dataDir`, toggles and statuses resolve
+  to `global/plugin-data/<id>/` (`PluginHost.dataRootOf`, and the UI store
+  resolves its root per plugin); configuration lives in
+  `global/plugin-registry.json`. Memory and events stay per process, exactly
+  as between the processes of one home.
+- **Per-home enablement.** Whether a global plugin runs in a home is that
+  home's registry entry (enabled unless `enabled: false`), so a home can
+  disable it for itself.
+- **One id, one plugin.** `POST /install` with `scope: "global"` refuses an id
+  any home (from the main config's catalog) has installed, and a home install
+  refuses an id installed globally (`conflict`). Should both exist on disk,
+  the host runs the global one and reports the home copy in `packageErrors`.
+  Uninstalling a global plugin removes its package, data, snapshots and global
+  configuration, and drops the plugin from every home's registry.
+- **The global runner.** `global/runner.lock` is contested only by processes
+  of the main home (`runnerLock` for the forked runtimes is off). Its holder
+  provides `globalLease`, for work that must run once for all homes: the
+  SpriteCubby office runner, for example, so the office always runs against
+  the main home.
+- **Background runtimes.** A home runtime starts in the background when the
+  home has a package to run: its own, or a global package it has not
+  disabled.
 
 ## The host
 
@@ -90,7 +131,8 @@ codex-deck process (main home)          forked runtime (another home)
   (`plugin-data/<id>/secrets.json`), `dataDir` (`plugin-data/<id>/files/`), a
   proxy-aware `fetch` (`api/plugins/fetch.ts`) and a Hono app for routes.
 - **Registry.** `api/plugins/registry.ts` keeps enablement and configuration in
-  `<home>/codex-deck/plugin-registry.json`.
+  `<home>/codex-deck/plugin-registry.json` (the configuration of global
+  plugins in `global/plugin-registry.json`).
 
 ### Packages
 
@@ -142,20 +184,20 @@ runner events.
 
 ## Built-in plugins
 
-| Built-in                                                                              | Server side                                                                                                            | Client side                                                                                                          |
-| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `codex-deck.core` (required)                                                          | `sessions`, `codexSessions`, `chat`, `codex`, `systemPrompt` (`api/plugins/core/`)                                     | none                                                                                                                 |
-| `codex-deck.manager` (required)                                                       | none (uses the plugin HTTP API)                                                                                        | the Plugins window                                                                                                   |
-| `codex-deck.sessions` (required)                                                      | none                                                                                                                   | the session list (left pane entry)                                                                                   |
-| `codex-deck.left-pane`, `codex-deck.right-pane`                                       | none                                                                                                                   | the layouts of both sides                                                                                            |
-| `codex-deck.terminal`, `.workflow`, `.files`, `.git`, `.hooks`                        | their HTTP routes, read-only services and events (`builtin-plugins/*/server.ts`)                                       | their panes                                                                                                          |
-| `codex-deck.tasks`, `.skills`, `.process`                                             | none                                                                                                                   | right-pane tools                                                                                                     |
-| `codex-deck.diagnostics`, `.daybreak`, `.experimental`, `.recap`, `.usage`, `.memory` | routes over the `codex` facade                                                                                         | views and commands (Memory also fills the `memory.settings` slot)                                                    |
-| `codex-deck.translation`                                                              | translation routes                                                                                                     | none                                                                                                                 |
-| `codex-deck.turn-changes`                                                             | the `codex-deck.turn-changes` service over `sessions.items` (per-session cache)                                        | the `session.turn-end` file card and the Changes right pane                                                          |
-| `codex-deck.export`                                                                   | none                                                                                                                   | transcript export                                                                                                    |
-| `codex-deck.computer-use`, `.browser-use`                                             | a service of the same name over the native helper and the browser bridge (`builtin-plugins/own/`)                      | settings pages ([computer use](COMPUTER_USE.md))                                                                     |
-| `codex-deck.spritecubby`                                                              | the office runner (runner only), a service, and the token-guarded bridge routes the office plugin drives Codex through | the SpriteCubby left pane and center view, a settings page, a `session.toolbar` chip ([SpriteCubby](SPRITECUBBY.md)) |
+| Built-in                                                                              | Server side                                                                                                                   | Client side                                                                                                          |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `codex-deck.core` (required)                                                          | `sessions`, `codexSessions`, `chat`, `codex`, `systemPrompt` (`api/plugins/core/`)                                            | none                                                                                                                 |
+| `codex-deck.manager` (required)                                                       | none (uses the plugin HTTP API)                                                                                               | the Plugins window                                                                                                   |
+| `codex-deck.sessions` (required)                                                      | none                                                                                                                          | the session list (left pane entry)                                                                                   |
+| `codex-deck.left-pane`, `codex-deck.right-pane`                                       | none                                                                                                                          | the layouts of both sides                                                                                            |
+| `codex-deck.terminal`, `.workflow`, `.files`, `.git`, `.hooks`                        | their HTTP routes, read-only services and events (`builtin-plugins/*/server.ts`)                                              | their panes                                                                                                          |
+| `codex-deck.tasks`, `.skills`, `.process`                                             | none                                                                                                                          | right-pane tools                                                                                                     |
+| `codex-deck.diagnostics`, `.daybreak`, `.experimental`, `.recap`, `.usage`, `.memory` | routes over the `codex` facade                                                                                                | views and commands (Memory also fills the `memory.settings` slot)                                                    |
+| `codex-deck.translation`                                                              | translation routes                                                                                                            | none                                                                                                                 |
+| `codex-deck.turn-changes`                                                             | the `codex-deck.turn-changes` service over `sessions.items` (per-session cache)                                               | the `session.turn-end` file card and the Changes right pane                                                          |
+| `codex-deck.export`                                                                   | none                                                                                                                          | transcript export                                                                                                    |
+| `codex-deck.computer-use`, `.browser-use`                                             | a service of the same name over the native helper and the browser bridge (`builtin-plugins/own/`)                             | settings pages ([computer use](COMPUTER_USE.md))                                                                     |
+| `codex-deck.spritecubby` (global)                                                     | the office runner (global runner only), a service, and the token-guarded bridge routes the office plugin drives Codex through | the SpriteCubby left pane and center view, a settings page, a `session.toolbar` chip ([SpriteCubby](SPRITECUBBY.md)) |
 
 The core gets its dependencies (`CoreDeps` in `api/plugins/core/types.ts`)
 from the server: session reads, sends and compaction with a `validate` hook
@@ -169,15 +211,15 @@ manager stays a process-wide singleton, so claim-write ownership and
 
 ## Built-in versus package plugins
 
-|                | Built-in                                            | Package                                                   |
-| -------------- | --------------------------------------------------- | --------------------------------------------------------- |
-| Code           | Bundled with Codex Deck (`builtin-plugins/`)        | `<home>/codex-deck/plugins/<id>/`, loaded from a snapshot |
-| Id             | `codex-deck.*`                                      | Any other valid id equal to the folder name               |
-| Server context | The same `PluginContext`                            | The same `PluginContext`                                  |
-| Service names  | Any                                                 | `<id>` or `<id>.<name>`                                   |
-| Client module  | A bundled dynamic import; React components          | Fetched as JSON, imported from a Blob URL; mountables     |
-| Enablement     | Optional ones can be disabled; required ones cannot | Enabled on install; can be disabled or uninstalled        |
-| Updates        | With Codex Deck                                     | On file change, without a version bump                    |
+|                | Built-in                                            | Package                                                                               |
+| -------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Code           | Bundled with Codex Deck (`builtin-plugins/`)        | `<home>/codex-deck/plugins/<id>/` (or `global/plugins/<id>/`), loaded from a snapshot |
+| Id             | `codex-deck.*`                                      | Any other valid id equal to the folder name                                           |
+| Server context | The same `PluginContext`                            | The same `PluginContext`                                                              |
+| Service names  | Any                                                 | `<id>` or `<id>.<name>`                                                               |
+| Client module  | A bundled dynamic import; React components          | Fetched as JSON, imported from a Blob URL; mountables                                 |
+| Enablement     | Optional ones can be disabled; required ones cannot | Enabled on install; can be disabled or uninstalled                                    |
+| Updates        | With Codex Deck                                     | On file change, without a version bump                                                |
 
 ## UI state
 
@@ -245,5 +287,6 @@ context and system prompt once, for its own thread.
 4. Exclusive resources keep their ownership rules (terminal claim-write); the
    host, bus, service registry and singletons stay safe for concurrent callers.
 5. Each home has its own host, registry, storage and runner; nothing resolves
-   across homes through request parameters.
+   across homes through request parameters. Global plugins share files under
+   the main home's `global/` folder, never in-memory state or events.
 6. Local mode and remote mode expose the same plugin behaviour.

@@ -378,8 +378,18 @@ export interface ToastInput {
   durationMs?: number;
 }
 
+/** Where `ctx.navigate.session` opens a session. */
+export interface NavigateSessionOptions {
+  /**
+   * The Codex home the session belongs to, when it may not be the page's
+   * (a global plugin's work can live in another home). The page switches to
+   * that home first.
+   */
+  homeId?: string;
+}
+
 export interface ClientNavigate {
-  session(threadId: string): void;
+  session(threadId: string, options?: NavigateSessionOptions): void;
   /** Open a pane by id (own panes first) or pane key; false when unknown. */
   pane(side: PaneSide, id: string): boolean;
   /** Open one of this plugin's views (or a view key) as a dialog. */

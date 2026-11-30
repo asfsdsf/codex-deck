@@ -1,9 +1,10 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { access, readdir } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ResolvedCodexHome } from "./codex-home-registry";
 import { equalCodexProxyConfig } from "./codex-proxy";
 import { PLUGIN_MANIFEST_FILE } from "./plugins/manifest";
+import { globalPluginDeckDir } from "./plugins/paths";
 import {
   CODEX_HOME_RUNTIME_CHILD_ENV,
   CODEX_HOME_RUNTIME_MAIN_HOME_ENV,
@@ -49,26 +50,63 @@ function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Whether `<home>/codex-deck/plugins` holds at least one package plugin. */
-async function hasPackagePlugins(homePath: string): Promise<boolean> {
-  const pluginsDir = join(homePath, "codex-deck", "plugins");
+/** The ids of the package plugins in `<deckDir>/plugins`. */
+async function packagePluginIds(deckDir: string): Promise<string[]> {
+  const pluginsDir = join(deckDir, "plugins");
   let entries;
   try {
     entries = await readdir(pluginsDir, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
+  const ids: string[] = [];
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
     try {
       await access(join(pluginsDir, entry.name, PLUGIN_MANIFEST_FILE));
-      return true;
+      ids.push(entry.name);
     } catch {
       // Not a plugin package.
     }
   }
-  return false;
+  return ids;
+}
+
+/** The plugins a home's registry disables. */
+async function disabledPlugins(homePath: string): Promise<Set<string>> {
+  try {
+    const document = JSON.parse(
+      await readFile(
+        join(homePath, "codex-deck", "plugin-registry.json"),
+        "utf8",
+      ),
+    ) as { plugins?: Record<string, { enabled?: unknown }> };
+    return new Set(
+      Object.entries(document.plugins ?? {})
+        .filter(([, entry]) => entry?.enabled === false)
+        .map(([id]) => id),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Whether a home has package plugins to run: its own, or global ones (in
+ * `globalDeckDir`) it has not disabled.
+ */
+async function hasPackagePlugins(
+  homePath: string,
+  globalDeckDir: string | null,
+): Promise<boolean> {
+  if ((await packagePluginIds(join(homePath, "codex-deck"))).length)
+    return true;
+  if (!globalDeckDir) return false;
+  const global = await packagePluginIds(globalDeckDir);
+  if (!global.length) return false;
+  const disabled = await disabledPlugins(homePath);
+  return global.some((id) => !disabled.has(id));
 }
 
 function hasExited(child: ChildProcess): boolean {
@@ -217,7 +255,10 @@ export class CodexHomeRuntimeManager {
     await Promise.all(stopped);
   }
 
-  /** Package plugins must run even if no browser has opened their home. */
+  /**
+   * Package plugins (the home's own and the global ones it runs) must run
+   * even if no browser has opened their home.
+   */
   public async startBackgroundHomes(): Promise<void> {
     this.backgroundActive = true;
     if (!this.backgroundTimer) {
@@ -235,7 +276,15 @@ export class CodexHomeRuntimeManager {
         .filter((home) => home.available)
         .map(async (home) => {
           try {
-            if ((await hasPackagePlugins(home.path)) && this.backgroundActive)
+            if (
+              (await hasPackagePlugins(
+                home.path,
+                this.mainCodexHome
+                  ? globalPluginDeckDir(this.mainCodexHome)
+                  : null,
+              )) &&
+              this.backgroundActive
+            )
               await this.getOrStartRuntime(home);
           } catch (error) {
             console.error(

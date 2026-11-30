@@ -10,6 +10,7 @@ import { serviceTierAvailable } from "../service-tiers";
 import { registerReviewRoutes } from "./review-routes";
 import { registerExtensionRoutes } from "./extension-routes";
 import { PluginHost } from "../plugins/host";
+import { globalPluginDeckDir } from "../plugins/paths";
 import { PluginError } from "../plugins/errors";
 import { FirstMessageJobs } from "../plugins/first-message";
 import { createPluginIngest, createRolloutTurnEnds } from "../plugins/ingest";
@@ -2402,6 +2403,14 @@ export function createServer(options: ServerOptions) {
       options.conversationHoverCodexHome ? pluginCodexHomes() : null,
     ),
     deckDir: join(getCodexDir(), "codex-deck"),
+    // Plugins shared by every home live in the main home; only its processes
+    // contest the global runner, so work done once for all homes runs there.
+    global: {
+      deckDir: globalPluginDeckDir(
+        options.conversationHoverCodexHome ?? getCodexDir(),
+      ),
+      runnerLock: options.conversationHoverCodexHome ? false : { port },
+    },
     builtins: [
       coreBuiltin(coreDeps),
       ...DECK_BUILTIN_PLUGINS.map((meta) => ({
@@ -5575,6 +5584,12 @@ export function createServer(options: ServerOptions) {
     firstMessage: pluginFirstMessage,
     deckDir: join(getCodexDir(), "codex-deck"),
     homeId: pluginHost.home.id,
+    homes: () =>
+      pluginCodexHomes().map((home) => ({
+        id: home.id,
+        label: home.label,
+        path: home.path,
+      })),
     ingest: pluginIngest,
   });
   registerIdeContextRoutes(app);

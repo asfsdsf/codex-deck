@@ -24,6 +24,7 @@ use the test kit.
 - [Services](#services)
 - [Guarded submissions](#guarded-submissions)
 - [The runner lease and passive processes](#the-runner-lease-and-passive-processes)
+- [Global plugins](#global-plugins)
 - [Storage, secrets and `dataDir`](#storage-secrets-and-datadir)
 - [Errors](#errors)
 - [Lifecycle](#lifecycle)
@@ -216,11 +217,11 @@ export default {
 
 | Member                                         | Purpose                                                                                               |
 | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `plugin`                                       | `{ id, name, version, description, source: "builtin" \| "package", hash }`                            |
+| `plugin`                                       | `{ id, name, version, description, source: "builtin" \| "package", scope: "home" \| "global", hash }` |
 | `home`                                         | The Codex home this process serves: `{ id, path, label, isMain }`.                                    |
 | `config`                                       | The parsed configuration.                                                                             |
 | `signal`                                       | Aborted when the plugin stops.                                                                        |
-| `dataDir`                                      | A private directory, `<home>/codex-deck/plugin-data/<id>/files`.                                      |
+| `dataDir`                                      | A private directory, `plugin-data/<id>/files` of the plugin's [scope](#global-plugins).               |
 | `logger`                                       | `debug`, `info`, `warn`, `error(message, data?)`; shown under **Logs** in the plugin manager.         |
 | `effect(setup)`                                | Runs `setup` now; the disposer it returns runs when the plugin stops (last in, first out).            |
 | `setTimeout(fn, ms)`, `setInterval`            | Timers that stop with the plugin. An interval never overlaps its own runs. Both return a disposer.    |
@@ -584,11 +585,48 @@ keep background automation from running twice, the processes share a
   [events stay in the process that published them](#known-limitations). A
   runner that must react to actions taken in a passive process reads them from
   storage (see the Auto recovery port, which polls every 15 seconds).
+- `lease` is per home: a [global plugin](#global-plugins) that injects it runs
+  that work once in every home. For work that must run once for all homes
+  (one office, one sync job), inject **`globalLease`** instead. Only processes
+  of the main home contest its lock (`<main home>/codex-deck/global/runner.lock`,
+  same timings), so that work always runs in a main-home process and sees the
+  main home's services. A home that disables the plugin does not take part;
+  disabling it in the main home stops its `globalLease` work everywhere.
+
+## Global plugins
+
+A plugin is installed either **for one Codex home** (`scope: "home"`) or
+**for all Codex homes** (`scope: "global"`, chosen when importing).
+
+|                  | Home plugin                              | Global plugin                                               |
+| ---------------- | ---------------------------------------- | ----------------------------------------------------------- |
+| Package          | `<home>/codex-deck/plugins/<id>/`        | `<main home>/codex-deck/global/plugins/<id>/`               |
+| Storage, secrets | `<home>/codex-deck/plugin-data/<id>/`    | `<main home>/codex-deck/global/plugin-data/<id>/`           |
+| Configuration    | `<home>/codex-deck/plugin-registry.json` | `<main home>/codex-deck/global/plugin-registry.json`        |
+| Enabled          | In that home's registry                  | Per home, in each home's registry (enabled unless disabled) |
+| Runs in          | That home's processes                    | Every home's processes, each with its own `ctx.home`        |
+
+- One id is one plugin: a home plugin and a global plugin cannot share an id.
+  Importing one when the other exists fails with `conflict` (for a global
+  import, a home plugin of that id in any Codex home blocks it). If both exist
+  on disk anyway, the global one runs and the home copy is listed under
+  `packageErrors`.
+- A global plugin's units in different homes share storage, secrets,
+  `dataDir`, toggles and statuses (thread ids are unique across homes), but
+  not memory or events: treat the homes like the several processes of one
+  home and keep shared state in storage. Work that must happen once takes
+  [`globalLease`](#the-runner-lease-and-passive-processes).
+- Built-ins can be global too (`scope: "global"` in their metadata). SpriteCubby
+  is: one office for every home.
+- A client module that opens a session of another home passes its home:
+  `ctx.navigate.session(threadId, { homeId })` switches the page to that home.
 
 ## Storage, secrets and `dataDir`
 
 Everything a plugin stores lives under `<home>/codex-deck/plugin-data/<id>/`
-and is shared by every process of the home. Uninstalling a package deletes it.
+and is shared by every process of the home; a [global plugin](#global-plugins)
+stores under `<main home>/codex-deck/global/plugin-data/<id>/`, shared by
+every home. Uninstalling a package deletes it.
 
 ### `ctx.storage`
 
@@ -728,20 +766,20 @@ export default {
 
 ### `ClientContext`
 
-| Member                                                                                | Purpose                                                                                              |
-| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `plugin`, `signal`, `effect(setup)`                                                   | As on the server; everything registered is released when the instance is disposed.                   |
-| `slots`, `views`, `panes`, `layouts`, `settings`, `commands`, `session`               | [Registrations](#registrations); each `register` returns a disposer.                                 |
-| `server.call(method, params?, { signal? })`                                           | Call an exposed method of this plugin's own service (`<id>`).                                        |
-| `services.call(service, method, params?, { signal? })`                                | Call any exposed service method, typed for the built-in services.                                    |
-| `events.on(type, listener)`                                                           | Client events (`type`: a name, `"prefix/*"` or `"*"`); `listener(payload, event)`.                   |
-| `events.onPush(topic, listener)`                                                      | This plugin's `ctx.ui.push(topic, payload)` messages.                                                |
-| `events.onResync(listener)`                                                           | Events were missed (daemon restart, long sleep, hidden tab): reload your state.                      |
-| `notify.toast({ message, tone?, title?, durationMs? })`                               | A toast; 5 s by default (8 s for errors), `0` keeps it until dismissed.                              |
-| `navigate.session(threadId)`, `.pane(side, id)`, `.view(id, args?)`, `.settings(id?)` | Open a session, one of your panes, one of your views, or a settings page.                            |
-| `context.get()`, `context.subscribe(fn)`                                              | The `DeckContext`: `homeId`, `threadId`, `cwd`, `model`, `theme`, `mobile`, `visible`, `connection`. |
-| `state.get(key)`, `.set(key, value)`, `.subscribe(fn)`                                | Small JSON values in this browser's `localStorage`, per home and plugin, synced across tabs.         |
-| `assets.url`, `.text`, `.import`, `.style`                                            | [Package files](#assets).                                                                            |
+| Member                                                                                             | Purpose                                                                                                         |
+| -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `plugin`, `signal`, `effect(setup)`                                                                | As on the server; everything registered is released when the instance is disposed.                              |
+| `slots`, `views`, `panes`, `layouts`, `settings`, `commands`, `session`                            | [Registrations](#registrations); each `register` returns a disposer.                                            |
+| `server.call(method, params?, { signal? })`                                                        | Call an exposed method of this plugin's own service (`<id>`).                                                   |
+| `services.call(service, method, params?, { signal? })`                                             | Call any exposed service method, typed for the built-in services.                                               |
+| `events.on(type, listener)`                                                                        | Client events (`type`: a name, `"prefix/*"` or `"*"`); `listener(payload, event)`.                              |
+| `events.onPush(topic, listener)`                                                                   | This plugin's `ctx.ui.push(topic, payload)` messages.                                                           |
+| `events.onResync(listener)`                                                                        | Events were missed (daemon restart, long sleep, hidden tab): reload your state.                                 |
+| `notify.toast({ message, tone?, title?, durationMs? })`                                            | A toast; 5 s by default (8 s for errors), `0` keeps it until dismissed.                                         |
+| `navigate.session(threadId, { homeId? })`, `.pane(side, id)`, `.view(id, args?)`, `.settings(id?)` | Open a session (in another Codex home with `homeId`), one of your panes, one of your views, or a settings page. |
+| `context.get()`, `context.subscribe(fn)`                                                           | The `DeckContext`: `homeId`, `threadId`, `cwd`, `model`, `theme`, `mobile`, `visible`, `connection`.            |
+| `state.get(key)`, `.set(key, value)`, `.subscribe(fn)`                                             | Small JSON values in this browser's `localStorage`, per home and plugin, synced across tabs.                    |
+| `assets.url`, `.text`, `.import`, `.style`                                                         | [Package files](#assets).                                                                                       |
 
 Service calls reject with an `Error` carrying the server's message (calls that
 turned into jobs reject with a `PluginServiceError` that also has `code`).
@@ -1045,6 +1083,7 @@ show the rest: settings validation, tip actions, and a passive process
 | `services`              | Fake services by name: an object, a caller factory, or `{ impl, expose }`              |
 | `plugins`               | Further plugins, `[{ id, definition }]` (for example a real dependency)                |
 | `runner`                | Whether the host holds the `lease` (default `true`; `false` tests the passive process) |
+| `globalRunner`          | Whether the host holds `globalLease` (default: `runner`)                               |
 | `home`, `now`, `timing` | The home, clock and host timings (for example `{ maxAttempts: 1 }`)                    |
 
 The harness:
@@ -1069,23 +1108,31 @@ pieces in a browser against a built Codex Deck.
 ## Installing, updating and uninstalling
 
 - **Import.** **Plugins → Import plugin folder**, choose the package folder,
-  review its files and choose **Install plugin**. The package is copied to
-  `<home>/codex-deck/plugins/<id>/` of the selected Codex home and enabled.
-- **Update.** Import a folder with the same id (**Replace**), or edit the
-  installed files: changes load automatically. Storage, secrets and toggles
-  are kept.
+  review its files, then choose **Import for all Codex homes** (copied to
+  `<main home>/codex-deck/global/plugins/<id>/`, see
+  [Global plugins](#global-plugins)) or **Import for this Codex home** (copied
+  to `<home>/codex-deck/plugins/<id>/` of the selected home). It is enabled
+  right away. An id that a plugin of the other kind already uses is refused
+  with a message saying where it is installed.
+- **Update.** Import a folder with the same id where it is installed (the
+  highlighted choice), or edit the installed files: changes load
+  automatically. Storage, secrets and toggles are kept.
 - **Develop.** Link your working folder into `<home>/codex-deck/plugins/<id>`
   (the folder name must be the id). Every save reloads the server half and the
   client half.
 - **Manage.** The plugin's details offer **Enable**/**Disable**, **Restart**,
   **Logs**, the last error, the package source and **Uninstall**. Built-ins
-  can be disabled (except the required ones) but not uninstalled.
+  can be disabled (except the required ones) but not uninstalled. A global
+  plugin is marked **All homes**; **Disable in this home** affects only the
+  home you are in.
 - **Uninstall** removes the package (a linked folder is only unlinked), its
   enablement and configuration, its load snapshots and everything under
-  `plugin-data/<id>/`.
-- **Other homes.** Each Codex home has its own plugins. A home other than the
-  main one runs its plugins in its own Codex Deck process, which starts in the
-  background as soon as the home has an installed package, even before a
+  `plugin-data/<id>/`. For a global plugin (**Uninstall from all homes**)
+  that is every home's copy, data and choice to disable it.
+- **Other homes.** Each Codex home has its own plugins, plus the global ones.
+  A home other than the main one runs its plugins in its own Codex Deck
+  process, which starts in the background as soon as the home has a package
+  to run (its own, or a global one it has not disabled), even before a
   browser opens that home.
 
 ## Known limitations

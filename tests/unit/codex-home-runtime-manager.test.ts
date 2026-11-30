@@ -497,3 +497,54 @@ test("stop terminates a runtime that is still starting", async (t) => {
   const response = await pending;
   assert.equal(response.status, 502);
 });
+
+test("global package plugins start every home that has not disabled them", async (t) => {
+  const { mkdir, readFile } = await import("node:fs/promises");
+  const { existsSync } = await import("node:fs");
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-global-home-"));
+  const entryPath = join(root, "runtime.mjs");
+  const marker = join(root, "started.txt");
+  await writeFile(
+    entryPath,
+    `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)},process.env.CODEX_HOME);\nprocess.on('message',()=>{});\nprocess.send({type:'codex-home-runtime-ready'});\nprocess.on('disconnect',()=>process.exit(0));`,
+  );
+  const mainHome = join(root, "main");
+  const home: ResolvedCodexHome = {
+    id: "other",
+    label: "Other",
+    path: join(root, "other"),
+    isMain: false,
+    available: true,
+    unavailableReason: null,
+  };
+  const manager = new CodexHomeRuntimeManager([home], entryPath, mainHome);
+  t.after(async () => {
+    await manager.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+  const pluginDir = join(mainHome, "codex-deck", "global", "plugins", "shared");
+  await mkdir(pluginDir, { recursive: true });
+  await writeFile(
+    join(pluginDir, "plugin.json"),
+    JSON.stringify({
+      id: "shared",
+      name: "Shared",
+      version: "1.0.0",
+      description: "Global fixture",
+      server: "server.mjs",
+    }),
+  );
+  // Disabled in this home: nothing to run there.
+  await mkdir(join(home.path, "codex-deck"), { recursive: true });
+  const registry = join(home.path, "codex-deck", "plugin-registry.json");
+  await writeFile(
+    registry,
+    JSON.stringify({ plugins: { shared: { enabled: false } } }),
+  );
+  await manager.startBackgroundHomes();
+  assert.equal(existsSync(marker), false);
+
+  await writeFile(registry, JSON.stringify({ plugins: {} }));
+  await manager.startBackgroundHomes();
+  assert.equal(await readFile(marker, "utf8"), home.path);
+});

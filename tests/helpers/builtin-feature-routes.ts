@@ -25,6 +25,15 @@ export function registerBuiltinPluginRoutes(
   for (const [id, definition] of Object.entries(definitions)) {
     const routes = new Hono();
     const ctx = {
+      plugin: {
+        id,
+        name: id,
+        version: "0.0.0",
+        description: id,
+        source: "builtin",
+        scope: "home",
+        hash: "builtin",
+      },
       routes,
       signal: new AbortController().signal,
       home: { id: "main", path: "/codex-home", label: "Main", isMain: true },

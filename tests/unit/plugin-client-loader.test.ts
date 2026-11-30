@@ -26,6 +26,7 @@ function snapshot(
       version: "1.0.0",
       description: "",
       source,
+      scope: "home",
       hash: "h1",
     },
     enabled: true,

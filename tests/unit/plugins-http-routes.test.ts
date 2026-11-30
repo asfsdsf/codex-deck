@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -50,7 +57,11 @@ interface Setup {
 async function setup(
   t: test.TestContext,
   builtins: BuiltinPlugin[] = [],
-  options: { callWaitMs?: number } = {},
+  options: {
+    callWaitMs?: number;
+    /** Global plugins in `<home>/codex-deck/global`, and the other homes. */
+    global?: { homes?: Array<{ id: string; label: string; path: string }> };
+  } = {},
 ): Promise<Setup> {
   const home = await mkdtemp(join(tmpdir(), "plugins-http-"));
   const deckDir = join(home, "codex-deck");
@@ -58,6 +69,7 @@ async function setup(
     home: { id: "main", path: home, label: "Test", isMain: true },
     deckDir,
     builtins,
+    ...(options.global ? { global: { deckDir: join(deckDir, "global") } } : {}),
     watch: false,
     runnerLock: false,
     logs: new PluginLogs({ console: false }),
@@ -77,6 +89,14 @@ async function setup(
     deckDir,
     homeId: "main",
     callWaitMs: options.callWaitMs,
+    ...(options.global
+      ? {
+          homes: () => [
+            { id: "main", label: "Main", path: home },
+            ...(options.global?.homes ?? []),
+          ],
+        }
+      : {}),
   });
   return {
     home,
@@ -811,4 +831,116 @@ test("install reads the registry file written by the host", async (t) => {
   assert.equal(plugin.state.kind, "disabled");
   // A disabled package keeps its files and serves its client module.
   assert.equal((await s.call("GET", "/pkg-demo/client")).status, 200);
+});
+
+test("install for all homes uses the global folder; ids may not be shared across scopes", async (t) => {
+  const otherHome = await mkdtemp(join(tmpdir(), "plugins-http-other-"));
+  t.after(() => rm(otherHome, { recursive: true, force: true }));
+  const s = await setup(t, [], {
+    global: { homes: [{ id: "other", label: "Other", path: otherHome }] },
+  });
+  const globalDir = join(s.deckDir, "global");
+
+  const installed = await s.call("POST", "/install", {
+    files: packageFiles("1.0.0", "g1"),
+    scope: "global",
+  });
+  assert.equal(installed.status, 200, installed.text);
+  assert.equal(installed.body.plugin.info.scope, "global");
+  assert.equal(installed.body.plugin.state.kind, "active");
+  assert.ok(
+    await exists(join(globalDir, "plugins", "pkg-demo", "plugin.json")),
+  );
+  assert.equal(await exists(join(s.deckDir, "plugins", "pkg-demo")), false);
+  assert.match((await s.call("GET", "/pkg-demo/client")).body.code, /g1/);
+
+  // The same id for this home only conflicts with the global plugin.
+  const home = await s.call("POST", "/install", {
+    files: packageFiles("1.1.0", "h1"),
+  });
+  assert.equal(home.status, 409, home.text);
+  assert.match(home.body.error, /already installed for all Codex homes/);
+  assert.equal(await exists(join(s.deckDir, "plugins", "pkg-demo")), false);
+
+  // Importing it for all homes again replaces it there.
+  const replaced = await s.call("POST", "/install", {
+    files: packageFiles("1.1.0", "g2"),
+    scope: "global",
+  });
+  assert.equal(replaced.status, 200, replaced.text);
+  assert.equal(replaced.body.plugin.info.version, "1.1.0");
+
+  // Secrets and data of a global plugin are global.
+  await s.call("PUT", "/pkg-demo/secrets", { secrets: { token: "x" } });
+  assert.ok(
+    await exists(join(globalDir, "plugin-data", "pkg-demo", "secrets.json")),
+  );
+
+  // A home's choice to disable it goes when the plugin is uninstalled.
+  await s.call("POST", "/pkg-demo/enabled", { enabled: false });
+  await mkdir(join(otherHome, "codex-deck"), { recursive: true });
+  await writeFile(
+    join(otherHome, "codex-deck", "plugin-registry.json"),
+    JSON.stringify({ plugins: { "pkg-demo": { enabled: false } } }),
+  );
+  const removed = await s.call("DELETE", "/pkg-demo");
+  assert.deepEqual(removed.body, { ok: true });
+  assert.equal(await exists(join(globalDir, "plugins", "pkg-demo")), false);
+  assert.equal(await exists(join(globalDir, "plugin-data", "pkg-demo")), false);
+  assert.equal((await s.host.registry.read())["pkg-demo"], undefined);
+  assert.deepEqual(
+    JSON.parse(
+      await readFile(
+        join(otherHome, "codex-deck", "plugin-registry.json"),
+        "utf8",
+      ),
+    ).plugins,
+    {},
+  );
+
+  // A home plugin of the id, here or in another home, blocks a global import.
+  await mkdir(join(otherHome, "codex-deck", "plugins", "pkg-demo"), {
+    recursive: true,
+  });
+  await writeFile(
+    join(otherHome, "codex-deck", "plugins", "pkg-demo", "plugin.json"),
+    "{}",
+  );
+  const blocked = await s.call("POST", "/install", {
+    files: packageFiles("1.0.0", "g3"),
+    scope: "global",
+  });
+  assert.equal(blocked.status, 409, blocked.text);
+  assert.match(blocked.body.error, /the Codex home Other/);
+  assert.equal(await exists(join(globalDir, "plugins", "pkg-demo")), false);
+
+  const local = await s.call("POST", "/install", {
+    files: packageFiles("1.0.0", "h2"),
+  });
+  assert.equal(local.status, 200, local.text);
+  assert.equal(local.body.plugin.info.scope, "home");
+  const both = await s.call("POST", "/install", {
+    files: packageFiles("1.0.0", "g4"),
+    scope: "global",
+  });
+  assert.equal(both.status, 409);
+  assert.match(both.body.error, /the Codex homes Main, Other/);
+  assert.equal(
+    (
+      await s.call("POST", "/install", {
+        files: packageFiles("1", "x"),
+        scope: "all",
+      })
+    ).status,
+    400,
+  );
+});
+
+test("install for all homes is refused without global plugins", async (t) => {
+  const s = await setup(t);
+  const refused = await s.call("POST", "/install", {
+    files: packageFiles("1.0.0", "g1"),
+    scope: "global",
+  });
+  assert.equal(refused.status, 403, refused.text);
 });

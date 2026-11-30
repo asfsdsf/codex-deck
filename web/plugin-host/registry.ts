@@ -563,7 +563,7 @@ export class PluginClientRegistry {
   navigator(): DeckNavigator {
     const navigator = this.navigatorValue;
     return {
-      session: (threadId) => navigator?.session?.(threadId),
+      session: (threadId, options) => navigator?.session?.(threadId, options),
       pane: (side: PaneSide, key) => navigator?.pane?.(side, key) ?? false,
       view: (key, args) => navigator?.view?.(key, args),
       settings: (id) => navigator?.settings?.(id),

@@ -49,12 +49,21 @@ export interface PluginManifest {
 
 export type PluginSource = "builtin" | "package";
 
+/**
+ * Where a plugin is installed. A `home` plugin belongs to one Codex home. A
+ * `global` plugin is shared by every Codex home: its files, storage, secrets,
+ * `dataDir` and configuration live under `<main home>/codex-deck/global/`,
+ * and each home may still disable it for itself.
+ */
+export type PluginScope = "home" | "global";
+
 export interface PluginInfo {
   id: string;
   name: string;
   version: string;
   description: string;
   source: PluginSource;
+  scope: PluginScope;
   /** Content hash of the package files ("builtin" for built-ins). */
   hash: string;
 }
@@ -279,6 +288,12 @@ export interface PluginLease {
 /** Service name to interface. Built-ins and plugins add entries by merging. */
 export interface PluginServiceMap {
   lease: PluginLease;
+  /**
+   * Like `lease`, for work that must run once for all Codex homes: registered
+   * only in the one process of the main home that holds the global runner
+   * lock (`<main home>/codex-deck/global/runner.lock`).
+   */
+  globalLease: PluginLease;
 }
 
 export type ServiceName = keyof PluginServiceMap | (string & {});

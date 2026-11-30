@@ -11,6 +11,7 @@ import type {
   PluginEvent,
   PluginLogEntry,
   PluginManifest,
+  PluginScope,
   PluginSessionStatus,
   PluginSnapshot,
 } from "./types";
@@ -38,9 +39,14 @@ export interface PluginListResponse {
   >;
 }
 
-/** POST /install */
+/**
+ * POST /install. `scope: "global"` installs the package for every Codex home
+ * (`<main home>/codex-deck/global/plugins/<id>`); the default installs it for
+ * the requested home only. An id another scope already uses is a `conflict`.
+ */
 export interface PluginInstallRequest {
   files: Array<{ path: string; contentBase64: string }>;
+  scope?: PluginScope;
 }
 export interface PluginInstallResponse {
   plugin: PluginSnapshot;

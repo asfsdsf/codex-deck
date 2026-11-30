@@ -44,7 +44,8 @@ import type { ToastStore, ValueStore } from "./store";
 
 /** App actions behind `ctx.navigate`, keyed by registry keys. */
 export interface DeckNavigator {
-  session(threadId: string): void;
+  /** `homeId`: switch to that Codex home first when it is not the page's. */
+  session(threadId: string, options?: { homeId?: string }): void;
   pane(side: PaneSide, key: string): boolean;
   view(key: string, args?: string): void;
   settings(id: string): void;
@@ -514,8 +515,17 @@ export function createClientContext(
     },
 
     navigate: {
-      session(threadId) {
-        host.navigator().session(requireText(threadId, "threadId"));
+      session(threadId, options) {
+        const homeId =
+          typeof options?.homeId === "string" && options.homeId.trim()
+            ? options.homeId.trim()
+            : undefined;
+        host
+          .navigator()
+          .session(
+            requireText(threadId, "threadId"),
+            homeId && homeId !== host.homeId ? { homeId } : undefined,
+          );
       },
       pane(side, id) {
         const entries = host.stores.panes[side]?.getSnapshot() ?? [];

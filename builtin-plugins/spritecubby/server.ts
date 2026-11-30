@@ -45,12 +45,15 @@ import {
 /**
  * The SpriteCubby built-in's server half.
  *
- * Every Codex Deck process of a home answers the browser (settings, status,
- * the office's agents) from shared storage. Only the runner process (the
- * `lease` holder) prepares, starts, watches and stops the office, so two
- * processes never start two offices; it publishes what it does as `status`.
- * The browser asks for actions by writing `control`, which the runner picks
- * up within two seconds wherever the request arrived.
+ * The built-in is global: one office, with one set of settings, secrets and
+ * state, for every Codex home. Every Codex Deck process of every home answers
+ * the browser (settings, status, the office's agents) from that shared
+ * storage. Only the global runner (the `globalLease` holder, a process of the
+ * main home) prepares, starts, watches and stops the office, so two processes
+ * never start two offices; it publishes what it does as `status`. The
+ * browser asks for actions by writing `control`, which the runner picks up
+ * within two seconds wherever the request arrived. Without global plugins
+ * (tests) the plugin is the home's and its runner is the home's `lease`.
  */
 
 export interface SpriteCubbyServerOptions {
@@ -286,6 +289,7 @@ class OfficeRunner {
       ...this.status,
       ...patch,
       updatedAt: Date.now(),
+      homeId: this.ctx.home.id,
       log: this.logLines.slice(-60),
       bridge: {
         connected: seen.at !== null && Date.now() - seen.at < 30_000,
@@ -705,7 +709,8 @@ export function spritecubbyServer(
       });
 
       ctx.child({
-        inject: ["lease"],
+        // One office for every home: the runner of all homes starts it.
+        inject: [ctx.plugin.scope === "global" ? "globalLease" : "lease"],
         apply(run) {
           runnerHere = true;
           void run.effect(() => () => {

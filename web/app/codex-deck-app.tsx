@@ -488,13 +488,14 @@ function initialBuiltinSnapshot(): PluginReconcileSnapshot {
       (plugin) =>
         plugin.hasClient &&
         (!plugin.canDisable || plugin.manifest.id === "codex-deck.left-pane"),
-    ).map(({ manifest, canDisable }) => ({
+    ).map(({ manifest, canDisable, scope }) => ({
       info: {
         id: manifest.id,
         name: manifest.name,
         version: manifest.version,
         description: manifest.description,
         source: "builtin",
+        scope: scope ?? "home",
         hash: "builtin",
       },
       enabled: true,
@@ -10646,10 +10647,22 @@ export default function CodexDeckApp() {
   // `ctx.navigate`: the latest app state behind a stable navigator.
   const pluginNavigationRef = useRef<DeckNavigator | null>(null);
   pluginNavigationRef.current = {
-    session: (threadId) => {
+    session: (threadId, options) => {
       closePluginDialog();
       // Opening a session leaves a plugin's center view for the conversation.
       if (pluginMainEntry) setLeftPluginKey(null);
+      // A global plugin's session can live in another Codex home.
+      const homeId = options?.homeId;
+      if (homeId && homeId !== selectedCodexHomeId) {
+        const home = codexHomes.find((item) => item.id === homeId);
+        if (!home?.available) {
+          setInteractionError(
+            `The Codex home of this session (${home?.label ?? homeId}) is unavailable.`,
+          );
+          return;
+        }
+        handleSelectCodexHome(home.id);
+      }
       handleSelectSession(threadId);
     },
     pane: (side, key) => {
@@ -10687,7 +10700,8 @@ export default function CodexDeckApp() {
     if (!pluginRegistry) return;
     const navigation = pluginNavigationRef;
     pluginRegistry.setNavigator({
-      session: (threadId) => navigation.current?.session(threadId),
+      session: (threadId, options) =>
+        navigation.current?.session(threadId, options),
       pane: (side, key) => navigation.current?.pane(side, key) ?? false,
       view: (key, args) => navigation.current?.view(key, args),
       settings: (id) => navigation.current?.settings(id),
