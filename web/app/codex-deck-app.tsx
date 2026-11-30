@@ -200,6 +200,7 @@ import {
   type NewSessionCwdState,
   setNewSessionCwdFromUserInput,
 } from "../new-session-cwd-state";
+import { formatPathPlaceholder } from "../project-path-search";
 import { usePageVisibility } from "../hooks/use-page-visibility";
 import { useCodexMemories } from "../hooks/use-codex-memories";
 import { useIdeContext } from "../hooks/use-ide-context";
@@ -3762,7 +3763,7 @@ export default function CodexDeckApp() {
     [sessionToggles, sessionUi],
   );
 
-  const recentSessionProjects = useMemo(() => {
+  const sessionProjectsByActivity = useMemo(() => {
     const latest = new Map<string, number>();
     for (const session of sessions) {
       if (!session.project) continue;
@@ -3770,10 +3771,7 @@ export default function CodexDeckApp() {
       if (time > (latest.get(session.project) ?? -1))
         latest.set(session.project, time);
     }
-    return [...latest]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([project]) => project);
+    return [...latest].sort((a, b) => b[1] - a[1]).map(([project]) => project);
   }, [sessions]);
 
   useEffect(() => {
@@ -12853,11 +12851,11 @@ export default function CodexDeckApp() {
                       onChange={(event) =>
                         setWorkflowCreateProjectRoot(event.target.value)
                       }
-                      placeholder={
+                      placeholder={formatPathPlaceholder(
                         selectedWorkflowSummary?.projectRoot ||
-                        selectedWorkflowProject ||
-                        "Project path"
-                      }
+                          selectedWorkflowProject ||
+                          "Project path",
+                      )}
                       className="project-path-placeholder-tail min-w-0 flex-1 h-8 bg-zinc-800/40 text-zinc-200 text-[12px] rounded-lg border border-transparent px-2.5 placeholder:text-zinc-500 transition-colors hover:bg-zinc-800/60 focus:border-zinc-600 focus:bg-zinc-900 focus:outline-none"
                     />
                     <button
@@ -12883,7 +12881,7 @@ export default function CodexDeckApp() {
                           setNewSessionCwdFromUserInput(event.target.value),
                         )
                       }
-                      placeholder={newSessionPlaceholder}
+                      placeholder={formatPathPlaceholder(newSessionPlaceholder)}
                       className="project-path-placeholder-tail min-w-0 flex-1 h-8 bg-zinc-800/40 text-zinc-200 text-[12px] rounded-lg border border-transparent px-2.5 placeholder:text-zinc-500 transition-colors hover:bg-zinc-800/60 focus:border-zinc-600 focus:bg-zinc-900 focus:outline-none"
                     />
                     <button
@@ -12962,7 +12960,7 @@ export default function CodexDeckApp() {
                       }
                       onCreate={(cwd) => handleCreateSession(cwd)}
                       creating={creatingSession}
-                      recentProjects={recentSessionProjects}
+                      projects={sessionProjectsByActivity}
                       openRequested={newSessionPromptRequested}
                       onOpenRequestHandled={handleNewSessionPromptHandled}
                     />
