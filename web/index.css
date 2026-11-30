@@ -789,6 +789,16 @@ select option {
   background-color: var(--app-surface-main);
 }
 
+/* A left pane's center view covers the conversation, which stays laid out
+   (and keeps its scroll) but cannot be seen, focused or read underneath. */
+.pane-main[data-plugin-main] > :not(.plugin-main-view) {
+  visibility: hidden;
+}
+
+.plugin-main-view {
+  background-color: var(--app-surface-main);
+}
+
 .pane-right,
 .pane-header-right {
   background-color: var(--app-surface-side-pane);

@@ -347,6 +347,12 @@ export interface CreateCodexThreadInput {
    * the thread, so it also applies after resume, fork and compaction.
    */
   baseInstructions?: string;
+  /** Developer instructions Codex keeps with the thread (`thread/start`). */
+  developerInstructions?: string;
+  /** The thread's approval policy, for threads another app drives unattended. */
+  approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
+  /** The thread's sandbox mode. */
+  sandbox?: "read-only" | "workspace-write" | "danger-full-access";
 }
 
 export interface SendCodexMessageInput {
@@ -2183,6 +2189,12 @@ export class CodexAppServerClient {
     if (readOnly) this.applyReadOnlyThreadParams(params, activeConfig);
     if (typeof input.baseInstructions === "string" && input.baseInstructions) {
       params.baseInstructions = input.baseInstructions;
+    }
+    if (!readOnly) {
+      if (input.developerInstructions)
+        params.developerInstructions = input.developerInstructions;
+      if (input.approvalPolicy) params.approvalPolicy = input.approvalPolicy;
+      if (input.sandbox) params.sandbox = input.sandbox;
     }
 
     const result = readOnly

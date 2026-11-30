@@ -2287,6 +2287,28 @@ export function createServer(options: ServerOptions) {
     subscribe: () => ensureAppServerEventSourceSubscribed(),
     getTranslationCommand,
     deckUrl: () => `http://127.0.0.1:${port}`,
+    bindHost: () => hostname,
+    // SpriteCubby's office drives Codex sessions through this Codex Deck, the
+    // same way the Codex pane does (create-server owns the app-server).
+    codexDrive: {
+      createThread: (input) => getCodexAppServerClient().createThread(input),
+      sendMessage: (input) =>
+        getCodexAppServerClient().sendMessage({
+          ...input,
+          inheritModelSettings: !input.model && !input.effort,
+        }),
+      interruptThread: (threadId) =>
+        getCodexAppServerClient().interruptThread(threadId),
+      threadState: (threadId) =>
+        getCodexAppServerClient().getThreadState(threadId, null),
+      sessionExists: async (threadId) => (await sessionExists(threadId)).exists,
+      wakeConversation: (threadId) => {
+        for (const listener of conversationWakeListeners) listener(threadId);
+      },
+      manualAction: (threadId, kind) =>
+        pluginIngest.manualAction(threadId, kind),
+      subscribe: () => ensureAppServerEventSourceSubscribed(),
+    },
     panes: {
       resolveSessionProjectPath,
       resolveWorkflowProjectPath,

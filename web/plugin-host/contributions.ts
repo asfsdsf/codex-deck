@@ -54,6 +54,8 @@ export interface PluginPaneEntry extends PluginEntryBase {
   icon: IconSpec | null;
   order: number;
   component: UiPiece<ViewProps>;
+  /** Left panes: the center view shown while the pane is open, or null. */
+  main: UiPiece<ViewProps> | null;
   isolation: UiIsolation;
   requiresSession: boolean;
   /** Runs the plugin's `onOpen`; failures become toasts. */

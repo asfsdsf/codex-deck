@@ -56,8 +56,14 @@ test("built-in right panes register with their ids, titles, order and icons", ()
       ["terminal", "Terminal"],
       ["sessions", "Codex"],
       ["workflow", "Workflow"],
+      ["spritecubby", "SpriteCubby"],
     ],
   );
+  // SpriteCubby is a left pane with a center view, like Terminal and Workflow.
+  const spritecubby = registry.stores.sortedPanes.left
+    .getSnapshot()
+    .find((entry) => entry.key === "spritecubby");
+  assert.ok(spritecubby?.main);
   assert.equal(
     registry.stores.layout.left.getSnapshot()?.pluginId,
     "codex-deck.left-pane",

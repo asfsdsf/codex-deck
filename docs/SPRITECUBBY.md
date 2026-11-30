@@ -1,0 +1,151 @@
+# SpriteCubby
+
+SpriteCubby (a separate project) is a pixel-art office for coding
+agents: each agent is a character at a desk, rooms are project folders, and
+agents walk over to each other to talk. The **SpriteCubby** built-in
+(`codex-deck.spritecubby`) runs an office from SpriteCubby's own code and shows
+it in Codex Deck, next to Terminal, Codex and Workflow in the left pane.
+
+The office's Codex agents share their sessions with the Codex pane: either
+side can send, steer or stop, and you can jump from an agent to its
+conversation and back.
+
+- [Set it up](#set-it-up)
+- [Using it](#using-it)
+- [How the Codex sessions are shared](#how-the-codex-sessions-are-shared)
+- [Settings](#settings)
+- [How it fits together](#how-it-fits-together)
+- [Limits](#limits)
+
+## Set it up
+
+1. Choose **SpriteCubby** in the left pane.
+2. Say where SpriteCubby's code is:
+   - **Folder on this machine**: an existing checkout. Codex Deck runs it as
+     it is and never changes its files. A checkout without `dist/` is built
+     (`npm install`, `npm run build`) only when you choose **Build**, since
+     another office may be running from that same `dist/`.
+   - **Git repository**: a URL and, optionally, a branch, tag or commit.
+     Codex Deck clones it into its own folder
+     (`<home>/codex-deck/plugin-data/codex-deck.spritecubby/files/sources/`),
+     checks out the ref and builds it, again whenever the commit changes.
+     **Update** fetches the branch again.
+3. Choose **Start office**. The view shows each step and the build output
+   until the office is up.
+
+The office needs a SpriteCubby with embedding support (`--embed-key` and the
+`embed` and `providers.override` plugin features). An older checkout still
+runs, with a notice that jumping and sharing need a newer one.
+
+## Using it
+
+- **The office** fills the center. Its own left pane starts folded inside
+  Codex Deck; everything else works as it does on its own.
+- **The left pane** lists the office's agents by town, with their status and
+  what they are doing. Choosing an agent shows it in the office (switching
+  towns when needed); its message button opens its Codex session in the
+  Codex pane.
+- **In the office**, a selected Codex agent has a **Codex Deck** button above
+  its name tag, and its settings window says the session is shared. Both open
+  the session in the Codex pane.
+- **In the Codex pane**, a conversation that belongs to an office agent shows
+  a bar with the agent's name, town and activity, and **Show in office**.
+- `/spritecubby` opens the office.
+
+The office keeps running while Codex Deck restarts (a daemon update, a dev
+server reload): the next Codex Deck finds it and attaches again, and its
+agents keep working in between. **Stop** ends it.
+
+## How the Codex sessions are shared
+
+Codex lets one process write a thread at a time. Codex Deck's app-server holds
+that lock for every session the Codex pane has opened, so an office running
+`codex exec resume` on its own would be refused there (`thread … already has
+an active writer`).
+
+With **Share Codex sessions with the Codex pane** on (the default), Codex Deck
+installs the office plugin `codex-deck-bridge` into the office's data folder.
+It replaces the office's Codex provider while it runs
+(`ctx.providers.override("codex", …)`), so the office's Codex turns go to
+Codex Deck's own app-server:
+
+- A message an office agent receives (from you, another agent, a robot)
+  starts a turn through Codex Deck. The turn appears live in the Codex pane,
+  with the agent's template prompt attached as session context.
+- A turn started in the Codex pane appears in the office through its
+  transcript monitor; the office waits for it before it sends its own.
+- Steering a running turn and stopping it work from either side. An approval
+  the turn waits for is answered in the Codex pane; the office shows the
+  agent as waiting.
+- New office agents get a session Codex Deck starts for them, with no
+  approvals and full access, as the office's own Codex runs have.
+- A session Codex Deck does not know (another Codex home), or any turn while
+  Codex Deck cannot be reached, runs through the office's own `codex exec`
+  as before.
+
+Turn it off to have the office run `codex exec` itself.
+
+## Settings
+
+**Settings → SpriteCubby**:
+
+| Setting                                  | Meaning                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SpriteCubby code                         | A folder, or a Git repository with a branch, tag or commit.                                                                                                                                                                                                                              |
+| Data folder                              | Where the office keeps its towns and agents. Empty: a folder of this plugin. One office runs per folder.                                                                                                                                                                                 |
+| Port                                     | Empty: 41790, or the next free port.                                                                                                                                                                                                                                                     |
+| Who can open it                          | **Every device that reaches Codex Deck**: the office listens where Codex Deck listens, so phones and other computers that open Codex Deck see it too. **This machine only**: `127.0.0.1`. The office asks every client for its access token either way; Codex Deck hands it to the view. |
+| Start the office with Codex Deck         | Start (or attach to) the office when Codex Deck starts.                                                                                                                                                                                                                                  |
+| Share Codex sessions with the Codex pane | See [above](#how-the-codex-sessions-are-shared).                                                                                                                                                                                                                                         |
+
+The page also starts, stops, restarts, builds and updates the office, and
+shows its log.
+
+## How it fits together
+
+```text
+browser ─ Codex Deck page ──────────────── <iframe> office page (its own port)
+             │  SpriteCubby view                 │ postMessage "spritecubby.embed"
+             │  (hello + embed key, focus,       │ (ready, selection, open-session)
+             │   commands)                       │
+Codex Deck server                           SpriteCubby server (child process)
+  codex-deck.spritecubby                      office plugin codex-deck-bridge
+   runner: prepare, build, start, watch ◄──── /api/plugins/codex-deck.spritecubby/routes/bridge/*
+   bridge routes ──► Codex app-server          (token in connection.json)
+```
+
+- **Process.** Only the runner process of the Codex home (the `lease`
+  holder) prepares, starts and stops the office, so two Codex Deck processes
+  never start two offices. Every process answers the browser from shared
+  plugin storage (`settings`, `status`), and the browser's Start, Stop,
+  Restart, Build and Update requests reach the runner through storage within
+  two seconds. The office is started detached with `CODEX_HOME` set to the
+  home, `--token` and `--embed-key` (both kept in the plugin's secrets), and
+  `--allowed-host *` when it listens beyond this machine (the token still
+  guards every route).
+- **Embedding.** The view frames the office at the browser's own host name
+  and the office's port, opens it once with `?token=` (the office swaps it for
+  a cookie) and sends `hello` with the embed key. The office answers only a
+  verified host, at that host's origin. SpriteCubby's `docs/EMBEDDING.md`
+  describes the protocol.
+- **Bridge.** `office-plugin/host.js` calls `/bridge/hello`, `/threads`,
+  `/threads/:id`, `/threads/:id/turns` (`steer: true` steers),
+  `/threads/:id/interrupt` and the long-poll `/bridge/events`, all with the
+  bridge token. The events are the app-server's turn, item, status and
+  interaction events, reduced to what an office shows. A failure that cannot
+  have reached Codex answers 4xx (the office keeps the message); one that may
+  have (5xx, or no answer) is never resent.
+- **Generic pieces.** The center view uses the plugin API's left-pane
+  `main` view ([plugin guide](DECK_PLUGINS.md#registrations)), and
+  `createThread` accepts `approvalPolicy`, `sandbox` and
+  `developerInstructions`.
+
+## Limits
+
+- **Remote mode.** The remote server relays only Codex Deck's own API, so an
+  office cannot be shown through it. Open Codex Deck directly to see it.
+- **HTTPS.** A page served over HTTPS (a TLS proxy in front of Codex Deck)
+  cannot frame the office's plain HTTP; the view offers a new tab instead.
+- **Disabling the plugin** leaves a running office running. Stop it first.
+- **Several Codex Deck processes on one home** each run their own Codex
+  app-server; the office routes its turns through the runner's.

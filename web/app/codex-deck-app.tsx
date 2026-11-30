@@ -161,6 +161,7 @@ import {
 import LatestSessionMessageBox from "../components/latest-session-message-box";
 import type { LeftPaneProps } from "../../builtin-plugins/left-pane/left-pane";
 import PackagePane from "../plugins/package-pane";
+import PluginMainPane from "../plugins/plugin-main-pane";
 import RightPaneView from "../../builtin-plugins/right-pane/right-pane";
 import type {
   RightPaneMode,
@@ -591,6 +592,12 @@ const LEFT_PANE_MIN_WIDTH = 120;
 const LEFT_PANE_MAX_WIDTH = 1200;
 const LEFT_PANE_DEFAULT_WIDTH = 320;
 const LEFT_PANE_COLLAPSED_WIDTH = 48;
+/** Left pane entries the shell renders itself (the session list, Terminal, Workflow). */
+const SHELL_LEFT_PANE_KEYS: ReadonlySet<string> = new Set([
+  "sessions",
+  "terminal",
+  "workflow",
+]);
 const RIGHT_PANE_MIN_WIDTH = 120;
 const RIGHT_PANE_MAX_WIDTH = 1400;
 const RIGHT_PANE_DEFAULT_WIDTH = 520;
@@ -1784,8 +1791,20 @@ export default function CodexDeckApp() {
   const sessionUi = useReadable(pluginRegistry?.sessionUi ?? NO_SESSION_UI);
   const [leftPluginKey, setLeftPluginKey] = useState<string | null>(null);
   const leftPluginEntry = leftEntries.find(
-    (entry) => entry.key === leftPluginKey && entry.source !== "builtin",
+    (entry) =>
+      entry.key === leftPluginKey && !SHELL_LEFT_PANE_KEYS.has(entry.key),
   );
+  // A left pane with a main view shows it in the center while it is open.
+  // Each one stays mounted after it is first shown, so it keeps its state.
+  const pluginMainEntry = leftPluginEntry?.main ? leftPluginEntry : null;
+  const [mountedMainKeys, setMountedMainKeys] = useState<readonly string[]>([]);
+  const pluginMainKey = pluginMainEntry?.key ?? null;
+  useEffect(() => {
+    if (pluginMainKey)
+      setMountedMainKeys((keys) =>
+        keys.includes(pluginMainKey) ? keys : [...keys, pluginMainKey],
+      );
+  }, [pluginMainKey]);
   const terminalEnabled = leftEntries.some((entry) => entry.key === "terminal");
   const workflowEnabled = leftEntries.some((entry) => entry.key === "workflow");
   const filesEnabled =
@@ -6314,10 +6333,13 @@ export default function CodexDeckApp() {
 
   const selectLeftEntry = useCallback(
     (entry: PluginPaneEntry) => {
-      const builtin = entry.source === "builtin";
-      setLeftPluginKey(builtin ? null : entry.key);
-      if (!builtin) openLeftPane();
-      else if (entry.key === "workflow") handleSelectWorkflow();
+      const shell = SHELL_LEFT_PANE_KEYS.has(entry.key);
+      setLeftPluginKey(shell ? null : entry.key);
+      if (!shell) {
+        // On a phone the center view is the point; the drawer gets out of the way.
+        if (entry.main && isMobilePhone) setSidebarCollapsed(true);
+        else openLeftPane();
+      } else if (entry.key === "workflow") handleSelectWorkflow();
       else if (entry.key === "terminal") handleSelectTerminal();
       else handleSelectCodex();
       if (pluginRegistry) void entry.open(pluginRegistry.context.getSnapshot());
@@ -6328,6 +6350,7 @@ export default function CodexDeckApp() {
       handleSelectTerminal,
       handleSelectCodex,
       pluginRegistry,
+      isMobilePhone,
     ],
   );
 
@@ -10627,6 +10650,8 @@ export default function CodexDeckApp() {
   pluginNavigationRef.current = {
     session: (threadId) => {
       closePluginDialog();
+      // Opening a session leaves a plugin's center view for the conversation.
+      if (pluginMainEntry) setLeftPluginKey(null);
       handleSelectSession(threadId);
     },
     pane: (side, key) => {
@@ -13045,7 +13070,35 @@ export default function CodexDeckApp() {
         </LeftPane>
       )}
 
-      <main className="pane-main flex-1 overflow-hidden bg-zinc-950 flex flex-col">
+      <main
+        className="pane-main relative flex-1 overflow-hidden bg-zinc-950 flex flex-col"
+        data-plugin-main={pluginMainEntry ? "" : undefined}
+      >
+        {/* A left pane's center view covers the conversation, which stays
+            laid out underneath (hidden by CSS) and keeps its scroll. */}
+        {deckContext &&
+          mountedMainKeys.map((key) => {
+            const entry = leftEntries.find((item) => item.key === key);
+            if (!entry?.main) return null;
+            return (
+              <PluginMainPane
+                key={selectedCodexHomeId + ":" + key}
+                entry={entry}
+                context={deckContext}
+                shown={pluginMainEntry?.key === key}
+                onClose={() => setLeftPluginKey(null)}
+                controls={
+                  <>
+                    <ThemeToggleButton
+                      resolvedTheme={resolvedTheme}
+                      onToggleTheme={handleToggleTheme}
+                    />
+                    {expandRightPane}
+                  </>
+                }
+              />
+            );
+          })}
         {apiReady && (
           <OperationalNotices
             key={`${selectedCodexHomeId}:${activeComposerSessionId}`}

@@ -15,6 +15,8 @@ import type {
   BuiltinCodexRouteOptions,
   PaneServerDeps,
 } from "./server-context";
+import { spritecubbyServer } from "./spritecubby/server";
+import type { CodexDriveDeps } from "./spritecubby/bridge";
 import { terminalServer } from "./terminal/server";
 import { registerTranslationRoutes } from "./translation/server";
 import { turnChangesServer } from "./turn-changes/server";
@@ -29,6 +31,10 @@ export interface BuiltinServerOptions {
   deckUrl?: () => string | null;
   /** Backends of the pane built-ins; without them those built-ins are client-only. */
   panes?: PaneServerDeps;
+  /** Codex Deck's own Codex sessions, which SpriteCubby's office drives through its bridge. */
+  codexDrive?: CodexDriveDeps;
+  /** The interface this Codex Deck listens on. */
+  bindHost?: () => string;
 }
 
 /** The core `codex` facade of a plugin context. */
@@ -81,6 +87,11 @@ export function builtinServerDefinitions(
     },
     "codex-deck.computer-use": computerUseServer({ deckUrl: options.deckUrl }),
     "codex-deck.browser-use": browserUseServer({ deckUrl: options.deckUrl }),
+    "codex-deck.spritecubby": spritecubbyServer({
+      drive: options.codexDrive,
+      deckUrl: options.deckUrl ?? (() => null),
+      bindHost: options.bindHost ?? (() => "127.0.0.1"),
+    }),
     ...(options.panes ? paneServerDefinitions(options.panes) : {}),
   };
 }

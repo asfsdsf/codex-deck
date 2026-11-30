@@ -1,0 +1,12 @@
+{
+  "id": "codex-deck-bridge",
+  "name": "Codex Deck bridge",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "Installed by Codex Deck. Runs this office's Codex agents through Codex Deck, so the office and Codex Deck's Codex pane share one Codex session, and links each Codex agent to that pane.",
+  "priority": 0,
+  "requires": ["providers.override", "embed", "slots"],
+  "capabilities": ["providers:override", "embed", "office", "slots", "style"],
+  "host": "host.js",
+  "client": "client.js"
+}
