@@ -472,9 +472,11 @@ const NOT_LOADED: Readable<boolean> = {
   subscribe: () => () => {},
   getSnapshot: () => false,
 };
+// One object for every read: useSyncExternalStore needs a stable snapshot.
+const EMPTY_SESSION_UI: SessionUiSnapshot = {};
 const NO_SESSION_UI: Readable<SessionUiSnapshot> = {
   subscribe: () => () => {},
-  getSnapshot: () => ({}),
+  getSnapshot: () => EMPTY_SESSION_UI,
 };
 
 /**
