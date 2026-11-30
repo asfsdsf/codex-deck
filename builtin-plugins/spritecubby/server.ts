@@ -1,0 +1,728 @@
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type {
+  Json,
+  PluginContext,
+  PluginDefinition,
+  ServiceObject,
+} from "../../api/plugins/types";
+import { packageRoot } from "../own/package-root";
+import {
+  BridgeEvents,
+  registerBridgeRoutes,
+  type CodexDriveDeps,
+} from "./bridge";
+import {
+  OfficeClient,
+  choosePort,
+  portFree,
+  processAlive,
+  readRegistration,
+  startOffice,
+  stopOffice,
+  tailFile,
+  waitHealthy,
+} from "./office";
+import { NeedsBuildError, prepareSource } from "./source";
+import {
+  BRIDGE_PROTOCOL_VERSION,
+  DEFAULT_OFFICE_PORT,
+  IDLE_STATUS,
+  OFFICE_BRIDGE_PLUGIN_ID,
+  SPRITECUBBY_PLUGIN_ID,
+  parseSettings,
+  type OfficeAction,
+  type OfficeAgent,
+  type OfficeAgentsResponse,
+  type OfficeEmbedInfo,
+  type OfficeStatus,
+  type SpriteCubbySettings,
+  type SpriteCubbyState,
+} from "./types";
+
+/**
+ * The SpriteCubby built-in's server half.
+ *
+ * Every Codex Deck process of a home answers the browser (settings, status,
+ * the office's agents) from shared storage. Only the runner process (the
+ * `lease` holder) prepares, starts, watches and stops the office, so two
+ * processes never start two offices; it publishes what it does as `status`.
+ * The browser asks for actions by writing `control`, which the runner picks
+ * up within two seconds wherever the request arrived.
+ */
+
+export interface SpriteCubbyServerOptions {
+  /** Codex Deck's own Codex app-server, for the bridge; absent in tests. */
+  drive?: CodexDriveDeps;
+  /** This process's local address, which the office plugin calls. */
+  deckUrl: () => string | null;
+  /** The interface Codex Deck listens on (`0.0.0.0` by default). */
+  bindHost: () => string;
+}
+
+/** Features an office needs for Codex Deck to embed it and share Codex. */
+const REQUIRED_FEATURES = ["embed", "providers.override"];
+const OFFICE_PLUGIN_FILES = ["plugin.json", "host.js", "client.js"];
+const LOG_LINES = 200;
+const AGENTS_CACHE_MS = 1500;
+
+interface ControlRequest {
+  nonce: string;
+  action: OfficeAction;
+  at: number;
+}
+
+/** The office this plugin started, so a later process can recognize it. */
+interface OfficeInstance {
+  pid: number;
+  port: number;
+  dataDir: string;
+  sourceDir: string;
+  commit: string | null;
+  startedAt: number;
+}
+
+const SETTINGS_KEY = "settings";
+const STATUS_KEY = "status";
+const CONTROL_KEY = "control";
+const INSTANCE_KEY = "instance";
+
+const secret = () => randomBytes(24).toString("base64url");
+
+/** Secrets the plugin generates once per home and keeps. */
+async function ensureSecret(ctx: PluginContext, name: string): Promise<string> {
+  const existing = await ctx.secrets.get(name);
+  if (existing) return existing;
+  const value = secret();
+  await ctx.secrets.set(name, value);
+  return value;
+}
+
+async function readSettings(ctx: PluginContext): Promise<SpriteCubbySettings> {
+  const stored = await ctx.storage.get<Json>(SETTINGS_KEY);
+  try {
+    return parseSettings(stored?.value);
+  } catch {
+    return parseSettings(undefined);
+  }
+}
+
+async function readStatus(ctx: PluginContext): Promise<OfficeStatus> {
+  const stored = await ctx.storage.get<OfficeStatus>(STATUS_KEY);
+  return stored?.value ? { ...IDLE_STATUS, ...stored.value } : IDLE_STATUS;
+}
+
+function officeDataDir(
+  ctx: PluginContext,
+  settings: SpriteCubbySettings,
+): string {
+  return settings.dataDir || join(ctx.dataDir, "office");
+}
+
+/** The settings that need the office started again when they change. */
+function processFingerprint(settings: SpriteCubbySettings): string {
+  return JSON.stringify([
+    settings.source,
+    settings.dataDir,
+    settings.port,
+    settings.network,
+  ]);
+}
+
+/** The office plugin's files, shipped with Codex Deck. */
+function officePluginSourceDir(): string {
+  return join(packageRoot(), "builtin-plugins", "spritecubby", "office-plugin");
+}
+
+/**
+ * Put the office plugin into the office's data directory and tell it where
+ * Codex Deck is. True when a file changed (a running office must reload it).
+ */
+async function installOfficePlugin(
+  dataDir: string,
+  connection: Record<string, Json>,
+): Promise<boolean> {
+  const target = join(dataDir, "plugins", OFFICE_BRIDGE_PLUGIN_ID);
+  await mkdir(target, { recursive: true, mode: 0o700 });
+  let changed = false;
+  for (const file of OFFICE_PLUGIN_FILES) {
+    const from = join(officePluginSourceDir(), file);
+    const to = join(target, file);
+    const [next, current] = await Promise.all([
+      readFile(from),
+      readFile(to).catch(() => null),
+    ]);
+    if (current && current.equals(next)) continue;
+    await copyFile(from, to);
+    changed = true;
+  }
+  const file = join(target, "connection.json");
+  const text = `${JSON.stringify(connection, null, 2)}\n`;
+  const current = await readFile(file, "utf8").catch(() => null);
+  // The token in it lets the office drive Codex: readable by its owner only.
+  if (current !== text) {
+    await writeFile(file, text, { mode: 0o600 });
+    changed = true;
+  }
+  await chmod(file, 0o600).catch(() => undefined);
+  return changed;
+}
+
+/** Read the office's agents through its HTTP API (any process can). */
+async function listAgents(client: OfficeClient): Promise<OfficeAgent[]> {
+  const { towns } = await client.towns();
+  const agents: OfficeAgent[] = [];
+  await Promise.all(
+    towns.map(async (town) => {
+      const state = await client.townState(town.id);
+      const providers = new Map(
+        state.providers.map((provider) => [provider.id, provider.name]),
+      );
+      for (const raw of state.characters) {
+        const text = (key: string) =>
+          typeof raw[key] === "string" ? (raw[key] as string) : "";
+        const provider = text("provider");
+        agents.push({
+          town: town.id,
+          townName: town.name || town.id,
+          id: text("id"),
+          name: text("name"),
+          provider,
+          sessionId: text("sessionId"),
+          status: (text("status") || "idle") as OfficeAgent["status"],
+          activity: text("activity"),
+          cwd: text("cwd"),
+          // "Codex CLI · Codex Deck" (the bridged provider) reads as "Codex CLI".
+          providerName: (providers.get(provider) ?? provider).split(" · ")[0]!,
+        });
+      }
+    }),
+  );
+  return agents.sort(
+    (a, b) =>
+      a.townName.localeCompare(b.townName) || a.name.localeCompare(b.name),
+  );
+}
+
+/** The runner: the only process that starts and stops the office. */
+class OfficeRunner {
+  private status: OfficeStatus = { ...IDLE_STATUS };
+  private logLines: string[] = [];
+  private queue: Promise<void> = Promise.resolve();
+  private operation: AbortController | null = null;
+  private handledNonce: string | null = null;
+  private fingerprint: string | null = null;
+  private bridgeCodex: boolean | null = null;
+  private watchedPid: number | null = null;
+  private stopping = false;
+  private statusTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly ctx: PluginContext,
+    private readonly options: SpriteCubbyServerOptions,
+    private readonly bridgeSeen: () => { at: number | null; sessions: number },
+  ) {}
+
+  async start(): Promise<void> {
+    this.status = await readStatus(this.ctx);
+    const control = (await this.ctx.storage.get<ControlRequest>(CONTROL_KEY))
+      ?.value;
+    // A request made before this runner started belongs to the one before it.
+    this.handledNonce = control?.nonce ?? null;
+    const settings = await readSettings(this.ctx);
+    this.fingerprint = processFingerprint(settings);
+    this.bridgeCodex = settings.bridgeCodex;
+    this.enqueue(async () => {
+      if (!settings.source)
+        return this.publish({ ...IDLE_STATUS, updatedAt: Date.now() });
+      // An office a previous Codex Deck started is still running: attach.
+      if (await this.attach(settings, false)) return;
+      if (settings.autoStart) return this.launch(settings, {});
+      return this.publish({
+        phase: "stopped",
+        message: "The office is stopped.",
+        pid: null,
+        port: null,
+      });
+    });
+    this.ctx.setInterval(() => this.tick(), 2000);
+  }
+
+  private enqueue(work: () => Promise<void>): void {
+    this.queue = this.queue.then(work).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      this.ctx.logger.warn("SpriteCubby", message);
+      this.line(message);
+      void this.publish({
+        phase: "failed",
+        message,
+        ...(error instanceof NeedsBuildError
+          ? { missingFeatures: ["build"] }
+          : {}),
+      });
+    });
+  }
+
+  private line(text: string): void {
+    this.logLines.push(text.length > 400 ? `${text.slice(0, 400)}…` : text);
+    if (this.logLines.length > LOG_LINES)
+      this.logLines.splice(0, this.logLines.length - LOG_LINES);
+    this.scheduleStatus();
+  }
+
+  private scheduleStatus(): void {
+    if (this.statusTimer) return;
+    this.statusTimer = setTimeout(() => {
+      this.statusTimer = null;
+      void this.publish({});
+    }, 500);
+  }
+
+  private async publish(patch: Partial<OfficeStatus>): Promise<void> {
+    const seen = this.bridgeSeen();
+    this.status = {
+      ...this.status,
+      ...patch,
+      updatedAt: Date.now(),
+      log: this.logLines.slice(-60),
+      bridge: {
+        connected: seen.at !== null && Date.now() - seen.at < 30_000,
+        lastSeenAt: seen.at,
+        routedSessions: seen.sessions,
+      },
+    };
+    await this.ctx.storage
+      .set(STATUS_KEY, this.status as unknown as Json)
+      .catch(() => undefined);
+    this.ctx.ui.push("status", this.status as unknown as Json);
+  }
+
+  /** Every two seconds: actions, settings changes and a dead office. */
+  private async tick(): Promise<void> {
+    const control = (await this.ctx.storage.get<ControlRequest>(CONTROL_KEY))
+      ?.value;
+    if (control && control.nonce !== this.handledNonce) {
+      this.handledNonce = control.nonce;
+      this.act(control.action);
+    }
+    const settings = await readSettings(this.ctx);
+    const fingerprint = processFingerprint(settings);
+    if (fingerprint !== this.fingerprint) {
+      this.fingerprint = fingerprint;
+      this.bridgeCodex = settings.bridgeCodex;
+      if (!settings.source)
+        this.enqueue(() =>
+          this.halt("Choose where SpriteCubby's code is.", "unconfigured"),
+        );
+      else if (this.running() || settings.autoStart) this.act("restart");
+    } else if (settings.bridgeCodex !== this.bridgeCodex) {
+      this.bridgeCodex = settings.bridgeCodex;
+      if (this.running()) this.enqueue(() => this.refreshPlugin(settings));
+    }
+    if (
+      this.watchedPid !== null &&
+      !this.stopping &&
+      !processAlive(this.watchedPid)
+    ) {
+      const pid = this.watchedPid;
+      this.watchedPid = null;
+      for (const text of tailFile(this.logFile(), 20)) this.line(text);
+      await this.publish({
+        phase: "failed",
+        message: `The office (process ${pid}) stopped unexpectedly. Its last output is below.`,
+        pid: null,
+      });
+    } else if (this.status.phase === "running") {
+      await this.publish({});
+    }
+  }
+
+  private running(): boolean {
+    return this.status.phase === "running" || this.status.phase === "starting";
+  }
+
+  private act(action: OfficeAction): void {
+    // A new request cancels a preparation or build that is still going.
+    this.operation?.abort();
+    this.enqueue(async () => {
+      const settings = await readSettings(this.ctx);
+      if (action === "stop") return this.halt("The office is stopped.");
+      if (!settings.source)
+        return this.halt("Choose where SpriteCubby's code is.", "unconfigured");
+      if (action === "start") {
+        if (await this.attach(settings, true)) return;
+        return this.launch(settings, {});
+      }
+      await this.halt("Restarting…", "starting", true);
+      return this.launch(settings, {
+        rebuild: action === "rebuild",
+        update: action === "update",
+      });
+    });
+  }
+
+  private logFile(): string {
+    return join(this.ctx.dataDir, "office.log");
+  }
+
+  private connection(
+    settings: SpriteCubbySettings,
+    token: string,
+  ): Record<string, Json> {
+    return {
+      version: BRIDGE_PROTOCOL_VERSION,
+      deckUrl: this.options.deckUrl() ?? "",
+      token,
+      homeId: this.ctx.home.id,
+      bridgeCodex: settings.bridgeCodex && Boolean(this.options.drive),
+      writtenAt: new Date().toISOString(),
+    };
+  }
+
+  /** Install (or update) the office plugin; reload it in a running office. */
+  private async refreshPlugin(settings: SpriteCubbySettings): Promise<void> {
+    const dataDir = officeDataDir(this.ctx, settings);
+    const token = await ensureSecret(this.ctx, "bridge-token");
+    const changed = await installOfficePlugin(
+      dataDir,
+      this.connection(settings, token),
+    );
+    if (!changed || this.status.port === null) return;
+    const client = new OfficeClient({
+      port: this.status.port,
+      token: await ensureSecret(this.ctx, "office-token"),
+    });
+    await client
+      .reloadPlugin(OFFICE_BRIDGE_PLUGIN_ID)
+      .catch((error) =>
+        this.line(`Could not reload the bridge plugin: ${error.message}`),
+      );
+  }
+
+  /**
+   * Find an office already running on the data directory. One this plugin
+   * started (it knows the keys) is attached; another one is reported, since
+   * Codex Deck cannot embed it.
+   */
+  private async attach(
+    settings: SpriteCubbySettings,
+    takeOver: boolean,
+  ): Promise<boolean> {
+    const dataDir = officeDataDir(this.ctx, settings);
+    const registration = readRegistration(dataDir);
+    if (!registration || !processAlive(registration.pid)) return false;
+    const instance = (await this.ctx.storage.get<OfficeInstance>(INSTANCE_KEY))
+      ?.value;
+    const ours =
+      instance?.pid === registration.pid && instance.dataDir === dataDir;
+    if (!ours) {
+      if (takeOver) {
+        this.line(
+          `Stopping the office already running on ${dataDir} (process ${registration.pid})…`,
+        );
+        await stopOffice(registration.pid);
+        return false;
+      }
+      await this.publish({
+        phase: "failed",
+        message: `Another SpriteCubby office (process ${registration.pid}, port ${registration.port}) already runs on ${dataDir}. Start replaces it with one Codex Deck can show, or choose another data folder.`,
+        managed: false,
+        pid: registration.pid,
+        port: registration.port,
+        dataDir,
+        missingFeatures: ["takeover"],
+      });
+      return true;
+    }
+    const client = new OfficeClient({
+      port: registration.port,
+      token: await ensureSecret(this.ctx, "office-token"),
+    });
+    const health = await client.health().catch(() => null);
+    if (!health?.ok) return false;
+    await this.refreshPlugin(settings);
+    this.watchedPid = registration.pid;
+    await this.publish({
+      phase: "running",
+      message: "The office is running.",
+      managed: true,
+      pid: registration.pid,
+      port: registration.port,
+      dataDir,
+      sourceDir: instance.sourceDir,
+      commit: instance.commit,
+      officeVersion: health.version,
+      missingFeatures: await this.missing(client),
+    });
+    return true;
+  }
+
+  private async missing(client: OfficeClient): Promise<string[]> {
+    const features = await client.features().catch(() => [] as string[]);
+    return REQUIRED_FEATURES.filter((feature) => !features.includes(feature));
+  }
+
+  private async launch(
+    settings: SpriteCubbySettings,
+    flags: { rebuild?: boolean; update?: boolean },
+  ): Promise<void> {
+    if (!settings.source) return;
+    const operation = new AbortController();
+    this.operation = operation;
+    this.stopping = false;
+    const dataDir = officeDataDir(this.ctx, settings);
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    await this.publish({
+      phase: "preparing",
+      message: "Preparing SpriteCubby…",
+      managed: true,
+      dataDir,
+      missingFeatures: [],
+    });
+    const prepared = await prepareSource({
+      source: settings.source,
+      pluginDataDir: this.ctx.dataDir,
+      log: (text) => this.line(text),
+      phase: (phase, message) => void this.publish({ phase, message }),
+      signal: operation.signal,
+      ...flags,
+    });
+    if (operation.signal.aborted) return;
+
+    await this.refreshPlugin(settings);
+    const host =
+      settings.network === "local" ? "127.0.0.1" : this.options.bindHost();
+    let port: number;
+    if (settings.port) {
+      if (!portFree(settings.port, host))
+        throw new Error(
+          `Port ${settings.port} is in use. Choose another port in SpriteCubby's settings, or leave it on automatic.`,
+        );
+      port = settings.port;
+    } else {
+      port = await choosePort(DEFAULT_OFFICE_PORT, host);
+    }
+    const officeToken = await ensureSecret(this.ctx, "office-token");
+    const embedKey = await ensureSecret(this.ctx, "embed-key");
+    await this.publish({
+      phase: "starting",
+      message: `Starting the office on port ${port}…`,
+      sourceDir: prepared.dir,
+      commit: prepared.commit,
+    });
+    this.line(
+      `$ spritecubby --port ${port} --host ${host} --data-dir ${dataDir}`,
+    );
+    const child = startOffice({
+      sourceDir: prepared.dir,
+      dataDir,
+      port: port,
+      host,
+      token: officeToken,
+      embedKey,
+      anyHost: host !== "127.0.0.1",
+      codexHome: this.ctx.home.path,
+      logFile: this.logFile(),
+    });
+    if (!child.pid) throw new Error("The office process did not start.");
+    let exited = false;
+    child.once("exit", () => (exited = true));
+    const instance: OfficeInstance = {
+      pid: child.pid,
+      port: port,
+      dataDir,
+      sourceDir: prepared.dir,
+      commit: prepared.commit,
+      startedAt: Date.now(),
+    };
+    await this.ctx.storage.set(INSTANCE_KEY, instance as unknown as Json);
+    const client = new OfficeClient({ port: port, token: officeToken });
+    let health: { version: string };
+    try {
+      health = await waitHealthy(client, {
+        alive: () => !exited && processAlive(child.pid!),
+        timeoutMs: 60_000,
+        signal: operation.signal,
+      });
+    } catch (error) {
+      for (const text of tailFile(this.logFile(), 20)) this.line(text);
+      if (!exited) await stopOffice(child.pid);
+      throw error;
+    }
+    this.watchedPid = child.pid;
+    await this.publish({
+      phase: "running",
+      message: "The office is running.",
+      pid: child.pid,
+      port: port,
+      officeVersion: health.version,
+      missingFeatures: await this.missing(client),
+    });
+  }
+
+  /** Stop the office this plugin runs (or replaces), keeping the settings. */
+  private async halt(
+    message: string,
+    phase: OfficeStatus["phase"] = "stopped",
+    restarting = false,
+  ): Promise<void> {
+    this.stopping = true;
+    const pid = this.watchedPid ?? this.status.pid;
+    this.watchedPid = null;
+    if (pid !== null && (this.status.managed || restarting)) {
+      await this.publish({
+        phase: restarting ? "starting" : this.status.phase,
+        message: restarting ? "Restarting the office…" : "Stopping the office…",
+      });
+      await stopOffice(pid);
+    }
+    await this.publish({
+      phase,
+      message,
+      pid: null,
+      port: null,
+      missingFeatures: [],
+    });
+  }
+}
+
+export function spritecubbyServer(
+  options: SpriteCubbyServerOptions,
+): PluginDefinition {
+  return {
+    provides: [SPRITECUBBY_PLUGIN_ID],
+    apply(ctx) {
+      const events = new BridgeEvents();
+      // Only a server that can drive Codex keeps events for the office;
+      // the listeners stop with the plugin.
+      if (options.drive) events.listen(ctx);
+      let runnerHere = false;
+      let seen: { at: number | null; sessions: number } = {
+        at: null,
+        sessions: 0,
+      };
+
+      if (options.drive)
+        registerBridgeRoutes(ctx.routes, {
+          deps: options.drive,
+          events,
+          token: () =>
+            ctx.secrets.get("bridge-token").then((value) => value ?? null),
+          seen: (sessions) => {
+            seen = { at: Date.now(), sessions: sessions ?? seen.sessions };
+          },
+          homeId: ctx.home.id,
+          codexHome: ctx.home.path,
+        });
+
+      let agentsCache: { at: number; value: OfficeAgentsResponse } | null =
+        null;
+      const service = {
+        async state(): Promise<SpriteCubbyState> {
+          return {
+            settings: await readSettings(ctx),
+            status: await readStatus(ctx),
+            runner: runnerHere,
+            pluginDataDir: ctx.dataDir,
+          };
+        },
+        async saveSettings(params: {
+          settings?: unknown;
+        }): Promise<SpriteCubbySettings> {
+          let settings: SpriteCubbySettings;
+          try {
+            settings = parseSettings(params?.settings);
+          } catch (error) {
+            throw Object.assign(
+              new Error(error instanceof Error ? error.message : String(error)),
+              { code: "invalid-input" },
+            );
+          }
+          await ctx.storage.set(SETTINGS_KEY, settings as unknown as Json);
+          return settings;
+        },
+        async control(params: { action?: unknown }): Promise<{ ok: true }> {
+          const action = params?.action;
+          if (
+            !["start", "stop", "restart", "rebuild", "update"].includes(
+              action as string,
+            )
+          )
+            throw Object.assign(new Error("Unknown action."), {
+              code: "invalid-input",
+            });
+          const request: ControlRequest = {
+            nonce: secret(),
+            action: action as OfficeAction,
+            at: Date.now(),
+          };
+          await ctx.storage.set(CONTROL_KEY, request as unknown as Json);
+          return { ok: true };
+        },
+        async embed(): Promise<OfficeEmbedInfo | null> {
+          const status = await readStatus(ctx);
+          if (
+            status.phase !== "running" ||
+            status.port === null ||
+            !status.managed
+          )
+            return null;
+          return {
+            port: status.port,
+            token: await ensureSecret(ctx, "office-token"),
+            embedKey: await ensureSecret(ctx, "embed-key"),
+          };
+        },
+        async agents(): Promise<OfficeAgentsResponse> {
+          if (agentsCache && Date.now() - agentsCache.at < AGENTS_CACHE_MS)
+            return agentsCache.value;
+          const status = await readStatus(ctx);
+          if (
+            status.phase !== "running" ||
+            status.port === null ||
+            !status.managed
+          )
+            return { agents: [], error: "The office is not running." };
+          const client = new OfficeClient({
+            port: status.port,
+            token: await ensureSecret(ctx, "office-token"),
+          });
+          const value = await listAgents(client).then(
+            (agents) => ({ agents, error: null }),
+            (error: unknown) => ({
+              agents: [],
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+          agentsCache = { at: Date.now(), value };
+          return value;
+        },
+      };
+      ctx.provide(SPRITECUBBY_PLUGIN_ID, service as unknown as ServiceObject, {
+        expose: ["state", "saveSettings", "control", "embed", "agents"],
+      });
+
+      ctx.child({
+        inject: ["lease"],
+        apply(run) {
+          runnerHere = true;
+          void run.effect(() => () => {
+            runnerHere = false;
+          });
+          options.drive?.subscribe?.();
+          const runner = new OfficeRunner(run, options, () => seen);
+          run.setTimeout(() => void runner.start(), 0);
+        },
+      });
+    },
+  };
+}
+
+/** For tests: whether the office plugin's files ship with this checkout. */
+export function officePluginShipped(): boolean {
+  return OFFICE_PLUGIN_FILES.every((file) =>
+    existsSync(join(officePluginSourceDir(), file)),
+  );
+}

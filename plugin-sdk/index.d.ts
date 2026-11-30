@@ -249,6 +249,12 @@ export interface PaneRegistration extends PieceOptions {
   /** Lower comes first; defaults to 0. */
   order?: number;
   component: UiPiece<ViewProps>;
+  /**
+   * Left panes only: a view for the center of the app, shown while this pane
+   * is open (as Terminal and Workflow do), with `component` in the left pane.
+   * It stays mounted after it is first shown; `active` is false while hidden.
+   */
+  main?: UiPiece<ViewProps>;
   /** Only offered while a session is selected. */
   requiresSession?: boolean;
   /** Runs each time the user opens the pane (for example to refresh it). */

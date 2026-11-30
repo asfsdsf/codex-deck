@@ -22,6 +22,7 @@ import type {
   SlotRegistration,
   UiIsolation,
   UiPiece,
+  ViewProps,
   ViewRegistration,
 } from "../../plugin-sdk";
 import {
@@ -120,6 +121,14 @@ function requirePiece<P>(value: unknown, field: string): UiPiece<P> {
       `${field} must be a React component or { mount(el, props) }.`,
     );
   return value as UiPiece<P>;
+}
+
+/** A left pane's optional center view; right panes have none. */
+function mainPiece(side: PaneSide, value: unknown): UiPiece<ViewProps> | null {
+  if (value === undefined || value === null) return null;
+  if (side !== "left")
+    throw new TypeError("only a left pane can have a main view.");
+  return requirePiece<ViewProps>(value, "pane main view");
 }
 
 function isolationOf(value: unknown): UiIsolation {
@@ -299,6 +308,7 @@ export function createClientContext(
             icon: registration.icon ?? null,
             order: order(registration.order, "pane order"),
             component: requirePiece(registration.component, "pane component"),
+            main: mainPiece(side, registration.main),
             isolation: isolationOf(registration.isolation),
             requiresSession: registration.requiresSession === true,
             open: guard(`pane ${id} onOpen`, (context: DeckContext) =>

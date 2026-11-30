@@ -8,6 +8,7 @@ import { browserUsePlugin, computerUsePlugin } from "./own/manifests";
 import { memoryPlugin } from "./memory/manifest";
 import { panePlugins } from "./panes/manifests";
 import { recapPlugin } from "./recap/manifest";
+import { spritecubbyPlugin } from "./spritecubby/manifest";
 import { translationPlugin } from "./translation/manifest";
 import { turnChangesPlugin } from "./turn-changes/manifest";
 import type { BuiltinPluginMeta } from "./types";
@@ -28,6 +29,7 @@ export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   memoryPlugin,
   computerUsePlugin,
   browserUsePlugin,
+  spritecubbyPlugin,
 ];
 
 for (const plugin of DECK_BUILTIN_PLUGINS) {

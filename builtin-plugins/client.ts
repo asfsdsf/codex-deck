@@ -29,6 +29,7 @@ export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.memory": () => import("./memory/client"),
   "codex-deck.computer-use": () => import("./computer-use/client"),
   "codex-deck.browser-use": () => import("./browser-use/client"),
+  "codex-deck.spritecubby": () => import("./spritecubby/client"),
 };
 
 /** The plugin manager's view key, opened by the app's Plugins buttons. */
