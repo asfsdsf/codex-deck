@@ -1,6 +1,7 @@
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 
 export async function createTempCodexDir(prefix: string): Promise<{
   rootDir: string;
@@ -111,4 +112,10 @@ export function zstdFrame(text: string): Buffer {
   header.writeUInt32LE(content.length, 5);
   header.writeUIntLE((content.length << 3) | 1, 9, 3);
   return Buffer.concat([header, content]);
+}
+
+/** A stable UUID for a test plugin id (plugin.json requires one). */
+export function testPluginUuid(id: string): string {
+  const hex = createHash("sha256").update(`test-plugin:${id}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }

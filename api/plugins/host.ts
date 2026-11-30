@@ -3,6 +3,12 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono } from "hono";
 import type { CodexDeckProxyConfig } from "../config";
+import {
+  blockedPlugins,
+  describeDependencyProblem,
+  evaluateDependencies,
+  type DependencyCandidate,
+} from "./dependencies";
 import { PluginError, pluginErrorBody, pluginErrorStatus } from "./errors";
 import { PluginEventBus } from "./events";
 import { createProxyFetch, type PluginFetch } from "./fetch";
@@ -18,9 +24,11 @@ import type {
   Json,
   PluginContext,
   PluginDefinition,
+  PluginDependencyState,
   PluginHomeInfo,
   PluginInfo,
   PluginManifest,
+  PluginPackageOrigin,
   PluginScope,
   PluginSnapshot,
   PluginState,
@@ -187,6 +195,8 @@ export class PluginHost {
   private now: () => number;
   private timing: Required<PluginHostTiming>;
   private packageErrors: Array<{ id: string; dir: string; error: string }> = [];
+  /** Enabled plugins that cannot run because of their dependencies. */
+  private blocked = new Set<string>();
 
   constructor(private options: PluginHostOptions) {
     this.now = options.now ?? Date.now;
@@ -493,7 +503,22 @@ export class PluginHost {
       else found.push({ record, scope: "home" });
     }
     const seen = new Set<string>();
+    // One UUID, one plugin: built-ins first, then global, then home packages.
+    const uuidOwners = new Map<string, string>();
+    for (const entry of this.entries.values())
+      if (entry.source === "builtin" && entry.manifest.uuid)
+        uuidOwners.set(entry.manifest.uuid, entry.id);
     for (const { record, scope } of found) {
+      const owner = uuidOwners.get(record.manifest.uuid);
+      if (owner !== undefined && owner !== record.id) {
+        this.packageErrors.push({
+          id: record.id,
+          dir: record.dir,
+          error: `The plugin ${owner} already uses the UUID ${record.manifest.uuid}.`,
+        });
+        continue;
+      }
+      uuidOwners.set(record.manifest.uuid, record.id);
       seen.add(record.id);
       if (this.entries.get(record.id)?.source === "builtin") {
         this.packageErrors.push({
@@ -578,14 +603,60 @@ export class PluginHost {
     return result;
   }
 
+  /** Every plugin of the home, as dependencies see it. */
+  private candidates(enabled: Map<string, boolean>): DependencyCandidate[] {
+    return [...this.entries.values()].map((entry) => ({
+      id: entry.id,
+      uuid: entry.manifest.uuid,
+      name: entry.manifest.name,
+      version: entry.manifest.version,
+      scope: entry.scope,
+      source: entry.source,
+      enabled: enabled.get(entry.id) ?? false,
+      dependencies: entry.manifest.dependencies ?? [],
+    }));
+  }
+
+  /** Browsers refetch on state changes, also for plugins without a unit. */
+  private updateBlocked(blocked: Set<string>): void {
+    const changed = [
+      ...[...blocked].filter((id) => !this.blocked.has(id)),
+      ...[...this.blocked].filter((id) => !blocked.has(id)),
+    ];
+    this.blocked = blocked;
+    for (const id of changed) {
+      const entry = this.entries.get(id);
+      this.bus.publish(
+        "plugin/state-changed",
+        {
+          pluginId: id,
+          state: blocked.has(id)
+            ? "blocked"
+            : entry?.definition
+              ? "waiting"
+              : "active",
+        },
+        { client: true },
+      );
+    }
+  }
+
   /* ---------------------------------------------------------------- */
   /* Reconcile                                                        */
   /* ---------------------------------------------------------------- */
 
-  private desiredUnits(enabled: Map<string, boolean>): Set<string> {
+  private desiredUnits(
+    enabled: Map<string, boolean>,
+    blocked: ReadonlySet<string>,
+  ): Set<string> {
     const desired = new Set<string>();
     for (const entry of this.entries.values())
-      if (enabled.get(entry.id) && entry.definition && !entry.loadError)
+      if (
+        enabled.get(entry.id) &&
+        !blocked.has(entry.id) &&
+        entry.definition &&
+        !entry.loadError
+      )
         desired.add(entry.id);
     for (const unit of this.units.values())
       if (unit.parent && unit.parent.state.kind === "active")
@@ -593,10 +664,16 @@ export class PluginHost {
     return desired;
   }
 
-  /** Each plugin's stored configuration, from the registry of its scope. */
-  private async configMap(): Promise<Record<string, { config?: Json }>> {
-    let home: Record<string, { config?: Json }> = {};
-    let global: Record<string, { config?: Json }> = {};
+  /** Each plugin's stored configuration and origin, from the registry of its scope. */
+  private async configMap(): Promise<
+    Record<string, { config?: Json; origin?: PluginPackageOrigin }>
+  > {
+    type Stored = Record<
+      string,
+      { config?: Json; origin?: PluginPackageOrigin }
+    >;
+    let home: Stored = {};
+    let global: Stored = {};
     try {
       home = await this.registry.read();
     } catch {
@@ -608,7 +685,7 @@ export class PluginHost {
       } catch (error) {
         this.logs.add(HOST_ID, "error", "registry", message(error), error);
       }
-    const result: Record<string, { config?: Json }> = {};
+    const result: Stored = {};
     for (const entry of this.entries.values()) {
       const stored = entry.scope === "global" ? global : home;
       if (stored[entry.id]) result[entry.id] = stored[entry.id];
@@ -620,8 +697,10 @@ export class PluginHost {
     if (this.stopped) return;
     const enabled = await this.enabledMap();
     const configs = await this.configMap();
+    const blocked = blockedPlugins(this.candidates(enabled));
+    this.updateBlocked(blocked);
     for (let round = 0; round < 32; round++) {
-      const desired = this.desiredUnits(enabled);
+      const desired = this.desiredUnits(enabled, blocked);
       // 1. Stop units that should not run as they are.
       const stale = new Set<Unit>();
       for (const unit of this.units.values()) {
@@ -952,6 +1031,7 @@ export class PluginHost {
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
     const info: PluginInfo = {
       id: owner,
+      uuid: entry.manifest.uuid,
       name: entry.manifest.name,
       version: entry.manifest.version,
       description: entry.manifest.description,
@@ -1139,7 +1219,17 @@ export class PluginHost {
     return this.serialize(() => this.refreshEntries([]));
   }
 
-  async setEnabled(id: string, enabled: boolean): Promise<void> {
+  /**
+   * Enable or disable a plugin. Enabling refuses (`conflict`, with the unmet
+   * dependencies as details) unless every dependency is installed at a
+   * matching version and enabled; `alsoEnable` enables those plugins in the
+   * same write, so plugins that need each other can be enabled together.
+   */
+  async setEnabled(
+    id: string,
+    enabled: boolean,
+    alsoEnable: readonly string[] = [],
+  ): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) throw new PluginError("not-found", `Unknown plugin ${id}.`);
     if (!enabled && !entry.canDisable)
@@ -1147,16 +1237,75 @@ export class PluginHost {
         "not-permitted",
         `${entry.manifest.name} is required.`,
       );
-    await this.registry.setEnabled(id, enabled);
-    const unit = this.units.get(id);
-    if (unit) {
-      unit.attempts = 0;
-      unit.retryAt = null;
+    const ids = enabled ? [...new Set([id, ...alsoEnable])] : [id];
+    for (const other of ids)
+      if (!this.entries.has(other))
+        throw new PluginError("not-found", `Unknown plugin ${other}.`);
+    if (enabled) {
+      const map = await this.enabledMap();
+      for (const other of ids) map.set(other, true);
+      const candidates = this.candidates(map);
+      const blocked = blockedPlugins(candidates);
+      for (const other of ids) {
+        if (!blocked.has(other)) continue;
+        const target = this.entries.get(other)!;
+        const unmet = evaluateDependencies(
+          target.manifest.dependencies,
+          candidates,
+          blocked,
+        ).filter((state) => state.status !== "ok");
+        throw new PluginError(
+          "conflict",
+          `${target.manifest.name} cannot be enabled: ${unmet.map(describeDependencyProblem).join("; ")}.`,
+          { pluginId: other, dependencies: unmet },
+        );
+      }
+    }
+    await this.registry.setEnabledMany(ids, enabled);
+    for (const other of ids) {
+      const unit = this.units.get(other);
+      if (unit) {
+        unit.attempts = 0;
+        unit.retryAt = null;
+      }
     }
     await this.reconcile();
     // A global plugin's tips are shared with the homes that still run it.
     if (!enabled && entry.scope !== "global")
       await this.ui.clearStatuses(id).catch(() => {});
+  }
+
+  /** The plugin that uses a UUID, if any. */
+  uuidOwner(uuid: string): string | null {
+    for (const entry of this.entries.values())
+      if (entry.manifest.uuid === uuid) return entry.id;
+    return null;
+  }
+
+  /**
+   * How the dependencies of a package about to be installed stand in this
+   * home, counting the package itself as installed and enabled (it replaces
+   * any plugin with its id).
+   */
+  async previewDependencies(
+    manifest: PluginManifest,
+    scope: PluginScope,
+  ): Promise<PluginDependencyState[]> {
+    const enabled = await this.enabledMap();
+    const candidates = this.candidates(enabled).filter(
+      (candidate) => candidate.id !== manifest.id,
+    );
+    candidates.push({
+      id: manifest.id,
+      uuid: manifest.uuid,
+      name: manifest.name,
+      version: manifest.version,
+      scope,
+      source: "package",
+      enabled: true,
+      dependencies: manifest.dependencies ?? [],
+    });
+    return evaluateDependencies(manifest.dependencies, candidates);
   }
 
   async setConfig(id: string, config: Json | null): Promise<void> {
@@ -1264,12 +1413,16 @@ export class PluginHost {
     runner: { holder: boolean; pid: number | null };
   }> {
     const enabled = await this.enabledMap();
+    const stored = await this.configMap();
+    const candidates = this.candidates(enabled);
+    const blocked = blockedPlugins(candidates);
     const plugins: PluginSnapshot[] = [];
     for (const entry of this.entries.values()) {
       const unit = this.units.get(entry.id);
       const isEnabled = enabled.get(entry.id) ?? false;
       let state: PluginState;
       if (!isEnabled) state = { kind: "disabled" };
+      else if (blocked.has(entry.id)) state = { kind: "blocked" };
       else if (entry.loadError)
         state = {
           kind: "failed",
@@ -1283,6 +1436,7 @@ export class PluginHost {
       plugins.push({
         info: {
           id: entry.id,
+          uuid: entry.manifest.uuid,
           name: entry.manifest.name,
           version: entry.manifest.version,
           description: entry.manifest.description,
@@ -1300,6 +1454,15 @@ export class PluginHost {
         hasClient: entry.hasClient,
         clientRev: entry.clientRev,
         lastError: this.logs.lastError(entry.id),
+        dependencies: evaluateDependencies(
+          entry.manifest.dependencies,
+          candidates,
+          blocked,
+        ),
+        origin:
+          entry.source === "package"
+            ? (stored[entry.id]?.origin ?? null)
+            : null,
       });
     }
     plugins.sort((left, right) => left.info.id.localeCompare(right.info.id));

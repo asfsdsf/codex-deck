@@ -35,6 +35,7 @@ export const PLUGIN_MAX_INSTALLED = 64;
 /** Ids that would collide with fixed routes under PLUGIN_API_BASE. */
 export const PLUGIN_RESERVED_IDS: ReadonlySet<string> = new Set([
   "events",
+  "fetch",
   "first-message",
   "install",
   "jobs",

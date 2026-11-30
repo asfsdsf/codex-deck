@@ -18,6 +18,7 @@ use the test kit.
 - [Principles](#principles)
 - [Quick start](#quick-start)
 - [Package layout and `plugin.json`](#package-layout-and-pluginjson)
+- [Dependencies](#dependencies)
 - [Server definition](#server-definition)
 - [The plugin context (`ctx`)](#the-plugin-context-ctx)
 - [Events](#events)
@@ -53,8 +54,7 @@ every other built-in can be disabled per Codex home.
 Codex Deck process that serves the Codex home and runs with the daemon user's
 filesystem, process and network access. A client module is imported into the
 Codex Deck page and runs with the page's access to your sessions. There is no
-iframe, worker process or sandbox. Install only plugins whose files you have
-reviewed.
+iframe, worker process or sandbox. Install only plugins you trust.
 
 **Edge guards instead of capabilities.** A manifest declares no permissions.
 Instead, the platform guards the places where a plugin acts on things it does
@@ -86,6 +86,7 @@ hello-deck/
 ```json
 {
   "id": "hello-deck",
+  "uuid": "6c0b3f9e-2a41-4d8f-9b57-3e1f0c7a5d21",
   "name": "Hello Deck",
   "version": "1.0.0",
   "description": "Says hello when a turn fails.",
@@ -143,18 +144,29 @@ ln -s "$PWD/hello-deck" ~/.codex/codex-deck/plugins/hello-deck
 `plugin.json` holds package metadata only. Every contribution is registered in
 code. Unknown keys are rejected.
 
-| Field         | Required | Rules                                                                                                                 |
-| ------------- | -------- | --------------------------------------------------------------------------------------------------------------------- |
-| `id`          | yes      | 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or digit. Must equal the folder name. `codex-deck.` is reserved.   |
-| `name`        | yes      | Nonempty, at most 80 characters.                                                                                      |
-| `version`     | yes      | A semantic version such as `1.0.0` or `1.0.0-beta.1`.                                                                 |
-| `description` | yes      | Nonempty, at most 400 characters.                                                                                     |
-| `author`      | no       | At most 80 characters.                                                                                                |
-| `server`      | no       | Relative POSIX path to a `.mjs`/`.js` file in the package whose default export is a [definition](#server-definition). |
-| `client`      | no       | Relative POSIX path to a `.mjs`/`.js` [client module](#client-modules).                                               |
+| Field          | Required | Rules                                                                                                                   |
+| -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `id`           | yes      | 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or digit. Must equal the folder name. `codex-deck.` is reserved.     |
+| `uuid`         | yes      | A UUID (`uuidgen`, `crypto.randomUUID()`) that identifies the plugin forever: keep it in every version. See below.      |
+| `name`         | yes      | Nonempty, at most 80 characters.                                                                                        |
+| `version`      | yes      | A semantic version such as `1.0.0` or `1.0.0-beta.1`.                                                                   |
+| `description`  | yes      | Nonempty, at most 400 characters.                                                                                       |
+| `author`       | no       | At most 80 characters.                                                                                                  |
+| `dependencies` | no       | Plugins this one needs, by UUID, with a version range and where to import them from. See [Dependencies](#dependencies). |
+| `server`       | no       | Relative POSIX path to a `.mjs`/`.js` file in the package whose default export is a [definition](#server-definition).   |
+| `client`       | no       | Relative POSIX path to a `.mjs`/`.js` [client module](#client-modules).                                                 |
 
-The ids `events`, `first-message`, `install`, `jobs` and `services` are
-reserved by the HTTP API.
+The ids `events`, `fetch`, `first-message`, `install`, `jobs` and `services`
+are reserved by the HTTP API.
+
+**`id` and `uuid`.** The `id` names the plugin inside a Codex home: its
+folder, its services and events namespace, its data directory. The `uuid` is
+what makes a plugin _this_ plugin wherever it travels: other plugins name
+their dependencies by it, and Codex Deck refuses a second plugin with the same
+UUID and refuses to replace an installed plugin with one whose UUID differs.
+Generate it once when you create the plugin and never change it; a fork that
+becomes a different plugin gets a new one. Letters are compared
+case-insensitively and stored in lowercase.
 
 - **Server modules** are ES modules. They may import Node built-ins and other
   files of the package with relative imports. A `node_modules` folder next to
@@ -177,6 +189,128 @@ JSDoc import for editor help, for example
 `/** @type {import("../codex-deck/plugin-sdk").PluginDefinition} */`. The
 runtime helpers `definePlugin` and `defineClient` are identity functions; a
 package does not need to import them.
+
+## Dependencies
+
+A plugin can need other plugins: a client module that fills another plugin's
+slots, or a server half that calls another plugin's services. List them in
+`plugin.json`; Codex Deck then runs the plugin only while every dependency is
+installed at a matching version and enabled.
+
+```json
+{
+  "id": "office-reports",
+  "uuid": "0d8e5b7a-41f2-4c39-8a6e-92b1d4f0c3e7",
+  "name": "Office reports",
+  "version": "1.0.0",
+  "description": "Weekly reports for the office.",
+  "client": "client.mjs",
+  "dependencies": [
+    {
+      "uuid": "6c0b3f9e-2a41-4d8f-9b57-3e1f0c7a5d21",
+      "name": "Hello Deck",
+      "version": ">=1.2.1",
+      "git": "https://github.com/you/hello-deck.git",
+      "ref": "v1.2.1"
+    },
+    {
+      "uuid": "b7f4a2c1-93d6-4e08-a5f1-2c7e9d3b6a40",
+      "name": "Office charts",
+      "version": ">2.1 <3.0.0",
+      "path": "../office-charts"
+    }
+  ]
+}
+```
+
+| Field       | Required | Rules                                                                                           |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------- |
+| `uuid`      | yes      | The `uuid` of the plugin needed. Not the plugin's own; each UUID at most once.                  |
+| `name`      | no       | Shown while the dependency is not installed (at most 80 characters). Recommended.               |
+| `version`   | no       | A version range (below). Any version when omitted.                                              |
+| `git`       | no       | A repository to import it from: `https://`, `ssh://`, `git://`, `file://` or `user@host:path`.  |
+| `ref`       | no       | With `git`: the branch, tag or commit to fetch. The default branch when omitted.                |
+| `directory` | no       | With `git`: the package folder inside the repository. The repository root when omitted.         |
+| `path`      | no       | Instead of `git`: a folder on the Codex Deck machine, absolute, `~/…`, or relative (see below). |
+
+**Version ranges.** Comparators `>=`, `>`, `<=`, `<` and `=` (a bare version
+means `=`), combined with spaces or commas (all must hold) and `||`
+(alternatives): `>=1.2.1`, `>2.1 <3.0.0`, `>=1.0.0, <2.0.0`,
+`^1.0.0 || ^3.0.0`. `^1.2.3` stays within the major version (`^0.2.3` within
+the minor), `~1.2.3` within the minor, `1.2.x` or `1.2` is that line, and
+`1.2.3 - 2.0.0` is inclusive. Missing parts count as zero, so `>2.1` means
+`>2.1.0` and accepts `2.1.1`. Versions are ordered by semantic-version
+precedence, prereleases included (`3.0.0-beta.1` is below `3.0.0`).
+
+**Sources.** `git` or `path` say where the dependency can be imported from;
+both are optional. A relative `path` is resolved against where the dependent
+plugin was imported from: next to its folder, or in the same Git repository at
+the same commit (so a repository of several plugins can point at its
+siblings with `../other`). It cannot be followed for a folder chosen in the
+browser; import such a plugin with **Import from Git or path** instead.
+
+**How Codex Deck uses them.**
+
+- **Importing.** The import screen lists every dependency. If some are not
+  installed but have a source, it asks **Import the missing plugins too?**;
+  **Import them too** fetches them (and the dependencies they name in turn)
+  and checks their UUIDs and versions, and **Import** installs them first, in
+  the same place. Installed dependencies that are disabled are enabled with
+  the plugin unless you untick them. A dependency that is installed at a
+  version outside the range, or fetched at one, makes the import fail: update
+  it first. A dependency that stays missing only warns: the plugin is
+  installed **disabled**.
+- **Enabling.** A plugin whose dependencies are not ready cannot be enabled
+  (`POST /:id/enabled` answers `conflict` and lists them). **Enable** opens the
+  same plan: it offers to fetch and import missing dependencies that have a
+  source, to enable disabled ones with it, and otherwise asks you to import the
+  missing plugins first, with **Import plugin folder** and **Import from Git or
+  path** at hand; the plugin stays disabled.
+- **Running.** An enabled plugin whose dependency disappears, is disabled, or
+  is replaced by a version outside the range is `blocked`: its server half
+  stops, its client module unloads, and it starts again as soon as the
+  dependency is back. Dependencies of dependencies count too; plugins that
+  need each other run when nothing else blocks them. Disabling or
+  uninstalling a plugin that others need asks first.
+- **Global plugins.** Each home decides on its own plugins: a global plugin is
+  blocked in the homes that lack its dependencies. Import a global plugin's
+  dependencies for all homes too.
+
+Dependencies say nothing about services: list the services you use in
+`inject` as before. A dependency makes sure the plugin providing them is
+installed and enabled; `inject` orders activation.
+
+Built-in plugins have fixed UUIDs, so a package can depend on one, for
+example `{ "uuid": "a88fa3b6-2318-40db-8aa3-c5ab35f18727", "name": "SpriteCubby", "version": ">=1.0.0" }`.
+The plugin manager shows every plugin's UUID in its details.
+
+| Built-in              | `id`                      | `uuid`                                 |
+| --------------------- | ------------------------- | -------------------------------------- |
+| Core                  | `codex-deck.core`         | `94f6a788-6aa0-48b3-9bf8-5743a4b99c8b` |
+| Plugin manager        | `codex-deck.manager`      | `7a624d7c-f73e-4bf8-bb47-4f3edd1a83b2` |
+| Left pane             | `codex-deck.left-pane`    | `a70c6e21-a2eb-416a-9933-62aa863c7268` |
+| Right pane            | `codex-deck.right-pane`   | `431df711-bd87-4862-b57e-ac9615224593` |
+| Terminal              | `codex-deck.terminal`     | `04b579f4-4db3-4107-9343-b5f81b989e07` |
+| Sessions              | `codex-deck.sessions`     | `5b82cebe-825b-4d82-b504-d498e1c439c0` |
+| Workflow              | `codex-deck.workflow`     | `cf5bcf44-81fc-447b-abb3-0b1827c1b050` |
+| Files                 | `codex-deck.files`        | `58a7bbe2-c49a-4d7e-82f2-384354101daf` |
+| Git                   | `codex-deck.git`          | `491744a0-0e74-4c74-9161-21afd5d58742` |
+| Tasks                 | `codex-deck.tasks`        | `3e03c9cf-0059-425b-8ce5-824e00c8538f` |
+| Skills                | `codex-deck.skills`       | `fc112bf4-9948-433a-bb3e-fd85612c94d6` |
+| Hooks                 | `codex-deck.hooks`        | `ccbac39b-18ed-46c8-b7f6-1404ace347f9` |
+| Process               | `codex-deck.process`      | `bafee2ce-b248-4015-9435-1e28ced493d5` |
+| Diagnostics           | `codex-deck.diagnostics`  | `42086cbe-87b2-46cd-ad5a-03520c7ac573` |
+| Daybreak              | `codex-deck.daybreak`     | `d09431e6-397d-4a0f-8f4d-36c2b67381ea` |
+| Experimental settings | `codex-deck.experimental` | `4ba322d3-09ce-4b03-bad3-41ad301ac807` |
+| Transcript export     | `codex-deck.export`       | `ee77258c-d057-4eb3-ab60-b86329193acf` |
+| Conversation recap    | `codex-deck.recap`        | `755ffd07-10f3-4f64-8081-aa4a2b0921bb` |
+| Turn changes          | `codex-deck.turn-changes` | `15d9bdfa-0b1b-45a6-8c65-63eb319bbca7` |
+| Usage dashboard       | `codex-deck.usage`        | `6cc7c971-80df-417d-9a38-a5760fc6a96d` |
+| Translation           | `codex-deck.translation`  | `47d21d10-3a79-43ec-ab36-409a004822c7` |
+| Memory insights       | `codex-deck.memory`       | `658cb993-65bc-4550-9c76-dfe14cf998d6` |
+| Computer use          | `codex-deck.computer-use` | `842407f2-6e5b-4dfe-8115-92d1b9f47b7e` |
+| Browser use           | `codex-deck.browser-use`  | `84eb7fad-68a2-4b8d-a9e0-310f380e3153` |
+| SpriteCubby           | `codex-deck.spritecubby`  | `a88fa3b6-2318-40db-8aa3-c5ab35f18727` |
 
 ## Server definition
 
@@ -698,6 +832,7 @@ becomes `internal`.
 | State        | Meaning                                                                           |
 | ------------ | --------------------------------------------------------------------------------- |
 | `disabled`   | Turned off for this home                                                          |
+| `blocked`    | Enabled, but a [dependency](#dependencies) is missing, outside its range or off   |
 | `waiting`    | A required service is missing (`missing` lists them)                              |
 | `activating` | `apply` is running                                                                |
 | `active`     | Running                                                                           |
@@ -989,31 +1124,32 @@ All paths are under `/api/plugins` and accept `?codexHome=<id>` to address
 another Codex home. Every response is JSON (client modules and assets too), so
 the whole API works over the remote relay.
 
-| Method | Path                               | Purpose                                                                                                      |
-| ------ | ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| GET    | `/`                                | Snapshot: `plugins`, `packageErrors`, `runner`, `sessionUi` (toggles and statuses), event `cursor`, `homeId` |
-| POST   | `/install`                         | Install a package: `{ files: [{ path, contentBase64 }] }`                                                    |
-| GET    | `/events?since=&waitMs=`           | Long-poll client events after a cursor (at most 25 s)                                                        |
-| POST   | `/services/:service/:method`       | Call an exposed method: `{ params, pluginId }` → `{ done: true, result }`, or `202 { done: false, jobId }`   |
-| GET    | `/jobs/:jobId?waitMs=`             | Poll a service-call job                                                                                      |
-| DELETE | `/jobs/:jobId`                     | Cancel it                                                                                                    |
-| POST   | `/first-message`                   | Start the first-message chain → `{ jobId \| null, chain }`                                                   |
-| GET    | `/first-message/:jobId`            | `{ state, step, progress, result, error }`                                                                   |
-| POST   | `/first-message/:jobId/cancel`     | Cancel it                                                                                                    |
-| DELETE | `/:id`                             | Uninstall a package                                                                                          |
-| POST   | `/:id/enabled`                     | `{ enabled }`                                                                                                |
-| POST   | `/:id/restart`                     | Restart and reset the backoff                                                                                |
-| GET    | `/:id/logs?after=`                 | Log entries after a sequence number                                                                          |
-| GET    | `/:id/source`, `/:id/source?path=` | A package's files, or one text file (at most 1 MiB)                                                          |
-| GET    | `/:id/config`                      | `{ config }`                                                                                                 |
-| PUT    | `/:id/config`                      | Set `{ config }` (`null` removes it); restarts the plugin                                                    |
-| GET    | `/:id/secrets`                     | `{ names }`                                                                                                  |
-| PUT    | `/:id/secrets`                     | `{ secrets: { name: value \| null } }`                                                                       |
-| POST   | `/:id/toggle`                      | `{ threadId, enabled }`; a manual action on the thread                                                       |
-| POST   | `/:id/status-action`               | `{ threadId, actionId }` → owner-only `ui/status-action`                                                     |
-| GET    | `/:id/client`                      | A package's client module: `{ rev, code }`                                                                   |
-| GET    | `/:id/assets/<path>`               | A package file: `{ mime, base64 }`                                                                           |
-| any    | `/:id/routes/*`                    | The plugin's `ctx.routes` (503 while it is not active)                                                       |
+| Method | Path                               | Purpose                                                                                                                          |
+| ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/`                                | Snapshot: `plugins`, `packageErrors`, `runner`, `sessionUi` (toggles and statuses), event `cursor`, `homeId`                     |
+| POST   | `/install`                         | Install a package: `{ files: [{ path, contentBase64 }], scope?, origin? }` → `{ plugin, unmet }`                                 |
+| POST   | `/fetch`                           | Read a package before installing it: `{ source: { kind: "git", url, ref?, directory? } \| { kind: "path", path }, relativeTo? }` |
+| GET    | `/events?since=&waitMs=`           | Long-poll client events after a cursor (at most 25 s)                                                                            |
+| POST   | `/services/:service/:method`       | Call an exposed method: `{ params, pluginId }` → `{ done: true, result }`, or `202 { done: false, jobId }`                       |
+| GET    | `/jobs/:jobId?waitMs=`             | Poll a service-call job                                                                                                          |
+| DELETE | `/jobs/:jobId`                     | Cancel it                                                                                                                        |
+| POST   | `/first-message`                   | Start the first-message chain → `{ jobId \| null, chain }`                                                                       |
+| GET    | `/first-message/:jobId`            | `{ state, step, progress, result, error }`                                                                                       |
+| POST   | `/first-message/:jobId/cancel`     | Cancel it                                                                                                                        |
+| DELETE | `/:id`                             | Uninstall a package                                                                                                              |
+| POST   | `/:id/enabled`                     | `{ enabled, alsoEnable? }`; enabling with unmet dependencies is a `conflict`                                                     |
+| POST   | `/:id/restart`                     | Restart and reset the backoff                                                                                                    |
+| GET    | `/:id/logs?after=`                 | Log entries after a sequence number                                                                                              |
+| GET    | `/:id/source`, `/:id/source?path=` | A package's files, or one text file (at most 1 MiB)                                                                              |
+| GET    | `/:id/config`                      | `{ config }`                                                                                                                     |
+| PUT    | `/:id/config`                      | Set `{ config }` (`null` removes it); restarts the plugin                                                                        |
+| GET    | `/:id/secrets`                     | `{ names }`                                                                                                                      |
+| PUT    | `/:id/secrets`                     | `{ secrets: { name: value \| null } }`                                                                                           |
+| POST   | `/:id/toggle`                      | `{ threadId, enabled }`; a manual action on the thread                                                                           |
+| POST   | `/:id/status-action`               | `{ threadId, actionId }` → owner-only `ui/status-action`                                                                         |
+| GET    | `/:id/client`                      | A package's client module: `{ rev, code }`                                                                                       |
+| GET    | `/:id/assets/<path>`               | A package file: `{ mime, base64 }`                                                                                               |
+| any    | `/:id/routes/*`                    | The plugin's `ctx.routes` (503 while it is not active)                                                                           |
 
 In local mode, browsers receive client events on the shared session stream
 (`/api/sessions/stream?pluginsSince=<cursor>`, SSE event `plugins`) instead of
@@ -1108,20 +1244,28 @@ pieces in a browser against a built Codex Deck.
 ## Installing, updating and uninstalling
 
 - **Import.** **Plugins → Import plugin folder**, choose the package folder,
-  review its files, then choose **Import for all Codex homes** (copied to
+  or **Plugins → Import from Git or path** and name a repository (with an
+  optional branch, tag or commit and folder) or a folder on the Codex Deck
+  machine. Check its details and its [dependencies](#dependencies), then
+  choose **Import for all Codex homes** (copied to
   `<main home>/codex-deck/global/plugins/<id>/`, see
   [Global plugins](#global-plugins)) or **Import for this Codex home** (copied
   to `<home>/codex-deck/plugins/<id>/` of the selected home). It is enabled
-  right away. An id that a plugin of the other kind already uses is refused
-  with a message saying where it is installed.
+  right away, unless a dependency is missing. An id that a plugin of the other
+  kind already uses is refused with a message saying where it is installed; so
+  is a UUID another plugin uses. Where a package came from (repository, ref
+  and commit, or folder) is remembered and shown in its details.
 - **Update.** Import a folder with the same id where it is installed (the
   highlighted choice), or edit the installed files: changes load
   automatically. Storage, secrets and toggles are kept.
 - **Develop.** Link your working folder into `<home>/codex-deck/plugins/<id>`
   (the folder name must be the id). Every save reloads the server half and the
   client half.
-- **Manage.** The plugin's details offer **Enable**/**Disable**, **Restart**,
-  **Logs**, the last error, the package source and **Uninstall**. Built-ins
+- **Manage.** The plugin's details show its ID, UUID and source, its
+  dependencies and the plugins that need it, and offer
+  **Enable**/**Disable**, **Restart**, **Logs**, the last error and
+  **Uninstall**. Plugin code is not shown in the window; read it in the
+  package folder. Built-ins
   can be disabled (except the required ones) but not uninstalled. A global
   plugin is marked **All homes**; **Disable in this home** affects only the
   home you are in.

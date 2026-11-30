@@ -16,6 +16,7 @@ import {
   type PluginListResponse,
 } from "../../api/plugins/http-types";
 import { createServer } from "../../api/server";
+import { testPluginUuid } from "./test-utils";
 
 const PLUGIN = "example.recovery";
 const THREAD = "s";
@@ -106,6 +107,7 @@ async function boot(
       join(dir, "plugin.json"),
       JSON.stringify({
         id: PLUGIN,
+        uuid: testPluginUuid(PLUGIN),
         name: "Recovery fixture",
         version: "1.0.0",
         description: "Exercises guarded submissions",

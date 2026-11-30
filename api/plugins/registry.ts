@@ -10,11 +10,33 @@ import { dirname } from "node:path";
 import { PluginError } from "./errors";
 import { withDirectoryLock, writeFileAtomic } from "./fs-lock";
 import { isValidPluginId } from "./manifest";
-import type { Disposer, Json } from "./types";
+import type { Disposer, Json, PluginPackageOrigin } from "./types";
 
 export interface PluginRegistryEntry {
   enabled?: boolean;
   config?: Json;
+  /** Where the package was imported from (Git or a folder), when known. */
+  origin?: PluginPackageOrigin;
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 4096;
+}
+
+/** A stored origin, or undefined when it is missing or malformed. */
+function readOrigin(value: unknown): PluginPackageOrigin | undefined {
+  if (!isObject(value)) return undefined;
+  if (value.kind === "path" && isText(value.path))
+    return { kind: "path", path: value.path };
+  if (value.kind === "git" && isText(value.url))
+    return {
+      kind: "git",
+      url: value.url,
+      ...(isText(value.ref) ? { ref: value.ref } : {}),
+      ...(isText(value.directory) ? { directory: value.directory } : {}),
+      ...(isText(value.commit) ? { commit: value.commit } : {}),
+    };
+  return undefined;
 }
 
 type RawEntry = Record<string, unknown>;
@@ -133,11 +155,13 @@ export class PluginRegistry {
     const { plugins } = await this.readDocument();
     const result: Record<string, PluginRegistryEntry> = {};
     for (const [id, entry] of Object.entries(plugins)) {
+      const origin = readOrigin(entry.origin);
       result[id] = {
         ...(entry.enabled === undefined
           ? {}
           : { enabled: entry.enabled as boolean }),
         ...(entry.config === undefined ? {} : { config: entry.config as Json }),
+        ...(origin ? { origin } : {}),
       };
     }
     return result;
@@ -150,6 +174,24 @@ export class PluginRegistry {
       if (entry?.enabled === enabled) return false;
       plugins[id] = { ...entry, enabled };
       return true;
+    });
+  }
+
+  /** Set several plugins in one write. */
+  async setEnabledMany(
+    ids: readonly string[],
+    enabled: boolean,
+  ): Promise<void> {
+    ids.forEach(requireId);
+    await this.update((plugins) => {
+      let changed = false;
+      for (const id of ids) {
+        const entry = plugins[id];
+        if (entry?.enabled === enabled) continue;
+        plugins[id] = { ...entry, enabled };
+        changed = true;
+      }
+      return changed;
     });
   }
 
@@ -173,6 +215,25 @@ export class PluginRegistry {
         return true;
       }
       plugins[id] = { ...entry, config: value };
+      return true;
+    });
+  }
+
+  /** Remember where the package was imported from; `null` forgets it. */
+  async setOrigin(
+    id: string,
+    origin: PluginPackageOrigin | null,
+  ): Promise<void> {
+    requireId(id);
+    const value = origin === null ? undefined : readOrigin(origin);
+    await this.update((plugins) => {
+      const entry = plugins[id];
+      if (JSON.stringify(entry?.origin) === JSON.stringify(value)) return false;
+      const rest = { ...entry };
+      if (value === undefined) delete rest.origin;
+      else rest.origin = value;
+      if (Object.keys(rest).length) plugins[id] = rest;
+      else delete plugins[id];
       return true;
     });
   }

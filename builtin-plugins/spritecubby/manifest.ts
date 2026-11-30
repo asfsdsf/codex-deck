@@ -8,6 +8,7 @@ import { SPRITECUBBY_PLUGIN_ID } from "./types";
 export const spritecubbyPlugin: BuiltinPluginMeta = {
   manifest: {
     id: SPRITECUBBY_PLUGIN_ID,
+    uuid: "a88fa3b6-2318-40db-8aa3-c5ab35f18727",
     name: "SpriteCubby",
     version: "1.0.0",
     description:

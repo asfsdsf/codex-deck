@@ -18,11 +18,13 @@ import {
   type PluginSessionTipState,
 } from "../../web/plugin-host/registry";
 import { fakePluginApi } from "../helpers/builtin-clients";
+import { testPluginUuid } from "./test-utils";
 
 function packageSnapshot(id: string): PluginSnapshot {
   return {
     info: {
       id,
+      uuid: testPluginUuid(id),
       name: `${id} plugin`,
       version: "1.0.0",
       description: "",
@@ -38,6 +40,8 @@ function packageSnapshot(id: string): PluginSnapshot {
     hasClient: true,
     clientRev: "c1",
     lastError: null,
+    dependencies: [],
+    origin: null,
   };
 }
 

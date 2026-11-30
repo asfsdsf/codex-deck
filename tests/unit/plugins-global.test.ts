@@ -6,6 +6,7 @@ import test from "node:test";
 import { PluginHost, type BuiltinPlugin } from "../../api/plugins/host";
 import { PluginLogs } from "../../api/plugins/logs";
 import type { PluginContext, PluginDefinition } from "../../api/plugins/types";
+import { testPluginUuid } from "./test-utils";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -25,6 +26,7 @@ async function writePackage(pluginsDir: string, id: string, marker: string) {
     join(dir, "plugin.json"),
     JSON.stringify({
       id,
+      uuid: testPluginUuid(id),
       name: id,
       version: "1.0.0",
       description: `${id} fixture`,
@@ -241,6 +243,7 @@ test("globalLease exists only in the global runner; a global built-in keeps its 
   const builtin = (home: string): BuiltinPlugin => ({
     manifest: {
       id: "codex-deck.office",
+      uuid: testPluginUuid("codex-deck.office"),
       name: "Office",
       version: "1.0.0",
       description: "Office fixture",
@@ -289,6 +292,7 @@ test("without global plugins configured, a global built-in is the home's", async
       {
         manifest: {
           id: "codex-deck.office",
+          uuid: testPluginUuid("codex-deck.office"),
           name: "Office",
           version: "1.0.0",
           description: "Office fixture",

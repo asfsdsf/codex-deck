@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexHomeRuntimeManager } from "../../api/codex-home-runtime-manager";
 import type { ResolvedCodexHome } from "../../api/codex-home-registry";
+import { testPluginUuid } from "./test-utils";
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -374,6 +375,7 @@ test("package plugins start their Codex home without a browser request", async (
     join(pluginDir, "plugin.json"),
     JSON.stringify({
       id: "example.background",
+      uuid: testPluginUuid("example.background"),
       name: "Background",
       version: "1.0.0",
       description: "Background fixture",
@@ -528,6 +530,7 @@ test("global package plugins start every home that has not disabled them", async
     join(pluginDir, "plugin.json"),
     JSON.stringify({
       id: "shared",
+      uuid: testPluginUuid("shared"),
       name: "Shared",
       version: "1.0.0",
       description: "Global fixture",

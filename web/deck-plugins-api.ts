@@ -13,6 +13,8 @@ import {
   type PluginClientModuleResponse,
   type PluginConfigBody,
   type PluginEventsResponse,
+  type PluginFetchRequest,
+  type PluginFetchResponse,
   type PluginInstallRequest,
   type PluginInstallResponse,
   type PluginJobResponse,
@@ -50,8 +52,15 @@ export interface PluginApi {
   readonly homeId: string;
   list(): Promise<PluginListResponse>;
   install(request: PluginInstallRequest): Promise<PluginInstallResponse>;
+  /** Read a package from a Git repository or a folder, for review. */
+  fetchPackage(request: PluginFetchRequest): Promise<PluginFetchResponse>;
   uninstall(pluginId: string): Promise<PluginOkResponse>;
-  setEnabled(pluginId: string, enabled: boolean): Promise<PluginOkResponse>;
+  /** `alsoEnable`: plugins (ids) to enable together with it. */
+  setEnabled(
+    pluginId: string,
+    enabled: boolean,
+    alsoEnable?: string[],
+  ): Promise<PluginOkResponse>;
   restart(pluginId: string): Promise<PluginOkResponse>;
   logs(pluginId: string, after?: number): Promise<PluginLogsResponse>;
   source(pluginId: string): Promise<PluginSourceResponse>;
@@ -152,10 +161,18 @@ export function createPluginApi(
     homeId,
     list: () => requestJson(url("")),
     install: (request) => requestJson(url("/install"), json("POST", request)),
+    fetchPackage: (request) =>
+      requestJson(url("/fetch"), json("POST", request)),
     uninstall: (pluginId) =>
       requestJson(url(plugin(pluginId)), { method: "DELETE" }),
-    setEnabled: (pluginId, enabled) =>
-      requestJson(url(plugin(pluginId, "/enabled")), json("POST", { enabled })),
+    setEnabled: (pluginId, enabled, alsoEnable) =>
+      requestJson(
+        url(plugin(pluginId, "/enabled")),
+        json(
+          "POST",
+          alsoEnable?.length ? { enabled, alsoEnable } : { enabled },
+        ),
+      ),
     restart: (pluginId) =>
       requestJson(url(plugin(pluginId, "/restart")), json("POST", {})),
     logs: (pluginId, after) =>

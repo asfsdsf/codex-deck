@@ -21,6 +21,7 @@ import {
   type BuiltinClientModules,
 } from "../../web/plugin-host/loader";
 import type { VisibilitySource } from "../../web/plugin-host/events";
+import { testPluginUuid } from "./test-utils";
 
 function snapshot(
   id: string,
@@ -36,6 +37,7 @@ function snapshot(
   return {
     info: {
       id,
+      uuid: testPluginUuid(id),
       name: `${id} name`,
       version: "1.0.0",
       description: "",
@@ -51,6 +53,8 @@ function snapshot(
     hasClient: options.hasClient ?? true,
     clientRev: options.clientRev === undefined ? null : options.clientRev,
     lastError: null,
+    dependencies: [],
+    origin: null,
   };
 }
 

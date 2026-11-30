@@ -39,6 +39,7 @@ import {
   createTempCodexDir,
   responseItemMessageLine,
   sessionMetaLine,
+  testPluginUuid,
   writeSessionFile,
 } from "./test-utils";
 
@@ -266,6 +267,7 @@ async function boot(t: test.TestContext): Promise<Boot> {
     join(pluginDir, "plugin.json"),
     JSON.stringify({
       id: RECORDER,
+      uuid: testPluginUuid(RECORDER),
       name: "Pane event recorder",
       version: "1.0.0",
       description: "Records pane built-in events",

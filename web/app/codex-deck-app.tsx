@@ -491,6 +491,7 @@ function initialBuiltinSnapshot(): PluginReconcileSnapshot {
     ).map(({ manifest, canDisable, scope }) => ({
       info: {
         id: manifest.id,
+        uuid: manifest.uuid,
         name: manifest.name,
         version: manifest.version,
         description: manifest.description,
@@ -506,6 +507,8 @@ function initialBuiltinSnapshot(): PluginReconcileSnapshot {
       hasClient: true,
       clientRev: null,
       lastError: null,
+      dependencies: [],
+      origin: null,
     })),
   };
 }

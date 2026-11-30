@@ -21,6 +21,7 @@ import {
   type PluginClientModuleResponse,
   type PluginConfigBody,
   type PluginEventsResponse,
+  type PluginFetchResponse,
   type PluginInstallResponse,
   type PluginJobResponse,
   type PluginListResponse,
@@ -41,6 +42,11 @@ import {
   uninstallPluginPackage,
 } from "./package";
 import { createPluginSecrets } from "./secrets";
+import {
+  fetchPluginPackage,
+  parsePackageOrigin,
+  parsePackageSource,
+} from "./source";
 import { PluginUiStore } from "./ui";
 import type { Disposer, Json, PluginScope } from "./types";
 
@@ -450,10 +456,58 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
           "This Codex Deck cannot install plugins for all Codex homes.",
         );
       await checkScopeConflict(host, id, scope);
-      await installPluginPackage(
-        scope === "global" ? host.globalDeckDir! : deps.deckDir,
-        upload,
+      const origin = parsePackageOrigin(input.origin);
+      const { manifest } = upload;
+      // One UUID, one plugin; and a different plugin never replaces another.
+      const owner = host.uuidOwner(manifest.uuid);
+      if (owner !== null && owner !== id)
+        throw new PluginError(
+          "conflict",
+          `The plugin ${owner} already uses the UUID ${manifest.uuid}.`,
+        );
+      const current = host.entry(id);
+      if (current && current.manifest.uuid !== manifest.uuid)
+        throw new PluginError(
+          "conflict",
+          `A different plugin with the id ${id} is installed (its UUID is ${current.manifest.uuid}). Uninstall it first.`,
+        );
+      const dependencies = await host.previewDependencies(manifest, scope);
+      const incompatible = dependencies.filter(
+        (state) => state.status === "incompatible",
       );
+      if (incompatible.length)
+        throw new PluginError(
+          "conflict",
+          `${manifest.name} cannot be imported: ${incompatible
+            .map(
+              (state) =>
+                `it needs ${state.name ?? state.uuid} ${state.version}, but ${state.installed?.version} is installed`,
+            )
+            .join(
+              "; ",
+            )}. Update ${incompatible.length === 1 ? "that plugin" : "those plugins"} first.`,
+          { dependencies: incompatible },
+        );
+      const unmet = dependencies.filter((state) => state.status !== "ok");
+      // It starts disabled until its dependencies are ready: disabled before
+      // its files land, so it never runs, and restored if the install fails.
+      const wasEnabled = unmet.length
+        ? ((await host.registry.read())[id]?.enabled ?? true)
+        : true;
+      if (unmet.length) await host.registry.setEnabled(id, false);
+      try {
+        await installPluginPackage(
+          scope === "global" ? host.globalDeckDir! : deps.deckDir,
+          upload,
+        );
+      } catch (error) {
+        if (unmet.length)
+          await host.registry.setEnabled(id, wasEnabled).catch(() => undefined);
+        throw error;
+      }
+      await (scope === "global" ? host.globalRegistry! : host.registry)
+        .setOrigin(id, origin)
+        .catch(() => undefined);
       await host.rescanPackages();
       const snapshot = await host.snapshot();
       const plugin = snapshot.plugins.find((item) => item.info.id === id);
@@ -464,7 +518,27 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
           problem?.error ?? `Plugin ${id} was installed but did not load.`,
         );
       }
-      return { plugin };
+      return { plugin, unmet };
+    }),
+  );
+
+  app.post(
+    `${base}/fetch`,
+    handle(async (c): Promise<PluginFetchResponse> => {
+      const input = await readBody(c, SMALL_BODY);
+      const fetched = await fetchPluginPackage(
+        parsePackageSource(input.source),
+        {
+          relativeTo: parsePackageOrigin(input.relativeTo),
+          signal: c.req.raw.signal,
+        },
+      );
+      return {
+        manifest: fetched.upload.manifest,
+        files: fetched.files,
+        totalBytes: fetched.upload.totalBytes,
+        origin: fetched.origin,
+      };
     }),
   );
 
@@ -647,7 +721,22 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
     `${base}/:id/enabled`,
     handle(async (c, host) => {
       const input = await readBody(c, SMALL_BODY);
-      await host.setEnabled(param(c, "id"), requireBoolean(input, "enabled"));
+      const alsoEnable = input.alsoEnable;
+      if (
+        alsoEnable !== undefined &&
+        (!Array.isArray(alsoEnable) ||
+          alsoEnable.length > 64 ||
+          alsoEnable.some((id) => typeof id !== "string"))
+      )
+        throw new PluginError(
+          "invalid-input",
+          "alsoEnable must be a list of plugin ids.",
+        );
+      await host.setEnabled(
+        param(c, "id"),
+        requireBoolean(input, "enabled"),
+        (alsoEnable as string[] | undefined) ?? [],
+      );
       return { ok: true };
     }),
   );

@@ -8,9 +8,12 @@
 import type { PluginErrorCode } from "./errors";
 import type {
   Json,
+  PluginDependencyState,
   PluginEvent,
   PluginLogEntry,
   PluginManifest,
+  PluginPackageOrigin,
+  PluginPackageSource,
   PluginScope,
   PluginSessionStatus,
   PluginSnapshot,
@@ -42,21 +45,48 @@ export interface PluginListResponse {
 /**
  * POST /install. `scope: "global"` installs the package for every Codex home
  * (`<main home>/codex-deck/global/plugins/<id>`); the default installs it for
- * the requested home only. An id another scope already uses is a `conflict`.
+ * the requested home only. An id another scope already uses is a `conflict`,
+ * so is a UUID another plugin uses, or a dependency installed at a version
+ * outside its range. A package with a dependency that is missing, disabled or
+ * blocked is installed disabled.
  */
 export interface PluginInstallRequest {
   files: Array<{ path: string; contentBase64: string }>;
   scope?: PluginScope;
+  /** Where the files came from (`POST /fetch`), kept for relative dependency paths. */
+  origin?: PluginPackageOrigin | null;
 }
 export interface PluginInstallResponse {
   plugin: PluginSnapshot;
+  /** The dependencies that are not ready; non-empty means it was installed disabled. */
+  unmet: PluginDependencyState[];
+}
+
+/**
+ * POST /fetch: read a package from a Git repository or a folder on the Codex
+ * Deck machine, for review before `POST /install`. A relative path source is
+ * resolved against `relativeTo` (the origin of the plugin that names it).
+ */
+export interface PluginFetchRequest {
+  source: PluginPackageSource;
+  relativeTo?: PluginPackageOrigin | null;
+}
+export interface PluginFetchResponse {
+  manifest: PluginManifest;
+  files: Array<{ path: string; contentBase64: string }>;
+  totalBytes: number;
+  origin: PluginPackageOrigin;
 }
 
 /** DELETE /:id -> { ok: true } */
 
-/** POST /:id/enabled */
+/**
+ * POST /:id/enabled. Enabling a plugin whose dependencies are not ready is a
+ * `conflict`; `alsoEnable` enables those plugins (ids) together with it.
+ */
 export interface PluginEnabledRequest {
   enabled: boolean;
+  alsoEnable?: string[];
 }
 
 /** POST /:id/restart -> { ok: true } */

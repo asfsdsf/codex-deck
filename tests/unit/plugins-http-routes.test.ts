@@ -24,6 +24,7 @@ import type {
 } from "../../api/plugins/http-types";
 import { PluginLogs } from "../../api/plugins/logs";
 import type { PluginDefinition } from "../../api/plugins/types";
+import { testPluginUuid } from "./test-utils";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -33,7 +34,13 @@ function builtin(
   overrides: Partial<BuiltinPlugin> = {},
 ): BuiltinPlugin {
   return {
-    manifest: { id, name: id, version: "1.0.0", description: id },
+    manifest: {
+      id,
+      uuid: testPluginUuid(id),
+      name: id,
+      version: "1.0.0",
+      description: id,
+    },
     definition,
     canDisable: true,
     defaultEnabled: true,
@@ -129,6 +136,7 @@ function packageFiles(version: string, marker: string) {
   const files: Record<string, string> = {
     "plugin.json": JSON.stringify({
       id: "pkg-demo",
+      uuid: testPluginUuid("pkg-demo"),
       name: "Package demo",
       version,
       description: "A package plugin used in tests.",
@@ -276,6 +284,7 @@ test("install rejects invalid packages and reserved ids", async (t) => {
         path: "plugin.json",
         contentBase64: Buffer.from(
           JSON.stringify({
+            uuid: testPluginUuid(String(manifest.id)),
             name: "X",
             version: "1.0.0",
             description: "X",

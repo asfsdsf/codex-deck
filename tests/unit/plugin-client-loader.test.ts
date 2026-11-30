@@ -9,6 +9,7 @@ import {
   type PluginModuleCache,
   type PluginModuleSource,
 } from "../../web/plugin-host/loader";
+import { testPluginUuid } from "./test-utils";
 
 function snapshot(
   id: string,
@@ -22,6 +23,7 @@ function snapshot(
   return {
     info: {
       id,
+      uuid: testPluginUuid(id),
       name: id,
       version: "1.0.0",
       description: "",
@@ -37,6 +39,8 @@ function snapshot(
     hasClient: options.hasClient ?? true,
     clientRev: options.clientRev === undefined ? "r1" : options.clientRev,
     lastError: null,
+    dependencies: [],
+    origin: null,
   };
 }
 

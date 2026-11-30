@@ -1,5 +1,6 @@
 {
   "id": "turn-notes",
+  "uuid": "21b73078-1e77-4727-85c1-faeba7295821",
   "name": "Turn notes",
   "version": "1.0.0",
   "description": "Keep a short note of every turn that ends in the sessions where you turn it on.",

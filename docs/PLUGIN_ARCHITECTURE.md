@@ -107,8 +107,9 @@ A global plugin is installed once for every Codex home. Its files live under
   browser-safe metadata) plus their server definitions
   (`builtin-plugins/server.ts`, and `builtin-plugins/core/server.ts` for the
   core). Packages come from `PackageLoader` (`api/plugins/loader.ts`).
-- **Units.** Each enabled plugin with a definition becomes a unit; `ctx.child`
-  adds child units with their own `inject`/`provides`, owned by the parent.
+- **Units.** Each enabled plugin with a definition becomes a unit, unless its
+  dependencies block it (below); `ctx.child` adds child units with their own
+  `inject`/`provides`, owned by the parent.
 - **Reconcile loop.** Serialized and coalesced. It stops units that should not
   run as they are (disabled, changed files, changed config, or a provider token
   of an injected service changed), together with every unit that transitively
@@ -132,7 +133,58 @@ A global plugin is installed once for every Codex home. Its files live under
   proxy-aware `fetch` (`api/plugins/fetch.ts`) and a Hono app for routes.
 - **Registry.** `api/plugins/registry.ts` keeps enablement and configuration in
   `<home>/codex-deck/plugin-registry.json` (the configuration of global
-  plugins in `global/plugin-registry.json`).
+  plugins in `global/plugin-registry.json`), and, next to the configuration,
+  where each package was imported from (`origin`).
+
+### Identity and dependencies
+
+Every plugin has a `uuid` next to its `id` (`plugin.json` for packages, the
+manifests in `builtin-plugins/` for built-ins, which never change). The id is
+the local name (folder, namespace, data directory); the UUID is the identity
+dependencies refer to. `refreshPackages` keeps one plugin per UUID (built-ins,
+then global packages, then the home's, as for ids) and reports the others in
+`packageErrors`; `POST /install` refuses a UUID another plugin uses and an id
+whose installed plugin has a different UUID.
+
+`plugin.json` `dependencies` name plugins by UUID with an optional version
+range (`api/plugins/semver.ts`) and an optional source (`git` with `ref` and
+`directory`, or `path`). `api/plugins/dependencies.ts` is the one place that
+decides, shared by the host and the browser:
+
+- **Candidates** are every entry of the host with its version, enablement and
+  dependencies. A dependency is `ok` when its plugin is installed, inside the
+  range, enabled and not blocked; otherwise `missing`, `incompatible`,
+  `disabled` or `blocked`.
+- **Blocked plugins** are enabled plugins with a dependency that is not `ok`,
+  computed to a fixpoint, so chains block and cycles run unless something
+  outside them blocks them.
+- **The host** recomputes the blocked set on every reconcile. Blocked plugins
+  are left out of the desired units, so their units stop and do not start;
+  the snapshot reports their state as `blocked`, and a change in the set
+  publishes `plugin/state-changed` so browsers refetch (and unload a blocked
+  plugin's client module) even for plugins without a server half. The
+  snapshot carries each plugin's dependency states and its import origin.
+- **Enabling** (`setEnabled`) refuses with `conflict` when the plugin would
+  be blocked; `alsoEnable` enables several plugins in one registry write, which
+  is how plugins that need each other are enabled together.
+- **Installing** evaluates the package's dependencies as if it were installed
+  and enabled (`previewDependencies`): one outside its range is a `conflict`;
+  one missing, disabled or blocked writes `enabled: false` into the registry
+  before the files land (restored if the install fails).
+
+**Sources.** `POST /fetch` (`api/plugins/source.ts`) reads a package before
+it is installed: a folder, read within the import limits (links may not leave it), or
+a Git repository, fetched with `git init` and a depth-1 `git fetch` of the ref
+(so branches, tags and commits all work) into a temporary directory with
+prompts disabled and the `ext` transport forbidden, and removed afterwards. A
+relative `path` is resolved against the origin of the plugin that names it: a
+folder, or another folder of the same repository at the same commit. The
+browser installs the fetched files through `POST /install` like any upload,
+passing the origin, which the registry of the plugin's scope keeps
+(`origin`) for later relative paths and for display. The browser plans the
+whole import (`web/deck-plugin-dependency-plan.ts`): it fetches missing
+dependencies transitively, installs them dependencies-first, enables chosen
+disabled ones, then installs the plugin; the server checks every step again.
 
 ### Packages
 
@@ -218,7 +270,7 @@ manager stays a process-wide singleton, so claim-write ownership and
 | Server context | The same `PluginContext`                            | The same `PluginContext`                                                              |
 | Service names  | Any                                                 | `<id>` or `<id>.<name>`                                                               |
 | Client module  | A bundled dynamic import; React components          | Fetched as JSON, imported from a Blob URL; mountables                                 |
-| Enablement     | Optional ones can be disabled; required ones cannot | Enabled on install; can be disabled or uninstalled                                    |
+| Enablement     | Optional ones can be disabled; required ones cannot | Enabled on install unless a dependency is not ready; can be disabled or uninstalled   |
 | Updates        | With Codex Deck                                     | On file change, without a version bump                                                |
 
 ## UI state
@@ -257,8 +309,9 @@ context and system prompt once, for its own thread.
   resync listeners and refetches the snapshot.
 - **Registry** (`registry.ts`). One per home and connection. It reconciles the
   server snapshot with running client instances keyed by id, enablement and
-  revision (client module hash plus package hash): a changed or disabled
-  plugin is disposed and the new revision applied (10-second `apply` budget).
+  revision (client module hash plus package hash): a changed, disabled or
+  blocked plugin is disposed and the new revision applied (10-second `apply`
+  budget).
   A failing module marks only that plugin errored.
 - **Loader** (`loader.ts`). Built-ins load from `builtin-plugins/client.ts`;
   packages are fetched as JSON and imported from a Blob URL with a

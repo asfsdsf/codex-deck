@@ -22,6 +22,7 @@ import {
 } from "../../api/plugins/manifest";
 import { PluginRegistry } from "../../api/plugins/registry";
 import type { PluginContext } from "../../api/plugins/types";
+import { testPluginUuid } from "./test-utils";
 
 async function tempDir(t: test.TestContext, prefix: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -40,8 +41,13 @@ async function writeFiles(
   }
 }
 
+/** JSON text; a plugin manifest (it has an id) gets its id's test UUID. */
 function manifestJson(manifest: Record<string, unknown>): string {
-  return `${JSON.stringify(manifest, null, 2)}\n`;
+  const value =
+    typeof manifest.id === "string" && manifest.description !== undefined
+      ? { ...manifest, uuid: testPluginUuid(manifest.id) }
+      : manifest;
+  return `${JSON.stringify(value, null, 2)}\n`;
 }
 
 function errorWithCode(code: string, pattern?: RegExp) {
@@ -59,6 +65,7 @@ function sleep(ms: number): Promise<void> {
 
 const GOOD_MANIFEST = {
   id: "my-plugin",
+  uuid: testPluginUuid("my-plugin"),
   name: "My Plugin",
   version: "1.2.3",
   description: "Does useful things.",

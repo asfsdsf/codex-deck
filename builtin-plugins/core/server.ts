@@ -4,6 +4,7 @@ import type { BuiltinPlugin } from "../../api/plugins/host";
 
 export const coreManifest = {
   id: CORE_PLUGIN_ID,
+  uuid: "94f6a788-6aa0-48b3-9bf8-5743a4b99c8b",
   name: "Core",
   version: "1.0.0",
   description:

@@ -3,6 +3,7 @@
  * real PluginHost (temporary Codex home, no runner lock, no file watching),
  * next to fake core services supplied by the test.
  */
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -122,6 +123,7 @@ export async function createTestHarness(
   );
   const manifest = (id: string, name: string) => ({
     id,
+    uuid: randomUUID(),
     name,
     version: "0.0.0",
     description: name,

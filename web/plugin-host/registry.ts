@@ -420,7 +420,9 @@ export class PluginClientRegistry {
     const wanted = new Map<string, { snapshot: PluginSnapshot; rev: string }>();
     for (const plugin of snapshot.plugins) {
       const { id, source } = plugin.info;
-      if (!plugin.enabled || wanted.has(id)) continue;
+      // A plugin blocked by its dependencies runs no client module either.
+      if (!plugin.enabled || plugin.state.kind === "blocked" || wanted.has(id))
+        continue;
       if (source === "builtin" ? !builtins[id] : !plugin.hasClient) continue;
       wanted.set(id, { snapshot: plugin, rev: pluginClientRevision(plugin) });
     }

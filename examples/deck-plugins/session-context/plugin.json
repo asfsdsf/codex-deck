@@ -1,5 +1,6 @@
 {
   "id": "session-context",
+  "uuid": "81654608-3b9e-45de-a9a7-902f4085adc2",
   "name": "Session context",
   "version": "1.0.0",
   "description": "Add a block of developer instructions to every new Codex session before its first message is sent.",

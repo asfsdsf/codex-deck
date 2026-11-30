@@ -34,13 +34,49 @@ export interface PluginDefinition<C = unknown> {
   apply(ctx: PluginContext, config: C): void | Promise<void>;
 }
 
+/**
+ * Where a plugin package comes from: a Git repository (a branch, tag or
+ * commit, and a folder inside it), or a folder on the Codex Deck machine.
+ */
+export type PluginPackageSource =
+  | { kind: "git"; url: string; ref?: string; directory?: string }
+  | { kind: "path"; path: string };
+
+/** Where an installed package was imported from; `commit` for Git sources. */
+export type PluginPackageOrigin = PluginPackageSource & { commit?: string };
+
+/** One entry of `plugin.json` `dependencies`. */
+export interface PluginDependency {
+  /** The `uuid` of the plugin this one needs. */
+  uuid: string;
+  /** Shown while the dependency is not installed. */
+  name?: string;
+  /** A version range such as `>=1.2.1` or `>2.1 <3.0.0`; any version when omitted. */
+  version?: string;
+  /** A Git repository to import the dependency from… */
+  git?: string;
+  /** …at this branch, tag or commit (default branch when omitted)… */
+  ref?: string;
+  /** …from this folder of the repository (its root when omitted). */
+  directory?: string;
+  /**
+   * Or a folder on the Codex Deck machine: absolute, `~/…`, or relative to
+   * where the dependent plugin was imported from.
+   */
+  path?: string;
+}
+
 /** `plugin.json`: package metadata only; every contribution is registered in code. */
 export interface PluginManifest {
   id: string;
+  /** Unique identity that never changes between versions (a UUID). */
+  uuid: string;
   name: string;
   version: string;
   description: string;
   author?: string;
+  /** Plugins that must be installed and enabled for this one to run. */
+  dependencies?: PluginDependency[];
   /** ESM module whose default export is a `PluginDefinition`. */
   server?: string;
   /** Self-contained ESM client module (see web/plugin-host). */
@@ -48,6 +84,38 @@ export interface PluginManifest {
 }
 
 export type PluginSource = "builtin" | "package";
+
+/**
+ * How one dependency stands in a Codex home: `ok` (installed, a matching
+ * version, enabled and runnable), `missing`, `incompatible` (installed at a
+ * version outside the range), `disabled`, or `blocked` (enabled, but its own
+ * dependencies are not met).
+ */
+export type PluginDependencyStatus =
+  | "ok"
+  | "missing"
+  | "incompatible"
+  | "disabled"
+  | "blocked";
+
+export interface PluginDependencyState {
+  uuid: string;
+  /** The installed plugin's name, else the manifest's `name`, else null. */
+  name: string | null;
+  /** The required version range, or null for any version. */
+  version: string | null;
+  /** Where the manifest says the dependency can be imported from. */
+  source: PluginPackageSource | null;
+  status: PluginDependencyStatus;
+  installed: {
+    id: string;
+    name: string;
+    version: string;
+    scope: PluginScope;
+    source: PluginSource;
+    enabled: boolean;
+  } | null;
+}
 
 /**
  * Where a plugin is installed. A `home` plugin belongs to one Codex home. A
@@ -59,6 +127,7 @@ export type PluginScope = "home" | "global";
 
 export interface PluginInfo {
   id: string;
+  uuid: string;
   name: string;
   version: string;
   description: string;
@@ -460,6 +529,8 @@ export interface PluginContext {
 
 export type PluginState =
   | { kind: "disabled" }
+  /** Enabled, but a dependency is missing, incompatible or not running. */
+  | { kind: "blocked" }
   | { kind: "waiting"; missing: string[] }
   | { kind: "activating" }
   | { kind: "active"; since: number }
@@ -482,4 +553,8 @@ export interface PluginSnapshot {
   /** Content hash of the client module, used by browsers as a cache key. */
   clientRev: string | null;
   lastError: PluginLogEntry | null;
+  /** The manifest's dependencies and how each stands in this Codex home. */
+  dependencies: PluginDependencyState[];
+  /** Where the package was imported from, when known. */
+  origin: PluginPackageOrigin | null;
 }

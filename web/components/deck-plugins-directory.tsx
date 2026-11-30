@@ -1,28 +1,41 @@
 import {
+  AlertTriangle,
   ArrowLeft,
+  Check,
+  Copy,
   FileUp,
+  GitBranch,
+  Loader2,
   Puzzle,
   RefreshCw,
   RotateCcw,
   Search,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { describeDependencyProblem } from "../../api/plugins/dependencies";
+import type {
+  PluginListResponse,
+  PluginLogsResponse,
+} from "../../api/plugins/http-types";
 import {
   PLUGIN_MANIFEST_FILE,
   PLUGIN_MANIFEST_MAX_BYTES,
   PLUGIN_PACKAGE_IGNORED_NAMES,
   parsePluginManifest,
 } from "../../api/plugins/manifest";
+import { satisfiesVersionRange } from "../../api/plugins/semver";
 import type {
-  PluginListResponse,
-  PluginLogsResponse,
-} from "../../api/plugins/http-types";
-import type {
-  PluginManifest,
+  PluginPackageSource,
   PluginScope,
   PluginSnapshot,
 } from "../../plugin-sdk";
-import { createPluginApi } from "../deck-plugins-api";
+import {
+  installedDependencies,
+  type DependencyPlan,
+  type PlanPackage,
+  type PlanRoot,
+} from "../deck-plugin-dependency-plan";
+import { createPluginApi, type PluginApi } from "../deck-plugins-api";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
 import {
   UnsavedChangesScope,
@@ -35,30 +48,27 @@ import {
   useSettingsPages,
   useViews,
 } from "../plugin-host/react";
+import {
+  DependencyPlanCard,
+  InstalledDependenciesCard,
+  dependentsOf,
+  originLabel,
+  useDependencyPlan,
+} from "./deck-plugin-dependencies";
+import { PluginSourceForm } from "./deck-plugin-source-form";
+import {
+  AllHomesBadge,
+  Callout,
+  StateBadge,
+  message,
+  panel,
+  primaryButton,
+  secondaryButton,
+  type StateTone,
+} from "./deck-plugin-ui";
 
 const PACKAGE_MAX_FILES = 256;
 const PACKAGE_MAX_BYTES = 8 * 1024 * 1024;
-
-const secondaryButton =
-  "inline-flex min-h-8 items-center justify-center gap-2 rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-200 hover:bg-zinc-800 disabled:opacity-50";
-const primaryButton =
-  "inline-flex min-h-8 items-center justify-center rounded-md bg-zinc-100 px-3 py-1 text-sm font-medium text-zinc-950 hover:bg-zinc-200 disabled:opacity-50";
-const panel = "rounded-lg border border-zinc-800 bg-zinc-950 p-3";
-
-interface UploadFile {
-  path: string;
-  contentBase64: string;
-}
-
-interface ImportedPluginPackage {
-  manifest: PluginManifest;
-  files: UploadFile[];
-  totalBytes: number;
-}
-
-function message(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason);
-}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -77,21 +87,9 @@ function decodeBase64Text(value: string): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
-function previewText(value: string): string {
-  try {
-    return decodeBase64Text(value);
-  } catch {
-    return "This file is not valid UTF-8 text.";
-  }
-}
-
-function isTextPackageFile(path: string): boolean {
-  return /\.(?:html?|css|[cm]?js|json|md|txt|svg)$/i.test(path);
-}
-
 async function readPluginPackage(
   files: FileList | File[] | null,
-): Promise<ImportedPluginPackage> {
+): Promise<PlanPackage> {
   const selected = [...(files ?? [])];
   if (selected.length === 0) throw new Error("Select a plugin package folder.");
   if (selected.length > PACKAGE_MAX_FILES) {
@@ -108,7 +106,7 @@ async function readPluginPackage(
     ? relativePaths[0]?.split("/")[0]
     : undefined;
   let totalBytes = 0;
-  const uploads: UploadFile[] = [];
+  const uploads: PlanPackage["files"] = [];
   for (const file of selected) {
     const parts = hasRelativePaths
       ? file.webkitRelativePath.split("/")
@@ -161,18 +159,8 @@ async function readPluginPackage(
     throw new Error(
       "plugin.json must name a server module, a client module, or both.",
     );
-  return { manifest, files: uploads, totalBytes };
+  return { manifest, files: uploads, totalBytes, origin: null };
 }
-
-type StateTone = "active" | "idle" | "busy" | "warn" | "error";
-
-const TONE_CLASS: Record<StateTone, string> = {
-  active: "border-emerald-500/35 bg-emerald-500/10 text-emerald-300",
-  idle: "border-zinc-700 bg-zinc-800/60 text-zinc-400",
-  busy: "border-cyan-500/35 bg-cyan-500/10 text-cyan-300",
-  warn: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  error: "border-rose-500/40 bg-rose-500/10 text-rose-300",
-};
 
 /** The badge of a plugin's server state, folding in a failed client module. */
 export function pluginStateBadge(
@@ -182,6 +170,8 @@ export function pluginStateBadge(
   if (!plugin.enabled || plugin.state.kind === "disabled")
     return { label: "Disabled", tone: "idle" };
   switch (plugin.state.kind) {
+    case "blocked":
+      return { label: "Needs plugins", tone: "warn" };
     case "waiting":
       return { label: "Waiting", tone: "warn" };
     case "activating":
@@ -197,34 +187,21 @@ export function pluginStateBadge(
   }
 }
 
-/** Marks a plugin shared by every Codex home. */
-function AllHomesBadge() {
-  return (
-    <span
-      title="Installed for all Codex homes: one copy, settings and data shared by every home"
-      className="inline-flex shrink-0 items-center rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-300"
-    >
-      All homes
-    </span>
-  );
-}
-
-function StateBadge({ label, tone }: { label: string; tone: StateTone }) {
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${TONE_CLASS[tone]}`}
-    >
-      {label}
-    </span>
-  );
-}
-
 function formatTime(at: number): string {
   return new Date(at).toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function names(items: string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
 function PluginLogs({ load }: { load: () => Promise<PluginLogsResponse> }) {
@@ -290,9 +267,435 @@ function PluginLogs({ load }: { load: () => Promise<PluginLogsResponse> }) {
   );
 }
 
-interface ReviewedSource {
-  id: string;
-  files: Array<{ path: string; size: number; text: string | null }>;
+/** Copies a value; falls back to selecting it where the clipboard is unavailable. */
+function CopyButton({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  if (typeof navigator === "undefined" || !navigator.clipboard) return null;
+  return (
+    <button
+      type="button"
+      aria-label={copied ? `${label} copied` : `Copy ${label}`}
+      title={copied ? "Copied" : `Copy ${label}`}
+      onClick={() =>
+        void navigator.clipboard.writeText(value).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        })
+      }
+      className="inline-grid size-6 shrink-0 place-items-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+    >
+      {copied ? (
+        <Check className="size-3.5 text-emerald-400" aria-hidden="true" />
+      ) : (
+        <Copy className="size-3.5" aria-hidden="true" />
+      )}
+    </button>
+  );
+}
+
+/** Identity and provenance of a plugin, as label/value rows. */
+function PluginDetails({
+  rows,
+}: {
+  rows: Array<{
+    label: string;
+    value: string;
+    mono?: boolean;
+    copy?: boolean;
+  } | null>;
+}) {
+  return (
+    <dl
+      className={`${panel} grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 text-xs`}
+    >
+      {rows.filter(Boolean).map((row) => (
+        <div key={row!.label} className="contents">
+          <dt className="text-zinc-500">{row!.label}</dt>
+          <dd className="flex min-w-0 items-center gap-1 text-zinc-300">
+            <span
+              className={`min-w-0 break-all ${row!.mono ? "select-all font-mono text-[11px]" : ""}`}
+            >
+              {row!.value}
+            </span>
+            {row!.copy && <CopyButton value={row!.value} label={row!.label} />}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const TRUST_WARNING =
+  "Plugins run as trusted code in Codex Deck. A server module runs inside the Codex Deck process with your daemon’s filesystem and network access; a client module runs in this page with access to your sessions. Install only plugins you trust.";
+
+/* ------------------------------------------------------------------ */
+/* Import review                                                      */
+/* ------------------------------------------------------------------ */
+
+function ImportReview({
+  api,
+  pkg,
+  plugins,
+  ready,
+  busy,
+  progress,
+  onImport,
+}: {
+  api: PluginApi;
+  pkg: PlanPackage;
+  plugins: PluginSnapshot[];
+  /** The plugin list has loaded. */
+  ready: boolean;
+  busy: boolean;
+  progress: string;
+  onImport(scope: PluginScope, plan: DependencyPlan): void;
+}) {
+  const { manifest } = pkg;
+  const [trusted, setTrusted] = useState(false);
+  const existing = plugins.find((plugin) => plugin.info.id === manifest.id);
+  const sameVersion = existing?.info.version === manifest.version;
+  const root = useMemo<PlanRoot>(
+    () => ({
+      id: manifest.id,
+      uuid: manifest.uuid,
+      name: manifest.name,
+      version: manifest.version,
+      dependencies: manifest.dependencies ?? [],
+      origin: pkg.origin,
+      mode: "import",
+    }),
+    [manifest, pkg.origin],
+  );
+  const dependencyPlan = useDependencyPlan({ api, root, installed: plugins });
+  const { plan } = dependencyPlan;
+  const extra = plan.toInstall.length;
+  // Installed plugins this version would no longer satisfy.
+  const broken = plugins.filter((plugin) =>
+    plugin.dependencies.some(
+      (state) =>
+        state.uuid === manifest.uuid &&
+        !!state.version &&
+        !satisfiesVersionRange(manifest.version, state.version),
+    ),
+  );
+  const blocked =
+    plan.blocking.length > 0 ||
+    dependencyPlan.fetching ||
+    (dependencyPlan.decision === "ask" && plan.toFetch.length > 0);
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h3 className="break-words text-lg font-semibold text-zinc-100">
+          {manifest.name}
+        </h3>
+        <p className="mt-0.5 break-words text-xs text-zinc-400">
+          {[manifest.author, `v${manifest.version}`, "Package"]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+        <p className="mt-2 break-words text-sm text-zinc-300">
+          {manifest.description}
+        </p>
+      </div>
+      <PluginDetails
+        rows={[
+          { label: "ID", value: manifest.id, mono: true },
+          { label: "UUID", value: manifest.uuid, mono: true, copy: true },
+          { label: "Source", value: originLabel(pkg.origin) },
+          {
+            label: "Modules",
+            value: [
+              manifest.server && `server: ${manifest.server}`,
+              manifest.client && `client: ${manifest.client}`,
+            ]
+              .filter(Boolean)
+              .join(", "),
+            mono: true,
+          },
+          {
+            label: "Package",
+            value: `${plural(pkg.files.length, "file")} · ${Math.max(1, Math.ceil(pkg.totalBytes / 1024))} KiB`,
+          },
+        ]}
+      />
+      <DependencyPlanCard state={dependencyPlan} root={root} />
+      {broken.length > 0 && (
+        <Callout
+          tone="warn"
+          role="note"
+          icon={
+            <AlertTriangle
+              className="size-4 text-amber-400"
+              aria-hidden="true"
+            />
+          }
+          title={`v${manifest.version} doesn’t fit ${names(broken.map((plugin) => plugin.info.name))}`}
+        >
+          {broken
+            .map((plugin) => {
+              const range = plugin.dependencies.find(
+                (state) => state.uuid === manifest.uuid,
+              )?.version;
+              return `${plugin.info.name} needs ${range}`;
+            })
+            .join("; ")}
+          . {broken.length === 1 ? "It stops" : "They stop"} until a matching
+          version is installed.
+        </Callout>
+      )}
+      <Callout tone="warn" role="note">
+        {TRUST_WARNING}
+      </Callout>
+      <label className="flex items-start gap-2 text-sm text-zinc-300">
+        <input
+          type="checkbox"
+          checked={trusted}
+          onChange={(event) => setTrusted(event.currentTarget.checked)}
+          className="mt-0.5 accent-cyan-500"
+        />
+        <span>
+          {extra
+            ? `I trust these ${extra + 1} plugins.`
+            : "I trust this plugin."}
+        </span>
+      </label>
+      {sameVersion && (
+        <p className="text-sm text-zinc-400">
+          This version is already installed.
+        </p>
+      )}
+      <div
+        role="group"
+        aria-label="Where to import the plugin"
+        className={`${panel} space-y-2`}
+      >
+        <p className="text-sm text-zinc-300">
+          {existing
+            ? `v${existing.info.version} is installed ${existing.info.scope === "global" ? "for all Codex homes" : "for this Codex home"}. Importing it again there replaces it and keeps its settings and data.`
+            : "Where should this plugin be installed?"}
+          {extra === 1 && " Its dependency goes to the same place."}
+          {extra > 1 && ` Its ${extra} dependencies go to the same place.`}
+        </p>
+        {progress && (
+          <p
+            role="status"
+            className="flex items-center gap-2 text-sm text-cyan-300"
+          >
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            {progress}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {(["global", "home"] as const).map((scope) => {
+            // An installed plugin is replaced where it is installed.
+            const preferred = existing
+              ? existing.info.scope === scope
+              : scope === "global";
+            const where =
+              scope === "global"
+                ? "for all Codex homes"
+                : "for this Codex home";
+            return (
+              <button
+                key={scope}
+                type="button"
+                className={preferred ? primaryButton : secondaryButton}
+                disabled={busy || !ready || sameVersion || !trusted || blocked}
+                onClick={() => onImport(scope, plan)}
+              >
+                {extra
+                  ? `Import ${extra + 1} plugins ${where}`
+                  : `Import ${where}`}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-xs text-zinc-400">
+          For all Codex homes, one copy runs in every home with shared settings
+          and data, and each home can disable it. An id already used by a plugin
+          of the other kind cannot be imported.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Enable prompt                                                      */
+/* ------------------------------------------------------------------ */
+
+function EnablePrompt({
+  api,
+  plugin,
+  plugins,
+  busy,
+  progress,
+  onEnable,
+  onCancel,
+  onImportFolder,
+  onImportSource,
+}: {
+  api: PluginApi;
+  plugin: PluginSnapshot;
+  plugins: PluginSnapshot[];
+  busy: boolean;
+  progress: string;
+  onEnable(plan: DependencyPlan): void;
+  onCancel(): void;
+  onImportFolder(): void;
+  onImportSource(): void;
+}) {
+  const { info } = plugin;
+  const [trusted, setTrusted] = useState(false);
+  const root = useMemo<PlanRoot>(
+    () => ({
+      id: info.id,
+      uuid: info.uuid,
+      name: info.name,
+      version: info.version,
+      dependencies: installedDependencies(plugin),
+      origin: plugin.origin,
+      mode: "enable",
+    }),
+    // The plan follows the plugin's dependencies, not every snapshot refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [info.id, info.uuid, info.version, JSON.stringify(plugin.dependencies)],
+  );
+  const dependencyPlan = useDependencyPlan({ api, root, installed: plugins });
+  const { plan } = dependencyPlan;
+  const extra = plan.toInstall.length;
+  const missingWithoutSource = plan.rows.some(
+    (row) => row.status === "missing",
+  );
+  const disabled =
+    busy ||
+    plan.blocking.length > 0 ||
+    plan.unmet.length > 0 ||
+    dependencyPlan.fetching ||
+    (extra > 0 && !trusted);
+  const already = plugin.enabled;
+  const label = extra
+    ? already
+      ? `Import ${plural(extra, "plugin")}`
+      : `Import ${plural(extra, "plugin")} and enable ${info.name}`
+    : plan.toEnable.length
+      ? already
+        ? `Enable ${plural(plan.toEnable.length, "dependency", "dependencies")}`
+        : `Enable ${info.name} and ${plural(plan.toEnable.length, "dependency", "dependencies")}`
+      : `Enable ${info.name}`;
+
+  return (
+    <section
+      aria-label={`Dependencies of ${info.name}`}
+      className="space-y-3 rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3"
+    >
+      <div>
+        <h4 className="text-sm font-semibold text-zinc-100">
+          {already
+            ? `Get ${info.name} running`
+            : `${info.name} needs other plugins`}
+        </h4>
+        <p className="mt-0.5 text-xs text-zinc-400">
+          {already
+            ? "It is enabled, but it can’t run until its dependencies are ready."
+            : "It can be enabled once every dependency is installed at a matching version and enabled."}
+        </p>
+      </div>
+      <DependencyPlanCard state={dependencyPlan} root={root} />
+      {extra > 0 && (
+        <>
+          <Callout tone="warn" role="note">
+            {TRUST_WARNING}
+          </Callout>
+          <label className="flex items-start gap-2 text-sm text-zinc-300">
+            <input
+              type="checkbox"
+              checked={trusted}
+              onChange={(event) => setTrusted(event.currentTarget.checked)}
+              className="mt-0.5 accent-cyan-500"
+            />
+            <span>
+              I trust{" "}
+              {extra === 1
+                ? `${plan.toInstall[0].manifest.name}`
+                : `these ${extra} plugins`}
+              .
+            </span>
+          </label>
+        </>
+      )}
+      {progress && (
+        <p
+          role="status"
+          className="flex items-center gap-2 text-sm text-cyan-300"
+        >
+          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          {progress}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={primaryButton}
+          disabled={disabled}
+          onClick={() => onEnable(plan)}
+        >
+          {label}
+        </button>
+        {missingWithoutSource && (
+          <>
+            <button
+              type="button"
+              className={secondaryButton}
+              disabled={busy}
+              onClick={onImportFolder}
+            >
+              <FileUp className="size-3.5" aria-hidden="true" />
+              Import plugin folder
+            </button>
+            <button
+              type="button"
+              className={secondaryButton}
+              disabled={busy}
+              onClick={onImportSource}
+            >
+              <GitBranch className="size-3.5" aria-hidden="true" />
+              Import from Git or path
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className={secondaryButton}
+          disabled={busy}
+          onClick={onCancel}
+        >
+          Cancel
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Directory                                                          */
+/* ------------------------------------------------------------------ */
+
+type Confirmation = { kind: "disable" | "uninstall"; id: string };
+
+interface Notice {
+  text: string;
+  tone: "success" | "warn";
+}
+
+function isNotice(value: unknown): value is Notice {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    typeof (value as Notice).text === "string" &&
+    ((value as Notice).tone === "success" || (value as Notice).tone === "warn")
+  );
 }
 
 export default function DeckPluginsDirectory({
@@ -325,65 +728,92 @@ export default function DeckPluginsDirectory({
 
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [imported, setImported] = useState<ImportedPluginPackage | null>(null);
+  const [imported, setImported] = useState<PlanPackage | null>(null);
   const [readingFile, setReadingFile] = useState(false);
+  const [sourceFormOpen, setSourceFormOpen] = useState(false);
+  const [fetchingSource, setFetchingSource] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
   const [actionError, setActionError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [showLogs, setShowLogs] = useState(false);
-  const [reviewed, setReviewed] = useState<ReviewedSource | null>(null);
-  const [reviewingCode, setReviewingCode] = useState(false);
-  const [reviewConfirmed, setReviewConfirmed] = useState(false);
+  const [enablePromptFor, setEnablePromptFor] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const top = useRef<HTMLDivElement>(null);
   // Unsaved edits in the opened plugin's view are lost by going back.
   const unsaved = useUnsavedChangesGuard();
 
-  const plugins = data?.plugins ?? [];
+  const plugins = useMemo(() => data?.plugins ?? [], [data]);
+  const view = imported
+    ? `import:${imported.manifest.uuid}`
+    : (selectedId ?? "list");
+  // A new view starts at its top, also inside a scrolled dialog.
+  useEffect(() => {
+    top.current?.scrollIntoView({ block: "nearest" });
+  }, [view]);
   const packageErrors = data?.packageErrors ?? [];
-  const existing = imported
-    ? plugins.find((plugin) => plugin.info.id === imported.manifest.id)
-    : undefined;
   const selected = imported
     ? null
     : (plugins.find((plugin) => plugin.info.id === selectedId) ?? null);
-  const sameVersion =
-    imported && existing?.info.version === imported.manifest.version;
   const term = query.trim().toLowerCase();
   const matches = plugins.filter((plugin) =>
-    [plugin.info.name, plugin.info.description, plugin.info.id].some((value) =>
-      value?.toLowerCase().includes(term),
-    ),
+    [
+      plugin.info.name,
+      plugin.info.description,
+      plugin.info.id,
+      plugin.info.uuid,
+    ].some((value) => value?.toLowerCase().includes(term)),
   );
   const clientError = (pluginId: string) =>
     clients.find(
       (client) => client.id === pluginId && client.status === "error",
     )?.error ?? null;
 
-  const run = async (change: () => Promise<unknown>, done?: string) => {
-    setBusy(true);
+  const resetMessages = () => {
     setActionError("");
-    setNotice("");
+    setNotice(null);
+  };
+
+  /** Run a change; a returned text (or `Notice`) becomes the notice. */
+  const run = async (change: () => Promise<unknown>) => {
+    setBusy(true);
+    resetMessages();
     try {
-      await change();
-      if (done) setNotice(done);
+      const done = await change();
+      if (typeof done === "string") setNotice({ text: done, tone: "success" });
+      else if (isNotice(done)) setNotice(done);
     } catch (reason) {
       setActionError(message(reason));
     } finally {
+      setProgress("");
       refresh();
       void live?.refresh().catch(() => {});
       setBusy(false);
     }
   };
 
+  const openPlugin = (pluginId: string | null) => {
+    resetMessages();
+    setShowLogs(false);
+    setEnablePromptFor(null);
+    setConfirmation(null);
+    setSelectedId(pluginId);
+  };
+
+  const openImport = (pkg: PlanPackage) => {
+    setSelectedId(null);
+    setEnablePromptFor(null);
+    setConfirmation(null);
+    setSourceFormOpen(false);
+    setImported(pkg);
+  };
+
   const readPackage = async (files: FileList | File[] | null) => {
     setReadingFile(true);
-    setActionError("");
-    setNotice("");
+    resetMessages();
     try {
-      const pluginPackage = await readPluginPackage(files);
-      setSelectedId(null);
-      setReviewConfirmed(false);
-      setImported(pluginPackage);
+      openImport(await readPluginPackage(files));
     } catch (reason) {
       setActionError(
         reason instanceof SyntaxError
@@ -395,56 +825,125 @@ export default function DeckPluginsDirectory({
     }
   };
 
-  const reviewCode = async (pluginId: string) => {
-    if (reviewed?.id === pluginId) {
-      setReviewed(null);
-      return;
-    }
-    setReviewingCode(true);
-    setActionError("");
+  const fetchSource = async (source: PluginPackageSource) => {
+    setFetchingSource(true);
+    resetMessages();
     try {
-      const source = await api.source(pluginId);
-      const files = await Promise.all(
-        source.files.map(async (file) => ({
-          ...file,
-          text: isTextPackageFile(file.path)
-            ? await api.sourceFile(pluginId, file.path).then(
-                (result) => result.text,
-                () => null,
-              )
-            : null,
-        })),
-      );
-      setReviewed({ id: pluginId, files });
+      const result = await api.fetchPackage({ source });
+      openImport({
+        manifest: result.manifest,
+        files: result.files,
+        totalBytes: result.totalBytes,
+        origin: result.origin,
+      });
     } catch (reason) {
       setActionError(message(reason));
     } finally {
-      setReviewingCode(false);
+      setFetchingSource(false);
     }
   };
 
-  const install = (scope: PluginScope) => {
+  /** Install fetched dependencies (dependencies first) and enable the chosen ones. */
+  const applyPlan = async (
+    plan: DependencyPlan,
+    scope: PluginScope,
+    total: number,
+  ) => {
+    for (const [index, dependency] of plan.toInstall.entries()) {
+      setProgress(
+        `Importing ${dependency.manifest.name} (${index + 1} of ${total})…`,
+      );
+      await api.install({
+        files: dependency.files,
+        scope,
+        origin: dependency.origin,
+      });
+    }
+  };
+
+  const install = (scope: PluginScope, plan: DependencyPlan) => {
     if (!imported) return;
-    const id = imported.manifest.id;
-    void run(
-      async () => {
-        await api.install({ files: imported.files, scope });
-        setQuery("");
-        setImported(null);
-        setSelectedId(id);
-      },
-      `Installed ${imported.manifest.name} ${scope === "global" ? "for all Codex homes" : "for this Codex home"}.`,
-    );
+    const pkg = imported;
+    const { manifest } = pkg;
+    const total = plan.toInstall.length + 1;
+    void run(async () => {
+      await applyPlan(plan, scope, total);
+      if (plan.toEnable.length) {
+        setProgress(
+          `Enabling ${plural(plan.toEnable.length, "dependency", "dependencies")}…`,
+        );
+        const [first, ...rest] = plan.toEnable;
+        await api.setEnabled(first, true, rest);
+      }
+      setProgress(
+        total > 1
+          ? `Importing ${manifest.name} (${total} of ${total})…`
+          : `Importing ${manifest.name}…`,
+      );
+      const result = await api.install({
+        files: pkg.files,
+        scope,
+        origin: pkg.origin,
+      });
+      setQuery("");
+      setImported(null);
+      setSelectedId(manifest.id);
+      const where =
+        scope === "global" ? "for all Codex homes" : "for this Codex home";
+      const withDependencies =
+        total > 1
+          ? ` with ${plural(total - 1, "dependency", "dependencies")}`
+          : "";
+      return result.unmet.length
+        ? ({
+            text: `Installed ${manifest.name}${withDependencies} ${where}, disabled: ${result.unmet.map(describeDependencyProblem).join("; ")}.`,
+            tone: "warn",
+          } satisfies Notice)
+        : `Installed ${manifest.name}${withDependencies} ${where}.`;
+    });
+  };
+
+  const enableWithPlan = (plugin: PluginSnapshot, plan: DependencyPlan) => {
+    const { info } = plugin;
+    const total = plan.toInstall.length;
+    void run(async () => {
+      await applyPlan(plan, info.scope === "global" ? "global" : "home", total);
+      setProgress(`Enabling ${info.name}…`);
+      await api.setEnabled(info.id, true, plan.toEnable);
+      setEnablePromptFor(null);
+      const extra = total + plan.toEnable.length;
+      return `${plugin.enabled ? `${info.name} can run now` : `Enabled ${info.name}`}${extra ? ` with ${plural(extra, "dependency", "dependencies")}` : ""}.`;
+    });
+  };
+
+  const requestEnable = (plugin: PluginSnapshot) => {
+    resetMessages();
+    setConfirmation(null);
+    if (plugin.dependencies.every((state) => state.status === "ok"))
+      void run(() => api.setEnabled(plugin.info.id, true));
+    else setEnablePromptFor(plugin.info.id);
+  };
+
+  const disable = (plugin: PluginSnapshot) =>
+    void run(async () => {
+      await api.setEnabled(plugin.info.id, false);
+      setConfirmation(null);
+    });
+
+  const uninstall = (plugin: PluginSnapshot) => {
+    const shared = plugin.info.scope === "global";
+    void run(async () => {
+      await api.uninstall(plugin.info.id);
+      setConfirmation(null);
+      setSelectedId(null);
+      return `Uninstalled ${plugin.info.name}${shared ? " from all Codex homes" : ""}.`;
+    });
   };
 
   const goBack = () =>
     unsaved.requestLeave(() => {
       setImported(null);
-      setSelectedId(null);
-      setReviewConfirmed(false);
-      setShowLogs(false);
-      setActionError("");
-      setNotice("");
+      openPlugin(null);
     });
 
   const navigator = live?.navigator();
@@ -480,122 +979,52 @@ export default function DeckPluginsDirectory({
       })),
   ];
 
+  const importButtons = (
+    <>
+      <button
+        type="button"
+        className={secondaryButton}
+        disabled={fetchingSource}
+        aria-expanded={sourceFormOpen}
+        onClick={() => {
+          resetMessages();
+          setSourceFormOpen((open) => !open);
+        }}
+      >
+        <GitBranch className="size-4" aria-hidden="true" />
+        Import from Git or path
+      </button>
+      <button
+        type="button"
+        className={secondaryButton}
+        disabled={readingFile}
+        onClick={() => fileInput.current?.click()}
+      >
+        <FileUp className="size-4" aria-hidden="true" />
+        {readingFile ? "Reading package…" : "Import plugin folder"}
+      </button>
+    </>
+  );
+
+  const sourceForm = sourceFormOpen && (
+    <PluginSourceForm
+      busy={fetchingSource}
+      onFetch={(source) => void fetchSource(source)}
+      onCancel={() => setSourceFormOpen(false)}
+    />
+  );
+
   const importedView = imported && (
-    <div className="space-y-4">
-      <div>
-        <h3 className="break-words text-lg font-semibold text-zinc-100">
-          {imported.manifest.name}
-        </h3>
-        <p className="mt-0.5 break-words text-xs text-zinc-400">
-          {[
-            imported.manifest.author,
-            `v${imported.manifest.version}`,
-            "Package",
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-        <p className="mt-2 break-words text-sm text-zinc-300">
-          {imported.manifest.description}
-        </p>
-      </div>
-      <div className={`${panel} space-y-1 text-xs text-zinc-400`}>
-        <p>
-          Modules:{" "}
-          <code>
-            {[
-              imported.manifest.server && `server: ${imported.manifest.server}`,
-              imported.manifest.client && `client: ${imported.manifest.client}`,
-            ]
-              .filter(Boolean)
-              .join(", ")}
-          </code>
-        </p>
-        <p>
-          {imported.files.length} files ·{" "}
-          {Math.ceil(imported.totalBytes / 1024)} KiB
-        </p>
-      </div>
-      <p
-        role="note"
-        className="rounded-lg border border-amber-400/40 bg-amber-400/10 p-3 text-sm text-amber-200"
-      >
-        Plugins run as trusted code in Codex Deck. A server module runs inside
-        the Codex Deck process with your daemon’s filesystem and network access;
-        a client module runs in this page with access to your sessions. Install
-        only plugins you trust, after reviewing their files.
-      </p>
-      <details open className={panel}>
-        <summary className="cursor-pointer text-sm text-zinc-300">
-          Review package files ({imported.files.length})
-        </summary>
-        <ul className="mt-3 space-y-3">
-          {imported.files.map((file) => (
-            <li key={file.path} className="min-w-0">
-              <p className="break-all text-xs font-medium text-zinc-300">
-                {file.path}
-              </p>
-              {isTextPackageFile(file.path) && (
-                <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-zinc-900 p-2 text-xs text-zinc-400">
-                  {previewText(file.contentBase64)}
-                </pre>
-              )}
-            </li>
-          ))}
-        </ul>
-      </details>
-      <label className="flex items-start gap-2 text-sm text-zinc-300">
-        <input
-          type="checkbox"
-          checked={reviewConfirmed}
-          onChange={(event) => setReviewConfirmed(event.currentTarget.checked)}
-          className="mt-0.5 accent-cyan-500"
-        />
-        <span>I reviewed the package source and trust this plugin.</span>
-      </label>
-      {sameVersion && (
-        <p className="text-sm text-zinc-400">
-          This version is already installed.
-        </p>
-      )}
-      <div
-        role="group"
-        aria-label="Where to import the plugin"
-        className={`${panel} space-y-2`}
-      >
-        <p className="text-sm text-zinc-300">
-          {existing
-            ? `v${existing.info.version} is installed ${existing.info.scope === "global" ? "for all Codex homes" : "for this Codex home"}. Importing it again there replaces it and keeps its settings and data.`
-            : "Where should this plugin be installed?"}
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {(["global", "home"] as const).map((scope) => {
-            // An installed plugin is replaced where it is installed.
-            const preferred = existing
-              ? existing.info.scope === scope
-              : scope === "global";
-            return (
-              <button
-                key={scope}
-                type="button"
-                className={preferred ? primaryButton : secondaryButton}
-                disabled={busy || !data || !!sameVersion || !reviewConfirmed}
-                onClick={() => install(scope)}
-              >
-                {scope === "global"
-                  ? "Import for all Codex homes"
-                  : "Import for this Codex home"}
-              </button>
-            );
-          })}
-        </div>
-        <p className="text-xs text-zinc-400">
-          For all Codex homes, one copy runs in every home with shared settings
-          and data, and each home can disable it. An id already used by a plugin
-          of the other kind cannot be imported.
-        </p>
-      </div>
-    </div>
+    <ImportReview
+      key={`${imported.manifest.uuid}:${imported.manifest.version}:${imported.files.length}:${imported.totalBytes}`}
+      api={api}
+      pkg={imported}
+      plugins={plugins}
+      ready={!!data}
+      busy={busy}
+      progress={progress}
+      onImport={install}
+    />
   );
 
   const selectedView =
@@ -605,7 +1034,14 @@ export default function DeckPluginsDirectory({
       const shared = info.scope === "global";
       const failedClient = clientError(info.id);
       const badge = pluginStateBadge(selected, failedClient);
-      const opens = selected.enabled ? opensFor(info.id) : [];
+      const opens =
+        selected.enabled && state.kind !== "blocked" ? opensFor(info.id) : [];
+      const dependents = dependentsOf(selected, plugins);
+      const runningDependents = dependents.filter(
+        (plugin) => plugin.enabled && plugin.state.kind !== "blocked",
+      );
+      const confirming =
+        confirmation?.id === info.id ? confirmation.kind : null;
       return (
         <div className="space-y-4">
           <div>
@@ -621,7 +1057,6 @@ export default function DeckPluginsDirectory({
                 `v${info.version}`,
                 info.source === "builtin" ? "Built-in" : "Package",
                 shared ? "All Codex homes" : null,
-                info.id,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -630,6 +1065,49 @@ export default function DeckPluginsDirectory({
               {info.description}
             </p>
           </div>
+          <PluginDetails
+            rows={[
+              { label: "ID", value: info.id, mono: true },
+              info.uuid
+                ? { label: "UUID", value: info.uuid, mono: true, copy: true }
+                : null,
+              info.source === "package"
+                ? { label: "Source", value: originLabel(selected.origin, true) }
+                : null,
+            ]}
+          />
+          {selected.enabled && state.kind === "blocked" && (
+            <Callout
+              tone="warn"
+              role="alert"
+              icon={
+                <AlertTriangle
+                  className="size-4 text-amber-400"
+                  aria-hidden="true"
+                />
+              }
+              title={`${info.name} is waiting for other plugins`}
+              actions={
+                enablePromptFor !== info.id && (
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    disabled={busy}
+                    onClick={() => setEnablePromptFor(info.id)}
+                  >
+                    Fix dependencies
+                  </button>
+                )
+              }
+            >
+              It is enabled, but it can’t run until its dependencies are ready:{" "}
+              {selected.dependencies
+                .filter((dependency) => dependency.status !== "ok")
+                .map(describeDependencyProblem)
+                .join("; ")}
+              .
+            </Callout>
+          )}
           {selected.enabled && state.kind === "failed" && (
             <div
               role="alert"
@@ -695,17 +1173,89 @@ export default function DeckPluginsDirectory({
               ))}
             </div>
           )}
+          <InstalledDependenciesCard
+            plugin={selected}
+            dependents={dependents}
+            onOpen={(pluginId) => openPlugin(pluginId)}
+            showDependencies={enablePromptFor !== info.id}
+          />
+          {enablePromptFor === info.id && (
+            <EnablePrompt
+              key={info.id}
+              api={api}
+              plugin={selected}
+              plugins={plugins}
+              busy={busy}
+              progress={progress}
+              onEnable={(plan) => enableWithPlan(selected, plan)}
+              onCancel={() => setEnablePromptFor(null)}
+              onImportFolder={() => fileInput.current?.click()}
+              onImportSource={() => {
+                setEnablePromptFor(null);
+                setSelectedId(null);
+                setSourceFormOpen(true);
+              }}
+            />
+          )}
+          {confirming && (
+            <Callout
+              tone="warn"
+              role="alert"
+              icon={
+                <AlertTriangle
+                  className="size-4 text-amber-400"
+                  aria-hidden="true"
+                />
+              }
+              title={
+                confirming === "disable"
+                  ? `Disable ${info.name}?`
+                  : `Uninstall ${info.name}${shared ? " from all Codex homes" : ""}?`
+              }
+              actions={
+                <>
+                  <button
+                    type="button"
+                    className={primaryButton}
+                    disabled={busy}
+                    onClick={() =>
+                      confirming === "disable"
+                        ? disable(selected)
+                        : uninstall(selected)
+                    }
+                  >
+                    {confirming === "disable" ? "Disable" : "Uninstall"}
+                  </button>
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    disabled={busy}
+                    onClick={() => setConfirmation(null)}
+                  >
+                    Cancel
+                  </button>
+                </>
+              }
+            >
+              {(() => {
+                const affected =
+                  confirming === "disable" ? runningDependents : dependents;
+                const one = affected.length === 1;
+                return `${names(affected.map((plugin) => plugin.info.name))} ${one ? "needs" : "need"} it. ${one ? "It stops" : "They stop"} until ${info.name} is ${confirming === "disable" ? "enabled" : "imported"} again.`;
+              })()}
+            </Callout>
+          )}
           <div className="flex flex-wrap gap-2">
-            {selected.enabled && (
+            {selected.enabled && state.kind !== "blocked" && (
               <button
                 type="button"
                 className={secondaryButton}
                 disabled={busy}
                 onClick={() =>
-                  void run(
-                    () => api.restart(info.id),
-                    `Restarted ${info.name}.`,
-                  )
+                  void run(async () => {
+                    await api.restart(info.id);
+                    return `Restarted ${info.name}.`;
+                  })
                 }
               >
                 <RotateCcw className="size-3.5" aria-hidden="true" />
@@ -716,10 +1266,13 @@ export default function DeckPluginsDirectory({
               <button
                 type="button"
                 className={secondaryButton}
-                disabled={busy}
-                onClick={() =>
-                  void run(() => api.setEnabled(info.id, !selected.enabled))
-                }
+                disabled={busy || enablePromptFor === info.id}
+                onClick={() => {
+                  if (!selected.enabled) requestEnable(selected);
+                  else if (runningDependents.length)
+                    setConfirmation({ kind: "disable", id: info.id });
+                  else disable(selected);
+                }}
               >
                 {selected.enabled ? "Disable" : "Enable"}
                 {shared ? " in this home" : ""}
@@ -737,30 +1290,12 @@ export default function DeckPluginsDirectory({
               <button
                 type="button"
                 className={secondaryButton}
-                disabled={busy || reviewingCode}
-                onClick={() => void reviewCode(info.id)}
-              >
-                {reviewingCode
-                  ? "Loading code…"
-                  : reviewed?.id === info.id
-                    ? "Hide code"
-                    : "Review plugin code"}
-              </button>
-            )}
-            {info.source === "package" && (
-              <button
-                type="button"
-                className={secondaryButton}
                 disabled={busy}
-                onClick={() =>
-                  void run(
-                    async () => {
-                      await api.uninstall(info.id);
-                      setSelectedId(null);
-                    },
-                    `Uninstalled ${info.name}${shared ? " from all Codex homes" : ""}.`,
-                  )
-                }
+                onClick={() => {
+                  if (dependents.length)
+                    setConfirmation({ kind: "uninstall", id: info.id });
+                  else uninstall(selected);
+                }}
               >
                 {shared ? "Uninstall from all homes" : "Uninstall"}
               </button>
@@ -772,31 +1307,6 @@ export default function DeckPluginsDirectory({
             )}
           </div>
           {showLogs && <PluginLogs load={() => api.logs(info.id)} />}
-          {reviewed?.id === info.id && (
-            <details open className={panel}>
-              <summary className="cursor-pointer text-sm text-zinc-300">
-                Plugin code
-              </summary>
-              <div className="mt-2 max-h-72 space-y-3 overflow-auto text-xs text-zinc-400">
-                {reviewed.files.map((file) => (
-                  <div key={file.path}>
-                    <strong className="break-all text-zinc-300">
-                      {file.path}
-                    </strong>
-                    {file.text === null ? (
-                      <span className="ml-2 italic">
-                        binary file · {file.size} bytes
-                      </span>
-                    ) : (
-                      <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-zinc-900 p-2 text-xs text-zinc-400">
-                        {file.text}
-                      </pre>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </details>
-          )}
         </div>
       );
     })();
@@ -807,21 +1317,14 @@ export default function DeckPluginsDirectory({
         <span className="text-xs text-zinc-400">
           Installed ({plugins.length})
         </span>
-        <button
-          type="button"
-          className={secondaryButton}
-          disabled={readingFile}
-          onClick={() => fileInput.current?.click()}
-        >
-          <FileUp className="size-4" />
-          {readingFile ? "Reading package…" : "Import plugin folder"}
-        </button>
+        <div className="flex flex-wrap gap-2">{importButtons}</div>
       </div>
       <p className="text-xs text-zinc-400">
         A plugin is a folder with <code>plugin.json</code> and its{" "}
         <code>server.mjs</code> and <code>client.mjs</code> modules. Plugins run
         as trusted code in Codex Deck.
       </p>
+      {sourceForm}
       {packageErrors.map((problem) => (
         <p
           key={problem.dir}
@@ -857,16 +1360,14 @@ export default function DeckPluginsDirectory({
       <ul className="grid gap-2 sm:grid-cols-2">
         {matches.map((plugin) => {
           const badge = pluginStateBadge(plugin, clientError(plugin.info.id));
+          const unmet = plugin.dependencies.filter(
+            (state) => state.status !== "ok",
+          );
           return (
             <li key={plugin.info.id} className="min-w-0">
               <button
                 type="button"
-                onClick={() => {
-                  setActionError("");
-                  setNotice("");
-                  setShowLogs(false);
-                  setSelectedId(plugin.info.id);
-                }}
+                onClick={() => openPlugin(plugin.info.id)}
                 className="h-full w-full rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-left transition-colors hover:border-zinc-600 hover:bg-zinc-800/55 focus-visible:outline-2 focus-visible:outline-cyan-500"
               >
                 <span className="flex items-start gap-3">
@@ -885,6 +1386,15 @@ export default function DeckPluginsDirectory({
                       </span>
                       {plugin.info.scope === "global" && <AllHomesBadge />}
                       <StateBadge {...badge} />
+                      {unmet.length > 0 && plugin.state.kind !== "blocked" && (
+                        <StateBadge
+                          label="Needs plugins"
+                          tone="warn"
+                          title={unmet
+                            .map(describeDependencyProblem)
+                            .join("\n")}
+                        />
+                      )}
                     </span>
                   </span>
                 </span>
@@ -900,7 +1410,12 @@ export default function DeckPluginsDirectory({
   );
 
   const contents = (
-    <div className="space-y-4">
+    <div className="relative space-y-4">
+      <div
+        ref={top}
+        aria-hidden="true"
+        className="absolute h-0 w-0 scroll-mt-24"
+      />
       {error && (
         <div
           className="flex flex-wrap items-center justify-between gap-2 text-sm"
@@ -918,8 +1433,11 @@ export default function DeckPluginsDirectory({
         </p>
       )}
       {notice && (
-        <p className="break-words text-sm text-emerald-300" role="status">
-          {notice}
+        <p
+          className={`break-words text-sm ${notice.tone === "warn" ? "text-amber-300" : "text-emerald-300"}`}
+          role="status"
+        >
+          {notice.text}
         </p>
       )}
       <input
