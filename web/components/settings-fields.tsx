@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import type { LucideIcon } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, type LucideIcon } from "lucide-react";
 
 export const INPUT_CLASS =
   "h-9 w-full rounded border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none transition-colors placeholder:text-zinc-500 focus:border-cyan-500 disabled:cursor-not-allowed disabled:opacity-60";
@@ -69,14 +69,104 @@ export function StatusBadge({
   );
 }
 
+/**
+ * A yellow warning icon whose message shows on hover or keyboard focus, and
+ * on a tap or click, which pins it until the next tap elsewhere.
+ */
+export function WarningHint({ message }: { message: string }) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const tooltipId = useId();
+  const open = hovered || focused || pinned;
+
+  useEffect(() => {
+    if (!pinned) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        rootRef.current?.contains(event.target)
+      ) {
+        return;
+      }
+      setPinned(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    return () =>
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+  }, [pinned]);
+
+  return (
+    <span
+      ref={rootRef}
+      className="relative inline-flex shrink-0"
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") setHovered(true);
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType === "mouse") setHovered(false);
+      }}
+    >
+      <button
+        type="button"
+        aria-label="Warning"
+        aria-describedby={tooltipId}
+        aria-expanded={open}
+        onClick={() => setPinned((current) => !current)}
+        onFocus={(event) => {
+          if (event.currentTarget.matches(":focus-visible")) setFocused(true);
+        }}
+        onBlur={() => setFocused(false)}
+        onKeyDown={(event) => {
+          // Escape closes the message before it closes Settings.
+          if (event.key === "Escape" && open) {
+            event.stopPropagation();
+            setFocused(false);
+            setPinned(false);
+            setHovered(false);
+          }
+        }}
+        className="flex h-6 w-6 items-center justify-center rounded text-amber-400 transition-colors hover:bg-amber-500/10 hover:text-amber-300"
+      >
+        <AlertTriangle className="h-4 w-4" />
+      </button>
+      <span
+        id={tooltipId}
+        role="tooltip"
+        hidden={!open}
+        className="absolute left-0 top-full z-30 mt-1.5 w-72 max-w-[calc(100vw-4rem)] rounded-md border border-amber-500/35 bg-zinc-900 px-3 py-2 text-xs font-normal leading-5 text-zinc-300 shadow-xl"
+      >
+        {message}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * How a section relates to the other settings tab: in Main settings, the
+ * selected Codex home sets its own value; in Current home settings, the home
+ * sets nothing, so Main settings apply. Every section uses the same text.
+ */
+export type SettingScopeWarning = "overridden" | "not-set";
+
+export const SETTING_SCOPE_WARNINGS: Record<SettingScopeWarning, string> = {
+  overridden:
+    "Current home settings override this for the selected Codex home, so changes here do not apply there.",
+  "not-set": "Not set for this Codex home, so Main settings apply.",
+};
+
 export function SectionHeader({
   title,
   badge,
   action,
+  scopeWarning,
 }: {
   title: string;
   badge?: ReactNode;
   action?: ReactNode;
+  /** Shows a yellow warning icon next to the title. */
+  scopeWarning?: SettingScopeWarning | null;
 }) {
   return (
     <div className="flex min-h-9 items-center justify-between gap-3 border-b border-zinc-800 pb-3">
@@ -84,6 +174,9 @@ export function SectionHeader({
         <h2 className="truncate text-sm font-semibold text-zinc-100">
           {title}
         </h2>
+        {scopeWarning ? (
+          <WarningHint message={SETTING_SCOPE_WARNINGS[scopeWarning]} />
+        ) : null}
         {badge}
       </div>
       {action}

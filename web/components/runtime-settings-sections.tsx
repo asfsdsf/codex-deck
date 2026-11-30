@@ -4,6 +4,7 @@ import {
   INPUT_CLASS,
   SectionHeader,
   StatusBadge,
+  type SettingScopeWarning,
 } from "./settings-fields";
 
 const PROXY_FIELDS: ReadonlyArray<{
@@ -34,16 +35,19 @@ export function TranslationSettingsSection({
   onChange,
   disabled,
   placeholder = "translate-command $PROMPT",
+  scopeWarning,
 }: {
   value: string;
   onChange: (value: string) => void;
   disabled: boolean;
   placeholder?: string;
+  scopeWarning?: SettingScopeWarning | null;
 }) {
   return (
     <div>
       <SectionHeader
         title="Translation"
+        scopeWarning={scopeWarning}
         badge={<StatusBadge tone="live">Applies now</StatusBadge>}
       />
       <div className="py-5">
@@ -82,17 +86,20 @@ export function ProxySettingsSection({
   onChange,
   disabled,
   placeholders,
+  scopeWarning,
 }: {
   value: EditableProxyConfig;
   onChange: (value: EditableProxyConfig) => void;
   disabled: boolean;
   /** Per-field placeholders; the examples are used where none is given. */
   placeholders?: Partial<EditableProxyConfig>;
+  scopeWarning?: SettingScopeWarning | null;
 }) {
   return (
     <div>
       <SectionHeader
         title="Proxy"
+        scopeWarning={scopeWarning}
         badge={<StatusBadge tone="restart">Restart</StatusBadge>}
       />
       <p className="py-4 text-xs leading-5 text-zinc-500">

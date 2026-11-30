@@ -65,6 +65,7 @@ import {
 } from "../codex-deck-config";
 import { useCodexDeckConfigEditor } from "../hooks/use-codex-deck-config-editor";
 import { useCodexHomeConfigEditor } from "../hooks/use-codex-home-config-editor";
+import { isHomeSettingSet, type HomeSetting } from "../home-settings";
 import { usePageVisibility } from "../hooks/use-page-visibility";
 import {
   UnsavedChangesScope,
@@ -87,7 +88,10 @@ interface ConfigModalProps {
   ) => void;
   onProviderRemoved: (id: string) => void;
   onClose: () => void;
-  /** The selected Codex home; its own settings get a tab of their own. */
+  /**
+   * The selected Codex home. An additional home's own settings get a tab of
+   * their own; the main home's settings are all Main settings.
+   */
   currentCodexHome?: import("@codex-deck/api").CodexHomeDescriptor | null;
   onApplied: (
     response: Pick<CodexDeckConfigWriteResponse, "homes" | "mainHomeId">,
@@ -303,8 +307,9 @@ export default function ConfigModal(props: ConfigModalProps) {
   const deckContext = useDeckContext();
   const [addingProvider, setAddingProvider] = useState(false);
   const editor = useCodexDeckConfigEditor({ open, addHomeOnOpen, onApplied });
-  // An additional home overrides translation and proxy in its own file. The
-  // main home's own file is Main settings, so its tab edits that draft.
+  // An additional home overrides translation and proxy in its own file and
+  // installs its own package plugins. The main home's file and plugins are
+  // Main settings, so it has no Current home settings tab.
   const homeHasOverrides = Boolean(
     currentCodexHome && !currentCodexHome.isMain,
   );
@@ -320,15 +325,15 @@ export default function ConfigModal(props: ConfigModalProps) {
     label: page.title,
     icon: page.icon ? resolvePluginIcon(page.icon) : Package,
   });
-  // Package plugins are installed in each Codex home, so their settings
-  // pages belong to that home. Built-in pages stay with Main settings.
+  // Package plugins are installed in each Codex home, so an additional
+  // home's plugin pages are in its tab. Built-in pages stay in Main settings.
   const mainSections = [
     ...SECTIONS,
     ...pluginPages
-      .filter((page) => page.source !== "package")
+      .filter((page) => !homeHasOverrides || page.source !== "package")
       .map(toPluginSection),
   ];
-  const homeSections = currentCodexHome
+  const homeSections = homeHasOverrides
     ? [
         ...HOME_OVERRIDE_SECTIONS,
         ...pluginPages
@@ -349,11 +354,23 @@ export default function ConfigModal(props: ConfigModalProps) {
         : homeSections[0]!.id;
   const setActiveSection = (section: ConfigSection) =>
     scope === "main" ? setMainSection(section) : setHomeSection(section);
-  const usesHomeEditor = scope === "home" && homeHasOverrides;
+  const usesHomeEditor = scope === "home";
   const homeOverrideSection =
     activeSection === "home-translation" || activeSection === "home-proxy";
+  const homeLabel = currentCodexHome?.label ?? "This home";
+  const homeSettings = homeHasOverrides ? homeEditor.settings : null;
+  // A Main settings section the selected home sets itself, and a Current
+  // home settings section it leaves to Main settings, show a warning.
+  const mainScopeWarning = (setting: HomeSetting) =>
+    homeSettings && isHomeSettingSet(setting, homeSettings)
+      ? "overridden"
+      : null;
+  const homeScopeWarning = (setting: HomeSetting) =>
+    homeSettings && !isHomeSettingSet(setting, homeSettings) ? "not-set" : null;
   const pluginPagesRef = useRef(pluginPages);
   pluginPagesRef.current = pluginPages;
+  const homeHasOverridesRef = useRef(homeHasOverrides);
+  homeHasOverridesRef.current = homeHasOverrides;
   const {
     content,
     config,
@@ -528,7 +545,7 @@ export default function ConfigModal(props: ConfigModalProps) {
     const pageOnOpen = pluginPagesRef.current.find(
       (page) => page.id === pluginPageOnOpen,
     );
-    if (pageOnOpen?.source === "package") {
+    if (pageOnOpen?.source === "package" && homeHasOverridesRef.current) {
       setSettingsScope("home");
       setHomeSection(`plugin:${pageOnOpen.id}`);
     } else {
@@ -780,55 +797,48 @@ export default function ConfigModal(props: ConfigModalProps) {
           </div>
         </header>
 
-        <div
-          role="tablist"
-          aria-label="Settings scope"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-800 bg-zinc-900/40 px-2 py-1.5 sm:px-3"
-        >
-          {(
-            [
-              { id: "main", label: "Main settings", dirty: isDirty },
-              {
-                id: "home",
-                label: currentCodexHome
-                  ? `Current home settings · ${currentCodexHome.label}`
-                  : "Current home settings",
-                dirty: homeHasOverrides ? homeEditor.isDirty : isDirty,
-              },
-            ] as const
-          ).map((tab) => {
-            const selected = scope === tab.id;
-            const unavailable = tab.id === "home" && homeSections.length === 0;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => requestScope(tab.id)}
-                disabled={unavailable}
-                title={
-                  unavailable
-                    ? "Select a Codex home to see its settings."
-                    : undefined
-                }
-                className={`inline-flex h-8 shrink-0 items-center gap-2 rounded px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                  selected
-                    ? "bg-cyan-500/12 text-cyan-200 ring-1 ring-inset ring-cyan-500/25"
-                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-200"
-                }`}
-              >
-                <span className="max-w-[16rem] truncate">{tab.label}</span>
-                {tab.dirty ? (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full bg-amber-400"
-                    aria-label="Unsaved changes"
-                  />
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
+        {homeSections.length > 0 ? (
+          <div
+            role="tablist"
+            aria-label="Settings scope"
+            className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-800 bg-zinc-900/40 px-2 py-1.5 sm:px-3"
+          >
+            {(
+              [
+                { id: "main", label: "Main settings", dirty: isDirty },
+                {
+                  id: "home",
+                  label: `Current home settings · ${homeLabel}`,
+                  dirty: homeEditor.isDirty,
+                },
+              ] as const
+            ).map((tab) => {
+              const selected = scope === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => requestScope(tab.id)}
+                  className={`inline-flex h-8 shrink-0 items-center gap-2 rounded px-3 text-xs font-medium transition-colors ${
+                    selected
+                      ? "bg-cyan-500/12 text-cyan-200 ring-1 ring-inset ring-cyan-500/25"
+                      : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-200"
+                  }`}
+                >
+                  <span className="max-w-[16rem] truncate">{tab.label}</span>
+                  {tab.dirty ? (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-amber-400"
+                      aria-label="Unsaved changes"
+                    />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
 
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <nav
@@ -876,13 +886,6 @@ export default function ConfigModal(props: ConfigModalProps) {
               </div>
             ) : (
               <div className="mx-auto w-full max-w-3xl p-4 sm:p-6">
-                {homeOverrideSection ? (
-                  <p className="mb-4 text-xs leading-5 text-zinc-500">
-                    {homeHasOverrides
-                      ? `These settings apply only to ${currentCodexHome?.label}. Empty fields use Main settings, shown as placeholders.`
-                      : "The main home's translation and proxy are Main settings: changes here also change Main settings, and the reverse."}
-                  </p>
-                ) : null}
                 {(scope === "main"
                   ? configWarnings
                   : homeOverrideSection
@@ -1115,6 +1118,7 @@ export default function ConfigModal(props: ConfigModalProps) {
                       updateStructuredConfig({ ...config, translationCommand })
                     }
                     disabled={disabled}
+                    scopeWarning={mainScopeWarning("translation")}
                   />
                 ) : null}
 
@@ -1125,26 +1129,7 @@ export default function ConfigModal(props: ConfigModalProps) {
                       updateStructuredConfig({ ...config, proxy })
                     }
                     disabled={disabled}
-                  />
-                ) : null}
-
-                {activeSection === "home-translation" && !homeHasOverrides ? (
-                  <TranslationSettingsSection
-                    value={config.translationCommand}
-                    onChange={(translationCommand) =>
-                      updateStructuredConfig({ ...config, translationCommand })
-                    }
-                    disabled={disabled}
-                  />
-                ) : null}
-
-                {activeSection === "home-proxy" && !homeHasOverrides ? (
-                  <ProxySettingsSection
-                    value={config.proxy}
-                    onChange={(proxy) =>
-                      updateStructuredConfig({ ...config, proxy })
-                    }
-                    disabled={disabled}
+                    scopeWarning={mainScopeWarning("proxy")}
                   />
                 ) : null}
 
@@ -1162,6 +1147,7 @@ export default function ConfigModal(props: ConfigModalProps) {
                       homeMainSettings?.translationCommand ??
                       NOT_SET_IN_MAIN_SETTINGS
                     }
+                    scopeWarning={homeScopeWarning("translation")}
                   />
                 ) : null}
 
@@ -1183,6 +1169,7 @@ export default function ConfigModal(props: ConfigModalProps) {
                         homeMainSettings?.proxy?.noProxy ??
                         NOT_SET_IN_MAIN_SETTINGS,
                     }}
+                    scopeWarning={homeScopeWarning("proxy")}
                   />
                 ) : null}
 
