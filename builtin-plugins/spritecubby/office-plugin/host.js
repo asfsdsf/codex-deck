@@ -14,12 +14,18 @@
 // - Steering works (the app-server can steer a running turn), and an approval
 //   a turn waits for is answered in Codex Deck.
 //
-// When Codex Deck cannot be reached, a session it does not know, or a turn
-// the built-in provider is already running, goes to the built-in provider
-// unchanged. Plain JavaScript, no dependencies: the office imports it as is.
+// An agent whose session environment sets CODEX_HOME (the office's Codex home
+// plugin) runs in the Codex Deck home with that folder: its requests carry
+// `?codexHome=<id>`, which Codex Deck forwards to that home's process. The
+// office's Codex home field lists Codex Deck's homes.
+//
+// When Codex Deck cannot be reached, a session it does not know, an agent in
+// a home Codex Deck does not have, or a turn the built-in provider is already
+// running, goes to the built-in provider unchanged. Plain JavaScript, no
+// dependencies: the office imports it as is.
 
-import { readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 
@@ -27,6 +33,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const CONNECTION_FILE = join(HERE, "connection.json");
 const BRIDGE_VERSION = 1;
 const HELLO_TTL_MS = 10_000;
+/** How long another Codex home's process may take to start and load SpriteCubby. */
+const HOME_START_MS = 30_000;
 const POLL_WAIT_MS = 20_000;
 /** A routed turn whose end was not seen is checked against Codex Deck this often. */
 const WATCHDOG_MS = 15_000;
@@ -60,18 +68,54 @@ function connectionReader() {
   };
 }
 
+/** The same folder reached through a symlink compares equal. */
+function canonical(dir) {
+  try {
+    return realpathSync.native(dir);
+  } catch {
+    return resolve(dir);
+  }
+}
+
+/** Codex Deck's Codex homes from its hello: `{ id, label, path }` each. */
+function readHomes(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter(
+      (home) =>
+        home &&
+        typeof home.id === "string" &&
+        home.id &&
+        typeof home.path === "string" &&
+        home.path.length > 0,
+    )
+    .map((home) => ({
+      id: home.id,
+      label:
+        typeof home.label === "string" && home.label ? home.label : home.id,
+      path: home.path,
+    }));
+}
+
 /** An error the office reads as a delivery outcome (`deliveryKind`). */
 function deliveryError(kind, message) {
   return Object.assign(new Error(message), { deliveryKind: kind });
 }
 
+/**
+ * Codex Deck's bridge routes. `home` is "" for the home the connection
+ * reaches (the one that runs the office) or another Codex Deck home's id.
+ */
 class BridgeClient {
   constructor(readConnection) {
     this.readConnection = readConnection;
-    this.helloAt = 0;
-    this.helloUrl = "";
-    this.helloCursor = null;
-    this.unreachableSince = null;
+    /** home → { at, url, cursor } of its latest hello. */
+    this.hellos = new Map();
+    /** The connection's own home: its id and folder. */
+    this.homeId = null;
+    this.homePath = null;
+    /** Every Codex home Codex Deck has, from the connection's hello. */
+    this.homes = [];
   }
 
   connection() {
@@ -81,8 +125,11 @@ class BridgeClient {
   async request(path, init = {}) {
     const connection = this.connection();
     if (!connection) throw new Error("Codex Deck is not connected");
+    const home = init.home
+      ? `${path.includes("?") ? "&" : "?"}codexHome=${encodeURIComponent(init.home)}`
+      : "";
     const response = await fetch(
-      `${connection.deckUrl}/api/plugins/codex-deck.spritecubby/routes/bridge${path}`,
+      `${connection.deckUrl}/api/plugins/codex-deck.spritecubby/routes/bridge${path}${home}`,
       {
         method: init.method ?? "GET",
         headers: {
@@ -101,32 +148,86 @@ class BridgeClient {
         payload?.error ?? `Codex Deck answered ${response.status}`,
       );
       error.status = response.status;
+      // A plugin that is not active says why (`disabled`, `failed`, …).
+      error.state = typeof payload?.state === "string" ? payload.state : null;
       throw error;
     }
     return payload;
   }
 
-  /** True when Codex Deck answers the bridge; cached for a few seconds. */
-  async ready() {
+  /**
+   * True when Codex Deck answers the bridge in `home`; cached for a few
+   * seconds. Another home answers only while Codex Deck runs it with
+   * SpriteCubby enabled there. Its process starts on the first request, so
+   * a home that is still starting (or still loading SpriteCubby) is waited
+   * for; one with SpriteCubby disabled is not.
+   */
+  async ready(home = "") {
     const connection = this.connection();
     if (!connection || connection.bridgeCodex === false) return false;
+    const known = this.hellos.get(home);
     if (
-      this.helloUrl === connection.deckUrl &&
-      Date.now() - this.helloAt < HELLO_TTL_MS
+      known &&
+      known.url === connection.deckUrl &&
+      Date.now() - known.at < HELLO_TTL_MS
     )
       return true;
+    const deadline = Date.now() + (home ? HOME_START_MS : 0);
     try {
-      const hello = await this.request("/hello", { timeoutMs: 3000 });
+      let hello;
+      for (;;) {
+        try {
+          hello = await this.request("/hello", {
+            timeoutMs: home ? Math.max(1000, deadline - Date.now()) : 3000,
+            home,
+          });
+          break;
+        } catch (error) {
+          const starting =
+            error?.status === 503 &&
+            !["disabled", "failed", "missing"].includes(error.state);
+          if (!home || !starting || Date.now() > deadline - 500) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+      }
       if (hello?.version !== BRIDGE_VERSION) return false;
-      this.helloCursor = typeof hello.cursor === "string" ? hello.cursor : null;
-      this.helloAt = Date.now();
-      this.helloUrl = connection.deckUrl;
-      this.unreachableSince = null;
+      this.hellos.set(home, {
+        at: Date.now(),
+        url: connection.deckUrl,
+        cursor: typeof hello.cursor === "string" ? hello.cursor : null,
+      });
+      if (!home) {
+        this.homeId = typeof hello.homeId === "string" ? hello.homeId : null;
+        this.homePath =
+          typeof hello.codexHome === "string" ? hello.codexHome : null;
+        this.homes = readHomes(hello.homes);
+      }
       return true;
     } catch {
-      this.helloAt = 0;
+      this.hellos.delete(home);
       return false;
     }
+  }
+
+  /** Where `home`'s events stood at its latest hello. */
+  cursor(home = "") {
+    return this.hellos.get(home)?.cursor ?? null;
+  }
+
+  /**
+   * The Codex Deck home a session runs in, from the CODEX_HOME its
+   * environment sets: "" for the connection's own home (also when none is
+   * set), another home's id, or null when Codex Deck has no home with that
+   * folder and the office's own Codex runs it. Asked after `ready()`.
+   */
+  homeFor(env) {
+    const wanted = typeof env?.CODEX_HOME === "string" ? env.CODEX_HOME : "";
+    if (!wanted) return "";
+    const key = canonical(wanted);
+    if (this.homePath && canonical(this.homePath) === key) return "";
+    const home = this.homes.find((entry) => canonical(entry.path) === key);
+    if (!home) return null;
+    return home.id === this.homeId ? "" : home.id;
   }
 }
 
@@ -177,8 +278,8 @@ class RoutedCodex {
     this.turns = new Map();
     /** sessionId → listeners added through `on`. */
     this.listeners = new Map();
-    this.cursor = null;
-    this.polling = false;
+    /** home → { cursor, polling, unreachableSince }: each home's process has its own events. */
+    this.feeds = new Map();
     this.closed = false;
     /** Aborts the long poll in flight when the provider shuts down. */
     this.pollAbort = new AbortController();
@@ -230,12 +331,32 @@ class RoutedCodex {
     const sessionId = `pending-${randomUUID()}`;
     this.options.set(sessionId, options);
     await this.base.resume(sessionId, options);
+    this.followRename(sessionId);
     return sessionId;
   }
 
   async resume(sessionId, options) {
     this.options.set(sessionId, options);
     await this.base.resume(sessionId, options);
+    if (sessionId.startsWith("pending-")) this.followRename(sessionId);
+  }
+
+  /**
+   * A first turn the built-in provider ran (Codex Deck was away, or the
+   * agent's home was not ready) names the session itself. The office only
+   * listens on the new id, so the agent's options, its environment among
+   * them, move there too.
+   */
+  followRename(pendingId) {
+    const off = this.base.on(pendingId, (event) => {
+      if (event?.type !== "session" || !event.sessionId) return;
+      if (event.sessionId === pendingId) return;
+      off();
+      const options = this.options.get(pendingId);
+      this.options.delete(pendingId);
+      if (options && !this.options.has(event.sessionId))
+        this.options.set(event.sessionId, options);
+    });
   }
 
   on(sessionId, listener) {
@@ -269,6 +390,15 @@ class RoutedCodex {
     return this.turns.has(sessionId) || this.base.hasRunningTurn(sessionId);
   }
 
+  feed(home) {
+    let feed = this.feeds.get(home);
+    if (!feed) {
+      feed = { cursor: null, polling: false, unreachableSince: null };
+      this.feeds.set(home, feed);
+    }
+    return feed;
+  }
+
   async send(sessionId, text) {
     if (this.base.hasRunningTurn(sessionId))
       throw new Error("Codex session already has a running turn");
@@ -281,6 +411,10 @@ class RoutedCodex {
       reasoningEffort: "",
       systemPrompt: "",
     };
+    // The agent's Codex home decides which of Codex Deck's homes runs it.
+    const home = this.bridge.homeFor(options.env);
+    if (home === null || (home && !(await this.bridge.ready(home))))
+      return this.base.send(sessionId, text);
 
     let threadId = sessionId;
     if (sessionId.startsWith("pending-")) {
@@ -289,6 +423,7 @@ class RoutedCodex {
       try {
         created = await this.bridge.request("/threads", {
           method: "POST",
+          home,
           body: {
             cwd: options.cwd,
             model: options.model || null,
@@ -305,9 +440,9 @@ class RoutedCodex {
       await this.adopt(sessionId, threadId, options);
     } else {
       const state = await this.bridge
-        .request(`/threads/${encodeURIComponent(threadId)}`)
+        .request(`/threads/${encodeURIComponent(threadId)}`, { home })
         .catch(() => null);
-      // A session this Codex Deck's home does not have stays with the built-in provider.
+      // A session the agent's Codex Deck home does not have stays with the built-in provider.
       if (!state || !state.exists) return this.base.send(sessionId, text);
       if (state.isGenerating) {
         // The Codex pane runs a turn here; the office waits and sends after it.
@@ -321,6 +456,7 @@ class RoutedCodex {
     // Events older than this request belong to earlier turns of the session.
     const turn = {
       threadId,
+      home,
       turnId: null,
       requestedAt: Date.now(),
       stopping: false,
@@ -329,20 +465,22 @@ class RoutedCodex {
       lastEventAt: Date.now(),
       errored: false,
     };
-    this.cursor ??= this.bridge.helloCursor;
+    const feed = this.feed(home);
+    feed.cursor ??= this.bridge.cursor(home);
     this.turns.set(threadId, turn);
     this.emit(threadId, {
       type: "status",
       status: "busy",
       activity: "Thinking",
     });
-    this.ensurePolling();
+    this.ensurePolling(home);
     let result;
     try {
       result = await this.bridge.request(
         `/threads/${encodeURIComponent(threadId)}/turns`,
         {
           method: "POST",
+          home,
           body: {
             text,
             model: options.model || null,
@@ -396,6 +534,7 @@ class RoutedCodex {
         `/threads/${encodeURIComponent(sessionId)}/turns`,
         {
           method: "POST",
+          home: turn.home,
           body: {
             text,
             steer: true,
@@ -423,7 +562,7 @@ class RoutedCodex {
     try {
       await this.bridge.request(
         `/threads/${encodeURIComponent(sessionId)}/interrupt`,
-        { method: "POST" },
+        { method: "POST", home: turn.home },
       );
     } catch (error) {
       this.log(`interrupt through Codex Deck failed: ${error.message}`);
@@ -481,9 +620,11 @@ class RoutedCodex {
     for (const resolve of turn.stopWaiters.splice(0)) resolve();
   }
 
-  turnFor(event) {
+  turnFor(event, home) {
     const turn = this.turns.get(event.threadId);
     if (!turn || turn.ended || event.at < turn.requestedAt) return null;
+    // The same thread id in another home (a copied home) is another session.
+    if (turn.home !== home) return null;
     if (event.turnId && turn.turnId && event.turnId !== turn.turnId)
       return null;
     // Before Codex Deck answered with the turn id, the first one seen is it.
@@ -491,8 +632,8 @@ class RoutedCodex {
     return turn;
   }
 
-  handle(event) {
-    const turn = this.turnFor(event);
+  handle(event, home = "") {
+    const turn = this.turnFor(event, home);
     if (event.type === "turn-started") return;
     if (!turn) return;
     turn.lastEventAt = Date.now();
@@ -525,42 +666,50 @@ class RoutedCodex {
     }
   }
 
-  ensurePolling() {
-    if (this.polling || this.closed) return;
-    this.polling = true;
-    void this.poll().finally(() => {
-      this.polling = false;
-      if (this.turns.size > 0 && !this.closed)
-        setTimeout(() => this.ensurePolling(), 1000).unref?.();
+  /** Routed turns running in `home`. */
+  turnsIn(home) {
+    return [...this.turns.values()].filter((turn) => turn.home === home);
+  }
+
+  ensurePolling(home = "") {
+    const feed = this.feed(home);
+    if (feed.polling || this.closed) return;
+    feed.polling = true;
+    void this.poll(home).finally(() => {
+      feed.polling = false;
+      if (this.turnsIn(home).length > 0 && !this.closed)
+        setTimeout(() => this.ensurePolling(home), 1000).unref?.();
     });
   }
 
-  /** Follow Codex Deck's events while a routed turn runs. */
-  async poll() {
+  /** Follow one Codex Deck home's events while a routed turn runs there. */
+  async poll(home = "") {
+    const feed = this.feed(home);
     let delay = 500;
-    while (!this.closed && this.turns.size > 0) {
+    while (!this.closed && this.turnsIn(home).length > 0) {
       try {
         const query = new URLSearchParams({
           waitMs: String(POLL_WAIT_MS),
-          sessions: String(this.turns.size),
+          sessions: String(this.turnsIn(home).length),
         });
-        if (this.cursor) query.set("since", this.cursor);
+        if (feed.cursor) query.set("since", feed.cursor);
         const page = await this.bridge.request(`/events?${query}`, {
+          home,
           signal: AbortSignal.any([
             this.pollAbort.signal,
             AbortSignal.timeout(POLL_WAIT_MS + 10_000),
           ]),
         });
-        this.bridge.unreachableSince = null;
+        feed.unreachableSince = null;
         delay = 500;
-        if (page.reset) await this.checkTurns(true);
-        this.cursor = page.cursor;
-        for (const event of page.events ?? []) this.handle(event);
+        if (page.reset) await this.checkTurns(true, home);
+        feed.cursor = page.cursor;
+        for (const event of page.events ?? []) this.handle(event, home);
       } catch (error) {
         if (this.closed) return;
-        this.bridge.unreachableSince ??= Date.now();
-        if (Date.now() - this.bridge.unreachableSince > LOST_AFTER_MS) {
-          for (const turn of [...this.turns.values()]) {
+        feed.unreachableSince ??= Date.now();
+        if (Date.now() - feed.unreachableSince > LOST_AFTER_MS) {
+          for (const turn of this.turnsIn(home)) {
             turn.errored = true;
             this.endTurn(
               turn,
@@ -581,14 +730,15 @@ class RoutedCodex {
    * restart of Codex Deck, a long sleep). A turn Codex Deck no longer runs
    * ends here.
    */
-  async checkTurns(force = false) {
+  async checkTurns(force = false, home = undefined) {
     for (const turn of [...this.turns.values()]) {
       if (turn.ended || !turn.turnId) continue;
+      if (home !== undefined && turn.home !== home) continue;
       if (!force && Date.now() - turn.lastEventAt < WATCHDOG_MS) continue;
       try {
         const state = await this.bridge.request(
           `/threads/${encodeURIComponent(turn.threadId)}`,
-          { timeoutMs: 5000 },
+          { timeoutMs: 5000, home: turn.home },
         );
         if (
           !state.isGenerating ||
@@ -634,6 +784,24 @@ export default {
     await ctx.providers.override(
       "codex",
       (base) => new RoutedCodex(base, bridge, (message) => ctx.log(message)),
+    );
+    // Whether Codex Deck has an agent's Codex home, so the page half offers
+    // "Open in Codex Deck" only for sessions it can open.
+    ctx.rpc?.handle?.("shared", async (args) => {
+      const path = typeof args?.path === "string" ? args.path : "";
+      if (!(await bridge.ready())) return false;
+      return bridge.homeFor(path ? { CODEX_HOME: path } : {}) !== null;
+    });
+    // The office's Codex home field offers Codex Deck's homes; an agent in
+    // one of them runs through that home.
+    ctx.services?.require?.("office-codex-home/homes", (homes) =>
+      homes.addSource("codex-deck", async () => {
+        await bridge.ready();
+        return bridge.homes.map((home) => ({
+          path: home.path,
+          label: home.label,
+        }));
+      }),
     );
     ctx.log(`Codex agents run through Codex Deck at ${connection.deckUrl}.`);
   },

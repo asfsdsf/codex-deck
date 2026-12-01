@@ -276,6 +276,13 @@ function failureStatus(error: unknown): number {
   return 502;
 }
 
+/** One of Codex Deck's Codex homes, as the office's bridge plugin learns it. */
+export interface BridgeHome {
+  id: string;
+  label: string;
+  path: string;
+}
+
 export interface BridgeRouteOptions {
   deps: CodexDriveDeps;
   events: BridgeEvents;
@@ -285,6 +292,11 @@ export interface BridgeRouteOptions {
   seen(sessions: number | null): void;
   homeId: string;
   codexHome: string;
+  /**
+   * Every Codex home this Codex Deck runs. An office agent whose CODEX_HOME
+   * is one of them is routed there with `?codexHome=<id>`.
+   */
+  homes?: () => BridgeHome[];
 }
 
 /** Mount the bridge under `/bridge` on the plugin's routes. */
@@ -331,6 +343,7 @@ export function registerBridgeRoutes(
         version: BRIDGE_PROTOCOL_VERSION,
         homeId: options.homeId,
         codexHome: options.codexHome,
+        homes: options.homes?.() ?? [],
         cursor: events.cursor(),
       });
     }),

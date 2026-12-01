@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type {
   Json,
   PluginContext,
@@ -12,6 +12,7 @@ import { packageRoot } from "../own/package-root";
 import {
   BridgeEvents,
   registerBridgeRoutes,
+  type BridgeHome,
   type CodexDriveDeps,
 } from "./bridge";
 import {
@@ -33,6 +34,7 @@ import {
 } from "./source";
 import {
   BRIDGE_PROTOCOL_VERSION,
+  CODEX_HOME_PLUGIN_ID,
   DEFAULT_OFFICE_PORT,
   IDLE_STATUS,
   OFFICE_ACTIONS,
@@ -73,6 +75,8 @@ export interface SpriteCubbyServerOptions {
   deckUrl: () => string | null;
   /** The interface Codex Deck listens on (`0.0.0.0` by default). */
   bindHost: () => string;
+  /** Codex Deck's available Codex homes, for agents that run in another one. */
+  codexHomes?: () => BridgeHome[];
 }
 
 /** Features an office needs for Codex Deck to embed it and share Codex. */
@@ -188,7 +192,41 @@ async function installOfficePlugin(
 }
 
 /** Read the office's agents through its HTTP API (any process can). */
-async function listAgents(client: OfficeClient): Promise<OfficeAgent[]> {
+/** The same folder reached through a symlink compares equal. */
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * The Codex Deck home an office agent's Codex session is in (see
+ * `OfficeAgent.homeId`): the office's own, unless SpriteCubby's Codex home
+ * plugin gave the agent another folder.
+ */
+export function agentHomeId(
+  raw: Record<string, unknown>,
+  officeHomeId: string | null,
+  homes: Array<{ id: string; path: string }>,
+): string | null {
+  if (raw.provider !== "codex") return null;
+  const data =
+    raw.pluginData && typeof raw.pluginData === "object"
+      ? (raw.pluginData as Record<string, unknown>)
+      : {};
+  const entry = data[CODEX_HOME_PLUGIN_ID] as { path?: unknown } | undefined;
+  const path = typeof entry?.path === "string" ? entry.path.trim() : "";
+  if (!path) return officeHomeId;
+  const wanted = canonicalPath(path);
+  return homes.find((home) => canonicalPath(home.path) === wanted)?.id ?? null;
+}
+
+async function listAgents(
+  client: OfficeClient,
+  homeOf: (raw: Record<string, unknown>) => string | null,
+): Promise<OfficeAgent[]> {
   const { towns } = await client.towns();
   const agents: OfficeAgent[] = [];
   await Promise.all(
@@ -213,6 +251,7 @@ async function listAgents(client: OfficeClient): Promise<OfficeAgent[]> {
           cwd: text("cwd"),
           // "Codex CLI · Codex Deck" (the bridged provider) reads as "Codex CLI".
           providerName: (providers.get(provider) ?? provider).split(" · ")[0]!,
+          homeId: homeOf(raw),
         });
       }
     }),
@@ -783,6 +822,7 @@ export function spritecubbyServer(
           },
           homeId: ctx.home.id,
           codexHome: ctx.home.path,
+          homes: options.codexHomes,
         });
 
       let agentsCache: { at: number; value: OfficeAgentsResponse } | null =
@@ -898,7 +938,10 @@ export function spritecubbyServer(
             port: status.port,
             token: await ensureSecret(ctx, "office-token"),
           });
-          const value = await listAgents(client).then(
+          const homes = options.codexHomes?.() ?? [];
+          const value = await listAgents(client, (raw) =>
+            agentHomeId(raw, status.homeId, homes),
+          ).then(
             (agents) => ({ agents, error: null }),
             (error: unknown) => ({
               agents: [],

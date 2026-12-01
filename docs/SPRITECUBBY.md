@@ -55,9 +55,18 @@ runs, with a notice that jumping and sharing need a newer one.
   the session in the Codex pane.
 - **In the Codex pane**, a conversation that belongs to an office agent shows
   a bar with the agent's name, town and activity, and **Show in office**.
-- **From another Codex home**, the office and its agents look the same, but
-  the agents' sessions belong to the main home (the office runs there):
-  opening one switches the page to the main home.
+- **From another Codex home**, the office and its agents look the same. An
+  agent's session belongs to the main home (the office runs there) unless the
+  agent has a Codex home of its own: opening one switches the page to the
+  home its session is in.
+- **A Codex home per agent.** SpriteCubby's built-in Codex home plugin adds a
+  **Codex home** field for Codex agents to the template editor and the Create
+  agent window. It lists Codex Deck's Codex homes (the main home is the
+  office's default), or takes any folder. An agent in one of Codex Deck's
+  homes runs through that home and opens there; an agent in a folder that is
+  not one of Codex Deck's homes runs with the office's own `codex exec`, and
+  Codex Deck cannot open its session: the office shows no **Codex Deck**
+  button or shared card for it, and the left pane no message button.
 - `/spritecubby` opens the office.
 
 The office keeps running while Codex Deck restarts (a daemon update, a dev
@@ -87,9 +96,20 @@ Codex Deck's own app-server:
   agent as waiting.
 - New office agents get a session Codex Deck starts for them, with no
   approvals and full access, as the office's own Codex runs have.
-- A session Codex Deck does not know (another Codex home), or any turn while
-  Codex Deck cannot be reached, runs through the office's own `codex exec`
-  as before.
+- An agent whose Codex home is another of Codex Deck's homes (the
+  `CODEX_HOME` its session environment sets matches that home's folder,
+  symlinks resolved) runs through that home: the bridge adds
+  `?codexHome=<id>` to its requests, which Codex Deck forwards to that home's
+  process, and follows that process's own events. The bridge's `hello` lists
+  the homes (`homes`), and the bridge offers them to the office's Codex home
+  field through the `office-codex-home/homes` service. A home's process
+  starts on its first request, so the bridge waits up to 30 seconds for one
+  that is still starting (Codex Deck answers 503 while SpriteCubby loads
+  there), but not for one with SpriteCubby disabled.
+- A session the agent's home does not know, an agent in a folder that is not
+  one of Codex Deck's homes, a home with SpriteCubby disabled, or any turn
+  while Codex Deck cannot be reached, runs through the office's own
+  `codex exec` as before.
 
 Turn it off to have the office run `codex exec` itself.
 

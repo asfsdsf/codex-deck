@@ -2289,6 +2289,12 @@ export function createServer(options: ServerOptions) {
     getTranslationCommand,
     deckUrl: () => `http://127.0.0.1:${port}`,
     bindHost: () => hostname,
+    // An office agent whose CODEX_HOME is one of these runs through that
+    // home's process (`?codexHome=<id>`); chat-provider homes run no Codex.
+    codexHomes: () =>
+      pluginCodexHomes()
+        .filter((home) => home.kind !== "llm" && home.available)
+        .map((home) => ({ id: home.id, label: home.label, path: home.path })),
     // SpriteCubby's office drives Codex sessions through this Codex Deck, the
     // same way the Codex pane does (create-server owns the app-server).
     codexDrive: {

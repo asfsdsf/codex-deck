@@ -100,6 +100,40 @@ export default {
       subject.provider === "codex" &&
       typeof subject.sessionId === "string" &&
       !subject.sessionId.startsWith("pending-");
+    // An agent in a Codex home Codex Deck does not have (the office's Codex
+    // home plugin) runs on its own: its session is not in Codex Deck.
+    const homeOf = (subject) => {
+      const path = subject?.pluginData?.["office-codex-home"]?.path;
+      return typeof path === "string" ? path : "";
+    };
+    const sharedHomes = new Map();
+    function useInDeck(subject) {
+      const path = homeOf(subject);
+      const [known, setKnown] = ctx.react.useState(() =>
+        path ? (sharedHomes.get(path) ?? null) : true,
+      );
+      ctx.react.useEffect(() => {
+        if (!path) {
+          setKnown(true);
+          return undefined;
+        }
+        let live = true;
+        setKnown(sharedHomes.get(path) ?? null);
+        Promise.resolve(ctx.host?.call?.("shared", { path }))
+          .then(
+            (shared) => shared === true,
+            () => false,
+          )
+          .then((shared) => {
+            sharedHomes.set(path, shared);
+            if (live) setKnown(shared);
+          });
+        return () => {
+          live = false;
+        };
+      }, [path]);
+      return known === true;
+    }
 
     // Only the selected agent shows the button, beside its settings button.
     const selectionStore = ctx.state(ctx.office.selection());
@@ -108,7 +142,8 @@ export default {
     function LabelOpen({ subject }) {
       const host = ctx.useStore(hostStore);
       const selection = ctx.useStore(selectionStore);
-      if (!isDeck(host) || !shareable(subject)) return null;
+      const inDeck = useInDeck(subject);
+      if (!isDeck(host) || !shareable(subject) || !inDeck) return null;
       if (selection?.kind !== "agent" || selection.id !== subject.id)
         return null;
       const t = text();
@@ -131,7 +166,8 @@ export default {
 
     function PanelCard({ character }) {
       const host = ctx.useStore(hostStore);
-      if (!isDeck(host) || !shareable(character)) return null;
+      const inDeck = useInDeck(character);
+      if (!isDeck(host) || !shareable(character) || !inDeck) return null;
       const t = text();
       return h(
         "div",

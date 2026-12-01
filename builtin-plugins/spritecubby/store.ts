@@ -172,11 +172,19 @@ export class SpriteCubbyStore {
     return saved;
   }
 
-  /** The office agent whose session is `threadId`, if any. */
-  agentFor(threadId: string | null): OfficeAgent | null {
+  /**
+   * The office agent whose session is `threadId`, if any; with `homeId`, only
+   * one whose session is in that Codex home (a copied home can hold the same
+   * thread id).
+   */
+  agentFor(threadId: string | null, homeId?: string): OfficeAgent | null {
     if (!threadId) return null;
     return (
-      this.snapshot.agents.find((agent) => agent.sessionId === threadId) ?? null
+      this.snapshot.agents.find(
+        (agent) =>
+          agent.sessionId === threadId &&
+          (homeId === undefined || agent.homeId === homeId),
+      ) ?? null
     );
   }
 
@@ -190,16 +198,31 @@ export class SpriteCubbyStore {
     });
   }
 
-  /** Open the agent's session in the Codex pane. */
+  /** Open the agent's session in the Codex pane, in the Codex home it is in. */
   openSession(agent: OfficeAgent): void {
-    this.openThread(agent.sessionId);
+    if (agent.homeId === null) {
+      this.ctx.notify.toast({
+        tone: "warning",
+        title: `${agent.name}'s session is not in Codex Deck`,
+        message:
+          "Its Codex home is not one of Codex Deck's Codex homes. Add that folder as a Codex home in Codex Deck's settings to open it here.",
+      });
+      return;
+    }
+    this.ctx.navigate.session(agent.sessionId, { homeId: agent.homeId });
   }
 
   /**
-   * The office is shared by every Codex home, but its agents' sessions live
-   * in the home the office runs in: open them there.
+   * The office is shared by every Codex home. An agent's session lives in the
+   * home the office runs in, unless the agent has a Codex home of its own:
+   * open it there.
    */
   private openThread(threadId: string): void {
+    const agent = this.agentFor(threadId);
+    if (agent) {
+      this.openSession(agent);
+      return;
+    }
     const homeId = this.snapshot.state?.status.homeId ?? undefined;
     this.ctx.navigate.session(threadId, homeId ? { homeId } : undefined);
   }
