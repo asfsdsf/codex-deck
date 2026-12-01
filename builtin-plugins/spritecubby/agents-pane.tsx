@@ -13,8 +13,10 @@ import {
 } from "./ui-parts";
 
 /** An agent whose Codex session the Codex pane can open. */
+/** A Codex agent whose session Codex Deck can open: it started, in one of Codex Deck's homes. */
 export const hasCodexSession = (agent: OfficeAgent) =>
   agent.provider === "codex" &&
+  agent.homeId !== null &&
   Boolean(agent.sessionId) &&
   !agent.sessionId.startsWith("pending-");
 
@@ -186,7 +188,7 @@ export function createSessionChip(store: SpriteCubbyStore) {
     context,
   }: SlotProps<"session.toolbar">) {
     useStore(store);
-    const agent = store.agentFor(context.threadId);
+    const agent = store.agentFor(context.threadId, context.homeId);
     if (!agent) return null;
     return (
       <div className="flex min-w-0 items-center gap-2 border-b border-violet-500/20 bg-violet-500/[0.06] px-4 py-1.5 text-xs text-zinc-400">

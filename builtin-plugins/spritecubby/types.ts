@@ -11,6 +11,11 @@
 export const SPRITECUBBY_PLUGIN_ID = "codex-deck.spritecubby";
 /** The plugin this built-in installs into the office's data directory. */
 export const OFFICE_BRIDGE_PLUGIN_ID = "codex-deck-bridge";
+/**
+ * SpriteCubby's built-in Codex home plugin. A Codex agent's entry in its
+ * `pluginData` (`{ path }`) is the Codex home its session lives in.
+ */
+export const CODEX_HOME_PLUGIN_ID = "office-codex-home";
 /** Version of the bridge contract between this built-in and the office plugin. */
 export const BRIDGE_PROTOCOL_VERSION = 1;
 /** The port the office gets when the settings leave it on automatic. */
@@ -230,6 +235,12 @@ export interface OfficeAgent {
   cwd: string;
   /** The provider's display name, for example "Codex CLI". */
   providerName: string;
+  /**
+   * The Codex Deck home whose Codex has the agent's session: the office's own
+   * home, or the one the agent's Codex home setting names. Null for an agent
+   * that is not a Codex agent, or whose home is not one of Codex Deck's.
+   */
+  homeId: string | null;
 }
 
 export interface OfficeAgentsResponse {
