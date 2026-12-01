@@ -46,10 +46,19 @@ runs, with a notice that jumping and sharing need a newer one.
 
 - **The office** fills the center. Its own left pane starts folded inside
   Codex Deck; everything else works as it does on its own.
-- **The left pane** lists the office's agents by town, with their status and
-  what they are doing. Choosing an agent shows it in the office (switching
-  towns when needed); its message button opens its Codex session in the
-  Codex pane.
+- **The left pane** lists the office's agents the way the Codex pane lists
+  sessions, grouped by town instead of project. Each row shows the agent's
+  status, provider, room and what it is doing (the question it waits on, its
+  activity or its last message), with marks for queued messages, a worktree
+  and a pin; hovering shows a card with its folder, model, times and last
+  message. **View options** group by town, room or status (or not at all),
+  sort by last activity, creation, name or status, show only working,
+  waiting or failed agents or one town, and switch between compact and
+  comfortable rows; this browser remembers them, the pins and the collapsed
+  groups. Choosing an agent shows it in the office (switching towns when
+  needed); its message button opens its Codex session in the Codex pane, and
+  its menu (… or right-click) also pins it and copies its session ID or
+  folder. A town's menu shows the town in the office or filters to it.
 - **In the office**, a selected Codex agent has a **Codex Deck** button above
   its name tag, and its settings window says the session is shared. Both open
   the session in the Codex pane.

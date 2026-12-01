@@ -17,6 +17,14 @@ export interface OfficeAddress {
   token: string | null;
 }
 
+/** The parts of `GET /api/towns/:town/state` Codex Deck reads. */
+export interface OfficeTownState {
+  characters: Array<Record<string, unknown>>;
+  providers: Array<{ id: string; name: string }>;
+  /** Missing from offices older than rooms. */
+  rooms?: Array<{ id: string; name?: string; cwd?: string }>;
+}
+
 /** `<data-dir>/server.json`, which a running office keeps up to date. */
 export interface OfficeRegistration {
   port: number;
@@ -104,10 +112,7 @@ export class OfficeClient {
     return this.request("/api/towns");
   }
 
-  townState(town: string): Promise<{
-    characters: Array<Record<string, unknown>>;
-    providers: Array<{ id: string; name: string }>;
-  }> {
+  townState(town: string): Promise<OfficeTownState> {
     return this.request(`/api/towns/${encodeURIComponent(town)}/state`);
   }
 

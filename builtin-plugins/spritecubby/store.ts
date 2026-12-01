@@ -198,6 +198,26 @@ export class SpriteCubbyStore {
     });
   }
 
+  /** Copy `text` to the clipboard and say so; `what` names it ("session ID"). */
+  copy(text: string, what: string): void {
+    const done = (ok: boolean) =>
+      this.ctx.notify.toast(
+        ok
+          ? { tone: "success", message: `Copied ${what}.`, durationMs: 2000 }
+          : { tone: "warning", message: `Could not copy the ${what}.` },
+      );
+    const clipboard =
+      typeof navigator === "undefined" ? undefined : navigator.clipboard;
+    if (!clipboard) {
+      done(false);
+      return;
+    }
+    clipboard.writeText(text).then(
+      () => done(true),
+      () => done(false),
+    );
+  }
+
   /** Open the agent's session in the Codex pane, in the Codex home it is in. */
   openSession(agent: OfficeAgent): void {
     if (agent.homeId === null) {

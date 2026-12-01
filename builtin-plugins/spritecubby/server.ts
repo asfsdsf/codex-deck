@@ -17,6 +17,7 @@ import {
 } from "./bridge";
 import {
   OfficeClient,
+  type OfficeTownState,
   choosePort,
   portFree,
   processAlive,
@@ -191,7 +192,6 @@ async function installOfficePlugin(
   return changed;
 }
 
-/** Read the office's agents through its HTTP API (any process can). */
 /** The same folder reached through a symlink compares equal. */
 function canonicalPath(path: string): string {
   try {
@@ -223,43 +223,133 @@ export function agentHomeId(
   return homes.find((home) => canonicalPath(home.path) === wanted)?.id ?? null;
 }
 
+/** Longest text an agent row carries; the list is polled every few seconds. */
+const AGENT_TEXT_LIMIT = 280;
+const AGENT_STATUSES: ReadonlyArray<OfficeAgent["status"]> = [
+  "starting",
+  "idle",
+  "busy",
+  "waiting",
+  "error",
+];
+
+function shorten(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > AGENT_TEXT_LIMIT
+    ? `${flat.slice(0, AGENT_TEXT_LIMIT - 1).trimEnd()}…`
+    : flat;
+}
+
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** A positive finite time, else 0. */
+function timeOf(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : 0;
+}
+
+/** One town's agents as the Codex Deck UI lists them (robots are not agents). */
+export function townAgents(
+  town: { id: string; name?: string },
+  state: OfficeTownState,
+  homeOf: (raw: Record<string, unknown>) => string | null,
+): OfficeAgent[] {
+  const providers = new Map(
+    (state.providers ?? []).map((provider) => [provider.id, provider.name]),
+  );
+  const rooms = new Map(
+    (state.rooms ?? []).map((room) => [room.id, room.name || room.id]),
+  );
+  return (state.characters ?? []).flatMap((raw): OfficeAgent[] => {
+    if (raw.kind !== undefined && raw.kind !== "agent") return [];
+    const text = (key: string) =>
+      typeof raw[key] === "string" ? (raw[key] as string) : "";
+    const provider = text("provider");
+    const status = text("status") as OfficeAgent["status"];
+    const roomId = text("roomId");
+    const createdAt = timeOf(raw.createdAt);
+    const last = recordOf(raw.lastMessage);
+    const lastMessage =
+      last && typeof last.text === "string"
+        ? {
+            text: shorten(last.text),
+            direction:
+              last.direction === "in" ? ("in" as const) : ("out" as const),
+            fromName: typeof last.fromName === "string" ? last.fromName : "",
+            at: timeOf(last.at),
+          }
+        : null;
+    const question = recordOf(raw.question);
+    const bubble = recordOf(raw.bubble);
+    const worktree = recordOf(raw.worktree);
+    const owner = recordOf(raw.owner);
+    return [
+      {
+        town: town.id,
+        townName: town.name || town.id,
+        id: text("id"),
+        name: text("name"),
+        provider,
+        sessionId: text("sessionId"),
+        status: AGENT_STATUSES.includes(status) ? status : "idle",
+        activity: text("activity"),
+        cwd: text("cwd"),
+        // "Codex CLI · Codex Deck" (the bridged provider) reads as "Codex CLI".
+        providerName: (providers.get(provider) ?? provider).split(" · ")[0]!,
+        homeId: homeOf(raw),
+        roomId,
+        roomName: roomId ? (rooms.get(roomId) ?? "") : "",
+        createdAt,
+        lastActivityAt: Math.max(
+          createdAt,
+          lastMessage?.at ?? 0,
+          timeOf(question?.at),
+          timeOf(bubble?.at),
+        ),
+        model: text("model"),
+        description: shorten(text("description")),
+        lastMessage,
+        question:
+          typeof question?.text === "string" ? shorten(question.text) : null,
+        pendingMessages:
+          typeof raw.pendingMessages === "number" && raw.pendingMessages > 0
+            ? raw.pendingMessages
+            : 0,
+        worktreeBranch:
+          typeof worktree?.branch === "string" && worktree.branch
+            ? worktree.branch
+            : null,
+        ownerPluginId:
+          typeof owner?.pluginId === "string" && owner.pluginId
+            ? owner.pluginId
+            : null,
+      },
+    ];
+  });
+}
+
+/** Read the office's agents through its HTTP API (any process can). */
 async function listAgents(
   client: OfficeClient,
   homeOf: (raw: Record<string, unknown>) => string | null,
 ): Promise<OfficeAgent[]> {
   const { towns } = await client.towns();
-  const agents: OfficeAgent[] = [];
-  await Promise.all(
-    towns.map(async (town) => {
-      const state = await client.townState(town.id);
-      const providers = new Map(
-        state.providers.map((provider) => [provider.id, provider.name]),
-      );
-      for (const raw of state.characters) {
-        const text = (key: string) =>
-          typeof raw[key] === "string" ? (raw[key] as string) : "";
-        const provider = text("provider");
-        agents.push({
-          town: town.id,
-          townName: town.name || town.id,
-          id: text("id"),
-          name: text("name"),
-          provider,
-          sessionId: text("sessionId"),
-          status: (text("status") || "idle") as OfficeAgent["status"],
-          activity: text("activity"),
-          cwd: text("cwd"),
-          // "Codex CLI · Codex Deck" (the bridged provider) reads as "Codex CLI".
-          providerName: (providers.get(provider) ?? provider).split(" · ")[0]!,
-          homeId: homeOf(raw),
-        });
-      }
-    }),
+  const lists = await Promise.all(
+    towns.map(async (town) =>
+      townAgents(town, await client.townState(town.id), homeOf),
+    ),
   );
-  return agents.sort(
-    (a, b) =>
-      a.townName.localeCompare(b.townName) || a.name.localeCompare(b.name),
-  );
+  return lists
+    .flat()
+    .sort(
+      (a, b) =>
+        a.townName.localeCompare(b.townName) || a.name.localeCompare(b.name),
+    );
 }
 
 /** The runner: the only process that starts and stops the office. */

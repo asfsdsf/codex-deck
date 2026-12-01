@@ -6,6 +6,7 @@ import {
 } from "react";
 import { Loader2, type LucideIcon } from "lucide-react";
 import type { IconProps } from "../../plugin-sdk";
+import { AGENT_STATUS_LABEL } from "./agents-model";
 import type { FrameSnapshot } from "./office-frame";
 import type { SpriteCubbyStore, StoreSnapshot } from "./store";
 import type { OfficeAgent, OfficePhase } from "./types";
@@ -91,13 +92,7 @@ const AGENT_DOT: Record<OfficeAgent["status"], string> = {
   error: "bg-rose-400",
 };
 
-export const AGENT_STATUS_LABEL: Record<OfficeAgent["status"], string> = {
-  starting: "Starting",
-  idle: "Idle",
-  busy: "Working",
-  waiting: "Waiting for you",
-  error: "Error",
-};
+export { AGENT_STATUS_LABEL };
 
 export function AgentDot({ status }: { status: OfficeAgent["status"] }) {
   return (

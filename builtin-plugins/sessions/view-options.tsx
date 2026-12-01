@@ -6,7 +6,7 @@ import {
 } from "../../web/session-list-model";
 import { anchorBelow, FloatingPanel, type PopoverAnchor } from "./popover";
 
-function Segmented<T extends string>({
+export function Segmented<T extends string>({
   label,
   value,
   options,

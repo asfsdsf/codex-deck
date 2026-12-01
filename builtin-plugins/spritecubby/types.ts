@@ -241,6 +241,34 @@ export interface OfficeAgent {
    * that is not a Codex agent, or whose home is not one of Codex Deck's.
    */
   homeId: string | null;
+  /** The room (project folder) the agent sits in; empty when unknown. */
+  roomId: string;
+  roomName: string;
+  /** When the agent was created (ms epoch); 0 when the office does not say. */
+  createdAt: number;
+  /**
+   * The latest thing that happened to the agent (a message to or from it, or
+   * a question it asked), else `createdAt`.
+   */
+  lastActivityAt: number;
+  model: string;
+  /** What the agent is for, shortened. */
+  description: string;
+  /** The last line said by or to the agent, shortened. */
+  lastMessage: {
+    text: string;
+    direction: "in" | "out";
+    fromName: string;
+    at: number;
+  } | null;
+  /** The question the agent is waiting on an answer to, shortened. */
+  question: string | null;
+  /** Messages queued until its current turn ends. */
+  pendingMessages: number;
+  /** The branch of the git worktree the agent was created in. */
+  worktreeBranch: string | null;
+  /** The office plugin that owns the agent (for example a team package). */
+  ownerPluginId: string | null;
 }
 
 export interface OfficeAgentsResponse {

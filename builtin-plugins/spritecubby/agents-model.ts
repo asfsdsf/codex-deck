@@ -1,0 +1,430 @@
+import type { OfficeAgent } from "./types";
+
+/**
+ * The SpriteCubby left pane's list model: the Codex pane's session list for
+ * office agents. Agents group by town (or room or status), sort by activity,
+ * creation, name or status, filter by what they are doing, and can be pinned.
+ * Browser-safe and free of React so it can be tested on its own.
+ */
+
+export type AgentStatus = OfficeAgent["status"];
+export type AgentListGroupBy = "town" | "room" | "status" | "none";
+export type AgentListSortBy = "activity" | "created" | "name" | "status";
+export type AgentListShow = "all" | "working" | "waiting" | "error";
+export type AgentListDensity = "compact" | "comfortable";
+
+export interface AgentListViewOptions {
+  groupBy: AgentListGroupBy;
+  sortBy: AgentListSortBy;
+  show: AgentListShow;
+  density: AgentListDensity;
+  /** List only this town's agents; null lists every town. */
+  town: string | null;
+}
+
+export const DEFAULT_AGENT_LIST_VIEW_OPTIONS: AgentListViewOptions = {
+  groupBy: "town",
+  sortBy: "activity",
+  show: "all",
+  density: "comfortable",
+  town: null,
+};
+
+export const AGENT_LIST_VIEW_STORAGE_KEY =
+  "codex-deck:spritecubby:agent-list-view:v1";
+export const AGENT_LIST_COLLAPSED_STORAGE_KEY =
+  "codex-deck:spritecubby:agent-list-collapsed:v1";
+export const AGENT_PINS_STORAGE_KEY = "codex-deck:spritecubby:agent-pins:v1";
+
+export const AGENT_STATUS_LABEL: Record<AgentStatus, string> = {
+  starting: "Starting",
+  idle: "Idle",
+  busy: "Working",
+  waiting: "Waiting for you",
+  error: "Error",
+};
+
+/** Most urgent first: what needs the user, then what is moving. */
+export const AGENT_STATUS_ORDER: readonly AgentStatus[] = [
+  "waiting",
+  "error",
+  "busy",
+  "starting",
+  "idle",
+];
+
+const STATUS_RANK = new Map(
+  AGENT_STATUS_ORDER.map((status, index) => [status, index]),
+);
+
+export function agentStatusRank(status: AgentStatus): number {
+  return STATUS_RANK.get(status) ?? AGENT_STATUS_ORDER.length;
+}
+
+/** An agent's identity across towns (agent ids are unique only in a town). */
+export function agentKey(agent: Pick<OfficeAgent, "town" | "id">): string {
+  return `${agent.town}/${agent.id}`;
+}
+
+type ReadableStorage = Pick<Storage, "getItem">;
+type WritableStorage = Pick<Storage, "setItem">;
+
+function defaultStorage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function pickOption<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  return typeof value === "string" &&
+    (allowed as readonly string[]).includes(value)
+    ? (value as T)
+    : fallback;
+}
+
+export function readAgentListViewOptions(
+  storage?: ReadableStorage | null,
+): AgentListViewOptions {
+  const defaults = DEFAULT_AGENT_LIST_VIEW_OPTIONS;
+  try {
+    const raw = (storage ?? defaultStorage())?.getItem(
+      AGENT_LIST_VIEW_STORAGE_KEY,
+    );
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return { ...defaults };
+    const value = parsed as Record<string, unknown>;
+    return {
+      groupBy: pickOption(
+        value.groupBy,
+        ["town", "room", "status", "none"],
+        defaults.groupBy,
+      ),
+      sortBy: pickOption(
+        value.sortBy,
+        ["activity", "created", "name", "status"],
+        defaults.sortBy,
+      ),
+      show: pickOption(
+        value.show,
+        ["all", "working", "waiting", "error"],
+        defaults.show,
+      ),
+      density: pickOption(
+        value.density,
+        ["compact", "comfortable"],
+        defaults.density,
+      ),
+      town:
+        typeof value.town === "string" && value.town.trim()
+          ? value.town.trim()
+          : null,
+    };
+  } catch {
+    return { ...defaults };
+  }
+}
+
+export function persistAgentListViewOptions(
+  options: AgentListViewOptions,
+  storage?: WritableStorage | null,
+): void {
+  try {
+    (storage ?? defaultStorage())?.setItem(
+      AGENT_LIST_VIEW_STORAGE_KEY,
+      JSON.stringify(options),
+    );
+  } catch {
+    // Storage can be full or disabled; the options still apply in memory.
+  }
+}
+
+export function readStoredKeys(
+  key: string,
+  storage?: ReadableStorage | null,
+): string[] {
+  try {
+    const raw = (storage ?? defaultStorage())?.getItem(key);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? [
+          ...new Set(
+            parsed
+              .filter((item): item is string => typeof item === "string")
+              .map((item) => item.trim())
+              .filter(Boolean),
+          ),
+        ]
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function persistStoredKeys(
+  key: string,
+  values: readonly string[],
+  storage?: WritableStorage | null,
+): void {
+  try {
+    (storage ?? defaultStorage())?.setItem(key, JSON.stringify(values));
+  } catch {
+    // Storage can be full or disabled; the state still applies in memory.
+  }
+}
+
+/** Pin or unpin `key`; a new pin leads. */
+export function togglePinnedKey(
+  keys: readonly string[],
+  key: string,
+): string[] {
+  return keys.includes(key)
+    ? keys.filter((value) => value !== key)
+    : [key, ...keys];
+}
+
+export function matchesAgentShow(
+  agent: Pick<OfficeAgent, "status">,
+  show: AgentListShow,
+): boolean {
+  switch (show) {
+    case "all":
+      return true;
+    case "working":
+      return agent.status === "busy" || agent.status === "starting";
+    case "waiting":
+      return agent.status === "waiting";
+    case "error":
+      return agent.status === "error";
+  }
+}
+
+/** Whether `query` (already lowercased and trimmed) is in anything the row or its card shows. */
+export function matchesAgentQuery(agent: OfficeAgent, query: string): boolean {
+  if (!query) return true;
+  return [
+    agent.name,
+    agent.townName,
+    agent.town,
+    agent.roomName,
+    agent.providerName,
+    agent.provider,
+    agent.model,
+    agent.activity,
+    agent.cwd,
+    agent.sessionId,
+    agent.worktreeBranch,
+    agent.question,
+    agent.lastMessage?.text,
+    agent.description,
+  ].some((value) => value?.toLowerCase().includes(query));
+}
+
+/** The time an agent sorts and shows by. */
+export function agentSortTime(
+  agent: Pick<OfficeAgent, "createdAt" | "lastActivityAt">,
+  sortBy: AgentListSortBy,
+): number {
+  return sortBy === "created"
+    ? agent.createdAt || agent.lastActivityAt
+    : agent.lastActivityAt || agent.createdAt;
+}
+
+const collator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
+function byName(a: OfficeAgent, b: OfficeAgent): number {
+  return (
+    collator.compare(a.name, b.name) ||
+    collator.compare(a.townName, b.townName) ||
+    (agentKey(a) < agentKey(b) ? -1 : agentKey(a) > agentKey(b) ? 1 : 0)
+  );
+}
+
+export function compareAgents(
+  a: OfficeAgent,
+  b: OfficeAgent,
+  sortBy: AgentListSortBy,
+): number {
+  switch (sortBy) {
+    case "name":
+      return byName(a, b);
+    case "status":
+      return (
+        agentStatusRank(a.status) - agentStatusRank(b.status) ||
+        agentSortTime(b, "activity") - agentSortTime(a, "activity") ||
+        byName(a, b)
+      );
+    default:
+      return (
+        agentSortTime(b, sortBy) - agentSortTime(a, sortBy) || byName(a, b)
+      );
+  }
+}
+
+export type AgentListGroupKind = "pinned" | "town" | "room" | "status" | "all";
+
+export interface AgentListGroup {
+  key: string;
+  kind: AgentListGroupKind;
+  /** Empty for the single headerless group of an ungrouped list. */
+  label: string;
+  /** The town a town or room group is in. */
+  town?: string;
+  status?: AgentStatus;
+  /** The newest sort time among the group's agents (0 when none have one). */
+  time: number;
+  agents: OfficeAgent[];
+}
+
+export const PINNED_AGENT_GROUP_KEY = "pinned";
+
+export interface BuildAgentListGroupsOptions {
+  groupBy: AgentListGroupBy;
+  sortBy: AgentListSortBy;
+  pinnedKeys?: ReadonlySet<string>;
+}
+
+/**
+ * Split agents into the groups the list shows. Pinned agents lead in their
+ * own group. Agents in every group follow the sort; status groups go from
+ * most to least urgent, and town and room groups follow the sort too: by
+ * newest member for the time sorts, by name, or by most urgent member.
+ */
+export function buildAgentListGroups(
+  agents: readonly OfficeAgent[],
+  options: BuildAgentListGroupsOptions,
+): AgentListGroup[] {
+  const { groupBy, sortBy, pinnedKeys } = options;
+  const sorted = [...agents].sort((a, b) => compareAgents(a, b, sortBy));
+  const timeSort: AgentListSortBy =
+    sortBy === "created" ? "created" : "activity";
+  const newest = (members: readonly OfficeAgent[]) =>
+    members.reduce(
+      (time, agent) => Math.max(time, agentSortTime(agent, timeSort)),
+      0,
+    );
+  const pinned = pinnedKeys?.size
+    ? sorted.filter((agent) => pinnedKeys.has(agentKey(agent)))
+    : [];
+  const rest = pinned.length
+    ? sorted.filter((agent) => !pinnedKeys!.has(agentKey(agent)))
+    : sorted;
+
+  const groups: AgentListGroup[] = [];
+  if (pinned.length)
+    groups.push({
+      key: PINNED_AGENT_GROUP_KEY,
+      kind: "pinned",
+      label: "Pinned",
+      time: newest(pinned),
+      agents: pinned,
+    });
+
+  if (groupBy === "none") {
+    if (rest.length)
+      groups.push({
+        key: "all",
+        kind: "all",
+        label: "",
+        time: newest(rest),
+        agents: rest,
+      });
+    return groups;
+  }
+
+  if (groupBy === "status") {
+    for (const status of AGENT_STATUS_ORDER) {
+      const members = rest.filter((agent) => agent.status === status);
+      if (members.length)
+        groups.push({
+          key: `status:${status}`,
+          kind: "status",
+          label: AGENT_STATUS_LABEL[status],
+          status,
+          time: newest(members),
+          agents: members,
+        });
+    }
+    return groups;
+  }
+
+  const towns = new Set(agents.map((agent) => agent.town));
+  const buckets = new Map<string, AgentListGroup>();
+  for (const agent of rest) {
+    const key =
+      groupBy === "town"
+        ? `town:${agent.town}`
+        : `room:${agent.town}/${agent.roomId}`;
+    let group = buckets.get(key);
+    if (!group) {
+      const room = agent.roomName || (agent.roomId ? agent.roomId : "No room");
+      group = {
+        key,
+        kind: groupBy,
+        label:
+          groupBy === "town"
+            ? agent.townName
+            : towns.size > 1
+              ? `${room} · ${agent.townName}`
+              : room,
+        town: agent.town,
+        time: 0,
+        agents: [],
+      };
+      buckets.set(key, group);
+    }
+    group.agents.push(agent);
+  }
+  const keyed = [...buckets.values()].map((group) => ({
+    ...group,
+    time: newest(group.agents),
+  }));
+  const urgency = (group: AgentListGroup) =>
+    Math.min(...group.agents.map((agent) => agentStatusRank(agent.status)));
+  keyed.sort((a, b) => {
+    const byLabel = collator.compare(a.label, b.label);
+    if (sortBy === "name") return byLabel;
+    if (sortBy === "status") return urgency(a) - urgency(b) || byLabel;
+    return b.time - a.time || byLabel;
+  });
+  return [...groups, ...keyed];
+}
+
+export interface AgentStatusCounts {
+  working: number;
+  waiting: number;
+  error: number;
+}
+
+export function countAgentStatuses(
+  agents: readonly Pick<OfficeAgent, "status">[],
+): AgentStatusCounts {
+  const counts: AgentStatusCounts = { working: 0, waiting: 0, error: 0 };
+  for (const agent of agents) {
+    if (agent.status === "busy" || agent.status === "starting")
+      counts.working += 1;
+    else if (agent.status === "waiting") counts.waiting += 1;
+    else if (agent.status === "error") counts.error += 1;
+  }
+  return counts;
+}
+
+/** The line under an agent's name: what it waits on, does, or last said. */
+export function agentSubtitle(agent: OfficeAgent): string {
+  if (agent.status === "waiting" && agent.question) return agent.question;
+  if (agent.activity) return agent.activity;
+  if (agent.lastMessage?.text)
+    return agent.lastMessage.direction === "in" && agent.lastMessage.fromName
+      ? `${agent.lastMessage.fromName}: ${agent.lastMessage.text}`
+      : agent.lastMessage.text;
+  return AGENT_STATUS_LABEL[agent.status];
+}
