@@ -127,13 +127,47 @@ export class OfficeClient {
   }
 }
 
-/** Whether a TCP port is free on `host`. */
-export function portFree(port: number, host: string): Promise<boolean> {
+/** Listen on `host:port` and close again; the error, or null if it could. */
+function probePort(
+  port: number,
+  host: string,
+): Promise<NodeJS.ErrnoException | null> {
   return new Promise((resolve) => {
     const probe = createServer();
-    probe.once("error", () => resolve(false));
-    probe.listen(port, host, () => probe.close(() => resolve(true)));
+    probe.once("error", (error) => resolve(error as NodeJS.ErrnoException));
+    probe.listen(port, host, () => probe.close(() => resolve(null)));
   });
+}
+
+/**
+ * Addresses whose listeners this machine's own clients may reach instead of
+ * a server on another address: the wildcards, and loopback, where Codex Deck
+ * calls the office.
+ */
+const SHADOWING_HOSTS = ["0.0.0.0", "::", "127.0.0.1", "::1"];
+
+/** Probe errors that mean the machine lacks the address (no IPv6), not that the port is taken. */
+const ADDRESS_MISSING = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT"]);
+
+/**
+ * Whether a TCP port is free for a server on `host`.
+ *
+ * Probing `host` alone is not enough. On macOS a listener on one address
+ * does not stop a probe of another: 127.0.0.1 probes free while another
+ * process listens on `*:port`, and a server started there then takes this
+ * machine's connections to 127.0.0.1 from it. So the port is free only when
+ * it can be bound on `host` and on every address in SHADOWING_HOSTS this
+ * machine has. The probes run one at a time, so they never collide with
+ * each other.
+ */
+export async function portFree(port: number, host: string): Promise<boolean> {
+  if (await probePort(port, host)) return false;
+  for (const other of SHADOWING_HOSTS) {
+    if (other === host) continue;
+    const error = await probePort(port, other);
+    if (error && !ADDRESS_MISSING.has(error.code ?? "")) return false;
+  }
+  return true;
 }
 
 /** `preferred`, or the next free port after it. */
