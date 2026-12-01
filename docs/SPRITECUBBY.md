@@ -17,6 +17,7 @@ office; a home can disable SpriteCubby for itself in the Plugins window.
 - [Set it up](#set-it-up)
 - [Using it](#using-it)
 - [How the Codex sessions are shared](#how-the-codex-sessions-are-shared)
+- [Updates](#updates)
 - [Settings](#settings)
 - [How it fits together](#how-it-fits-together)
 - [Limits](#limits)
@@ -27,13 +28,13 @@ office; a home can disable SpriteCubby for itself in the Plugins window.
 2. Say where SpriteCubby's code is:
    - **Folder on this machine**: an existing checkout. Codex Deck runs it as
      it is and never changes its files. A checkout without `dist/` is built
-     (`npm install`, `npm run build`) only when you choose **Build**, since
-     another office may be running from that same `dist/`.
+     (`npm install`, `npm run build`) only when you choose **Build and
+     start**, since another office may be running from that same `dist/`.
    - **Git repository**: a URL and, optionally, a branch, tag or commit.
      Codex Deck clones it into its own folder
      (`<main home>/codex-deck/global/plugin-data/codex-deck.spritecubby/files/sources/`),
      checks out the ref and builds it, again whenever the commit changes.
-     **Update** fetches the branch again.
+     [**Update**](#updates) fetches the branch again.
 3. Choose **Start office**. The view shows each step and the build output
    until the office is up.
 
@@ -92,6 +93,39 @@ Codex Deck's own app-server:
 
 Turn it off to have the office run `codex exec` itself.
 
+## Updates
+
+**Settings → SpriteCubby → Updates** keeps the office's code current, as
+**Settings → Updates** does for Codex Deck itself. It shows the version and
+commit the office runs beside what an update would run, and the commits in
+between.
+
+- **Check for updates** compares without changing anything the office uses.
+  - A **folder** is only read: its commit (and whether it has uncommitted
+    changes, which a build includes) against the one the office runs. The
+    page checks a folder by itself whenever it opens and whenever the office
+    starts on other code.
+  - A **Git repository** is asked for the tip of the branch or tag (the
+    default branch when none is set). Codex Deck fetches that tip into a ref
+    of its own in its clone (`refs/codex-deck/update-check`), never into
+    `origin/*`, so **Restart** keeps running the commit it has. A source set
+    to a commit is pinned: Update keeps it. This needs the network, so it
+    runs when you choose it.
+- **Update and restart** (a Git repository) fetches, checks out and builds
+  the new commit; **Rebuild** builds the commit the office has again.
+  **Build and restart** (a folder) runs `npm install` and `npm run build` in
+  it. Codex Deck never pulls commits into your folder: update the checkout
+  yourself, then build.
+- **A running office keeps running while the new code builds**, and restarts
+  only once the build is done, so its agents keep working meanwhile. An update
+  that finds nothing new does not restart it. A build that fails, or that you
+  **Cancel**, leaves the office running the code it had. A stopped office is
+  built and started instead.
+- The page shows the steps and build output while it runs, and how the last
+  update ended (from and to which commit, or why it failed). Every page and
+  Codex home sees the same check and progress, and the office view says when
+  an update is building.
+
 ## Settings
 
 **Settings → SpriteCubby**:
@@ -105,8 +139,8 @@ Turn it off to have the office run `codex exec` itself.
 | Start the office with Codex Deck         | Start (or attach to) the office when Codex Deck starts.                                                                                                                                                                                                                                  |
 | Share Codex sessions with the Codex pane | See [above](#how-the-codex-sessions-are-shared).                                                                                                                                                                                                                                         |
 
-The page also starts, stops, restarts, builds and updates the office, and
-shows its log.
+The page also starts, stops and restarts the office, [updates](#updates) it,
+and shows its log.
 
 ## How it fits together
 
@@ -124,9 +158,12 @@ Codex Deck server                           SpriteCubby server (child process)
 - **Process.** Only the global runner (the `globalLease` holder, a process of
   the main home) prepares, starts and stops the office, so no two Codex Deck
   processes, of any home, start two offices. Every process of every home
-  answers the browser from the shared plugin storage (`settings`, `status`),
-  and the browser's Start, Stop, Restart, Build and Update requests reach the
-  runner through storage within two seconds. The office is started detached
+  answers the browser from the shared plugin storage (`settings`, `status`,
+  `updateCheck`), and the browser's Start, Stop, Restart, Build, Update and
+  Cancel requests reach the runner through storage within two seconds; the
+  runner publishes an update's progress as `status.update`. **Check for
+  updates** is answered by whichever process the browser reaches, since it
+  changes nothing the runner uses. The office is started detached
   with `CODEX_HOME` set to the main home, `--token` and `--embed-key` (both
   kept in the plugin's secrets), and `--allowed-host *` when it listens beyond
   this machine (the token still guards every route). Its `status` names that

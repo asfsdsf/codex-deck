@@ -1,4 +1,9 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Loader2, type LucideIcon } from "lucide-react";
 import type { IconProps } from "../../plugin-sdk";
 import type { FrameSnapshot } from "./office-frame";
@@ -155,7 +160,10 @@ export function Button({
   );
 }
 
-/** Command output: a quiet monospace block that scrolls. */
+/**
+ * Command output: a quiet monospace block that scrolls, kept on its newest
+ * line unless the reader scrolled up.
+ */
 export function LogBlock({
   lines,
   className = "",
@@ -163,9 +171,22 @@ export function LogBlock({
   lines: string[];
   className?: string;
 }) {
+  const ref = useRef<HTMLPreElement | null>(null);
+  const follow = useRef(true);
+  const last = lines.at(-1);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element && follow.current) element.scrollTop = element.scrollHeight;
+  }, [lines.length, last]);
   if (lines.length === 0) return null;
   return (
     <pre
+      ref={ref}
+      onScroll={(event) => {
+        const element = event.currentTarget;
+        follow.current =
+          element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+      }}
       className={`max-h-56 min-w-0 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 font-mono text-[11px] leading-[1.55] text-zinc-400 [overflow-wrap:anywhere] ${className}`}
     >
       {lines.join("\n")}

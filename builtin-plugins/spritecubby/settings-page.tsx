@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Download, Hammer, Play, RotateCw, Square } from "lucide-react";
+import { Loader2, Play, RotateCw, Square } from "lucide-react";
 import type { ViewProps } from "../../plugin-sdk";
 import { SourceFields } from "./source-fields";
 import type { SpriteCubbyStore } from "./store";
+import { UpdatesSection } from "./updates-section";
 import {
   describeSource,
   type OfficeAction,
@@ -155,6 +156,12 @@ export function createSettingsPage(store: SpriteCubbyStore) {
                   · {status.commit}
                 </span>
               ) : null}
+              {status.update?.state === "running" && running ? (
+                <span className="flex items-center gap-1 text-xs text-cyan-300">
+                  <Loader2 className="size-3 animate-spin" aria-hidden />
+                  updating
+                </span>
+              ) : null}
             </div>
             <p className="mt-0.5 text-xs leading-5 text-zinc-500 [overflow-wrap:anywhere]">
               {status.message}{" "}
@@ -190,27 +197,29 @@ export function createSettingsPage(store: SpriteCubbyStore) {
             >
               Restart
             </Button>
-            <Button
-              icon={Hammer}
-              disabled={!saved?.source}
-              busy={busy === "rebuild"}
-              onClick={action("rebuild", "Building and restarting the office.")}
-              title="Run npm install and npm run build, then restart"
-            >
-              Build
-            </Button>
-            {saved?.source?.kind === "git" ? (
-              <Button
-                icon={Download}
-                busy={busy === "update"}
-                onClick={action("update", "Fetching the latest code.")}
-                title="Fetch the branch again, build and restart"
-              >
-                Update
-              </Button>
-            ) : null}
           </div>
         </div>
+
+        <Section
+          title="Updates"
+          description={
+            !saved?.source
+              ? undefined
+              : saved.source.kind === "git"
+                ? `Update fetches ${saved.source.ref ? `“${saved.source.ref}”` : "the default branch"} and builds it in Codex Deck's own clone while the office keeps running, then restarts the office on the new build. A failed build leaves the office running.`
+                : "Build builds the code now in the folder (npm install, npm run build) while the office keeps running, then restarts the office on it. Codex Deck never pulls new commits into your folder: update the checkout yourself, then build."
+          }
+        >
+          <UpdatesSection
+            store={store}
+            source={saved?.source ?? null}
+            sourceDirty={
+              JSON.stringify(draft.source) !== JSON.stringify(saved?.source)
+            }
+            status={status}
+            updateCheck={snapshot.state?.updateCheck ?? null}
+          />
+        </Section>
 
         <Section
           title="SpriteCubby code"

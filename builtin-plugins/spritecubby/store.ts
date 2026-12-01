@@ -6,6 +6,7 @@ import type {
   OfficeAgentsResponse,
   OfficeEmbedInfo,
   OfficeStatus,
+  SourceUpdateCheck,
   SpriteCubbySettings,
   SpriteCubbyState,
 } from "./types";
@@ -51,6 +52,9 @@ export class SpriteCubbyStore {
     ctx.events.onPush<OfficeStatus>("status", (status) =>
       this.applyStatus(status),
     );
+    ctx.events.onPush<SourceUpdateCheck>("updateCheck", (check) =>
+      this.applyCheck(check),
+    );
     ctx.events.onResync(() => void this.refresh());
     let visible = ctx.context.get().visible;
     ctx.context.subscribe((context) => {
@@ -89,6 +93,11 @@ export class SpriteCubbyStore {
     this.set({ state: { ...this.snapshot.state, status } });
     if (before.phase !== status.phase || before.port !== status.port)
       void this.refresh();
+  }
+
+  private applyCheck(updateCheck: SourceUpdateCheck): void {
+    if (!this.snapshot.state) return;
+    this.set({ state: { ...this.snapshot.state, updateCheck } });
   }
 
   /** Read the state now (and the agents and embed details once it runs). */
@@ -144,6 +153,13 @@ export class SpriteCubbyStore {
   async control(action: OfficeAction): Promise<void> {
     await this.call("control", { action });
     await this.refresh();
+  }
+
+  /** Compare the code the office runs with what an update would run. */
+  async checkUpdates(): Promise<SourceUpdateCheck> {
+    const check = await this.call<SourceUpdateCheck>("checkUpdates");
+    this.applyCheck(check);
+    return check;
   }
 
   async saveSettings(

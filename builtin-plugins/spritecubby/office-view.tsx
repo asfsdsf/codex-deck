@@ -322,6 +322,17 @@ function Running({
         {waiting ? (
           <span className="text-amber-300">{waiting} waiting for you</span>
         ) : null}
+        {status.update?.state === "running" ? (
+          <span
+            className="flex min-w-0 items-center gap-1 text-cyan-300"
+            title={status.update.message}
+          >
+            <Loader2 className="size-3 shrink-0 animate-spin" aria-hidden />
+            <span className="truncate">
+              Updating · restarts when the build is ready
+            </span>
+          </span>
+        ) : null}
         {status.bridge.connected && settings.bridgeCodex ? (
           <span
             className="hidden sm:inline"

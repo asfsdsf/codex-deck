@@ -97,6 +97,88 @@ export interface OfficeStatus {
   homeId: string | null;
   /** The last lines of preparation, build and server output. */
   log: string[];
+  /** The latest Update or Build, while it runs and after it ends. */
+  update: OfficeUpdate | null;
+}
+
+/**
+ * An Update (a Git source: fetch, check out, build) or a Build (any source).
+ * While the office runs, the new code is built beside it and the office
+ * restarts only once the build is done, so it keeps working meanwhile and a
+ * failed build leaves it running.
+ */
+export interface OfficeUpdate {
+  action: "update" | "rebuild";
+  state: "running" | "done" | "failed" | "canceled";
+  /** The current step, or how it ended. */
+  message: string;
+  startedAt: number;
+  finishedAt: number | null;
+  /** The commit (short) the office ran before, and runs after. */
+  from: string | null;
+  to: string | null;
+  /** The office kept running while the new code was built. */
+  live: boolean;
+}
+
+export interface SourceCommit {
+  /** Short hash. */
+  hash: string;
+  subject: string;
+  /** Committer date, ISO 8601. */
+  date: string;
+}
+
+/** What "Check for updates" found: the code the office runs against what an update would run. */
+export interface SourceUpdateCheck {
+  checkedAt: number;
+  /** The source checked (`JSON.stringify(settings.source)`); a check of another source is not shown. */
+  source: string;
+  /**
+   * The commit compared against (short): the one the office runs, or for a
+   * stopped office the clone's checkout. Null when neither is known.
+   */
+  current: string | null;
+  currentKind: "running" | "checkout" | null;
+  /** What an update would run: the folder's commit, or the tip of the branch or tag. */
+  latest: {
+    commit: string | null;
+    version: string | null;
+    subject: string | null;
+    date: string | null;
+  };
+  /** Commits `latest` has that `current` lacks, newest first (at most 20). */
+  commits: SourceCommit[];
+  /** How many such commits there are; null when they cannot be counted. */
+  behind: number | null;
+  /** Commits `current` has that `latest` lacks (a branch that moved back); null when unknown. */
+  ahead: number | null;
+  /** Whether an update would change the code; null when there is nothing to compare. */
+  updateAvailable: boolean | null;
+  /** A Git source set to a commit: Update keeps it. */
+  pinned: boolean;
+  /** A folder with uncommitted changes to tracked files; a build includes them. */
+  dirty: boolean;
+  /** Something about the comparison worth saying (for example, "not a Git checkout"). */
+  note: string | null;
+}
+
+/** Two spellings of one commit (full or abbreviated). */
+export function sameCommit(a: string | null, b: string | null): boolean {
+  if (!a || !b) return false;
+  const length = Math.min(a.length, b.length);
+  return (
+    length >= 7 &&
+    a.slice(0, length).toLowerCase() === b.slice(0, length).toLowerCase()
+  );
+}
+
+/** Whether a check still describes `source`. */
+export function checkMatchesSource(
+  check: SourceUpdateCheck | null,
+  source: SpriteCubbySource | null,
+): check is SourceUpdateCheck {
+  return Boolean(check && source && check.source === JSON.stringify(source));
 }
 
 export const IDLE_STATUS: OfficeStatus = {
@@ -114,9 +196,26 @@ export const IDLE_STATUS: OfficeStatus = {
   bridge: { connected: false, lastSeenAt: null, routedSessions: 0 },
   homeId: null,
   log: [],
+  update: null,
 };
 
-export type OfficeAction = "start" | "stop" | "restart" | "rebuild" | "update";
+/** `cancel` stops an Update or Build that is still building; the office keeps running. */
+export type OfficeAction =
+  | "start"
+  | "stop"
+  | "restart"
+  | "rebuild"
+  | "update"
+  | "cancel";
+
+export const OFFICE_ACTIONS: readonly OfficeAction[] = [
+  "start",
+  "stop",
+  "restart",
+  "rebuild",
+  "update",
+  "cancel",
+];
 
 /** One agent of the office, as the Codex Deck UI lists it. */
 export interface OfficeAgent {
@@ -155,6 +254,8 @@ export interface SpriteCubbyState {
   runner: boolean;
   /** Where the plugin keeps clones and the default data directory. */
   pluginDataDir: string;
+  /** The latest Check for updates of the current source, if any. */
+  updateCheck: SourceUpdateCheck | null;
 }
 
 const GIT_URL =

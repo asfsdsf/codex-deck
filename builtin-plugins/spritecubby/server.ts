@@ -25,19 +25,29 @@ import {
   tailFile,
   waitHealthy,
 } from "./office";
-import { NeedsBuildError, prepareSource } from "./source";
+import {
+  NeedsBuildError,
+  checkSource,
+  prepareSource,
+  type PreparedSource,
+} from "./source";
 import {
   BRIDGE_PROTOCOL_VERSION,
   DEFAULT_OFFICE_PORT,
   IDLE_STATUS,
+  OFFICE_ACTIONS,
   OFFICE_BRIDGE_PLUGIN_ID,
   SPRITECUBBY_PLUGIN_ID,
+  checkMatchesSource,
   parseSettings,
+  sameCommit,
   type OfficeAction,
   type OfficeAgent,
   type OfficeAgentsResponse,
   type OfficeEmbedInfo,
   type OfficeStatus,
+  type OfficeUpdate,
+  type SourceUpdateCheck,
   type SpriteCubbySettings,
   type SpriteCubbyState,
 } from "./types";
@@ -70,6 +80,7 @@ const REQUIRED_FEATURES = ["embed", "providers.override"];
 const OFFICE_PLUGIN_FILES = ["plugin.json", "host.js", "client.js"];
 const LOG_LINES = 200;
 const AGENTS_CACHE_MS = 1500;
+const CHECK_TIMEOUT_MS = 150_000;
 
 interface ControlRequest {
   nonce: string;
@@ -91,8 +102,11 @@ const SETTINGS_KEY = "settings";
 const STATUS_KEY = "status";
 const CONTROL_KEY = "control";
 const INSTANCE_KEY = "instance";
+const UPDATE_CHECK_KEY = "updateCheck";
 
 const secret = () => randomBytes(24).toString("base64url");
+const errorText = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
 
 /** Secrets the plugin generates once per home and keeps. */
 async function ensureSecret(ctx: PluginContext, name: string): Promise<string> {
@@ -217,6 +231,7 @@ class OfficeRunner {
   private operation: AbortController | null = null;
   private handledNonce: string | null = null;
   private fingerprint: string | null = null;
+  private sourceKey: string | null = null;
   private bridgeCodex: boolean | null = null;
   private watchedPid: number | null = null;
   private stopping = false;
@@ -230,12 +245,23 @@ class OfficeRunner {
 
   async start(): Promise<void> {
     this.status = await readStatus(this.ctx);
+    if (this.status.update?.state === "running")
+      this.status = {
+        ...this.status,
+        update: {
+          ...this.status.update,
+          state: "failed",
+          message: "Codex Deck restarted before the update finished.",
+          finishedAt: Date.now(),
+        },
+      };
     const control = (await this.ctx.storage.get<ControlRequest>(CONTROL_KEY))
       ?.value;
     // A request made before this runner started belongs to the one before it.
     this.handledNonce = control?.nonce ?? null;
     const settings = await readSettings(this.ctx);
     this.fingerprint = processFingerprint(settings);
+    this.sourceKey = JSON.stringify(settings.source);
     this.bridgeCodex = settings.bridgeCodex;
     this.enqueue(async () => {
       if (!settings.source)
@@ -316,6 +342,13 @@ class OfficeRunner {
     if (fingerprint !== this.fingerprint) {
       this.fingerprint = fingerprint;
       this.bridgeCodex = settings.bridgeCodex;
+      // How the last update of other code ended says nothing about this code.
+      const sourceKey = JSON.stringify(settings.source);
+      if (sourceKey !== this.sourceKey) {
+        this.sourceKey = sourceKey;
+        if (this.status.update?.state !== "running")
+          await this.publish({ update: null });
+      }
       if (!settings.source)
         this.enqueue(() =>
           this.halt("Choose where SpriteCubby's code is.", "unconfigured"),
@@ -350,6 +383,7 @@ class OfficeRunner {
   private act(action: OfficeAction): void {
     // A new request cancels a preparation or build that is still going.
     this.operation?.abort();
+    if (action === "cancel") return;
     this.enqueue(async () => {
       const settings = await readSettings(this.ctx);
       if (action === "stop") return this.halt("The office is stopped.");
@@ -359,12 +393,142 @@ class OfficeRunner {
         if (await this.attach(settings, true)) return;
         return this.launch(settings, {});
       }
+      // A folder has nothing to fetch: updating it is building it.
+      if (action === "update" || action === "rebuild")
+        return this.runUpdate(
+          settings,
+          settings.source.kind === "path" ? "rebuild" : action,
+        );
       await this.halt("Restarting…", "starting", true);
-      return this.launch(settings, {
+      return this.launch(settings, {});
+    });
+  }
+
+  /**
+   * Update (a Git source: fetch, check out, build) or Build. A running
+   * office keeps running while the new code builds and restarts only once
+   * the build is done; a failed or canceled build leaves it running the code
+   * it has. A stopped office is built and started as Start would.
+   */
+  private async runUpdate(
+    settings: SpriteCubbySettings,
+    action: "update" | "rebuild",
+  ): Promise<void> {
+    const source = settings.source!;
+    const live =
+      this.status.phase === "running" &&
+      this.status.managed &&
+      this.watchedPid !== null;
+    const from = this.status.commit;
+    const startedAt = Date.now();
+    const operation = new AbortController();
+    this.operation = operation;
+    const progress = (
+      state: OfficeUpdate["state"],
+      message: string,
+      to: string | null = null,
+    ) =>
+      this.publish({
+        update: {
+          action,
+          state,
+          message,
+          startedAt,
+          finishedAt: state === "running" ? null : Date.now(),
+          from,
+          to,
+          live,
+        },
+      });
+    const canceled = async () => {
+      this.line("Update canceled.");
+      if (this.status.phase === "running")
+        return progress(
+          "canceled",
+          `Canceled. The office still runs ${from ?? "the code it had"}.`,
+        );
+      await progress("canceled", "Canceled.");
+      await this.publish({
+        phase: "stopped",
+        message: "The office is stopped.",
+        pid: null,
+        port: null,
+      });
+    };
+    const finished = () => {
+      const to = this.status.commit;
+      return progress(
+        "done",
+        from && to && !sameCommit(from, to)
+          ? `Updated from ${from} to ${to}.`
+          : `Built ${to ?? "SpriteCubby"} and ${live ? "restarted" : "started"} the office.`,
+        to,
+      );
+    };
+    const restart = async (flags: { rebuild?: boolean; update?: boolean }) => {
+      try {
+        await this.halt("Restarting…", "starting", true);
+        await this.launch(settings, flags, operation);
+      } catch (error) {
+        if (operation.signal.aborted) return canceled();
+        await progress(
+          "failed",
+          live
+            ? `The new build did not start: ${errorText(error)}`
+            : errorText(error),
+        );
+        throw error;
+      }
+      if (operation.signal.aborted) return canceled();
+      return finished();
+    };
+
+    this.line(
+      action === "update"
+        ? `Updating SpriteCubby (${source.kind === "git" ? "fetch, build, restart" : "build, restart"})…`
+        : "Building SpriteCubby…",
+    );
+    await progress(
+      "running",
+      action === "update" && source.kind === "git"
+        ? "Fetching the latest SpriteCubby…"
+        : "Building SpriteCubby…",
+    );
+    if (!live)
+      return restart({
         rebuild: action === "rebuild",
         update: action === "update",
       });
-    });
+
+    let prepared: PreparedSource;
+    try {
+      prepared = await prepareSource({
+        source,
+        pluginDataDir: this.ctx.dataDir,
+        log: (text) => this.line(text),
+        phase: (_phase, message) => void progress("running", message),
+        signal: operation.signal,
+        update: action === "update",
+        rebuild: action === "rebuild",
+      });
+    } catch (error) {
+      if (operation.signal.aborted) return canceled();
+      const message = errorText(error);
+      this.line(message);
+      return progress(
+        "failed",
+        `${message}\nThe office still runs ${from ?? "the code it had"}.`,
+      );
+    }
+    if (operation.signal.aborted) return canceled();
+    if (action === "update" && sameCommit(prepared.commit, from))
+      return progress(
+        "done",
+        `Already up to date: the office runs ${from}, the latest commit.`,
+        from,
+      );
+    await progress("running", "Restarting the office on the new build…");
+    return restart({});
   }
 
   private logFile(): string {
@@ -471,9 +635,9 @@ class OfficeRunner {
   private async launch(
     settings: SpriteCubbySettings,
     flags: { rebuild?: boolean; update?: boolean },
+    operation = new AbortController(),
   ): Promise<void> {
     if (!settings.source) return;
-    const operation = new AbortController();
     this.operation = operation;
     this.stopping = false;
     const dataDir = officeDataDir(this.ctx, settings);
@@ -623,14 +787,59 @@ export function spritecubbyServer(
 
       let agentsCache: { at: number; value: OfficeAgentsResponse } | null =
         null;
+      let checking: Promise<SourceUpdateCheck> | null = null;
       const service = {
         async state(): Promise<SpriteCubbyState> {
+          const settings = await readSettings(ctx);
+          const check = (
+            await ctx.storage.get<SourceUpdateCheck>(UPDATE_CHECK_KEY)
+          )?.value;
           return {
-            settings: await readSettings(ctx),
+            settings,
             status: await readStatus(ctx),
             runner: runnerHere,
             pluginDataDir: ctx.dataDir,
+            updateCheck: checkMatchesSource(check ?? null, settings.source)
+              ? check!
+              : null,
           };
+        },
+        /**
+         * Compare the code the office runs with what an update would run.
+         * Any process can answer: it only reads the folder, or fetches a
+         * clone's tip into a ref the office does not use. The result is kept
+         * for every page.
+         */
+        checkUpdates(): Promise<SourceUpdateCheck> {
+          checking ??= (async () => {
+            const settings = await readSettings(ctx);
+            if (!settings.source)
+              throw Object.assign(
+                new Error("Choose where SpriteCubby's code is first."),
+                { code: "invalid-input" },
+              );
+            const status = await readStatus(ctx);
+            const result = await checkSource({
+              source: settings.source,
+              pluginDataDir: ctx.dataDir,
+              running:
+                status.phase === "running" && status.managed
+                  ? status.commit
+                  : null,
+              signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+            });
+            const check: SourceUpdateCheck = {
+              ...result,
+              checkedAt: Date.now(),
+              source: JSON.stringify(settings.source),
+            };
+            await ctx.storage.set(UPDATE_CHECK_KEY, check as unknown as Json);
+            ctx.ui.push("updateCheck", check as unknown as Json);
+            return check;
+          })().finally(() => {
+            checking = null;
+          });
+          return checking;
         },
         async saveSettings(params: {
           settings?: unknown;
@@ -649,11 +858,7 @@ export function spritecubbyServer(
         },
         async control(params: { action?: unknown }): Promise<{ ok: true }> {
           const action = params?.action;
-          if (
-            !["start", "stop", "restart", "rebuild", "update"].includes(
-              action as string,
-            )
-          )
+          if (!OFFICE_ACTIONS.includes(action as OfficeAction))
             throw Object.assign(new Error("Unknown action."), {
               code: "invalid-input",
             });
@@ -705,7 +910,14 @@ export function spritecubbyServer(
         },
       };
       ctx.provide(SPRITECUBBY_PLUGIN_ID, service as unknown as ServiceObject, {
-        expose: ["state", "saveSettings", "control", "embed", "agents"],
+        expose: [
+          "state",
+          "saveSettings",
+          "control",
+          "checkUpdates",
+          "embed",
+          "agents",
+        ],
       });
 
       ctx.child({
