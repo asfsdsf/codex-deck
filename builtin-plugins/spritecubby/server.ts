@@ -664,7 +664,7 @@ class OfficeRunner {
       settings.network === "local" ? "127.0.0.1" : this.options.bindHost();
     let port: number;
     if (settings.port) {
-      if (!portFree(settings.port, host))
+      if (!(await portFree(settings.port, host)))
         throw new Error(
           `Port ${settings.port} is in use. Choose another port in SpriteCubby's settings, or leave it on automatic.`,
         );
