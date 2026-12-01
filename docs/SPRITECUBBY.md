@@ -90,7 +90,9 @@ that lock for every session the Codex pane has opened, so an office running
 an active writer`).
 
 With **Share Codex sessions with the Codex pane** on (the default), Codex Deck
-installs the office plugin `codex-deck-bridge` into the office's data folder.
+installs the office plugin `codex-deck-bridge` (UUID
+`5d7a2c4e-8f1b-4e63-9a0d-2b6c8e4f1a37`, which office plugins can name as a
+dependency) into the office's data folder.
 It replaces the office's Codex provider while it runs
 (`ctx.providers.override("codex", …)`), so the office's Codex turns go to
 Codex Deck's own app-server:
