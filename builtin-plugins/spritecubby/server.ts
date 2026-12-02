@@ -109,7 +109,18 @@ const CONTROL_KEY = "control";
 const INSTANCE_KEY = "instance";
 const UPDATE_CHECK_KEY = "updateCheck";
 
-const secret = () => randomBytes(24).toString("base64url");
+/**
+ * A new random secret, base64url, that never starts with "-": the office
+ * takes its token and embed key as `--token <value>` and `--embed-key
+ * <value>`, and SpriteCubby reads a value that starts with "-" as missing.
+ */
+export function newSecret(): string {
+  for (;;) {
+    const value = randomBytes(24).toString("base64url");
+    if (!value.startsWith("-")) return value;
+  }
+}
+
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
@@ -117,7 +128,7 @@ const errorText = (error: unknown) =>
 async function ensureSecret(ctx: PluginContext, name: string): Promise<string> {
   const existing = await ctx.secrets.get(name);
   if (existing) return existing;
-  const value = secret();
+  const value = newSecret();
   await ctx.secrets.set(name, value);
   return value;
 }
@@ -436,6 +447,24 @@ class OfficeRunner {
           : {}),
       });
     });
+  }
+
+  /**
+   * A secret the office takes as a flag's value. One saved before secrets
+   * avoided a leading "-" may start with one, which SpriteCubby reads as a
+   * missing value, so the office could never start; it is replaced. No
+   * office can be running with it, and the page reads the new key once the
+   * office runs.
+   */
+  private async flagSecret(name: string): Promise<string> {
+    const saved = await ensureSecret(this.ctx, name);
+    if (!saved.startsWith("-")) return saved;
+    const value = newSecret();
+    await this.ctx.secrets.set(name, value);
+    this.line(
+      `Replaced the saved ${name}: SpriteCubby cannot take a value that starts with "-".`,
+    );
+    return value;
   }
 
   private line(text: string): void {
@@ -816,8 +845,8 @@ class OfficeRunner {
     } else {
       port = await choosePort(DEFAULT_OFFICE_PORT, host);
     }
-    const officeToken = await ensureSecret(this.ctx, "office-token");
-    const embedKey = await ensureSecret(this.ctx, "embed-key");
+    const officeToken = await this.flagSecret("office-token");
+    const embedKey = await this.flagSecret("embed-key");
     await this.publish({
       phase: "starting",
       message: `Starting the office on port ${port}…`,
@@ -1008,7 +1037,7 @@ export function spritecubbyServer(
               code: "invalid-input",
             });
           const request: ControlRequest = {
-            nonce: secret(),
+            nonce: newSecret(),
             action: action as OfficeAction,
             at: Date.now(),
           };
