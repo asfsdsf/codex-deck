@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -36,6 +37,8 @@ import {
   AGENT_STATUS_LABEL,
   DEFAULT_AGENT_LIST_VIEW_OPTIONS,
   agentSubtitle,
+  labelHue,
+  labelKey,
   type AgentListDensity,
   type AgentListGroup,
   type AgentListViewOptions,
@@ -89,6 +92,52 @@ function ProviderChip({ label }: { label: string }) {
   return (
     <span className="shrink-0 rounded border border-zinc-700 px-1 text-[10px] leading-4 font-medium text-zinc-400">
       {label}
+    </span>
+  );
+}
+
+/**
+ * An agent's labels as small chips, each in the colour SpriteCubby gives it
+ * (`deck-label-chip` in web/index.css, light and dark). With `max`, the rest
+ * are counted in a last "+N" chip whose tooltip names them.
+ */
+export function AgentLabelChips({
+  labels,
+  max,
+  className = "",
+}: {
+  labels: readonly string[];
+  max?: number;
+  className?: string;
+}) {
+  if (!labels.length) return null;
+  const shown = max === undefined ? labels : labels.slice(0, max);
+  const hidden = labels.slice(shown.length);
+  return (
+    <span
+      className={`flex min-w-0 flex-wrap items-center gap-1 ${className}`}
+      aria-label={`Labels: ${labels.join(", ")}`}
+    >
+      {shown.map((label) => (
+        <span
+          key={labelKey(label)}
+          className="deck-label-chip max-w-full truncate rounded px-1 text-[10px] leading-4 font-medium"
+          style={{ "--label-hue": String(labelHue(label)) } as CSSProperties}
+          title={label}
+          aria-hidden="true"
+        >
+          {label}
+        </span>
+      ))}
+      {hidden.length ? (
+        <span
+          className="shrink-0 rounded border border-zinc-700 px-1 text-[10px] leading-4 text-zinc-500"
+          title={hidden.join(", ")}
+          aria-hidden="true"
+        >
+          +{hidden.length}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -321,6 +370,13 @@ export const AgentRow = memo(function AgentRow({
             </span>
             <TrailingMarks agent={agent} pinned={pinned} />
           </span>
+          {agent.labels?.length ? (
+            <AgentLabelChips
+              labels={agent.labels}
+              max={3}
+              className="!flex-nowrap overflow-hidden @max-[11rem]:hidden"
+            />
+          ) : null}
         </span>
       </>
     );
@@ -656,6 +712,9 @@ export function AgentHoverCard({
           {agent.description}
         </p>
       ) : null}
+      {agent.labels?.length ? (
+        <AgentLabelChips labels={agent.labels} className="mt-1.5" />
+      ) : null}
       {agent.cwd ? (
         <p className="mt-1.5 flex min-w-0 items-start gap-1.5 font-mono text-[11px] break-all text-zinc-400">
           <Folder
@@ -709,21 +768,26 @@ export function AgentListViewOptionsButton({
   options,
   onChange,
   towns,
+  labels,
 }: {
   options: AgentListViewOptions;
   onChange: (options: AgentListViewOptions) => void;
   /** Every town the office has agents in, by name. */
   towns: ReadonlyArray<{ id: string; name: string }>;
+  /** Every label the office's agents have, each once. */
+  labels: readonly string[];
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
   const selectId = useId();
+  const labelSelectId = useId();
   const defaults = DEFAULT_AGENT_LIST_VIEW_OPTIONS;
   const customized =
     options.groupBy !== defaults.groupBy ||
     options.sortBy !== defaults.sortBy ||
     options.show !== "all" ||
-    Boolean(options.town);
+    Boolean(options.town) ||
+    Boolean(options.label);
   const update = (patch: Partial<AgentListViewOptions>) =>
     onChange({ ...options, ...patch });
 
@@ -827,6 +891,37 @@ export function AgentListViewOptionsButton({
                 {options.town &&
                 !towns.some((town) => town.id === options.town) ? (
                   <option value={options.town}>{options.town}</option>
+                ) : null}
+              </select>
+            </div>
+          ) : null}
+          {labels.length || options.label ? (
+            <div className="space-y-1">
+              <label
+                htmlFor={labelSelectId}
+                className="block px-0.5 text-[11px] font-medium text-zinc-500"
+              >
+                Label
+              </label>
+              <select
+                id={labelSelectId}
+                value={options.label ?? ""}
+                onChange={(event) =>
+                  update({ label: event.target.value || null })
+                }
+                className="h-8 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2 text-[12px] text-zinc-200 focus:border-zinc-500 focus:outline-none pointer-coarse:h-10 pointer-coarse:text-base"
+              >
+                <option value="">Any label</option>
+                {labels.map((label) => (
+                  <option key={labelKey(label)} value={label}>
+                    {label}
+                  </option>
+                ))}
+                {options.label &&
+                !labels.some(
+                  (label) => labelKey(label) === labelKey(options.label!),
+                ) ? (
+                  <option value={options.label}>{options.label}</option>
                 ) : null}
               </select>
             </div>

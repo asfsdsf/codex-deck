@@ -50,11 +50,13 @@ runs, with a notice that jumping and sharing need a newer one.
   sessions, grouped by town instead of project. Each row shows the agent's
   status, provider, room and what it is doing (the question it waits on, its
   activity or its last message), with marks for queued messages, a worktree
-  and a pin; hovering shows a card with its folder, model, times and last
-  message. **View options** group by town, room or status (or not at all),
-  sort by last activity, creation, name or status, show only working,
-  waiting or failed agents or one town, and switch between compact and
-  comfortable rows; this browser remembers them, the pins and the collapsed
+  and a pin. An agent's labels (on an office with labels) show as coloured
+  chips under it in comfortable rows, up to three; hovering shows a card with
+  its folder, model, times, last message and every label. The search box
+  matches labels too. **View options** group by town, room or status (or not
+  at all), sort by last activity, creation, name or status, show only
+  working, waiting or failed agents, one town or one label, and switch
+  between compact and comfortable rows; this browser remembers them, the pins and the collapsed
   groups. Choosing an agent shows it in the office (switching towns when
   needed); its message button opens its Codex session in the Codex pane, and
   its menu (… or right-click) also pins it and copies its session ID or

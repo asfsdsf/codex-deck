@@ -5,7 +5,10 @@ import {
   DEFAULT_AGENT_LIST_VIEW_OPTIONS,
   agentSubtitle,
   buildAgentListGroups,
+  collectAgentLabels,
   countAgentStatuses,
+  labelHue,
+  matchesAgentLabel,
   matchesAgentQuery,
   matchesAgentShow,
   persistAgentListViewOptions,
@@ -34,6 +37,7 @@ function agent(patch: Partial<OfficeAgent> & { id: string }): OfficeAgent {
     lastActivityAt: 1_000,
     model: "",
     description: "",
+    labels: [],
     lastMessage: null,
     question: null,
     pendingMessages: 0,
@@ -264,6 +268,7 @@ test("view options and pins survive a reload and ignore bad stored values", () =
       show: "waiting",
       density: "compact",
       town: "north",
+      label: "Ticket lead",
     },
     storage,
   );
@@ -273,10 +278,11 @@ test("view options and pins survive a reload and ignore bad stored values", () =
     show: "waiting",
     density: "compact",
     town: "north",
+    label: "Ticket lead",
   });
   storage.setItem(
     AGENT_LIST_VIEW_STORAGE_KEY,
-    JSON.stringify({ groupBy: "project", sortBy: 3, town: " " }),
+    JSON.stringify({ groupBy: "project", sortBy: 3, town: " ", label: 5 }),
   );
   assert.deepEqual(
     readAgentListViewOptions(storage),
@@ -321,6 +327,7 @@ test("a town's state becomes agents with room, times and shortened text", () => 
           pendingMessages: 2,
           worktree: { branch: "feat/x", path: "/w", repository: "/r" },
           owner: { pluginId: "super-agents", localKey: "lead" },
+          labels: [" Super   Agents ", 7, "", "Ticket lead", "x".repeat(41)],
         },
         { id: "r", kind: "robot", name: "Bot" },
         {
@@ -356,4 +363,38 @@ test("a town's state becomes agents with room, times and shortened text", () => 
   assert.equal(cy!.createdAt, 0);
   assert.equal(cy!.lastMessage, null);
   assert.equal(cy!.homeId, null);
+  assert.deepEqual(
+    ada!.labels,
+    ["Super Agents", "Ticket lead"],
+    "labels are trimmed and anything the office would not keep is dropped",
+  );
+  assert.deepEqual(cy!.labels, [], "an office without labels gives none");
+});
+
+test("agents filter and search by label, ignoring case, and a label keeps one colour", () => {
+  const lead = agent({ id: "lead", labels: ["Super Agents", "Ticket lead"] });
+  const reviewer = agent({
+    id: "reviewer",
+    labels: ["super agents", "Reviewer"],
+  });
+  const plain = agent({ id: "plain" });
+  assert.ok(matchesAgentLabel(lead, "TICKET  lead"));
+  assert.ok(!matchesAgentLabel(plain, "Ticket lead"));
+  assert.ok(
+    matchesAgentLabel(plain, null),
+    "no label filter keeps every agent",
+  );
+  assert.ok(matchesAgentQuery(reviewer, "review"));
+  assert.ok(matchesAgentQuery(lead, "ticket"));
+  assert.deepEqual(
+    collectAgentLabels([lead, reviewer, plain]),
+    ["Reviewer", "Super Agents", "Ticket lead"],
+    "each label once, in its first spelling",
+  );
+  assert.equal(labelHue("Super Agents"), labelHue("super agents"));
+  assert.ok(labelHue("Reviewer") >= 0 && labelHue("Reviewer") < 360);
+  // SpriteCubby's own rule gives these hues; the chips match the office.
+  assert.equal(labelHue("Review"), 145);
+  assert.equal(labelHue("Ticket lead"), 241);
+  assert.equal(labelHue("Super Agents"), 162);
 });

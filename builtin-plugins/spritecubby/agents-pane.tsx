@@ -18,6 +18,7 @@ import {
   Play,
   Plus,
   Search,
+  Tag,
   X,
 } from "lucide-react";
 import type { SlotProps, ViewProps } from "../../plugin-sdk";
@@ -44,6 +45,9 @@ import {
   agentSortTime,
   buildAgentListGroups,
   countAgentStatuses,
+  collectAgentLabels,
+  labelKey,
+  matchesAgentLabel,
   matchesAgentQuery,
   matchesAgentShow,
   persistAgentListViewOptions,
@@ -142,6 +146,8 @@ export function createAgentsPane(store: SpriteCubbyStore) {
         .sort((a, b) => a.name.localeCompare(b.name));
     }, [agents]);
     const townFilter = options.town;
+    const labelFilter = options.label;
+    const labels = useMemo(() => collectAgentLabels(agents), [agents]);
     const pinnedSet = useMemo(() => new Set(pins), [pins]);
 
     const visible = useMemo(
@@ -149,10 +155,11 @@ export function createAgentsPane(store: SpriteCubbyStore) {
         agents.filter(
           (agent) =>
             (!townFilter || agent.town === townFilter) &&
+            matchesAgentLabel(agent, labelFilter) &&
             matchesAgentShow(agent, options.show) &&
             matchesAgentQuery(agent, query),
         ),
-      [agents, options.show, query, townFilter],
+      [agents, options.show, query, townFilter, labelFilter],
     );
     const groups = useMemo(
       () =>
@@ -285,7 +292,7 @@ export function createAgentsPane(store: SpriteCubbyStore) {
       updateOptions({ ...options, town });
     const clearFilters = () => {
       setSearch("");
-      updateOptions({ ...options, show: "all", town: null });
+      updateOptions({ ...options, show: "all", town: null, label: null });
     };
 
     const renderMenu = (): ReactNode => {
@@ -438,7 +445,10 @@ export function createAgentsPane(store: SpriteCubbyStore) {
     };
 
     const filtersActive =
-      options.show !== "all" || Boolean(townFilter) || searching;
+      options.show !== "all" ||
+      Boolean(townFilter) ||
+      Boolean(labelFilter) ||
+      searching;
     const total = agents.length;
     const shown = visible.length;
     const counts = useMemo(() => countAgentStatuses(visible), [visible]);
@@ -503,6 +513,7 @@ export function createAgentsPane(store: SpriteCubbyStore) {
               options={options}
               onChange={updateOptions}
               towns={towns}
+              labels={labels}
             />
             <button
               type="button"
@@ -520,7 +531,7 @@ export function createAgentsPane(store: SpriteCubbyStore) {
               <span className="@max-[15rem]:hidden">New</span>
             </button>
           </div>
-          {townFilter || options.show !== "all" ? (
+          {townFilter || labelFilter || options.show !== "all" ? (
             <div className="flex flex-wrap gap-1">
               {townFilter ? (
                 <button
@@ -541,6 +552,29 @@ export function createAgentsPane(store: SpriteCubbyStore) {
                   <X
                     className="h-3 w-3 shrink-0"
                     aria-label="Clear town filter"
+                  />
+                </button>
+              ) : null}
+              {labelFilter ? (
+                <button
+                  type="button"
+                  onClick={() => updateOptions({ ...options, label: null })}
+                  title="Click to show agents with any label."
+                  className={CHIP}
+                >
+                  <Tag
+                    className="h-3 w-3 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">
+                    {labels.find(
+                      (label) => labelKey(label) === labelKey(labelFilter),
+                    ) ?? labelFilter}
+                  </span>
+                  <X
+                    className="h-3 w-3 shrink-0"
+                    aria-label="Clear label filter"
                   />
                 </button>
               ) : null}

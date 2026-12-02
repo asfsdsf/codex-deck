@@ -254,6 +254,11 @@ export interface OfficeAgent {
   model: string;
   /** What the agent is for, shortened. */
   description: string;
+  /**
+   * The agent's free-text labels, in the office's order. Empty when it has
+   * none, or the office is older than labels (SpriteCubby feature `labels`).
+   */
+  labels: string[];
   /** The last line said by or to the agent, shortened. */
   lastMessage: {
     text: string;

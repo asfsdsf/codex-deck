@@ -20,6 +20,8 @@ export interface AgentListViewOptions {
   density: AgentListDensity;
   /** List only this town's agents; null lists every town. */
   town: string | null;
+  /** List only the agents with this label (ignoring case); null lists every agent. */
+  label: string | null;
 }
 
 export const DEFAULT_AGENT_LIST_VIEW_OPTIONS: AgentListViewOptions = {
@@ -28,6 +30,7 @@ export const DEFAULT_AGENT_LIST_VIEW_OPTIONS: AgentListViewOptions = {
   show: "all",
   density: "comfortable",
   town: null,
+  label: null,
 };
 
 export const AGENT_LIST_VIEW_STORAGE_KEY =
@@ -125,6 +128,10 @@ export function readAgentListViewOptions(
         typeof value.town === "string" && value.town.trim()
           ? value.town.trim()
           : null,
+      label:
+        typeof value.label === "string" && value.label.trim()
+          ? value.label.trim()
+          : null,
     };
   } catch {
     return { ...defaults };
@@ -205,9 +212,55 @@ export function matchesAgentShow(
   }
 }
 
+/** The form two labels are compared in: SpriteCubby ignores case and runs of whitespace. */
+export function labelKey(label: string): string {
+  return label.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** Whether the agent has `label` (ignoring case); every agent matches a null label. */
+export function matchesAgentLabel(
+  agent: Pick<OfficeAgent, "labels">,
+  label: string | null,
+): boolean {
+  if (!label) return true;
+  const key = labelKey(label);
+  return (agent.labels ?? []).some((entry) => labelKey(entry) === key);
+}
+
+/** Every label the agents have, each once in its first spelling, sorted by name. */
+export function collectAgentLabels(
+  agents: ReadonlyArray<Pick<OfficeAgent, "labels">>,
+): string[] {
+  const seen = new Map<string, string>();
+  for (const agent of agents)
+    for (const label of agent.labels ?? []) {
+      const key = labelKey(label);
+      if (key && !seen.has(key)) seen.set(key, label);
+    }
+  return [...seen.values()].sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: "base" }),
+  );
+}
+
+/**
+ * The hue (0–359) a label is drawn in: SpriteCubby's rule (FNV-1a over the
+ * lowercased text), so a label has the same colour here as in the office.
+ */
+export function labelHue(label: string): number {
+  let hash = 0x811c9dc5;
+  const key = labelKey(label);
+  for (let index = 0; index < key.length; index += 1) {
+    hash ^= key.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) % 360;
+}
+
 /** Whether `query` (already lowercased and trimmed) is in anything the row or its card shows. */
 export function matchesAgentQuery(agent: OfficeAgent, query: string): boolean {
   if (!query) return true;
+  if ((agent.labels ?? []).some((label) => label.toLowerCase().includes(query)))
+    return true;
   return [
     agent.name,
     agent.townName,

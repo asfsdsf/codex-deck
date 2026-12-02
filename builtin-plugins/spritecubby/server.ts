@@ -240,6 +240,20 @@ function shorten(text: string): string {
     : flat;
 }
 
+/** The office keeps at most this many labels per agent, of at most this many characters. */
+const AGENT_LABEL_LIMIT = 20;
+const AGENT_LABEL_CHARS = 40;
+
+/** An agent's labels as the office reports them: strings, trimmed, none blank, within the office's limits. */
+function labelsOf(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((label): label is string => typeof label === "string")
+    .map((label) => label.replace(/\s+/g, " ").trim())
+    .filter((label) => label && [...label].length <= AGENT_LABEL_CHARS)
+    .slice(0, AGENT_LABEL_LIMIT);
+}
+
 function recordOf(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -313,6 +327,7 @@ export function townAgents(
         ),
         model: text("model"),
         description: shorten(text("description")),
+        labels: labelsOf(raw.labels),
         lastMessage,
         question:
           typeof question?.text === "string" ? shorten(question.text) : null,
