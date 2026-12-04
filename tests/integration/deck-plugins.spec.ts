@@ -115,6 +115,9 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
 
   await page.getByRole("button", { name: "plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Plugins" });
+  const deck = dialog.locator("section").filter({
+    has: page.getByRole("heading", { name: "Codex Deck plugins", exact: true }),
+  });
   await expect(
     dialog.getByText(/A plugin is a folder with plugin\.json and its/),
   ).toBeVisible();
@@ -148,36 +151,35 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
   ).toBeVisible();
 
   // A Deck package is reviewed, trusted and installed from its folder.
-  await dialog
+  await deck
     .getByLabel("Plugin package folder")
     .setInputFiles(await writePluginFolder(notesPackage, "notebook"));
-  await expect(
-    dialog.getByText("Example team · v1.0.0 · Package"),
-  ).toBeVisible();
-  await expect(dialog.getByRole("note")).toContainText(
+  await expect(deck.getByText("Example team · v1.0.0 · Package")).toBeVisible();
+  await expect(deck.getByRole("note")).toContainText(
     "Plugins run as trusted code in Codex Deck",
   );
   await expect(
-    dialog.getByRole("button", { name: "Install plugin" }),
-  ).toBeDisabled();
-  await dialog
-    .getByLabel("I reviewed the package source and trust this plugin.")
-    .check();
-  await dialog.getByRole("button", { name: "Install plugin" }).click();
-  await expect(
-    dialog.getByRole("button", { name: "Disable", exact: true }),
+    deck.getByText("server: server.mjs, client: client.mjs"),
   ).toBeVisible();
-  await expect(dialog.getByText("Active", { exact: true })).toBeVisible();
-  await dialog
-    .getByRole("button", { name: "Review plugin code", exact: true })
-    .click();
-  await expect(dialog.getByText(/ctx\.panes\.register/)).toBeVisible();
-  await dialog.getByRole("button", { name: "Logs", exact: true }).click();
-  await expect(dialog.getByRole("heading", { name: "Logs" })).toBeVisible();
+  const importPlugin = deck.getByRole("button", {
+    name: "Import for this Codex home",
+  });
+  await expect(importPlugin).toBeDisabled();
+  await deck.getByRole("checkbox", { name: "I trust this plugin." }).check();
+  await importPlugin.click();
+  await expect(
+    deck.getByRole("heading", { name: "Notebook", exact: true }),
+  ).toBeVisible();
+  await expect(
+    deck.getByRole("button", { name: "Disable", exact: true }),
+  ).toBeVisible();
+  await expect(deck.getByText("Active", { exact: true })).toBeVisible();
+  await deck.getByRole("button", { name: "Logs", exact: true }).click();
+  await expect(deck.getByRole("heading", { name: "Logs" })).toBeVisible();
 
   // Its client module mounts in the page (no iframes) and reaches its server.
   await expect(page.locator("iframe")).toHaveCount(0);
-  await dialog
+  await deck
     .getByRole("button", { name: "Open Notes page", exact: true })
     .click();
   await expect(dialog).toBeHidden();
@@ -198,7 +200,7 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
     pane.getByRole("heading", { name: "Notebook contents" }),
   ).toHaveCount(0);
 
-  await ui.selectSession("Review the launch checklist");
+  await pane.getByRole("button", { name: "Collapse right sidebar" }).click();
   await page.getByRole("button", { name: "Collapse left pane" }).click();
   const draft = page.getByPlaceholder("Ask Codex anything...");
   await draft.fill("/plugins");
@@ -208,13 +210,14 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
 
   await page.getByRole("button", { name: "Expand left pane" }).click();
   await page.getByRole("button", { name: "plugins", exact: true }).click();
-  const reopened = page.getByRole("dialog", { name: "Plugins" });
-  await reopened
+  await deck
     .getByRole("searchbox", { name: "Search Deck plugins" })
     .fill("Notebook");
-  await reopened.getByText("Notebook", { exact: true }).click();
-  await expect(reopened.getByText("Disabled", { exact: true })).toBeVisible();
-  await expect(reopened.getByRole("button", { name: "Enable" })).toBeVisible();
+  await deck.getByRole("button", { name: /^Notebook/ }).click();
+  await expect(
+    deck.getByRole("button", { name: "Enable", exact: true }),
+  ).toBeVisible();
+  await expect(deck.getByText("Disabled", { exact: true })).toBeVisible();
   expect(pluginErrors).toEqual([]);
 });
 
@@ -233,11 +236,35 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
   await ui.selectSession("Review the launch checklist");
   await page.getByRole("button", { name: "plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Plugins", exact: true });
+  const search = dialog.getByRole("searchbox", { name: "Search Deck plugins" });
+  const filters = dialog.getByRole("button", { name: /^Filters/ });
+  const filter = (name: string) =>
+    dialog.getByRole("checkbox", { name, exact: true });
+  const builtIn = filter("Built-in");
+  const notBuiltIn = filter("Not built-in");
+  const enabled = filter("Enabled");
+  const disabled = filter("Disabled");
+  const thisHome = filter("This Codex home");
+  const allHomes = filter("All Codex homes");
+  const active = filter("Active");
+  const failed = filter("Failed");
+  const clear = dialog.getByRole("button", {
+    name: "Clear search and filters",
+  });
+  const back = dialog.getByRole("button", { name: "Back to plugins" });
   const recap = dialog
     .locator("li")
     .filter({ has: page.getByText("Conversation recap", { exact: true }) });
   await expect(recap.getByText("Built-in", { exact: true })).toBeVisible();
   await expect(recap.getByText("Active", { exact: true })).toBeVisible();
+  await expect(filters).toHaveAttribute("aria-expanded", "false");
+  await expect(builtIn).toBeHidden();
+  await filters.click();
+  await builtIn.check();
+  await enabled.check();
+  await expect(filters).toHaveText("Filters (2)");
+  await filters.click();
+  await expect(builtIn).toBeHidden();
   await recap.getByRole("button").click();
   await expect(
     dialog.getByRole("button", { name: "Uninstall", exact: true }),
@@ -256,11 +283,24 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
           ?.enabled,
     )
     .toBe(false);
+  await back.click();
+  await expect(recap).toHaveCount(0);
+  await expect(filters).toHaveText("Filters (2)");
+  await filters.click();
+  await expect(builtIn).toBeChecked();
+  await expect(enabled).toBeChecked();
+  await disabled.check();
+  await expect(recap).toBeVisible();
+  await enabled.uncheck();
+  await recap.getByRole("button").click();
   await dialog.getByRole("button", { name: "Enable", exact: true }).click();
   await expect(
     dialog.getByRole("button", { name: "Disable", exact: true }),
   ).toBeVisible();
-  await dialog.getByRole("button", { name: "Back to plugins" }).click();
+  await back.click();
+  await expect(recap).toHaveCount(0);
+  await disabled.uncheck();
+  await enabled.check();
   const manager = dialog
     .locator("li")
     .filter({ has: page.getByText("Plugin manager", { exact: true }) });
@@ -301,6 +341,7 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
           'export default { apply() { throw new Error("Broken on purpose"); } };',
       },
     ),
+    "global",
   );
   await expect
     .poll(
@@ -314,31 +355,115 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
   const broken = dialog
     .locator("li")
     .filter({ has: page.getByText("Broken plugin", { exact: true }) });
+  const inspector = dialog
+    .locator("li")
+    .filter({ has: page.getByText("Session inspector", { exact: true }) });
+  await expect(filters).toHaveAttribute("aria-expanded", "false");
+  await expect(filters).toHaveText("Filters");
+  await filters.click();
+  await expect(builtIn).not.toBeChecked();
+  await expect(enabled).not.toBeChecked();
+  await expect(inspector).toBeVisible();
   await expect(broken.getByText("Failed", { exact: true })).toBeVisible();
+  await builtIn.check();
+  await expect(recap).toBeVisible();
+  await expect(inspector).toHaveCount(0);
+  await expect(broken).toHaveCount(0);
+  await notBuiltIn.check();
+  await expect(recap).toBeVisible();
+  await expect(inspector).toBeVisible();
+  await builtIn.uncheck();
+  await enabled.check();
+  await expect(broken).toBeVisible();
+  await active.check();
+  await expect(inspector).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await failed.check();
+  await expect(inspector).toBeVisible();
+  await expect(broken).toBeVisible();
+  await active.uncheck();
+  await failed.uncheck();
+  await thisHome.check();
+  await expect(inspector).toBeVisible();
+  await expect(broken).toHaveCount(0);
+  await expect(recap).toHaveCount(0);
+  await thisHome.uncheck();
+  await allHomes.check();
+  await failed.check();
+  await search.fill(" EXAMPLE.BROKEN ");
+  await expect(broken).toBeVisible();
+  await expect(inspector).toHaveCount(0);
+  await expect(dialog.getByText(/^Showing 1 of \d+ installed$/)).toBeVisible();
   await broken.getByRole("button").click();
   await expect(dialog.getByRole("alert")).toContainText("Broken on purpose");
   await expect(
     dialog.getByRole("button", { name: "Restart", exact: true }),
   ).toBeVisible();
-  await dialog.getByRole("button", { name: "Back to plugins" }).click();
+  await back.click();
+  await expect(broken).toBeVisible();
+  await expect(notBuiltIn).toBeChecked();
+  await expect(enabled).toBeChecked();
+  await expect(failed).toBeChecked();
+  await expect(allHomes).toBeChecked();
+  await expect(search).toHaveValue(" EXAMPLE.BROKEN ");
 
-  await dialog
-    .locator("li")
-    .filter({ has: page.getByText("Session inspector", { exact: true }) })
-    .getByRole("button")
-    .click();
+  await filters.click();
+  await expect(filters).toHaveText("Filters (4)");
+  await expect(broken).toBeVisible();
+  await expect(failed).toBeHidden();
+  await search.fill("Session inspector");
+  await expect(
+    dialog.getByText("No plugins match your search and filters."),
+  ).toBeVisible();
+  await clear.click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("");
+  await expect(filters).toHaveText("Filters");
+  await expect(inspector).toBeVisible();
+  await expect(broken).toBeVisible();
+
+  const filterColor = () =>
+    filters.evaluate((element) => getComputedStyle(element).color);
+  const lightFilterColor = await filterColor();
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => {
+      document.documentElement.dataset.theme = theme;
+    }, theme);
+    await search.focus();
+    await page.keyboard.press("Tab");
+    await expect(filters).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(filters).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Tab");
+    await expect(builtIn).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(builtIn).toBeChecked();
+    await page.keyboard.press("Space");
+    await expect(builtIn).not.toBeChecked();
+    expect(
+      await dialog.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Space");
+    await expect(filters).toHaveAttribute("aria-expanded", "false");
+  }
+  await expect.poll(filterColor).not.toBe(lightFilterColor);
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "light";
+  });
+
+  await inspector.getByRole("button").click();
   await dialog
     .getByRole("button", { name: "Open Session inspector", exact: true })
     .click();
   const view = page.getByRole("dialog", { name: "Session inspector" });
-  await expect(
-    view.getByRole("heading", { name: "Session inspector" }),
-  ).toBeVisible();
-  await expect(view.locator("[data-notes-server]")).toHaveText("warnings: 0");
+  await expect(view).toBeVisible();
+  const serverNote = view.locator("[data-notes-server]");
+  await expect(serverNote).toHaveText("warnings: 0");
   const color = () =>
-    view
-      .getByRole("heading", { name: "Session inspector" })
-      .evaluate((element) => getComputedStyle(element).color);
+    serverNote.evaluate((element) => getComputedStyle(element).color);
   const lightColor = await color();
   expect(
     await page.evaluate(

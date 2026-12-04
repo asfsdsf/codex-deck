@@ -2,6 +2,8 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { APIRequestContext } from "@playwright/test";
+import type { PluginScope } from "../../../api/plugins/types";
+import { testPluginUuid } from "../../unit/test-utils";
 
 export type PluginPackageFiles = Record<string, string>;
 
@@ -22,7 +24,12 @@ export function pluginPackage(
 ): PluginPackageFiles {
   return {
     "plugin.json": JSON.stringify(
-      { version: "1.0.0", description: manifest.name, ...manifest },
+      {
+        uuid: testPluginUuid(manifest.id),
+        version: "1.0.0",
+        description: manifest.name,
+        ...manifest,
+      },
       null,
       2,
     ),
@@ -50,9 +57,11 @@ export async function installPluginPackage(
   request: APIRequestContext,
   baseURL: string,
   files: PluginPackageFiles,
+  scope?: PluginScope,
 ): Promise<void> {
   const response = await request.post(`${baseURL}/api/plugins/install`, {
     data: {
+      scope,
       files: Object.entries(files).map(([path, content]) => ({
         path,
         contentBase64: Buffer.from(content).toString("base64"),

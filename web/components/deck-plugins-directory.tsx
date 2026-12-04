@@ -10,8 +10,16 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  SlidersHorizontal,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { describeDependencyProblem } from "../../api/plugins/dependencies";
 import type {
   PluginListResponse,
@@ -162,11 +170,57 @@ async function readPluginPackage(
   return { manifest, files: uploads, totalBytes, origin: null };
 }
 
+const pluginRuntimeStatuses = [
+  "Active",
+  "Needs plugins",
+  "Waiting",
+  "Starting",
+  "Stopping",
+  "Failed",
+  "UI failed",
+] as const;
+
+type PluginStatusLabel = "Disabled" | (typeof pluginRuntimeStatuses)[number];
+
+const pluginFilterGroups = [
+  {
+    id: "source",
+    label: "Source",
+    options: [
+      { value: "builtin", label: "Built-in" },
+      { value: "package", label: "Not built-in" },
+    ],
+  },
+  {
+    id: "enabled",
+    label: "Enablement",
+    options: [
+      { value: "enabled", label: "Enabled" },
+      { value: "disabled", label: "Disabled" },
+    ],
+  },
+  {
+    id: "scope",
+    label: "Scope",
+    options: [
+      { value: "home", label: "This Codex home" },
+      { value: "global", label: "All Codex homes" },
+    ],
+  },
+  {
+    id: "status",
+    label: "Runtime status",
+    options: pluginRuntimeStatuses.map((label) => ({ value: label, label })),
+  },
+] as const;
+
+type PluginFilterGroup = (typeof pluginFilterGroups)[number]["id"];
+
 /** The badge of a plugin's server state, folding in a failed client module. */
 export function pluginStateBadge(
   plugin: Pick<PluginSnapshot, "enabled" | "state">,
   clientError?: string | null,
-): { label: string; tone: StateTone } {
+): { label: PluginStatusLabel; tone: StateTone } {
   if (!plugin.enabled || plugin.state.kind === "disabled")
     return { label: "Disabled", tone: "idle" };
   switch (plugin.state.kind) {
@@ -727,6 +781,11 @@ export default function DeckPluginsDirectory({
   }, [live, refresh]);
 
   const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState<
+    Partial<Record<PluginFilterGroup, string[]>>
+  >({});
+  const [showFilters, setShowFilters] = useState(false);
+  const filterPanelId = useId();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [imported, setImported] = useState<PlanPackage | null>(null);
   const [readingFile, setReadingFile] = useState(false);
@@ -740,6 +799,7 @@ export default function DeckPluginsDirectory({
   const [enablePromptFor, setEnablePromptFor] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const top = useRef<HTMLDivElement>(null);
   // Unsaved edits in the opened plugin's view are lost by going back.
   const unsaved = useUnsavedChangesGuard();
@@ -757,18 +817,57 @@ export default function DeckPluginsDirectory({
     ? null
     : (plugins.find((plugin) => plugin.info.id === selectedId) ?? null);
   const term = query.trim().toLowerCase();
-  const matches = plugins.filter((plugin) =>
-    [
-      plugin.info.name,
-      plugin.info.description,
-      plugin.info.id,
-      plugin.info.uuid,
-    ].some((value) => value?.toLowerCase().includes(term)),
+  const filterCount = Object.values(filters).reduce(
+    (count, selectedValues) => count + selectedValues.length,
+    0,
   );
+  const hasFilters = Boolean(term) || filterCount > 0;
+  const matchesFilter = (group: PluginFilterGroup, value: string) => {
+    const selectedValues = filters[group];
+    return !selectedValues?.length || selectedValues.includes(value);
+  };
   const clientError = (pluginId: string) =>
     clients.find(
       (client) => client.id === pluginId && client.status === "error",
     )?.error ?? null;
+  const matches = plugins
+    .filter(({ info, enabled }) => {
+      return (
+        matchesFilter("source", info.source) &&
+        matchesFilter("enabled", enabled ? "enabled" : "disabled") &&
+        matchesFilter("scope", info.scope) &&
+        [info.name, info.description, info.id, info.uuid].some((value) =>
+          value?.toLowerCase().includes(term),
+        )
+      );
+    })
+    .map((plugin) => ({
+      plugin,
+      badge: pluginStateBadge(plugin, clientError(plugin.info.id)),
+    }))
+    .filter(({ badge }) => matchesFilter("status", badge.label));
+
+  const setFilterOption = (
+    group: PluginFilterGroup,
+    value: string,
+    checked: boolean,
+  ) => {
+    setFilters((current) => {
+      const selectedValues = current[group] ?? [];
+      return {
+        ...current,
+        [group]: checked
+          ? [...selectedValues, value]
+          : selectedValues.filter((selected) => selected !== value),
+      };
+    });
+  };
+
+  const clearSearchAndFilters = () => {
+    setQuery("");
+    setFilters({});
+    searchInput.current?.focus();
+  };
 
   const resetMessages = () => {
     setActionError("");
@@ -1314,8 +1413,10 @@ export default function DeckPluginsDirectory({
   const listView = (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-zinc-400">
-          Installed ({plugins.length})
+        <span className="text-xs text-zinc-400" role="status">
+          {hasFilters && data
+            ? `Showing ${matches.length} of ${plugins.length} installed`
+            : `Installed (${plugins.length})`}
         </span>
         <div className="flex flex-wrap gap-2">{importButtons}</div>
       </div>
@@ -1334,17 +1435,71 @@ export default function DeckPluginsDirectory({
           {problem.id || problem.dir} could not be loaded: {problem.error}
         </p>
       ))}
-      <label className="flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3 focus-within:border-cyan-500">
-        <Search className="size-4 shrink-0 text-zinc-400" />
-        <input
-          type="search"
-          value={query}
-          aria-label="Search Deck plugins"
-          placeholder="Search plugins"
-          onChange={(event) => setQuery(event.currentTarget.value)}
-          className="min-h-9 w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-zinc-500"
-        />
-      </label>
+      <div className="flex gap-2">
+        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3 focus-within:border-cyan-500">
+          <Search
+            className="size-4 shrink-0 text-zinc-400"
+            aria-hidden="true"
+          />
+          <input
+            ref={searchInput}
+            type="search"
+            value={query}
+            aria-label="Search Deck plugins"
+            placeholder="Search plugins"
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            className="min-h-9 w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-zinc-500"
+          />
+        </label>
+        <button
+          type="button"
+          className={`${secondaryButton} shrink-0 focus-visible:outline-2 focus-visible:outline-cyan-500 aria-expanded:bg-zinc-800`}
+          aria-expanded={showFilters}
+          aria-controls={filterPanelId}
+          onClick={() => setShowFilters((shown) => !shown)}
+        >
+          <SlidersHorizontal className="size-4" aria-hidden="true" />
+          {filterCount ? `Filters (${filterCount})` : "Filters"}
+        </button>
+      </div>
+      <div id={filterPanelId} hidden={!showFilters} className={panel}>
+        <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+          {pluginFilterGroups.map(({ id, label, options }) => (
+            <fieldset key={id} className="min-w-0">
+              <legend className="text-xs font-medium text-zinc-400">
+                {label}
+              </legend>
+              <div className="flex flex-wrap gap-x-3">
+                {options.map(({ value, label: optionLabel }) => (
+                  <label
+                    key={value}
+                    className="flex min-h-8 cursor-pointer items-center gap-2 text-sm text-zinc-200"
+                  >
+                    <input
+                      type="checkbox"
+                      className="size-4 shrink-0 accent-cyan-500 focus-visible:outline-2 focus-visible:outline-cyan-500"
+                      checked={filters[id]?.includes(value) ?? false}
+                      onChange={(event) =>
+                        setFilterOption(id, value, event.currentTarget.checked)
+                      }
+                    />
+                    {optionLabel}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ))}
+        </div>
+      </div>
+      {hasFilters && (
+        <button
+          className={secondaryButton}
+          type="button"
+          onClick={clearSearchAndFilters}
+        >
+          Clear search and filters
+        </button>
+      )}
       {loading && !data && (
         <p className="p-2 text-sm text-zinc-400" role="status">
           Loading plugins…
@@ -1352,14 +1507,13 @@ export default function DeckPluginsDirectory({
       )}
       {data && matches.length === 0 && (
         <p className="rounded-lg border border-dashed border-zinc-700 p-4 text-sm text-zinc-400">
-          {term
-            ? "No plugins match your search."
+          {plugins.length
+            ? "No plugins match your search and filters."
             : "No Codex Deck plugins are installed. Import a plugin folder to add one."}
         </p>
       )}
       <ul className="grid gap-2 sm:grid-cols-2">
-        {matches.map((plugin) => {
-          const badge = pluginStateBadge(plugin, clientError(plugin.info.id));
+        {matches.map(({ plugin, badge }) => {
           const unmet = plugin.dependencies.filter(
             (state) => state.status !== "ok",
           );
