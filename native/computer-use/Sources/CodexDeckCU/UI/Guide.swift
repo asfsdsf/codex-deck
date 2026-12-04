@@ -221,8 +221,16 @@ struct GuideView: View {
 
 struct VisualEffect: NSViewRepresentable {
   var material: NSVisualEffectView.Material
+
+  /// The windows' backdrop; a drag that starts on it (the margins) moves the window.
+  final class BackdropView: NSVisualEffectView {
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+  }
+
   func makeNSView(context: Context) -> NSVisualEffectView {
-    let view = NSVisualEffectView()
+    let view = BackdropView()
     view.material = material
     view.blendingMode = .behindWindow
     view.state = .active

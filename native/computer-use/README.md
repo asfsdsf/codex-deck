@@ -9,19 +9,20 @@ node scripts/build-computer-use.mjs            # build dist/computer-use/…app
 node scripts/build-computer-use.mjs --install  # and copy it to ~/Applications
 ```
 
-| Source                | What it does                                                                                                                                                                                     |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `CLI.swift`           | Entry point and commands (`mcp`, `service`, `status`, `check`, `panel`, `guide`, `request-permission`, `open-settings`, `drag-helper`, `reset-permission`, `settings`, `preview-cursor`, `quit`) |
-| `MCPServer.swift`     | The stdio MCP server Codex launches; starts the service through LaunchServices                                                                                                                   |
-| `Service.swift`       | The background app: socket server, windows, overlay                                                                                                                                              |
-| `IPC.swift`           | Newline-delimited JSON over a 0600 Unix socket                                                                                                                                                   |
-| `Tools.swift`         | Tool definitions and their implementation                                                                                                                                                        |
-| `Accessibility.swift` | AX helpers and the indexed tree the model reads                                                                                                                                                  |
-| `Capture.swift`       | ScreenCaptureKit window and display screenshots                                                                                                                                                  |
-| `Input.swift`         | Keyboard and mouse events (per process, or foreground)                                                                                                                                           |
-| `Overlay.swift`       | Codex's pointer, ripples, highlights and the "Esc to stop" banner                                                                                                                                |
-| `UI/`                 | The control panel, the permission guide and its drag helper                                                                                                                                      |
-| `IconArt.swift`       | The app icon, drawn in code (also renders the extension icons)                                                                                                                                   |
+| Source                | What it does                                                                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CLI.swift`           | Entry point and commands (`mcp`, `service`, `status`, `check`, `panel`, `guide`, `request-permission`, `open-settings`, `drag-helper`, `reset-permission`, `settings`, `agents`, `connect-agent`, `disconnect-agent`, `preview-cursor`, `quit`) |
+| `MCPServer.swift`     | The stdio MCP server Codex launches; starts the service through LaunchServices                                                                                                                                                                  |
+| `Service.swift`       | The background app: socket server, windows, overlay                                                                                                                                                                                             |
+| `IPC.swift`           | Newline-delimited JSON over a 0600 Unix socket                                                                                                                                                                                                  |
+| `Tools.swift`         | Tool definitions and their implementation                                                                                                                                                                                                       |
+| `Accessibility.swift` | AX helpers and the indexed tree the model reads                                                                                                                                                                                                 |
+| `Capture.swift`       | ScreenCaptureKit window and display screenshots                                                                                                                                                                                                 |
+| `Input.swift`         | Keyboard and mouse events (per process, or foreground)                                                                                                                                                                                          |
+| `Overlay.swift`       | Codex's pointer, ripples, highlights and the "Esc to stop" banner                                                                                                                                                                               |
+| `UI/`                 | The control panel (with its Other agents and Manual setup pages), the permission guide and its drag helper                                                                                                                                      |
+| `IconArt.swift`       | The app icon, drawn in code (also renders the extension icons)                                                                                                                                                                                  |
+| `Agents.swift`        | Other agents (Claude Code, ChatGPT/Codex, Kimi Code, Antigravity, Antigravity CLI): reading and changing their MCP settings, and Codex Deck's `deck.json`                                                                                       |
 
 Useful while developing:
 
@@ -32,11 +33,17 @@ APP="$HOME/Applications/Codex Deck Computer Use.app/Contents/MacOS/codex-deck-cu
 "$APP" preview-cursor               # play the pointer animation
 "$APP" drag-helper accessibility    # show the drag-into-System-Settings window
 "$APP" reset-permission accessibility  # drop a stale entry, then add this build
+"$APP" agents                       # which agents have the tools
+"$APP" connect-agent kimi-code      # or claude-code, chatgpt, antigravity, antigravity-cli
 "$APP" quit
 ```
 
 To run a development build next to the installed copy, point both at
-another socket with `CODEX_DECK_CU_SOCKET=<path>`. With
+another socket with `CODEX_DECK_CU_SOCKET=<path>` (at most 104 bytes; a
+relative path works) and start it with `codex-deck-cu service` directly, since
+`open` would reuse the installed copy. The agent commands read and write under
+`$HOME`, so `HOME=<scratch>` keeps a test away from the real settings, and
+`CODEX_DECK_BROWSER_STATE_DIR` points at another `deck.json`. With
 `CODEX_DECK_CU_OVERLAY_DUMP=<folder>`, the service also writes each pointer
 frame to a PNG there, since the overlay is hidden from screen capture.
 

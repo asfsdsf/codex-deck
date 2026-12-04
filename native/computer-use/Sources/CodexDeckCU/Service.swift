@@ -85,10 +85,14 @@ final class Service: NSObject, NSApplicationDelegate {
       return runner.check()
     case "showPanel":
       updateSettings(params)
-      let browserSetup = params.string("page") == "browser-setup"
+      let page = params.string("page")
       DispatchQueue.main.async {
         // The browser guide opens straight on the step with the folder to drag.
-        if browserSetup { PanelModel.shared.showingBrowserSetup = true }
+        if page == "browser-setup" { PanelModel.shared.page = .browserSetup }
+        if page == "agents" {
+          PanelModel.shared.page = .agents
+          PanelModel.shared.refreshAgents()
+        }
         PanelController.shared.show()
       }
       return ["shown": true]

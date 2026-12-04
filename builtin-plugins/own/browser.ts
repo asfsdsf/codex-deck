@@ -149,6 +149,10 @@ export class BrowserControl {
    * One file serves every Codex Deck of this user, so another Codex Deck that
    * published first and still answers keeps it: a dev server or a test run
    * must not take the side panel away from the one the user runs.
+   *
+   * The Computer Use helper's panel reads it too: its Codex Deck settings
+   * link, the extension folder to drag, and the browser MCP server it adds to
+   * other agents (Claude Code, Kimi Code, Antigravity…) come from here.
    */
   async publishDeck(url: string): Promise<boolean> {
     const file = join(this.stateDir(), "deck.json");
@@ -165,12 +169,21 @@ export class BrowserControl {
       const outranks = managed && current.managed !== true;
       if (!outranks && (await this.deckAlive(current.url))) return false;
     }
-    writeFileSync(
-      file,
-      `${JSON.stringify({ url, defaultCwd: this.system.homedir(), managed, updatedAt: this.now() }, null, 2)}\n`,
-      { mode: 0o600 },
-    );
+    const info = {
+      url,
+      defaultCwd: this.system.homedir(),
+      managed,
+      extensionDir: this.extensionDir,
+      browserMcp: this.browserMcpServer(),
+      updatedAt: this.now(),
+    };
+    writeFileSync(file, `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
     return true;
+  }
+
+  /** How an agent launches the browser MCP server (the same entry Codex gets). */
+  browserMcpServer(): { command: string; args: string[] } {
+    return { command: stableNodePath(), args: [this.mcpScript] };
   }
 
   /**
@@ -392,8 +405,7 @@ export class BrowserControl {
     )
       return { message: "Codex already uses Codex Deck browser control." };
     await codex.writeMcpServerConfig(BROWSER_MCP_SERVER_NAME, {
-      command: stableNodePath(),
-      args: [this.mcpScript],
+      ...this.browserMcpServer(),
       startup_timeout_sec: 20,
     });
     return {

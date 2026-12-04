@@ -27,19 +27,37 @@ enum BrowserBridge {
   }
 }
 
+enum PanelPage: Equatable {
+  case main
+  /// The unpacked extension's setup, with the folder to drag.
+  case browserSetup
+  /// Connecting other agents (Claude Code, ChatGPT, Kimi Code, Antigravity).
+  case agents
+  /// The MCP setup to hand to any other agent.
+  case manualSetup
+}
+
 final class PanelModel: ObservableObject {
   static let shared = PanelModel()
 
   @Published var settings = HelperSettings.load()
+  @Published var deck = DeckInfo.load()
   @Published var browser = BrowserBridge.Status()
-  @Published var showingBrowserSetup = false
+  @Published var page = PanelPage.main
+  @Published var agents: [AgentID: AgentStatus] = [:]
+  @Published var busyAgents: Set<AgentID> = []
+  @Published var agentErrors: [AgentID: String] = [:]
+  /// The agent connected last, to remind the user to restart it.
+  @Published var restartReminder: String?
   private var timer: Timer?
+  private let agentQueue = DispatchQueue(label: "codex-deck-cu.agents")
 
   func reload() { settings = HelperSettings.load() }
 
   func start() {
     reload()
     poll()
+    refreshAgents()
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in self?.poll() }
   }
@@ -50,10 +68,12 @@ final class PanelModel: ObservableObject {
   }
 
   private func poll() {
+    let deck = DeckInfo.load()
+    if deck != self.deck { self.deck = deck }
     BrowserBridge.fetch { status in
       DispatchQueue.main.async {
         if self.browser != status { self.browser = status }
-        if status.connected, self.showingBrowserSetup { self.showingBrowserSetup = false }
+        if status.connected, self.page == .browserSetup { self.page = .main }
       }
     }
   }
@@ -65,8 +85,71 @@ final class PanelModel: ObservableObject {
     settings = next
   }
 
+  /// The extension folder: the one the user's own Codex Deck publishes first,
+  /// then the one the last Codex Deck to open the panel passed, if it exists.
   var extensionURL: URL? {
-    settings.extensionDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    [deck.extensionDirectory, settings.extensionDirectory]
+      .compactMap { $0 }
+      .first { FileManager.default.fileExists(atPath: $0) }
+      .map { URL(fileURLWithPath: $0, isDirectory: true) }
+  }
+
+  /// Codex Deck's Computer use settings, on the Codex Deck the user runs
+  /// (deck.json) rather than whichever one opened the panel last.
+  var deckSettingsURL: URL? {
+    guard let base = deck.url ?? settings.deckURL, var components = URLComponents(string: base),
+      components.scheme == "http" || components.scheme == "https"
+    else { return nil }
+    if components.path.isEmpty { components.path = "/" }
+    components.queryItems =
+      (components.queryItems ?? []).filter { $0.name != "settings" }
+      + [URLQueryItem(name: "settings", value: "codex-deck.computer-use")]
+    return components.url
+  }
+
+  // MARK: Agents
+
+  var servers: [MCPServerSpec] { HelperServers.all(deck) }
+
+  var connectedAgents: Int { agents.values.filter(\.connected).count }
+
+  /// Reads every agent's MCP settings (off the main thread: finding the
+  /// agents' command-line tools asks the login shell for its PATH).
+  func refreshAgents() {
+    let servers = self.servers
+    agentQueue.async {
+      var statuses: [AgentID: AgentStatus] = [:]
+      for agent in AgentDefinition.all {
+        statuses[agent.id] = AgentConnector.status(agent, servers: servers)
+      }
+      DispatchQueue.main.async { self.agents = statuses }
+    }
+  }
+
+  func setAgent(_ agent: AgentDefinition, on: Bool) {
+    guard !busyAgents.contains(agent.id) else { return }
+    busyAgents.insert(agent.id)
+    agentErrors[agent.id] = nil
+    let servers = self.servers
+    agentQueue.async {
+      var failure: String?
+      do {
+        if on {
+          try AgentConnector.connect(agent, servers: servers)
+        } else {
+          try AgentConnector.disconnect(agent, servers: servers)
+        }
+      } catch {
+        failure = "\(error)"
+      }
+      let status = AgentConnector.status(agent, servers: servers)
+      DispatchQueue.main.async {
+        self.busyAgents.remove(agent.id)
+        self.agents[agent.id] = status
+        self.agentErrors[agent.id] = failure
+        if failure == nil { self.restartReminder = on ? agent.title : nil }
+      }
+    }
   }
 
   static let browsers: [(name: String, app: String)] = [
@@ -106,6 +189,7 @@ final class PanelController {
   func close() {
     window?.orderOut(nil)
     window = nil
+    PanelModel.shared.page = .main
     PermissionModel.shared.release()
     PanelModel.shared.stop()
   }
@@ -129,10 +213,17 @@ struct PanelView: View {
         .font(.system(size: 13))
         .foregroundStyle(.secondary)
 
-      if model.showingBrowserSetup {
+      switch model.page {
+      case .browserSetup:
         BrowserSetupView(model: model)
           .transition(.opacity.combined(with: .move(edge: .trailing)))
-      } else {
+      case .agents:
+        AgentsView(model: model)
+          .transition(.opacity.combined(with: .move(edge: .trailing)))
+      case .manualSetup:
+        ManualSetupView(model: model)
+          .transition(.opacity.combined(with: .move(edge: .trailing)))
+      case .main:
         section("Control") {
           Card {
             toggleRow(
@@ -159,14 +250,18 @@ struct PanelView: View {
             permissionRow(.screenRecording, symbol: "rectangle.dashed.badge.record")
           }
         }
+        section("Agents") {
+          Card { agentsRow }
+        }
       }
 
       Divider()
       HStack {
-        if let deck = model.settings.deckURL, let url = URL(string: deck) {
+        if let url = model.deckSettingsURL {
           Button("Codex Deck settings") { NSWorkspace.shared.open(url) }
             .buttonStyle(.plain)
             .font(.system(size: 13, weight: .medium))
+            .help(url.absoluteString)
         }
         Spacer()
         Button("Quit") { NSApp.terminate(nil) }
@@ -178,7 +273,31 @@ struct PanelView: View {
     .padding(20)
     .frame(width: 440)
     .background(PanelBackground())
-    .animation(.easeInOut(duration: 0.2), value: model.showingBrowserSetup)
+    .animation(.easeInOut(duration: 0.2), value: model.page)
+  }
+
+  /// Opens the page that connects Claude Code, ChatGPT, Kimi Code and Antigravity.
+  var agentsRow: some View {
+    Button {
+      model.page = .agents
+      model.refreshAgents()
+    } label: {
+      row(
+        symbol: "person.2", title: "Other agents",
+        detail: "Give Claude Code, ChatGPT, Kimi Code or Antigravity these tools too."
+      ) {
+        HStack(spacing: 6) {
+          Text(model.agents.isEmpty ? "" : model.connectedAgents == 0 ? "None connected" : "\(model.connectedAgents) connected")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+          Image(systemName: "chevron.right")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.secondary)
+        }
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
   }
 
   @ViewBuilder
@@ -259,7 +378,7 @@ struct PanelView: View {
         )
         .toggleStyle(DeckSwitchStyle())
       } else {
-        Button("Set up") { model.showingBrowserSetup = true }
+        Button("Set up") { model.page = .browserSetup }
           .buttonStyle(PillButtonStyle())
       }
     }
@@ -284,12 +403,7 @@ struct BrowserSetupView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Button {
-          model.showingBrowserSetup = false
-        } label: {
-          Label("Back", systemImage: "chevron.left").font(.system(size: 13, weight: .medium))
-        }
-        .buttonStyle(.plain)
+        BackButton { model.page = .main }
         Spacer()
         HStack(spacing: 5) {
           ProgressView().controlSize(.small)

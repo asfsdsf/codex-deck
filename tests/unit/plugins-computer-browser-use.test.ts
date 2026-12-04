@@ -399,6 +399,13 @@ test("Browser use reports the extension and bridge and connects the browser MCP 
   const deck = JSON.parse(readFileSync(join(state, "deck.json"), "utf8"));
   assert.equal(deck.url, "http://127.0.0.1:12001");
   assert.equal(deck.defaultCwd, HOME);
+  // The Computer Use helper's panel takes the extension folder and the
+  // browser MCP server it adds to other agents from the same file.
+  assert.equal(deck.extensionDir, `${ROOT}/dist/browser-extension`);
+  assert.deepEqual(deck.browserMcp, {
+    command: stableNodePath(),
+    args: [`${ROOT}/browser-control/mcp.mjs`],
+  });
   assert.equal(statSync(join(state, "deck.json")).mode & 0o777, 0o600);
 
   await harness.callExposed(BROWSER_USE_PLUGIN_ID, "connectCodex");

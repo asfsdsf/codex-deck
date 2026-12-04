@@ -61,12 +61,46 @@ Two built-in plugins set them up, each with a page under **Settings**
   Codex's screenshots. It can be turned off (Show Codex's pointer).
 - **Panel and permission guide.** Double-clicking the app, or **Open panel**,
   shows its panel: the Computer apps, Browser and pointer switches, the
-  permissions, and a guided browser-extension setup with the extension folder
-  to drag onto the extensions page. **Allow** opens the permission guide: it
+  permissions, other agents (below), and a guided browser-extension setup with
+  the extension folder to drag onto the extensions page. The panel, the guide
+  and the drag window move when dragged by their empty space; cards, labels
+  and controls keep their clicks. **Codex Deck
+  settings** opens `<Codex Deck>/?settings=codex-deck.computer-use` on the
+  Codex Deck named in `deck.json` (falling back to the address the last
+  Codex Deck that opened the panel passed), and Codex Deck opens that
+  plugin's settings page for a `?settings=<plugin id>` address, then drops
+  the parameter. **Allow** opens the permission guide: it
   registers the app with macOS, opens the right page of System Settings and
   floats a small window with the app icon to drag into the list. It watches
   the permissions and offers **Restart helper** when Screen Recording needs a
   restart to apply.
+- **Other agents.** The panel's **Other agents** page gives other assistants
+  on the Mac the same two MCP servers (`codex-deck-computer-use` and, once
+  Codex Deck has published how to start it, `codex-deck-browser`), as Kimi
+  Computer Use does for its own. Each switch adds both servers to that
+  agent's user-level MCP settings, or removes them:
+
+  | Agent           | Settings                                | Changed with                     |
+  | --------------- | --------------------------------------- | -------------------------------- |
+  | Claude Code     | `~/.claude.json`                        | `claude mcp add/remove -s user`  |
+  | ChatGPT (Codex) | `~/.codex/config.toml`                  | `codex mcp add/remove`           |
+  | Kimi Code       | `~/.kimi-code/mcp.json`                 | the file (`mcpServers`)          |
+  | Antigravity     | `~/.gemini/antigravity/mcp_config.json` | the file (`mcpServers`)          |
+  | Antigravity CLI | `~/.gemini/config/mcp_config.json`      | the file (`agy mcp add` uses it) |
+
+  An agent counts as installed when its CLI (found on the login shell's PATH
+  and the usual install folders), its app or its settings folder is there. A
+  switch is on when both servers are present, enabled and start this helper
+  and the published browser server; an entry that starts something else (an
+  older copy, another checkout) or is switched off shows "Partly connected",
+  and switching on rewrites it. JSON files keep their other entries and
+  their permissions. Codex homes other than `~/.codex` connect from Codex
+  Deck's settings page as before. **Manual setup** shows the servers as
+  `mcpServers` JSON and copies it, or instructions for an agent to set itself
+  up. The same is available as `codex-deck-cu agents`,
+  `connect-agent <id>` and `disconnect-agent <id>`. Agents load new MCP
+  servers when they start, so the page reminds the user to reopen them.
+
 - **Building.** **Install** builds the app from the shipped Swift sources
   (`scripts/build-computer-use.mjs`, about a minute; it needs the Xcode
   Command Line Tools, which the page can install) into
@@ -138,7 +172,11 @@ dev.codexdeck.computer-use`) and adds the current copy afresh.
   and the answer. History keeps recent chats. With code mode, Codex runs
   tools from `exec` scripts; the chat lists each browser or app action
   inside a script as its own step.
-- **One `deck.json` per user.** Every Codex Deck of the user shares it, so
+- **One `deck.json` per user.** Besides the address, it carries the built
+  extension folder (`extensionDir`) and how to start the browser MCP server
+  (`browserMcp`), which the Computer Use helper's panel uses for its Codex
+  Deck settings button, the folder to drag and the servers it adds to other
+  agents. Every Codex Deck of the user shares it, so
   who may write it is restricted. Only a Codex Deck whose main home is the
   user's own Codex home (`$CODEX_HOME`, else `~/.codex`) publishes there;
   dev servers and test runs on other homes never do. Among those, the
@@ -164,6 +202,10 @@ dev.codexdeck.computer-use`) and adds the current copy afresh.
    the helper panel with the folder to drag). **Connect to Codex** adds the
    MCP server and starts the bridge.
 3. Start a new Codex session, or open the side panel from the toolbar icon.
+4. Optionally, in the helper's panel (**Open panel**), **Other agents**:
+   switch on Claude Code, ChatGPT, Kimi Code, Antigravity or the Antigravity
+   CLI, then quit and reopen that agent. **Manual setup** covers any other
+   agent that supports MCP.
 
 Connecting writes to the Codex home's `config.toml`:
 

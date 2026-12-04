@@ -20,6 +20,7 @@ import {
   usePaneEntries,
   useReadable,
   useSessionToggles,
+  useSettingsPages,
   useViews,
 } from "../plugin-host/react";
 import type {
@@ -447,6 +448,7 @@ import RemoteAdminApp from "../components/remote-admin-app";
 import PasswordField from "../components/password-field";
 import { detectMobilePhone } from "../detect-mobile-phone";
 import { isBrowserSidePanel } from "../browser-embed";
+import { settingsLinkFrom } from "../settings-link";
 import {
   loadRemoteBootstrapConfig,
   rawInputIncludesBootstrapPinHints,
@@ -10713,6 +10715,26 @@ export default function CodexDeckApp() {
     });
     return () => pluginRegistry.setNavigator(null);
   }, [pluginRegistry]);
+
+  // `?settings=<plugin id>` (the Computer Use helper's settings button) opens
+  // that plugin's settings once its page is registered; the request leaves
+  // the address so a reload does not open it again.
+  const [settingsLinkId, setSettingsLinkId] = useState<string | null>(
+    () => settingsLinkFrom(window.location.href).pluginId,
+  );
+  useEffect(() => {
+    const { pluginId, cleaned } = settingsLinkFrom(window.location.href);
+    if (pluginId !== null || cleaned !== window.location.href)
+      window.history.replaceState(window.history.state, "", cleaned);
+  }, []);
+  const linkableSettingsPages = useSettingsPages(pluginRegistry);
+  useEffect(() => {
+    if (!settingsLinkId) return;
+    if (!linkableSettingsPages.some((page) => page.id === settingsLinkId))
+      return;
+    setSettingsLinkId(null);
+    pluginNavigationRef.current?.settings(settingsLinkId);
+  }, [linkableSettingsPages, settingsLinkId]);
 
   // Built-in panes refresh the shell's data when they open (onOpen).
   useEffect(

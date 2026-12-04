@@ -46,6 +46,67 @@ final class FloatingWindow: NSWindow {
   }
 }
 
+/// Lets a window be dragged by its empty space, as Kimi's panel is: applied
+/// to the window's backdrop, it sees only presses that no card, label or
+/// control in front of it takes. A borderless window's
+/// isMovableByWindowBackground never sees them, because the SwiftUI hosting
+/// view takes every mouse-down.
+struct MovesWindow: ViewModifier {
+  private final class Drag {
+    weak var window: NSWindow?
+    var start: (mouse: NSPoint, origin: NSPoint)?
+  }
+  @State private var drag = Drag()
+
+  func body(content: Content) -> some View {
+    content
+      .background(WindowReader { [drag] window in drag.window = window })
+      .gesture(
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+          .onChanged { [drag] value in
+            guard let window = drag.window else { return }
+            let mouse = NSEvent.mouseLocation
+            // Where the press was (screen y points up), so the window keeps
+            // the same spot under the pointer from the first move.
+            let pressed = NSPoint(
+              x: mouse.x - value.translation.width, y: mouse.y + value.translation.height)
+            let start = drag.start ?? (pressed, window.frame.origin)
+            drag.start = start
+            window.setFrameOrigin(
+              NSPoint(
+                x: start.origin.x + mouse.x - start.mouse.x,
+                y: start.origin.y + mouse.y - start.mouse.y))
+          }
+          .onEnded { [drag] _ in drag.start = nil })
+  }
+}
+
+extension View {
+  func movesWindow() -> some View { modifier(MovesWindow()) }
+}
+
+/// Reports the window a SwiftUI view is in; invisible to clicks.
+struct WindowReader: NSViewRepresentable {
+  var found: (NSWindow?) -> Void
+
+  final class ReaderView: NSView {
+    var found: ((NSWindow?) -> Void)?
+    override func viewDidMoveToWindow() { found?(window) }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+
+  func makeNSView(context: Context) -> ReaderView {
+    let view = ReaderView()
+    view.found = found
+    return view
+  }
+
+  func updateNSView(_ view: ReaderView, context: Context) {
+    view.found = found
+    found(view.window)
+  }
+}
+
 struct AppIcon: View {
   var size: CGFloat = 40
   var body: some View {
@@ -83,6 +144,7 @@ struct PanelBackground: View {
       Color(nsColor: .windowBackgroundColor).opacity(0.55)
     }
     .ignoresSafeArea()
+    .movesWindow()
   }
 }
 

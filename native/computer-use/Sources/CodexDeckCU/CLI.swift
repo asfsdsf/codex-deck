@@ -7,8 +7,12 @@ import Foundation
 ///   mcp                   stdio MCP server for Codex
 ///   status [--no-launch]  JSON status for Codex Deck
 ///   check                 read-only end-to-end check (JSON)
-///   panel [--extension-dir DIR] [--deck-url URL]
+///   panel [--extension-dir DIR] [--deck-url URL] [--browser-setup | --agents]
 ///   guide                 permission guide window
+///   agents                which agents (Claude Code, ChatGPT, Kimi Code,
+///                         Antigravity, Antigravity CLI) have the tools (JSON)
+///   connect-agent ID | disconnect-agent ID
+///                         add or remove the tools in that agent's MCP settings
 ///   request-permission accessibility|screen-recording
 ///   open-settings accessibility|screen-recording
 ///   settings '{"computerUse":true}'
@@ -49,7 +53,9 @@ enum CodexDeckCU {
     codex-deck-cu — Codex Deck Computer Use \(HelperInfo.version)
     Commands: mcp, service, status [--no-launch], check, panel, guide,
     request-permission <kind>, open-settings <kind>, drag-helper <kind>,
-    reset-permission <kind>, settings <json>, quit, version
+    reset-permission <kind>, settings <json>, agents, connect-agent <id>,
+    disconnect-agent <id>, quit, version
+    Agent ids: \(AgentID.allCases.map(\.rawValue).joined(separator: ", "))
     """
 
   static func printJSON(_ value: Any) {
@@ -81,7 +87,33 @@ enum CodexDeckCU {
       if let directory = option("--extension-dir", in: arguments) { params["extensionDirectory"] = directory }
       if let url = option("--deck-url", in: arguments) { params["deckURL"] = url }
       if arguments.contains("--browser-setup") { params["page"] = "browser-setup" }
+      if arguments.contains("--agents") { params["page"] = "agents" }
       printJSON(try ServiceLauncher.connect(launch: true).request("showPanel", params))
+    case "agents":
+      // Runs here rather than in the service: it only reads the agents' settings.
+      let servers = HelperServers.all(DeckInfo.load())
+      printJSON([
+        "servers": servers.map { ["name": $0.name, "command": $0.command, "args": $0.args] },
+        "agents": AgentDefinition.all.map { agent -> JSONObject in
+          var json = AgentConnector.status(agent, servers: servers).json
+          json["title"] = agent.title
+          json["configPath"] = agent.configPath
+          return json
+        },
+      ])
+    case "connect-agent", "disconnect-agent":
+      guard let id = arguments.first, let agent = AgentDefinition.find(id) else {
+        throw HelperError(
+          "invalid-input",
+          "Give an agent: \(AgentID.allCases.map(\.rawValue).joined(separator: ", ")).")
+      }
+      let servers = HelperServers.all(DeckInfo.load())
+      if command == "connect-agent" {
+        try AgentConnector.connect(agent, servers: servers)
+      } else {
+        try AgentConnector.disconnect(agent, servers: servers)
+      }
+      printJSON(AgentConnector.status(agent, servers: servers).json)
     case "guide":
       printJSON(try ServiceLauncher.connect(launch: true).request("showGuide"))
     case "request-permission", "open-settings", "drag-helper", "reset-permission":
