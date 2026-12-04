@@ -228,6 +228,9 @@ struct AgentStatus: Equatable {
   var installed: Bool
   var servers: [String: ServerState]
   var error: String?
+  /// Other agents whose settings are the same file (one links to the other),
+  /// so switching this one switches them too.
+  var sharesSettingsWith: [AgentID] = []
 
   /// Every server the helper offers is in place.
   var connected: Bool { !servers.isEmpty && servers.values.allSatisfy { $0 == .current } }
@@ -240,21 +243,33 @@ struct AgentStatus: Equatable {
       "servers": servers.mapValues { $0.rawValue },
     ]
     if let error { object["error"] = error }
+    if !sharesSettingsWith.isEmpty {
+      object["sharesSettingsWith"] = sharesSettingsWith.map(\.rawValue)
+    }
     return object
   }
+}
+
+/// An error as one readable sentence, not Foundation's debug dump.
+func describe(_ error: Error) -> String {
+  (error as? HelperError)?.message ?? error.localizedDescription
 }
 
 /// Reads and changes agents' MCP settings.
 enum AgentConnector {
   static func status(_ agent: AgentDefinition, servers: [MCPServerSpec]) -> AgentStatus {
     var status = AgentStatus(id: agent.id, installed: agent.isInstalled(), servers: [:])
+    let file = JSONStore.realPath(agent.configPath)
+    status.sharesSettingsWith = AgentDefinition.all
+      .filter { $0.id != agent.id && JSONStore.realPath($0.configPath) == file }
+      .map(\.id)
     do {
       let entries = try readEntries(agent)
       for server in servers {
         status.servers[server.name] = state(of: entries[server.name], for: server)
       }
     } catch {
-      status.error = "\(error)"
+      status.error = describe(error)
       for server in servers { status.servers[server.name] = .missing }
     }
     return status
@@ -411,10 +426,29 @@ enum JSONStore {
     return root
   }
 
+  /// The file a settings path names once symbolic links are followed. Some
+  /// setups link one agent's file to another's (Antigravity's to the CLI's);
+  /// writing must replace the file, not the link.
+  static func realPath(_ path: String) -> String {
+    var current = path
+    for _ in 0..<16 {
+      guard let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: current)
+      else { return current }
+      current =
+        destination.hasPrefix("/")
+        ? destination
+        : URL(fileURLWithPath: current).deletingLastPathComponent()
+          .appendingPathComponent(destination).standardizedFileURL.path
+    }
+    return current
+  }
+
   /// Changes `mcpServers` and writes the file back in one step, keeping its
-  /// permissions and every other setting in it.
-  static func update(_ path: String, _ change: (inout JSONObject) -> Void) throws {
+  /// permissions and every other setting in it. A path that is a symbolic
+  /// link stays one: the file it points to is written.
+  static func update(_ settingsPath: String, _ change: (inout JSONObject) -> Void) throws {
     let manager = FileManager.default
+    let path = realPath(settingsPath)
     let before = manager.contents(atPath: path)
     var root = try read(path) ?? [:]
     var servers = root["mcpServers"] as? JSONObject ?? [:]
@@ -438,13 +472,19 @@ enum JSONStore {
     let temporary = url.deletingLastPathComponent().appendingPathComponent(
       ".\(url.lastPathComponent).codex-deck-\(ProcessInfo.processInfo.processIdentifier)")
     try Data((text + "\n").utf8).write(to: temporary)
-    if let mode {
-      try manager.setAttributes([.posixPermissions: NSNumber(value: mode)], ofItemAtPath: temporary.path)
-    }
-    if before == nil {
-      try manager.moveItem(at: temporary, to: url)
-    } else {
-      _ = try manager.replaceItemAt(url, withItemAt: temporary)
+    do {
+      if let mode {
+        try manager.setAttributes(
+          [.posixPermissions: NSNumber(value: mode)], ofItemAtPath: temporary.path)
+      }
+      if before == nil {
+        try manager.moveItem(at: temporary, to: url)
+      } else {
+        _ = try manager.replaceItemAt(url, withItemAt: temporary)
+      }
+    } catch {
+      try? manager.removeItem(at: temporary)
+      throw error
     }
   }
 }

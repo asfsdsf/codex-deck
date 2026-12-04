@@ -78,9 +78,15 @@ struct AgentRow: View {
     guard let status else { return ("Checking…", false) }
     if let error = status.error { return (error, true) }
     if !status.installed { return ("Not found on this Mac", false) }
-    if status.connected { return ("Connected", false) }
-    if status.partial { return ("Partly connected: switch on to finish", false) }
-    return ("Installed on this Mac", false)
+    let state =
+      status.connected
+      ? "Connected"
+      : status.partial ? "Partly connected: switch on to finish" : "Installed on this Mac"
+    let shared = status.sharesSettingsWith.compactMap { id in
+      AgentDefinition.all.first { $0.id == id }?.title
+    }
+    guard !shared.isEmpty else { return (state, false) }
+    return ("\(state) · shares settings with \(shared.joined(separator: ", "))", false)
   }
 
   var body: some View {

@@ -94,7 +94,10 @@ Two built-in plugins set them up, each with a page under **Settings**
   and the published browser server; an entry that starts something else (an
   older copy, another checkout) or is switched off shows "Partly connected",
   and switching on rewrites it. JSON files keep their other entries and
-  their permissions. Codex homes other than `~/.codex` connect from Codex
+  their permissions. A settings file that is a symbolic link stays one: the
+  file it points to is written. When two agents' files are the same file
+  (Antigravity's is often a link to the CLI's), both rows say "shares
+  settings with" the other and switch together. Codex homes other than `~/.codex` connect from Codex
   Deck's settings page as before. **Manual setup** shows the servers as
   `mcpServers` JSON and copies it, or instructions for an agent to set itself
   up. The same is available as `codex-deck-cu agents`,

@@ -140,12 +140,16 @@ final class PanelModel: ObservableObject {
           try AgentConnector.disconnect(agent, servers: servers)
         }
       } catch {
-        failure = "\(error)"
+        failure = describe(error)
       }
-      let status = AgentConnector.status(agent, servers: servers)
+      // Every agent: two of them may share one settings file.
+      var statuses: [AgentID: AgentStatus] = [:]
+      for each in AgentDefinition.all {
+        statuses[each.id] = AgentConnector.status(each, servers: servers)
+      }
       DispatchQueue.main.async {
         self.busyAgents.remove(agent.id)
-        self.agents[agent.id] = status
+        self.agents = statuses
         self.agentErrors[agent.id] = failure
         if failure == nil { self.restartReminder = on ? agent.title : nil }
       }
