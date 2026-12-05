@@ -18,6 +18,7 @@ import {
   type DragEvent as ReactDragEvent,
   type ClipboardEvent as ReactClipboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import type { CodexSkillMetadata } from "@codex-deck/api";
 import {
   ImagePlus,
@@ -111,7 +112,22 @@ interface MessageComposerProps {
   onStopConversation?: () => Promise<void>;
   /** Shows audio attachments; a non-null reason disables them. */
   audioInput?: { unavailableReason: string | null };
+  /**
+   * When set, the voice, audio, image and translate buttons render in this
+   * element (the toolbar's hidden-controls panel) and only Send stays in the
+   * composer's corner.
+   */
+  overflowActionsTarget?: HTMLElement | null;
+  /**
+   * Reports how wide the corner buttons are with every button in place, also
+   * while some of them render in `overflowActionsTarget`.
+   */
+  onActionsFullWidthChange?: (width: number) => void;
 }
+
+// Each corner button is 32px wide with a 4px gap after it.
+const COMPOSER_ACTION_SLOT_WIDTH = 36;
+const COMPOSER_ACTION_GAP = 4;
 
 type ComposerSendTrigger = "textarea-enter" | "send-button" | "other";
 
@@ -219,6 +235,8 @@ const MessageComposer = memo(function MessageComposer(
     onRunSlashCommand,
     onStopConversation,
     audioInput,
+    overflowActionsTarget = null,
+    onActionsFullWidthChange,
   } = props;
   const audio = useAudioAttachments();
   const clearAudioAttachments = audio.clear;
@@ -284,10 +302,15 @@ const MessageComposer = memo(function MessageComposer(
   const imageAttachmentsRef = useRef<ComposerImageAttachment[]>([]);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const composerActionsRef = useRef<HTMLDivElement | null>(null);
+  const secondaryActionsRef = useRef<HTMLDivElement | null>(null);
+  const secondaryActionsWidthRef = useRef(0);
+  const actionsInOverflow = overflowActionsTarget !== null;
 
   // The toolbar below the textarea reserves room for the floating action
   // buttons; labeled buttons (Run, Continue, Sending...) are wider than the
   // icon-only Send/Stop, so publish the real width to the composer card.
+  // The full width, as if every button sat in the corner, lets the toolbar
+  // decide whether the buttons fit there without flipping back and forth.
   useLayoutEffect(() => {
     const actions = composerActionsRef.current;
     const card = actions?.closest<HTMLElement>(".composer-card");
@@ -295,9 +318,29 @@ const MessageComposer = memo(function MessageComposer(
       return;
     }
     const update = () => {
-      card.style.setProperty(
-        "--composer-actions-width",
-        `${actions.offsetWidth}px`,
+      const visibleWidth = actions.offsetWidth;
+      card.style.setProperty("--composer-actions-width", `${visibleWidth}px`);
+      const secondary = secondaryActionsRef.current;
+      // A closed overflow panel hides the buttons (width 0); keep the width
+      // they had when last shown.
+      if (secondary && secondary.offsetWidth > 0) {
+        secondaryActionsWidthRef.current = secondary.offsetWidth;
+      }
+      if (!actionsInOverflow) {
+        onActionsFullWidthChange?.(visibleWidth);
+        return;
+      }
+      const buttonCount = secondary?.childElementCount ?? 0;
+      const secondaryWidth =
+        secondaryActionsWidthRef.current ||
+        Math.max(
+          0,
+          buttonCount * COMPOSER_ACTION_SLOT_WIDTH - COMPOSER_ACTION_GAP,
+        );
+      onActionsFullWidthChange?.(
+        secondaryWidth > 0
+          ? visibleWidth + COMPOSER_ACTION_GAP + secondaryWidth
+          : visibleWidth,
       );
     };
     update();
@@ -306,11 +349,14 @@ const MessageComposer = memo(function MessageComposer(
     }
     const observer = new ResizeObserver(update);
     observer.observe(actions);
+    if (secondaryActionsRef.current) {
+      observer.observe(secondaryActionsRef.current);
+    }
     return () => {
       observer.disconnect();
       card.style.removeProperty("--composer-actions-width");
     };
-  }, []);
+  }, [actionsInOverflow, onActionsFullWidthChange]);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composerContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1229,6 +1275,134 @@ const MessageComposer = memo(function MessageComposer(
     [draft, history, historyNavigation],
   );
 
+  // Voice, audio, image and translate: beside Send, or in the toolbar's
+  // hidden-controls panel when the composer is too narrow for them.
+  const secondaryActions = (
+    <div ref={secondaryActionsRef} className="flex items-center gap-1">
+      {audioInput && (
+        <VoiceToggleButton
+          threadId={sessionId}
+          onToggle={() => void onRunSlashCommand?.("/voice", "")}
+        />
+      )}
+      {audioInput && !audioInput.unavailableReason && (
+        <AudioAttachButton
+          disabled={isSendingLocked || composerBusy}
+          onAdd={(entries) => void audio.addBlobs(entries)}
+          onError={audio.setError}
+        />
+      )}
+      {!textOnly && (
+        <div className="relative flex">
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleMobileFileInputChange}
+            className="hidden"
+          />
+          <input
+            ref={galleryInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handleMobileFileInputChange}
+            className="hidden"
+          />
+          {isMobilePhone && showMobileAttachMenu && (
+            <div className="absolute bottom-10 right-0 z-30 min-w-[9rem] rounded-xl border border-zinc-700/70 bg-zinc-900 p-1.5 shadow-xl">
+              <button
+                type="button"
+                onClick={handleOpenCameraPicker}
+                disabled={isSendingLocked || composerBusy}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Camera
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenGalleryPicker}
+                disabled={isSendingLocked || composerBusy}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                <Images className="h-3.5 w-3.5" />
+                Photos
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (isMobilePhone) {
+                setShowMobileAttachMenu((value) => !value);
+                return;
+              }
+              handleOpenGalleryPicker();
+            }}
+            disabled={isSendingLocked || composerBusy}
+            className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+            title="Attach image"
+            aria-label="Attach image"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              className="h-[18px] w-[18px]"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+              <circle cx="9" cy="10" r="1.6" />
+              <path d="M5.5 17.5l4.6-4.8a1 1 0 011.46.02l2.3 2.45a1 1 0 001.45.03l1.6-1.6a1 1 0 011.41 0l2.2 2.2" />
+            </svg>
+          </button>
+        </div>
+      )}
+      <button
+        type="button"
+        onClick={handleTranslateDraft}
+        disabled={
+          isSendingLocked ||
+          composerBusy ||
+          draftTranslation.status === "loading" ||
+          (!hasDraftText && draftTranslation.status !== "active")
+        }
+        className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
+        title={
+          draftTranslation.status === "active"
+            ? "Show original"
+            : draftTranslation.status === "error"
+              ? (draftTranslation.error ?? "Translation failed")
+              : "Translate to English"
+        }
+        aria-label={
+          draftTranslation.status === "active"
+            ? "Show original"
+            : "Translate to English"
+        }
+        aria-pressed={draftTranslation.status === "active"}
+      >
+        {draftTranslation.status === "loading" ? (
+          <Loader2 className="h-4 w-4 animate-spin" />
+        ) : (
+          <Languages
+            className={`h-4 w-4 ${
+              draftTranslation.status === "active"
+                ? "text-cyan-300"
+                : draftTranslation.status === "error"
+                  ? "text-rose-400"
+                  : ""
+            }`}
+          />
+        )}
+      </button>
+    </div>
+  );
   return (
     <>
       <div
@@ -1639,128 +1813,7 @@ const MessageComposer = memo(function MessageComposer(
           ref={composerActionsRef}
           className="composer-actions absolute bottom-2 right-2 z-10 flex items-center gap-1"
         >
-          {audioInput && (
-            <VoiceToggleButton
-              threadId={sessionId}
-              onToggle={() => void onRunSlashCommand?.("/voice", "")}
-            />
-          )}
-          {audioInput && !audioInput.unavailableReason && (
-            <AudioAttachButton
-              disabled={isSendingLocked || composerBusy}
-              onAdd={(entries) => void audio.addBlobs(entries)}
-              onError={audio.setError}
-            />
-          )}
-          {!textOnly && (
-            <div className="relative flex">
-              <input
-                ref={cameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleMobileFileInputChange}
-                className="hidden"
-              />
-              <input
-                ref={galleryInputRef}
-                type="file"
-                accept="image/*"
-                multiple
-                onChange={handleMobileFileInputChange}
-                className="hidden"
-              />
-              {isMobilePhone && showMobileAttachMenu && (
-                <div className="absolute bottom-10 right-0 z-30 min-w-[9rem] rounded-xl border border-zinc-700/70 bg-zinc-900 p-1.5 shadow-xl">
-                  <button
-                    type="button"
-                    onClick={handleOpenCameraPicker}
-                    disabled={isSendingLocked || composerBusy}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
-                  >
-                    <Camera className="h-3.5 w-3.5" />
-                    Camera
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenGalleryPicker}
-                    disabled={isSendingLocked || composerBusy}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
-                  >
-                    <Images className="h-3.5 w-3.5" />
-                    Photos
-                  </button>
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  if (isMobilePhone) {
-                    setShowMobileAttachMenu((value) => !value);
-                    return;
-                  }
-                  handleOpenGalleryPicker();
-                }}
-                disabled={isSendingLocked || composerBusy}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
-                title="Attach image"
-                aria-label="Attach image"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  aria-hidden="true"
-                  className="h-[18px] w-[18px]"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
-                  <circle cx="9" cy="10" r="1.6" />
-                  <path d="M5.5 17.5l4.6-4.8a1 1 0 011.46.02l2.3 2.45a1 1 0 001.45.03l1.6-1.6a1 1 0 011.41 0l2.2 2.2" />
-                </svg>
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={handleTranslateDraft}
-            disabled={
-              isSendingLocked ||
-              composerBusy ||
-              draftTranslation.status === "loading" ||
-              (!hasDraftText && draftTranslation.status !== "active")
-            }
-            className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-40"
-            title={
-              draftTranslation.status === "active"
-                ? "Show original"
-                : draftTranslation.status === "error"
-                  ? (draftTranslation.error ?? "Translation failed")
-                  : "Translate to English"
-            }
-            aria-label={
-              draftTranslation.status === "active"
-                ? "Show original"
-                : "Translate to English"
-            }
-            aria-pressed={draftTranslation.status === "active"}
-          >
-            {draftTranslation.status === "loading" ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Languages
-                className={`h-4 w-4 ${
-                  draftTranslation.status === "active"
-                    ? "text-cyan-300"
-                    : draftTranslation.status === "error"
-                      ? "text-rose-400"
-                      : ""
-                }`}
-              />
-            )}
-          </button>
+          {actionsInOverflow ? null : secondaryActions}
           <button
             onMouseDown={(event) => {
               if (event.button === 0) {
@@ -1819,6 +1872,9 @@ const MessageComposer = memo(function MessageComposer(
             )}
           </button>
         </div>
+        {overflowActionsTarget
+          ? createPortal(secondaryActions, overflowActionsTarget)
+          : null}
       </div>
     </>
   );

@@ -552,9 +552,19 @@
   min-height: var(--app-viewport-height);
 }
 
+/* Some Android built-in browsers report the status bar as a top inset even
+   though the page starts below it; the app then drops the inset. */
+:root {
+  --app-safe-area-top: env(safe-area-inset-top, 0px);
+}
+
+:root[data-ignore-top-safe-area] {
+  --app-safe-area-top: 0px;
+}
+
 .app-viewport-safe-area {
   padding-top: max(
-    env(safe-area-inset-top, 0px),
+    var(--app-safe-area-top, 0px),
     var(--app-viewport-offset-top, 0px)
   );
   padding-right: env(safe-area-inset-right, 0px);

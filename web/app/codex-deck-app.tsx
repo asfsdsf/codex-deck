@@ -447,6 +447,14 @@ import MessageComposer, {
 import RemoteAdminApp from "../components/remote-admin-app";
 import PasswordField from "../components/password-field";
 import { detectMobilePhone } from "../detect-mobile-phone";
+import {
+  resolveVisualViewportOffsets,
+  shouldUseTopSafeAreaInset,
+} from "../viewport-insets";
+import {
+  COMPOSER_TOOLBAR_TOGGLE_WIDTH,
+  resolveComposerToolbarLayout,
+} from "../composer-toolbar-layout";
 import { isBrowserSidePanel } from "../browser-embed";
 import { settingsLinkFrom } from "../settings-link";
 import {
@@ -1098,12 +1106,11 @@ export default function CodexDeckApp() {
       animationFrameId = null;
       const viewport = window.visualViewport;
       const layoutViewportHeight = window.innerHeight;
-      const viewportHeight = viewport ? viewport.height : layoutViewportHeight;
-      const viewportOffsetTop = viewport ? viewport.offsetTop : 0;
-      const viewportOffsetBottom = Math.max(
-        0,
-        layoutViewportHeight - (viewportHeight + viewportOffsetTop),
-      );
+      const viewportOffsets = resolveVisualViewportOffsets({
+        layoutHeight: layoutViewportHeight,
+        visualHeight: viewport ? viewport.height : layoutViewportHeight,
+        visualOffsetTop: viewport ? viewport.offsetTop : 0,
+      });
 
       if (Number.isFinite(layoutViewportHeight) && layoutViewportHeight > 0) {
         root.style.setProperty(
@@ -1114,12 +1121,31 @@ export default function CodexDeckApp() {
 
       root.style.setProperty(
         "--app-viewport-offset-top",
-        `${Math.max(0, Math.round(viewportOffsetTop))}px`,
+        `${Math.round(viewportOffsets.top)}px`,
       );
       root.style.setProperty(
         "--app-viewport-offset-bottom",
-        `${Math.max(0, Math.round(viewportOffsetBottom))}px`,
+        `${Math.round(viewportOffsets.bottom)}px`,
       );
+
+      const useTopSafeAreaInset = shouldUseTopSafeAreaInset({
+        userAgent: window.navigator.userAgent || "",
+        edgeToEdgeDisplay:
+          Boolean(document.fullscreenElement) ||
+          (window.navigator as Navigator & { standalone?: boolean })
+            .standalone === true ||
+          (typeof window.matchMedia === "function" &&
+            window.matchMedia(
+              "(display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui)",
+            ).matches),
+        innerHeight: layoutViewportHeight,
+        screenHeight: window.screen?.height ?? 0,
+      });
+      if (useTopSafeAreaInset) {
+        root.removeAttribute("data-ignore-top-safe-area");
+      } else {
+        root.setAttribute("data-ignore-top-safe-area", "");
+      }
     };
 
     const scheduleViewportSync = () => {
@@ -1159,6 +1185,7 @@ export default function CodexDeckApp() {
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.visualViewport?.addEventListener("resize", scheduleViewportSync);
     window.visualViewport?.addEventListener("scroll", scheduleViewportSync);
+    document.addEventListener("fullscreenchange", scheduleViewportSync);
 
     return () => {
       if (animationFrameId !== null) {
@@ -1189,6 +1216,7 @@ export default function CodexDeckApp() {
         "scroll",
         scheduleViewportSync,
       );
+      document.removeEventListener("fullscreenchange", scheduleViewportSync);
     };
   }, []);
 
@@ -1730,6 +1758,13 @@ export default function CodexDeckApp() {
   const [isToolbarCompact, setIsToolbarCompact] = useState(false);
   const [isToolbarControlsExpanded, setIsToolbarControlsExpanded] =
     useState(false);
+  // On narrow composers the voice/audio/image/translate buttons move from
+  // beside Send into the "Show controls" panel (this element).
+  const [isComposerActionsCompact, setIsComposerActionsCompact] =
+    useState(false);
+  const [composerOverflowTarget, setComposerOverflowTarget] =
+    useState<HTMLDivElement | null>(null);
+  const composerActionsFullWidthRef = useRef(0);
   const [showCollabModePicker, setShowCollabModePicker] = useState(false);
   const [reviewDialog, setReviewDialog] = useState<{
     threadId: string;
@@ -12074,27 +12109,73 @@ export default function CodexDeckApp() {
     const gapText =
       style.columnGap && style.columnGap !== "normal" ? style.columnGap : "0";
     const gap = Number.parseFloat(gapText) || 0;
-    const requiredWidth =
+    const fullRowWidth =
       measuredChildren.reduce(
         (sum, child) => sum + child.getBoundingClientRect().width,
         0,
       ) +
       gap * Math.max(0, measuredChildren.length - 1);
-    const availableWidth = toolbarWidthElement.clientWidth;
-    const shouldBeCompact = requiredWidth > availableWidth + 0.5;
+    // The measured row starts with Plan and ends with the context meter.
+    const compactRowWidth =
+      COMPOSER_TOOLBAR_TOGGLE_WIDTH +
+      gap +
+      measuredChildren[0].getBoundingClientRect().width +
+      (measuredChildren.length > 1
+        ? gap +
+          measuredChildren[measuredChildren.length - 1].getBoundingClientRect()
+            .width
+        : 0);
+
+    // The toolbar reserves room for the buttons in the composer's corner.
+    // Judge the fit as if all of them were there, also while some have moved
+    // into the "Show controls" panel.
+    const cornerWidth = Number.parseFloat(
+      toolbarWidthElement
+        .closest<HTMLElement>(".composer-card")
+        ?.style.getPropertyValue("--composer-actions-width") ?? "",
+    );
+    const movedActionsWidth = Number.isFinite(cornerWidth)
+      ? Math.max(0, composerActionsFullWidthRef.current - cornerWidth)
+      : 0;
+    const measurements = {
+      availableWidth: toolbarWidthElement.clientWidth - movedActionsWidth,
+      fullRowWidth,
+      compactRowWidth,
+    };
+    const { toolbarCompact: shouldBeCompact } = resolveComposerToolbarLayout(
+      measurements,
+      { actionsCompact: false },
+    );
 
     setIsToolbarCompact((current) =>
       current === shouldBeCompact ? current : shouldBeCompact,
+    );
+    setIsComposerActionsCompact(
+      (current) =>
+        resolveComposerToolbarLayout(measurements, { actionsCompact: current })
+          .actionsCompact,
     );
     if (!shouldBeCompact) {
       setIsToolbarControlsExpanded(false);
     }
   }, []);
 
+  const handleComposerActionsFullWidthChange = useCallback(
+    (width: number) => {
+      if (Math.abs(composerActionsFullWidthRef.current - width) < 0.5) {
+        return;
+      }
+      composerActionsFullWidthRef.current = width;
+      updateToolbarCompactState();
+    },
+    [updateToolbarCompactState],
+  );
+
   useEffect(() => {
     if (!selectedSession) {
       setIsToolbarCompact(false);
       setIsToolbarControlsExpanded(false);
+      setIsComposerActionsCompact(false);
       return;
     }
 
@@ -12376,6 +12457,12 @@ export default function CodexDeckApp() {
             onRunSlashCommand={input.onRunSlashCommand}
             onStopConversation={input.onStopConversation}
             audioInput={input.audioInput}
+            overflowActionsTarget={
+              isToolbarCompact && isComposerActionsCompact
+                ? composerOverflowTarget
+                : null
+            }
+            onActionsFullWidthChange={handleComposerActionsFullWidthChange}
           />
         )}
         <div
@@ -12534,26 +12621,42 @@ export default function CodexDeckApp() {
             )}
           </div>
 
-          {isToolbarCompact && isToolbarControlsExpanded && (
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <ModelPicker
-                ref={compactModelSelectRef}
-                value={selectedModelId}
-                defaultLabel={modelControlLabel}
-                models={filteredModels}
-                onChange={setSelectedModelId}
-                onRefresh={handleFetchModels}
-                refreshing={fetchingModels}
+          {isToolbarCompact && (
+            // Stays mounted while closed: the composer's buttons render in
+            // the target below and keep their state (a recording, a menu).
+            <div
+              className={
+                isToolbarControlsExpanded
+                  ? "mt-1 flex flex-wrap items-center gap-2"
+                  : "hidden"
+              }
+            >
+              {isToolbarControlsExpanded && (
+                <>
+                  <ModelPicker
+                    ref={compactModelSelectRef}
+                    value={selectedModelId}
+                    defaultLabel={modelControlLabel}
+                    models={filteredModels}
+                    onChange={setSelectedModelId}
+                    onRefresh={handleFetchModels}
+                    refreshing={fetchingModels}
+                  />
+                  <CodexValuePicker
+                    value={selectedEffort}
+                    defaultLabel={effortControlLabel}
+                    options={effortPickerOptions}
+                    onChange={setSelectedEffort}
+                    inputAriaLabel="Reasoning effort"
+                    inputPlaceholder="Search or enter a reasoning mode"
+                  />
+                  {tierControl}
+                </>
+              )}
+              <div
+                ref={setComposerOverflowTarget}
+                className="ml-auto flex items-center"
               />
-              <CodexValuePicker
-                value={selectedEffort}
-                defaultLabel={effortControlLabel}
-                options={effortPickerOptions}
-                onChange={setSelectedEffort}
-                inputAriaLabel="Reasoning effort"
-                inputPlaceholder="Search or enter a reasoning mode"
-              />
-              {tierControl}
             </div>
           )}
         </div>
