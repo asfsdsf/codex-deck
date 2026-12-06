@@ -32,6 +32,8 @@ The design intentionally separates four concerns:
 
 ## User-Facing Composition
 
+The Terminal built-in's `builtin-plugins/terminal/client.tsx` registers the "Terminal" entry in the left pane's view switcher. Choosing it sets `centerView` to `"terminal"` (`handleSelectTerminal` in `web/app/codex-deck-app.tsx`): the left pane then lists terminals instead of Codex sessions, and the center shows the selected terminal, or the first one when none is selected, with the message composer below it.
+
 The terminal pane is mounted from `web/app/codex-deck-app.tsx` when `centerView === "terminal"`.
 
 `TerminalView` receives:
@@ -39,12 +41,12 @@ The terminal pane is mounted from `web/app/codex-deck-app.tsx` when `centerView 
 - `terminalId`
 - `boundSessionId`
 - embedded session messages already resolved by the app
-- callbacks for restart, chat bootstrap, file link navigation, and AI step approval/rejection
+- callbacks for `Chat in session`, file link navigation, and AI step approval/rejection
 
 The app-level responsibilities are:
 
 - track the selected terminal from the terminal list
-- create or bind a Codex session for that terminal
+- start terminal chat through the server's `chat-action` route, which creates and binds the Codex session
 - fetch the session messages that should appear as timeline cards
 - keep the composer footer aligned with the currently bound session
 
@@ -281,12 +283,7 @@ The current production capture-kind rule is simple:
 
 - frozen blocks created through terminal chat handoff are persisted as `captureKind: "manual"`
 
-Timeline ordering is also explicit:
-
-- snapshot block sequence = `index * 2 + 1`
-- message card sequence = `index * 2 + 2`
-
-So a frozen terminal snapshot is rendered immediately before the AI directive card it contextualizes.
+Timeline ordering follows creation order. A new block takes the next `sequence` (one more than the highest in the manifest), and an updated block keeps its own. A snapshot frozen when the user sends a message is persisted before the AI replies, so it renders immediately before the AI directive card that answers it.
 
 ### Snapshot capture
 
@@ -305,21 +302,26 @@ This is intentionally separate from the visible xterm instance in the browser. T
 
 ### Bootstrap into a terminal-bound chat
 
-The AI interaction loop starts when the user initializes terminal chat for a selected terminal in `web/app/codex-deck-app.tsx`.
+The AI interaction loop starts when the user presses `Init` in the composer or `Chat in session` in the pane toolbar for a terminal that has no bound session. `initializeTerminalChatSession(...)` in `web/app/codex-deck-app.tsx` sends `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/chat-action` with action `init` or `chat-in-session`. When the terminal is already bound, nothing is sent: `Chat in session` opens the bound session in the session view, and the composer shows `Continue` instead of `Init`.
 
-The app:
+For an unbound terminal, the `chat-action` route in `api/server/terminal-routes.ts`:
 
-1. creates or reuses a Codex thread for the terminal's `cwd`
-2. sends a bootstrap message built by `buildTerminalChatBootstrapMessage(...)`
-3. binds the resulting session to the terminal with `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/binding`
+1. checks that the `codex-deck-terminal` skill is installed for the terminal's `cwd`; if not, it answers `needs_skill_install`, the app asks the user whether to install it project-locally or globally, and resends the request with `skillInstallChoice`, which prefixes the bootstrap message with a `$skill-installer` instruction
+2. creates a Codex thread for the terminal's `cwd`
+3. consumes the pending frozen terminal capture (see "When a terminal block is frozen")
+4. sends a bootstrap message built by `buildTerminalChatBootstrapMessage(...)` in `api/terminal-chat-context.ts`
+5. binds the new session to the terminal and republishes the terminal's artifacts
+
+The app then records the binding on its terminal list and, for `Chat in session`, opens the new session.
 
 That bootstrap message includes:
 
 - terminal id
 - cwd
 - shell
-- OS release / architecture / platform
-- optional first user request
+- OS name / release / architecture / platform
+- the frozen terminal output as `<terminal-command-output>`, when there is any
+- optional first user request and attached images
 - an instruction to use the `codex-deck-terminal` skill and emit exactly one terminal tag block
 
 The assistant is therefore expected to respond with one of:
@@ -336,34 +338,34 @@ On each assistant message batch:
 
 1. the app filters assistant messages through `parseAiTerminalMessage(...)`
 2. each parsed directive is assigned a stable `messageKey`
-3. persisted step states are derived from later feedback messages
+3. step states are derived from later feedback messages and from persisted step actions (an approved step shows as `running`, a rejected one as `rejected`)
 4. `TerminalView` receives those embedded messages as actionable cards
 
 The visual result in the terminal pane is:
 
-- live shell output at the top
-- frozen snapshots and AI terminal cards below, in artifact timeline order
+- frozen snapshots and AI terminal cards first, in artifact timeline order
+- the live shell below them
 
 ### Plan approval flow
 
-When the assistant emits an `<ai-terminal-plan>`, each step can be approved or rejected from the rendered card UI in `web/components/message-block.tsx`.
+When the assistant emits an `<ai-terminal-plan>`, each step can be approved ("Approve and run") or rejected from the rendered card UI in `web/components/message-block.tsx`.
 
-On approval, `handleApproveAiTerminalStep(...)` currently does this:
+On approval, `handleApproveAiTerminalStep(...)` calls `runApprovedAiTerminalStepInTerminal(...)` in `web/ai-terminal-runtime.ts`, which:
 
-1. marks the step locally as `running`
-2. converts the step command into terminal input with a trailing newline
-3. sends that input to the shared terminal
-4. if another client owns writes, temporarily claims write ownership, sends the command, then releases ownership
-5. persists the approved action through `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/message-action`
-6. sends a structured `<ai-terminal-execution>` message back into the bound Codex session
+1. converts the step command into terminal input ending in a carriage return (`\r`), wrapped in bracketed-paste markers when the shell has bracketed paste mode on
+2. sends that input to the shared terminal as the pane's own `clientId`
+3. if another client owns writes, temporarily claims write ownership, sends the command, then releases ownership
+4. persists the approved action through `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/message-action`, after which the card shows the step as `running`
 
-One current implementation detail matters:
+Approval sends nothing to the bound Codex session:
 
 - the approval flow does not wait for the shell command to finish
-- it does not infer a real exit code from terminal output
-- it reports the step back to the AI as dispatched to the shared terminal, which becomes execution status `completed_unknown` because `exitCode` is `null`
+- it does not infer an exit code from terminal output
+- the AI sees the command's result only when the user next sends a message (`Continue` or any text): the `send` chat action freezes the terminal output since the last handoff and attaches it as `<terminal-command-output>` (see "How the loop continues")
 
 So the current controller model is "approve and inject into the live terminal", not "run in a supervised subprocess and return exact completion state".
+
+`web/ai-terminal.ts` still parses `<ai-terminal-execution>` feedback and `buildAiTerminalExecutionFeedback(...)` still exists, so step states derived from such messages in older sessions keep working, but the current controller never sends one.
 
 ### Rejection flow
 
@@ -397,7 +399,10 @@ This is the terminal-chat terminal state for the current request, although the b
 
 ### Restart notices
 
-If the user restarts the terminal, the UI sends a bound-session notice from `web/terminal-session-notices.ts` stating that shell state may have been lost.
+When a bound terminal's shell is restarted, the server tells the bound session that shell state may have been lost. The notice text and its `<terminal-restart-message>` tag come from `web/terminal-session-notices.ts`, and `web/components/message-block.tsx` renders the tag as a notice instead of a plain user message. When it is sent depends on the `source` of `POST /restart` in `api/server/terminal-routes.ts`:
+
+- `restart` (the toolbar button and the "shell has exited" banner): the route sends the notice to the bound session right away as its own message
+- `activate` (the "Activate terminal" prompt, shown for a stopped terminal with no output, such as a bound terminal rehydrated after a Codex Deck restart): the route only stores a pending flag in the terminal binding, and the next `send` chat action puts the notice in front of the user's message and clears the flag
 
 That notice is explicitly phrased so the AI should not treat it as a new task request. Its purpose is to keep future terminal plans grounded in the fact that:
 
@@ -411,8 +416,8 @@ The intended controller loop is:
 
 1. user request bootstraps the terminal chat
 2. AI emits one plan / need-input / finished block
-3. user approves, rejects, or answers
-4. controller sends structured execution or rejection feedback back into the bound session
+3. user approves (the command is typed into the shared terminal), rejects, or answers
+4. a rejection is sent back as `<ai-terminal-feedback>` right away; after approving, the user presses `Continue` (which sends "Continue from the current terminal state." when the composer is empty) or types a message, and the `send` chat action attaches the terminal output frozen since the last handoff
 5. AI emits the next block
 6. artifact sync republishes the timeline without creating new frozen blocks
 
@@ -546,8 +551,8 @@ The pane combines three render modes:
 
 The result is a mixed timeline:
 
-- live shell at the top
-- persisted AI cards and frozen snapshots below when present
+- persisted AI cards and frozen snapshots first, when present
+- the live shell below them
 
 This is why the pane needs both a live output buffer and a separate `timelineEntries` model.
 
@@ -565,9 +570,9 @@ This is why the pane needs both a live output buffer and a separate `timelineEnt
 
 ### Binding a session
 
-1. The app initializes or finds a Codex session for the selected terminal.
-2. The app calls `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/binding`.
-3. Binding metadata is persisted on disk.
+1. The user presses `Init` or `Chat in session`, and the app calls `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/chat-action`.
+2. The route creates a Codex thread, sends the bootstrap message, and binds the thread to the terminal.
+3. Binding metadata is persisted on disk. `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/binding` remains for changing a binding directly; the app uses it to unbind a terminal when its bound session is archived.
 4. Session watcher updates trigger artifact sync.
 5. `TerminalView` receives `artifacts` events and renders timeline cards/snapshots.
 
@@ -605,17 +610,24 @@ If you add features to the terminal pane, keep the following boundaries:
 ## Relevant Files
 
 - `web/app/codex-deck-app.tsx`
+- `builtin-plugins/terminal/client.tsx`
+- `builtin-plugins/terminal/server.ts`
 - `builtin-plugins/terminal/terminal-view.tsx`
 - `web/components/terminal-snapshot-block.tsx`
 - `web/terminal-session-client.ts`
 - `web/terminal-render.ts`
 - `web/terminal-write-ownership.ts`
+- `web/terminal-session-notices.ts`
+- `web/ai-terminal.ts`
+- `web/ai-terminal-runtime.ts`
 - `web/transport/local.ts`
 - `web/transport/remote.ts`
 - `api/server/terminal-routes.ts`
 - `api/local-terminal.ts`
 - `api/terminal-bindings.ts`
 - `api/terminal-state.ts`
+- `api/terminal-chat-context.ts`
+- `api/terminal-skill-install.ts`
 - `api/terminal-session-sync.ts`
 - `api/terminal-session-store.ts`
 - `api/terminal-snapshot.ts`
