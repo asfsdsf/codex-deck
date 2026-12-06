@@ -74,7 +74,7 @@ AI-monitored task workflow:
 
 Terminal:
 
-- **Terminal workspace** - Create and manage multiple live terminals with shared read and ownership-based write control.
+- **Terminal workspace** - Create and manage multiple live terminals with shared read and ownership-based write control. Drag the divider above a terminal to resize it under the chat cards, or use the full-page button to show only the terminal.
 - **Background terminal runs** - Inspect per-session terminal run history/output with real-time updates.
 
 ### Feature previews:
@@ -447,6 +447,8 @@ You can also:
 
 - Click `Chat in session` to see the detailed steps in the Codex session.
 - Click `Continue` to let the Codex session continue.
+- Drag the bar between the chat cards and the terminal to make the terminal taller or shorter; the height is remembered in this browser.
+- Click the full-page button in the terminal's toolbar to hide the side panes, header and message box; click it again to bring them back.
 
 ## Workflow usage
 

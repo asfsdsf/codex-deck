@@ -12249,9 +12249,15 @@ export default function CodexDeckApp() {
     setIsToolbarControlsExpanded(false);
   }, [selectedSession]);
 
+  // View mode (the Codex canvas double-click, or a terminal's full-page
+  // button) belongs to what was on screen when it was turned on. The terminal
+  // selection also changes in the background (the first terminal is picked as
+  // terminals come and go), so it only counts while terminals are shown.
+  const viewModeTerminalId =
+    centerView === "terminal" ? selectedTerminalId : null;
   useEffect(() => {
     setConversationViewMode(false);
-  }, [selectedSession, selectedCodexHomeId, centerView]);
+  }, [selectedSession, selectedCodexHomeId, centerView, viewModeTerminalId]);
 
   useEffect(() => {
     setShowCollabModePicker(false);
@@ -14760,6 +14766,8 @@ export default function CodexDeckApp() {
                           terminalEmbeddedMessagesLoading
                         }
                         chatBusy={terminalBindingBusy}
+                        fullPage={conversationViewMode}
+                        onFullPageChange={setConversationViewMode}
                         onChatInSession={() => {
                           void handleChatInTerminalSession();
                         }}
@@ -14775,7 +14783,10 @@ export default function CodexDeckApp() {
                   </div>
                 )}
                 {isGeneratingForTerminalComposer && (
-                  <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex items-end justify-between gap-3 px-3">
+                  <div
+                    data-conversation-chrome
+                    className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex items-end justify-between gap-3 px-3"
+                  >
                     <div className="inline-flex items-center gap-2 rounded border border-zinc-700/55 bg-zinc-900/72 px-2.5 py-1.5 text-sm text-zinc-200 shadow-lg">
                       <span className="thinking-dot" />
                       <span className="thinking-label">Chatting...</span>

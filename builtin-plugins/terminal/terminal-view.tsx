@@ -1,4 +1,14 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import {
@@ -6,7 +16,9 @@ import {
   AArrowUp,
   Bot,
   Keyboard,
+  Maximize2,
   MessageSquarePlus,
+  Minimize2,
   RefreshCw,
 } from "lucide-react";
 import "@xterm/xterm/css/xterm.css";
@@ -59,9 +71,13 @@ import {
 import {
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_HEIGHT,
   clampTerminalFontSize,
+  clampTerminalHeight,
   readStoredTerminalFontSize,
+  readStoredTerminalHeight,
   writeStoredTerminalFontSize,
+  writeStoredTerminalHeight,
 } from "../../web/terminal-preferences";
 import MessageBlock from "../../web/components/message-block";
 import { TerminalSnapshotBlock } from "../../web/components/terminal-snapshot-block";
@@ -69,6 +85,13 @@ import { TerminalSnapshotBlock } from "../../web/components/terminal-snapshot-bl
 // Resizes arrive in bursts while a pane is dragged; fitting redraws the whole
 // retained output, so wait for the burst to settle.
 const RESIZE_DEBOUNCE_MS = 60;
+
+// Below chat cards the live terminal has a divider above it; the terminal may
+// grow until it and the divider fill the timeline viewport (whose vertical
+// padding is py-1).
+const TERMINAL_HEIGHT_DIVIDER_PX = 12;
+const TIMELINE_VERTICAL_PADDING_PX = 8;
+const TERMINAL_HEIGHT_KEY_STEP_PX = 24;
 
 interface TerminalViewProps {
   terminalId: string;
@@ -82,6 +105,9 @@ interface TerminalViewProps {
   }>;
   embeddedMessagesLoading?: boolean;
   chatBusy?: boolean;
+  /** The page shows only this terminal: no panes, header or composer. */
+  fullPage?: boolean;
+  onFullPageChange?: (fullPage: boolean) => void;
   onChatInSession?: () => void;
   onFilePathLinkClick?: (href: string) => boolean;
   onApproveAiTerminalStep?: (input: {
@@ -162,6 +188,8 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
     embeddedMessages = [],
     embeddedMessagesLoading = false,
     chatBusy = false,
+    fullPage = false,
+    onFullPageChange,
     onChatInSession,
     onFilePathLinkClick,
     onApproveAiTerminalStep,
@@ -195,6 +223,22 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
   const [showReadOnlyWarning, setShowReadOnlyWarning] = useState(false);
   const [hasVisibleOutput, setHasVisibleOutput] = useState(false);
   const [fontSize, setFontSize] = useState(() => readStoredTerminalFontSize());
+  const [terminalHeight, setTerminalHeight] = useState(() =>
+    readStoredTerminalHeight(),
+  );
+  const [timelineViewportHeight, setTimelineViewportHeight] = useState<
+    number | null
+  >(null);
+  const [resizingHeight, setResizingHeight] = useState(false);
+  const heightDragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startHeight: number;
+  } | null>(null);
+  const heightDividerRef = useRef<HTMLDivElement | null>(null);
+  // Where the divider's top should land on screen after a height change it
+  // made, so it stays under the pointer.
+  const pendingDividerTopRef = useRef<number | null>(null);
   const [isCoarsePointer, setIsCoarsePointer] = useState(detectCoarsePointer);
   const [extraKeysHidden, setExtraKeysHidden] = useState(false);
   const [ctrlArmed, setCtrlArmed] = useState(false);
@@ -803,9 +847,21 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
   const shouldShowExitedBanner =
     bootstrapped && connected && !running && !restarting && hasVisibleOutput;
   const showExtraKeys = isCoarsePointer && !extraKeysHidden;
+  // Full page shows the live terminal alone; the cards come back on exit.
+  const showTimeline = hasEmbeddedTimelineEntries && !fullPage;
+  const maxTerminalHeight =
+    timelineViewportHeight === null
+      ? null
+      : timelineViewportHeight -
+        TIMELINE_VERTICAL_PADDING_PX -
+        TERMINAL_HEIGHT_DIVIDER_PX;
+  const shownTerminalHeight = clampTerminalHeight(
+    terminalHeight,
+    maxTerminalHeight,
+  );
 
   useEffect(() => {
-    if (!hasEmbeddedTimelineEntries) {
+    if (!showTimeline) {
       return;
     }
     const viewport = timelineViewportRef.current;
@@ -813,7 +869,135 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
       return;
     }
     viewport.scrollTop = viewport.scrollHeight;
-  }, [hasEmbeddedTimelineEntries, timelineEntries.length]);
+  }, [showTimeline, timelineEntries.length]);
+
+  useEffect(() => {
+    const viewport = timelineViewportRef.current;
+    if (!viewport || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const measure = () => {
+      setTimelineViewportHeight(viewport.clientHeight);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  // The divider sits above the terminal, so a height change moves the content
+  // above it unless the timeline scrolls. Measure where the divider landed
+  // (the browser may already have clamped the scroll position) and scroll the
+  // rest of the way.
+  useLayoutEffect(() => {
+    const targetTop = pendingDividerTopRef.current;
+    pendingDividerTopRef.current = null;
+    const divider = heightDividerRef.current;
+    const viewport = timelineViewportRef.current;
+    if (targetTop === null || !showTimeline || !divider || !viewport) {
+      return;
+    }
+    viewport.scrollTop += divider.getBoundingClientRect().top - targetTop;
+  }, [showTimeline, shownTerminalHeight]);
+
+  const changeTerminalHeight = useCallback(
+    (nextHeight: number) => {
+      const height = clampTerminalHeight(nextHeight, maxTerminalHeight);
+      // At a limit nothing re-renders, so a target would wait for the next
+      // unrelated size change.
+      if (height === shownTerminalHeight) {
+        return;
+      }
+      const divider = heightDividerRef.current;
+      pendingDividerTopRef.current = divider
+        ? divider.getBoundingClientRect().top - (height - shownTerminalHeight)
+        : null;
+      setTerminalHeight(height);
+    },
+    [maxTerminalHeight, shownTerminalHeight],
+  );
+
+  const handleHeightPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) {
+        return;
+      }
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      heightDragRef.current = {
+        pointerId: event.pointerId,
+        startY: event.clientY,
+        startHeight: shownTerminalHeight,
+      };
+      setResizingHeight(true);
+    },
+    [shownTerminalHeight],
+  );
+
+  const handleHeightPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = heightDragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) {
+        return;
+      }
+      changeTerminalHeight(drag.startHeight + drag.startY - event.clientY);
+    },
+    [changeTerminalHeight],
+  );
+
+  const handleHeightPointerEnd = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const drag = heightDragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) {
+        return;
+      }
+      heightDragRef.current = null;
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      setResizingHeight(false);
+    },
+    [],
+  );
+
+  const handleHeightKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const step =
+        event.key === "ArrowUp"
+          ? TERMINAL_HEIGHT_KEY_STEP_PX
+          : event.key === "ArrowDown"
+            ? -TERMINAL_HEIGHT_KEY_STEP_PX
+            : 0;
+      if (step === 0) {
+        return;
+      }
+      event.preventDefault();
+      changeTerminalHeight(shownTerminalHeight + step);
+    },
+    [changeTerminalHeight, shownTerminalHeight],
+  );
+
+  // Remember the height once a drag ends (and after each key press).
+  useEffect(() => {
+    if (!resizingHeight) {
+      writeStoredTerminalHeight(terminalHeight);
+    }
+  }, [resizingHeight, terminalHeight]);
+
+  const toggleFullPage = useCallback(() => {
+    if (!onFullPageChange) {
+      return;
+    }
+    onFullPageChange(!fullPage);
+    // Keep typing into the terminal; a phone keeps its keyboard closed.
+    if (!isCoarsePointer) {
+      requestAnimationFrame(() => {
+        terminalRef.current?.focus();
+      });
+    }
+  }, [fullPage, isCoarsePointer, onFullPageChange]);
 
   const statusText = useMemo(() => {
     if (!connected) {
@@ -938,8 +1122,15 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
     [onApproveAiTerminalStep],
   );
 
-  const headerIconButtonClassName =
-    "h-6 w-6 shrink-0 rounded border border-zinc-700 bg-zinc-900/70 text-zinc-300 transition-colors hover:bg-zinc-800/80 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-zinc-900/70";
+  const headerIconButtonBaseClassName =
+    "h-6 w-6 shrink-0 rounded border transition-colors disabled:cursor-not-allowed disabled:opacity-40";
+  const headerIconButtonClassName = `${headerIconButtonBaseClassName} border-zinc-700 bg-zinc-900/70 text-zinc-300 hover:bg-zinc-800/80 disabled:hover:bg-zinc-900/70`;
+  // A pressed toggle swaps the zinc colours out: utilities of equal weight
+  // would otherwise let the zinc ones win.
+  const headerToggleButtonClassName = (pressed: boolean) =>
+    pressed
+      ? `${headerIconButtonBaseClassName} border-cyan-600/60 bg-cyan-600/15 text-cyan-200 hover:bg-cyan-600/25`
+      : headerIconButtonClassName;
 
   return (
     <div className="h-full flex flex-col bg-zinc-950">
@@ -1027,9 +1218,7 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
             <button
               type="button"
               onClick={() => setExtraKeysHidden((hidden) => !hidden)}
-              className={`${headerIconButtonClassName} ${
-                showExtraKeys ? "border-cyan-600/60 text-cyan-200" : ""
-              }`}
+              className={headerToggleButtonClassName(showExtraKeys)}
               aria-label={
                 showExtraKeys ? "Hide terminal keys" : "Show terminal keys"
               }
@@ -1039,6 +1228,26 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
               }
             >
               <Keyboard className="h-3.5 w-3.5 mx-auto" />
+            </button>
+          ) : null}
+          {onFullPageChange ? (
+            <button
+              type="button"
+              onClick={toggleFullPage}
+              className={headerToggleButtonClassName(fullPage)}
+              aria-label={fullPage ? "Exit full page" : "Full page"}
+              aria-pressed={fullPage}
+              title={
+                fullPage
+                  ? "Exit full page"
+                  : "Full page: show only this terminal"
+              }
+            >
+              {fullPage ? (
+                <Minimize2 className="h-3.5 w-3.5 mx-auto" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5 mx-auto" />
+              )}
             </button>
           ) : null}
         </div>
@@ -1055,13 +1264,18 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
         </button>
       </div>
       <div className="flex-1 min-h-0 relative overflow-hidden">
-        <div ref={timelineViewportRef} className="h-full overflow-y-auto">
+        <div
+          ref={timelineViewportRef}
+          className={`h-full overflow-y-auto ${
+            resizingHeight ? "[overflow-anchor:none]" : ""
+          }`}
+        >
           <div
             className={`flex min-h-full flex-col ${
-              hasEmbeddedTimelineEntries ? "gap-3 px-2 py-1" : ""
+              showTimeline ? "gap-3 px-2 py-1" : ""
             }`}
           >
-            {hasEmbeddedTimelineEntries ? (
+            {showTimeline ? (
               <div className="flex items-center gap-2 px-1 pt-1 text-[11px] text-zinc-500">
                 <Bot className="h-3.5 w-3.5 shrink-0 text-cyan-300/80" />
                 <span className="truncate">
@@ -1071,12 +1285,14 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
                 </span>
               </div>
             ) : null}
-            {embeddedMessagesLoading && !hasEmbeddedTimelineEntries ? (
+            {embeddedMessagesLoading &&
+            !hasEmbeddedTimelineEntries &&
+            !fullPage ? (
               <div className="shrink-0 px-3 py-1 text-[11px] text-zinc-500">
                 Loading bound session replies...
               </div>
             ) : null}
-            {timelineEntries.map((entry) => {
+            {(showTimeline ? timelineEntries : []).map((entry) => {
               if (entry.type === "snapshot") {
                 return (
                   <TerminalSnapshotBlock
@@ -1119,21 +1335,66 @@ const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
                 </div>
               );
             })}
-            {/* The xterm host is absolutely positioned so it always gets a
-                definite size to fit to; a percentage height here would
-                collapse to xterm's own default 24 rows. */}
+            {/* The divider and the xterm host keep their places in the tree in
+                both layouts, so switching layouts never remounts xterm. */}
             <div
               className={
-                hasEmbeddedTimelineEntries
-                  ? "relative h-[16rem] shrink-0 overflow-hidden rounded-xl border border-zinc-800/80"
-                  : "relative min-h-0 flex-1 overflow-hidden"
+                showTimeline
+                  ? "flex shrink-0 flex-col"
+                  : "flex min-h-0 flex-1 flex-col"
               }
-              style={{ backgroundColor: terminalTheme.background }}
             >
+              {showTimeline ? (
+                <div
+                  ref={heightDividerRef}
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="Resize terminal"
+                  aria-valuemin={MIN_TERMINAL_HEIGHT}
+                  aria-valuemax={
+                    maxTerminalHeight === null
+                      ? undefined
+                      : Math.max(MIN_TERMINAL_HEIGHT, maxTerminalHeight)
+                  }
+                  aria-valuenow={shownTerminalHeight}
+                  title="Drag to resize the terminal"
+                  tabIndex={0}
+                  onPointerDown={handleHeightPointerDown}
+                  onPointerMove={handleHeightPointerMove}
+                  onPointerUp={handleHeightPointerEnd}
+                  onPointerCancel={handleHeightPointerEnd}
+                  onKeyDown={handleHeightKeyDown}
+                  className="group flex shrink-0 cursor-row-resize touch-none items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                  style={{ height: TERMINAL_HEIGHT_DIVIDER_PX }}
+                >
+                  <span
+                    className={`h-1 w-10 rounded-full transition-colors ${
+                      resizingHeight
+                        ? "bg-cyan-400/80"
+                        : "bg-zinc-700 group-hover:bg-zinc-500"
+                    }`}
+                  />
+                </div>
+              ) : null}
+              {/* The xterm host is absolutely positioned so it always gets a
+                  definite size to fit to; a percentage height here would
+                  collapse to xterm's own default 24 rows. */}
               <div
-                ref={containerRef}
-                className="terminal-host absolute inset-0"
-              />
+                className={
+                  showTimeline
+                    ? "relative shrink-0 overflow-hidden rounded-xl border border-zinc-800/80"
+                    : "relative min-h-0 flex-1 overflow-hidden"
+                }
+                style={{
+                  backgroundColor: terminalTheme.background,
+                  ...(showTimeline ? { height: shownTerminalHeight } : {}),
+                }}
+              >
+                <div
+                  ref={containerRef}
+                  className="terminal-host absolute inset-0"
+                />
+              </div>
             </div>
           </div>
         </div>

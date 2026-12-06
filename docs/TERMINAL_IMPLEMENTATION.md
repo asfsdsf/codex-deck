@@ -344,7 +344,7 @@ On each assistant message batch:
 The visual result in the terminal pane is:
 
 - frozen snapshots and AI terminal cards first, in artifact timeline order
-- the live shell below them
+- the live shell below them, at the height the user chose (see "Terminal height and full page")
 
 ### Plan approval flow
 
@@ -527,6 +527,17 @@ When the container changes size:
 
 Only the write owner may resize. That keeps the server-side PTY dimensions authoritative and avoids tab fights.
 
+### Terminal height and full page
+
+Without timeline entries the live terminal fills the pane. With chat cards or snapshots, the cards come first and the terminal sits below them at a fixed height under a divider (`role="separator"`):
+
+- Dragging the divider (pointer events with pointer capture, so touch works too) or pressing Up/Down on it changes the height, at least `MIN_TERMINAL_HEIGHT` and at most what lets the divider and terminal fill the timeline viewport, which a `ResizeObserver` measures.
+- Because the divider sits above the terminal, a height change would move the content above it. Before the change the view records where the divider should land (its old position minus the height change); after the render it measures where the divider actually is and scrolls the timeline by the difference. Measuring covers the browser's own scroll clamping when the content shrinks while scrolled to the bottom. Scroll anchoring is turned off while dragging.
+- The height is one preference for the whole browser, stored by `web/terminal-preferences.ts` under `codex-deck:terminal-height` (default 16rem) once a drag ends or after a key press. A stored height taller than the current viewport is clamped when rendered, not overwritten.
+- The xterm host's `ResizeObserver` refits the terminal and, for the write owner, resizes the PTY, as for any other size change.
+
+The full-page toolbar button (`fullPage` / `onFullPageChange` props) reuses the app's view mode, the same state the Codex pane's canvas double-click sets: `data-conversation-view-mode` on the app root hides the side panes, the center header, the composer and `[data-conversation-chrome]` overlays (including the "Chatting..." overlay), and `TerminalView` hides its timeline so the live terminal fills the page. The terminal toolbar stays, and its button turns full page off again; Escape is left to the shell. The app turns view mode off when the selected session, Codex home or center view changes, and when the selected terminal changes while terminals are shown. Turning full page on or off keeps keyboard focus in the terminal on devices with a fine pointer; on touch devices it does not focus the terminal, so the on-screen keyboard does not open.
+
 ### Restart behavior
 
 Restart from the UI calls `POST /restart`.
@@ -552,7 +563,7 @@ The pane combines three render modes:
 The result is a mixed timeline:
 
 - persisted AI cards and frozen snapshots first, when present
-- the live shell below them
+- the live shell below them, resizable with the divider above it, or alone in full page
 
 This is why the pane needs both a live output buffer and a separate `timelineEntries` model.
 
