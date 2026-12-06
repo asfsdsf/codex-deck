@@ -448,6 +448,10 @@ import RemoteAdminApp from "../components/remote-admin-app";
 import PasswordField from "../components/password-field";
 import { detectMobilePhone } from "../detect-mobile-phone";
 import {
+  SIDE_PANES_COVER_PAGE_QUERY,
+  useMediaQuery,
+} from "../hooks/use-media-query";
+import {
   resolveVisualViewportOffsets,
   shouldUseTopSafeAreaInset,
 } from "../viewport-insets";
@@ -1523,6 +1527,11 @@ export default function CodexDeckApp() {
   const [loadingTerminals, setLoadingTerminals] = useState(true);
   const [loadingWorkflows, setLoadingWorkflows] = useState(true);
   const [isMobilePhone, setIsMobilePhone] = useState(false);
+  // On a phone, or below the width where the side panes cover the whole page,
+  // only one side pane shows at a time and picking something in the left pane
+  // closes it.
+  const narrowViewport = useMediaQuery(SIDE_PANES_COVER_PAGE_QUERY);
+  const sidePanesCoverPage = isMobilePhone || narrowViewport;
   // In the browser side panel the conversation gets the narrow width first.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(isBrowserSidePanel);
   const [leftPaneWidth, setLeftPaneWidth] = useState(LEFT_PANE_DEFAULT_WIDTH);
@@ -2859,13 +2868,13 @@ export default function CodexDeckApp() {
   }, []);
 
   useEffect(() => {
-    if (!isMobilePhone) {
+    if (!sidePanesCoverPage) {
       return;
     }
     if (!sidebarCollapsed && !diffPaneCollapsed) {
       setDiffPaneCollapsed(true);
     }
-  }, [isMobilePhone, sidebarCollapsed, diffPaneCollapsed]);
+  }, [sidePanesCoverPage, sidebarCollapsed, diffPaneCollapsed]);
 
   useEffect(() => {
     pendingTurnRef.current = pendingTurn;
@@ -3289,10 +3298,10 @@ export default function CodexDeckApp() {
 
   const openLeftPane = useCallback(() => {
     setSidebarCollapsed(false);
-    if (isMobilePhone) {
+    if (sidePanesCoverPage) {
       setDiffPaneCollapsed(true);
     }
-  }, [isMobilePhone]);
+  }, [sidePanesCoverPage]);
 
   const openRightPane = useCallback(() => {
     if (isMobilePhone) {
@@ -3304,10 +3313,10 @@ export default function CodexDeckApp() {
       });
     }
     setDiffPaneCollapsed(false);
-    if (isMobilePhone) {
+    if (sidePanesCoverPage) {
       setSidebarCollapsed(true);
     }
-  }, [getMobileRightPaneDefaultWidth, isMobilePhone]);
+  }, [getMobileRightPaneDefaultWidth, isMobilePhone, sidePanesCoverPage]);
 
   const handleCopySessionId = useCallback((sessionId: string) => {
     void copyTextToClipboard(sessionId)
@@ -6111,7 +6120,7 @@ export default function CodexDeckApp() {
         setSelectedSession(normalizedSessionId);
         setCenterView("session");
         setInteractionError(null);
-        if (isMobilePhone) {
+        if (sidePanesCoverPage) {
           setSidebarCollapsed(true);
         }
         return;
@@ -6126,12 +6135,12 @@ export default function CodexDeckApp() {
         setSelectedSession(normalizedSessionId);
         setCenterView("session");
         setInteractionError(null);
-        if (isMobilePhone) {
+        if (sidePanesCoverPage) {
           setSidebarCollapsed(true);
         }
       })();
     },
-    [ensureSessionExistsForUse, isMobilePhone, sessionsWithThreadNames],
+    [ensureSessionExistsForUse, sidePanesCoverPage, sessionsWithThreadNames],
   );
 
   const handleSelectSession = useCallback(
@@ -6145,10 +6154,10 @@ export default function CodexDeckApp() {
     sessionSelectionRequestIdRef.current += 1;
     setCenterView("session");
     setInteractionError(null);
-    if (isMobilePhone) {
+    if (sidePanesCoverPage) {
       setSidebarCollapsed(true);
     }
-  }, [isMobilePhone]);
+  }, [sidePanesCoverPage]);
 
   const handleSelectWorkflow = useCallback(
     (workflowKey?: string) => {
@@ -6161,11 +6170,11 @@ export default function CodexDeckApp() {
       setCenterView("workflow");
       setInteractionError(null);
       setDiffPaneCollapsed(true);
-      if (isMobilePhone) {
+      if (sidePanesCoverPage) {
         setSidebarCollapsed(true);
       }
     },
-    [isMobilePhone, selectedWorkflowKey, workflows],
+    [sidePanesCoverPage, selectedWorkflowKey, workflows],
   );
 
   const handleOpenWorkflowForSession = useCallback(() => {
@@ -6193,11 +6202,11 @@ export default function CodexDeckApp() {
       }
       setCenterView("terminal");
       setInteractionError(null);
-      if (isMobilePhone) {
+      if (sidePanesCoverPage) {
         setSidebarCollapsed(true);
       }
     },
-    [isMobilePhone, selectedTerminalId, terminals],
+    [sidePanesCoverPage, selectedTerminalId, terminals],
   );
 
   const handleOpenTerminalForSession = useCallback(() => {
@@ -6271,7 +6280,7 @@ export default function CodexDeckApp() {
         setSelectedTerminalProject(created.cwd);
         setSelectedTerminalId(created.terminalId);
         setCenterView("terminal");
-        if (isMobilePhone) {
+        if (sidePanesCoverPage) {
           setSidebarCollapsed(true);
         }
         return true;
@@ -6284,7 +6293,7 @@ export default function CodexDeckApp() {
         setCreatingSession(false);
       }
     },
-    [isMobilePhone, newSessionCwd, terminalCurrentCwd],
+    [sidePanesCoverPage, newSessionCwd, terminalCurrentCwd],
   );
 
   const handleCreateSession = useCallback(
@@ -6346,7 +6355,7 @@ export default function CodexDeckApp() {
         if (initialDraft) requestComposerDraft(created.threadId, initialDraft);
         setSelectedSession(created.threadId);
         setCenterView("session");
-        if (isMobilePhone) {
+        if (sidePanesCoverPage) {
           setSidebarCollapsed(true);
         }
         return true;
@@ -6367,7 +6376,7 @@ export default function CodexDeckApp() {
       newSessionCwd,
       selectedModelId,
       selectedEffort,
-      isMobilePhone,
+      sidePanesCoverPage,
       sessionCurrentCwd,
     ],
   );
@@ -6378,7 +6387,7 @@ export default function CodexDeckApp() {
       setLeftPluginKey(shell ? null : entry.key);
       if (!shell) {
         // On a phone the center view is the point; the drawer gets out of the way.
-        if (entry.main && isMobilePhone) setSidebarCollapsed(true);
+        if (entry.main && sidePanesCoverPage) setSidebarCollapsed(true);
         else openLeftPane();
       } else if (entry.key === "workflow") handleSelectWorkflow();
       else if (entry.key === "terminal") handleSelectTerminal();
@@ -6391,7 +6400,7 @@ export default function CodexDeckApp() {
       handleSelectTerminal,
       handleSelectCodex,
       pluginRegistry,
-      isMobilePhone,
+      sidePanesCoverPage,
     ],
   );
 
@@ -6406,7 +6415,7 @@ export default function CodexDeckApp() {
     const draft = `Help me create a Codex Deck plugin for the ${side} pane. Ask what I want it to do, then build an installable plugin folder with plugin.json and a self-contained client.mjs whose default export { apply(ctx) } calls ctx.panes.register("${side}", { id, title, component }) with a { mount(el, props) } component styled with the --deck-* theme tokens.`;
     setLeftPluginKey(null);
     void handleCreateSession(cwd, draft).then((created) => {
-      if (created && isMobilePhone) setDiffPaneCollapsed(true);
+      if (created && sidePanesCoverPage) setDiffPaneCollapsed(true);
     });
   }
 
@@ -9092,9 +9101,9 @@ export default function CodexDeckApp() {
       setSelectedSession(id);
       setCenterView("session");
       setInteractionError(null);
-      if (isMobilePhone) setSidebarCollapsed(true);
+      if (sidePanesCoverPage) setSidebarCollapsed(true);
     },
-    [handleSelectSession, isMobilePhone, upsertSessionFromThreadSummary],
+    [handleSelectSession, sidePanesCoverPage, upsertSessionFromThreadSummary],
   );
 
   const createSideChat = useCallback(
@@ -9109,13 +9118,13 @@ export default function CodexDeckApp() {
         });
         setSelectedSession(result.thread.threadId);
         setCenterView("session");
-        if (isMobilePhone) setSidebarCollapsed(true);
+        if (sidePanesCoverPage) setSidebarCollapsed(true);
         showCommandNoticeForDuration("Started side conversation.");
       }
       return result.thread;
     },
     [
-      isMobilePhone,
+      sidePanesCoverPage,
       showCommandNoticeForDuration,
       upsertSessionFromThreadSummary,
     ],
@@ -9761,7 +9770,7 @@ export default function CodexDeckApp() {
         applyDiffGuideStart(response);
         setSelectedSession(response.guide.sessionId);
         setCenterView("session");
-        if (isMobilePhone) setSidebarCollapsed(true);
+        if (sidePanesCoverPage) setSidebarCollapsed(true);
         diffStartRequestRef.current = null;
         showCommandNoticeForDuration(
           response.status === "failed"
@@ -9787,7 +9796,7 @@ export default function CodexDeckApp() {
       collaborationModes,
       configDefaults,
       models,
-      isMobilePhone,
+      sidePanesCoverPage,
       showCommandNoticeForDuration,
     ],
   );
@@ -10309,7 +10318,7 @@ export default function CodexDeckApp() {
             setSelectedSession(resolvedSession.id);
             setCenterView("session");
             setInteractionError(null);
-            if (isMobilePhone) {
+            if (sidePanesCoverPage) {
               setSidebarCollapsed(true);
             }
             return true;
@@ -10326,7 +10335,7 @@ export default function CodexDeckApp() {
           setSelectedSession(normalizedSessionId);
           setCenterView("session");
           setInteractionError(null);
-          if (isMobilePhone) {
+          if (sidePanesCoverPage) {
             setSidebarCollapsed(true);
           }
           return true;
@@ -10658,7 +10667,7 @@ export default function CodexDeckApp() {
       trackWebManagedSessionTurn,
       sideThreadsById,
       pendingTurn?.sessionId,
-      isMobilePhone,
+      sidePanesCoverPage,
       threadSummaryById,
     ],
   );
@@ -10859,7 +10868,7 @@ export default function CodexDeckApp() {
             setSessionMode(thread.threadId, DEFAULT_MODE_KEY);
             setSelectedSession(thread.threadId);
             setCenterView("session");
-            if (isMobilePhone) setSidebarCollapsed(true);
+            if (sidePanesCoverPage) setSidebarCollapsed(true);
             setPendingTurn({ sessionId: thread.threadId, turnId });
             void syncSessionWaitState(thread.threadId, turnId);
           }
@@ -10903,7 +10912,7 @@ export default function CodexDeckApp() {
     [
       activeComposerSessionId,
       hasPlanMode,
-      isMobilePhone,
+      sidePanesCoverPage,
       syncSessionWaitState,
       trackWebManagedSessionTurn,
       upsertSessionFromThreadSummary,
@@ -13645,7 +13654,7 @@ export default function CodexDeckApp() {
                   });
                   setSelectedSession(threadId);
                   setCenterView("session");
-                  if (isMobilePhone) setSidebarCollapsed(true);
+                  if (sidePanesCoverPage) setSidebarCollapsed(true);
                 }
                 trackWebManagedSessionTurn(threadId, turnId);
                 setPendingTurn({ sessionId: threadId, turnId });

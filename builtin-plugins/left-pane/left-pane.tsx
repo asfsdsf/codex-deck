@@ -128,6 +128,7 @@ export default function LeftPane<E extends LeftPaneEntry>(
     </aside>
   ) : (
     <aside
+      data-pane-state="expanded"
       className="pane-left relative shrink-0 border-r border-zinc-800/60 flex flex-col bg-zinc-950"
       style={{ width: `${props.width}px` }}
     >

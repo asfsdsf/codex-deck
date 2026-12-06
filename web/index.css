@@ -814,6 +814,38 @@ select option {
   background-color: var(--app-surface-side-pane);
 }
 
+/* On a small screen an open left pane covers the page, as the right pane
+   does (right-pane.css); keep the width in step with
+   SIDE_PANES_COVER_PAGE_QUERY. It fills the same box as the app shell, safe
+   areas and on-screen keyboard included, and stays under dialogs (z-40+)
+   that its own buttons open. */
+@media (width < 768px) {
+  .pane-left[data-pane-state="expanded"] {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 35;
+    width: 100vw !important;
+    max-width: 100vw;
+    height: var(--app-viewport-height);
+    border-right: 0;
+    padding-top: max(
+      var(--app-safe-area-top, 0px),
+      var(--app-viewport-offset-top, 0px)
+    );
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-bottom: max(
+      env(safe-area-inset-bottom, 0px),
+      var(--app-viewport-offset-bottom, 0px)
+    );
+    padding-left: env(safe-area-inset-left, 0px);
+  }
+
+  .pane-left[data-pane-state="expanded"] > [aria-label="Resize left pane"] {
+    display: none;
+  }
+}
+
 .pane-left,
 .pane-right,
 .pane-header-left,
