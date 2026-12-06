@@ -38,9 +38,9 @@ office; a home can disable SpriteCubby for itself in the Plugins window.
 3. Choose **Start office**. The view shows each step and the build output
    until the office is up.
 
-The office needs a SpriteCubby with embedding support (`--embed-key` and the
-`embed` and `providers.override` plugin features). An older checkout still
-runs, with a notice that jumping and sharing need a newer one.
+The office needs SpriteCubby with `--base-path`, `--embed-key`, and the
+`embed` and `providers.override` plugin features. An older running office
+shows an update-and-restart notice until it supports the browser prefix.
 
 ## Using it
 
@@ -163,14 +163,14 @@ between.
 
 **Settings → SpriteCubby**:
 
-| Setting                                  | Meaning                                                                                                                                                                                                                                                                                  |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| SpriteCubby code                         | A folder, or a Git repository with a branch, tag or commit.                                                                                                                                                                                                                              |
-| Data folder                              | Where the office keeps its towns and agents. Empty: a folder of this plugin (`<main home>/codex-deck/global/plugin-data/codex-deck.spritecubby/files/office`). One office runs per folder.                                                                                               |
-| Port                                     | Empty: 41790, or the next free port.                                                                                                                                                                                                                                                     |
-| Who can open it                          | **Every device that reaches Codex Deck**: the office listens where Codex Deck listens, so phones and other computers that open Codex Deck see it too. **This machine only**: `127.0.0.1`. The office asks every client for its access token either way; Codex Deck hands it to the view. |
-| Start the office with Codex Deck         | Start (or attach to) the office when Codex Deck starts.                                                                                                                                                                                                                                  |
-| Share Codex sessions with the Codex pane | See [above](#how-the-codex-sessions-are-shared).                                                                                                                                                                                                                                         |
+| Setting                                  | Meaning                                                                                                                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| SpriteCubby code                         | A folder, or a Git repository with a branch, tag or commit.                                                                                                                                |
+| Data folder                              | Where the office keeps its towns and agents. Empty: a folder of this plugin (`<main home>/codex-deck/global/plugin-data/codex-deck.spritecubby/files/office`). One office runs per folder. |
+| Port                                     | Empty: 41790, or the next free port.                                                                                                                                                       |
+| Direct office access                     | Controls the separate office port: network devices or this machine only. The embedded view is always available through Deck. Direct access requires the office token.                      |
+| Start the office with Codex Deck         | Start (or attach to) the office when Codex Deck starts.                                                                                                                                    |
+| Share Codex sessions with the Codex pane | See [above](#how-the-codex-sessions-are-shared).                                                                                                                                           |
 
 The page also starts, stops and restarts the office, [updates](#updates) it,
 and shows its log.
@@ -178,7 +178,7 @@ and shows its log.
 ## How it fits together
 
 ```text
-browser ─ Codex Deck page ──────────────── <iframe> office page (its own port)
+browser ─ Codex Deck page ──────────────── <iframe> office page (Deck’s /spritecubby/ path)
              │  SpriteCubby view                 │ postMessage "spritecubby.embed"
              │  (hello + embed key, focus,       │ (ready, selection, open-session)
              │   commands)                       │
@@ -201,11 +201,13 @@ Codex Deck server                           SpriteCubby server (child process)
   kept in the plugin's secrets), and `--allowed-host *` when it listens beyond
   this machine (the token still guards every route). Its `status` names that
   home (`homeId`), where the agents' sessions open.
-- **Embedding.** The view frames the office at the browser's own host name
-  and the office's port, opens it once with `?token=` (the office swaps it for
-  a cookie) and sends `hello` with the embed key. The office answers only a
-  verified host, at that host's origin. SpriteCubby's `docs/EMBEDDING.md`
-  describes the protocol.
+- **Embedding.** The iframe uses `/spritecubby/` on Deck's own origin. Deck
+  forwards HTTP and WebSocket requests to the active office on loopback and
+  supplies its token internally; the browser receives only the embed handshake
+  key. SpriteCubby starts with `--base-path /spritecubby/`; assets, API calls,
+  plugin modules, downloads and live updates use this prefix. Existing root
+  routes remain available to local clients and the Codex bridge. Older offices
+  show an update-and-restart message until they support the prefix.
 - **Bridge.** `office-plugin/host.js` calls `/bridge/hello`, `/threads`,
   `/threads/:id`, `/threads/:id/turns` (`steer: true` steers),
   `/threads/:id/interrupt` and the long-poll `/bridge/events`, all with the
@@ -218,12 +220,34 @@ Codex Deck server                           SpriteCubby server (child process)
   `createThread` accepts `approvalPolicy`, `sandbox` and
   `developerInstructions`.
 
+## Reverse proxies and HTTPS
+
+Forward Deck's port, including `/spritecubby/*`, and enable WebSocket upgrades.
+The browser uses HTTPS/WSS at the proxy; Deck connects to SpriteCubby over local
+HTTP/WS. No second publicly accessible port or hostname is needed. Keep the
+external `Host` header so browser Origin checks work, and apply the same access
+controls to `/spritecubby/` as to Deck. The embedded office and its plugins share
+Deck's browser origin and should be trusted as part of the app.
+
+For Nginx, the existing Deck location can include:
+
+```nginx
+proxy_pass http://127.0.0.1:12001;
+proxy_http_version 1.1;
+proxy_set_header Host $http_host;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";
+proxy_read_timeout 3600s;
+```
+
+After upgrading Deck, build the SpriteCubby checkout and restart the office
+from its settings to enable the new prefix. The development Vite server also
+forwards `/spritecubby/` and its WebSocket to Deck's API server.
+
 ## Limits
 
 - **Remote mode.** The remote server relays only Codex Deck's own API, so an
   office cannot be shown through it. Open Codex Deck directly to see it.
-- **HTTPS.** A page served over HTTPS (a TLS proxy in front of Codex Deck)
-  cannot frame the office's plain HTTP; the view offers a new tab instead.
 - **Disabling the plugin** leaves a running office running. Stop it first.
 - **Several Codex Deck processes on one home** each run their own Codex
   app-server; the office routes its turns through the runner's.

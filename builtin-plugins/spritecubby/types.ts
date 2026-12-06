@@ -20,6 +20,7 @@ export const CODEX_HOME_PLUGIN_ID = "office-codex-home";
 export const BRIDGE_PROTOCOL_VERSION = 1;
 /** The port the office gets when the settings leave it on automatic. */
 export const DEFAULT_OFFICE_PORT = 41790;
+export const SPRITECUBBY_BASE_PATH = "/spritecubby/";
 
 export type SpriteCubbySource =
   /** A SpriteCubby checkout on this machine; Codex Deck never edits it. */
@@ -35,9 +36,9 @@ export interface SpriteCubbySettings {
   /** The office's port; 0 picks DEFAULT_OFFICE_PORT or the next free one. */
   port: number;
   /**
-   * `deck`: listen where Codex Deck listens, so other machines and phones
-   * that reach Codex Deck reach the office too. `local`: this machine only.
-   * Either way the office requires an access token.
+   * Direct port access: `deck` listens where Deck listens; `local` binds loopback.
+   * The embedded view always goes through Deck, regardless of this setting.
+   * Direct clients still require an office access token.
    */
   network: "deck" | "local";
   /** Start the office when Codex Deck starts. */
@@ -285,8 +286,9 @@ export interface OfficeAgentsResponse {
 /** What the browser needs to show the office in a frame. */
 export interface OfficeEmbedInfo {
   port: number;
-  /** Opened once as `?token=`; the office swaps it for a cookie. */
-  token: string;
+  /** Same-origin browser URL; the service token stays on the server. */
+  url: string;
+  error: string | null;
   /** Sent in the embed handshake (`hello`). */
   embedKey: string;
 }

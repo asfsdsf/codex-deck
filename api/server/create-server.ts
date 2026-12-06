@@ -34,6 +34,11 @@ import {
 import type { CoreDeps } from "../plugins/core/types";
 import { coreBuiltin } from "../../builtin-plugins/core/server";
 import { DECK_BUILTIN_PLUGINS } from "../../builtin-plugins/catalog";
+import {
+  createOfficeProxy,
+  type OfficeProxyTarget,
+} from "../../builtin-plugins/spritecubby/proxy";
+import { SPRITECUBBY_PLUGIN_ID } from "../../builtin-plugins/spritecubby/types";
 import { builtinServerDefinitions } from "../../builtin-plugins/server";
 import { codexProxyEnvironment } from "../codex-proxy";
 import { registerThreadHistoryRoutes } from "./thread-history-routes";
@@ -5585,6 +5590,21 @@ export function createServer(options: ServerOptions) {
   registerExtensionRoutes(app, {
     subscribe: ensureAppServerEventSourceSubscribed,
   });
+  const officeProxy = createOfficeProxy({
+    enabled: () => !remoteServerUrl,
+    target: async () => {
+      const service = pluginHost.services.resolve(SPRITECUBBY_PLUGIN_ID, {
+        kind: "plugin",
+        pluginId: "codex-deck.host",
+      });
+      return service
+        ? await (
+            service.proxyTarget as () => Promise<OfficeProxyTarget | null>
+          )()
+        : null;
+    },
+  });
+  officeProxy.register(app);
   registerPluginRoutes(app, {
     host: pluginHost,
     firstMessage: pluginFirstMessage,
@@ -6340,6 +6360,7 @@ export function createServer(options: ServerOptions) {
         };
         server.once("error", handleStartupError);
       });
+      officeProxy.attach(httpServer);
       const address = httpServer.address();
       const listeningPort =
         address && typeof address === "object" ? address.port : port;
@@ -6394,6 +6415,7 @@ export function createServer(options: ServerOptions) {
     },
     stop: () => {
       serverStopping = true;
+      officeProxy.close();
       pluginSessionsTracking = false;
       pluginFirstMessage.dispose();
       const pluginsStopped = (pluginStartup ?? Promise.resolve()).then(() =>

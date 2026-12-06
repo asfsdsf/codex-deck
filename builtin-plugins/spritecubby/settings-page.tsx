@@ -266,8 +266,8 @@ export function createSettingsPage(store: SpriteCubbyStore) {
               />
             </Field>
             <Field
-              label="Who can open it"
-              hint="Either way the office asks for its access token, which Codex Deck passes to the view."
+              label="Direct office access"
+              hint="The embedded office is available through Codex Deck. This controls access to the separate office port, which requires its access token."
             >
               <select
                 className={fieldClass}
@@ -278,9 +278,7 @@ export function createSettingsPage(store: SpriteCubbyStore) {
                   })
                 }
               >
-                <option value="deck">
-                  Every device that reaches Codex Deck
-                </option>
+                <option value="deck">Devices on the network</option>
                 <option value="local">This machine only</option>
               </select>
             </Field>

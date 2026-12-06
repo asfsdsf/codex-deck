@@ -1,3 +1,4 @@
+import { SPRITECUBBY_BASE_PATH } from "./types";
 import { spawn, type ChildProcess } from "node:child_process";
 import { openSync, closeSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -96,7 +97,12 @@ export class OfficeClient {
     return payload;
   }
 
-  health(): Promise<{ ok: boolean; version: string; embed?: boolean }> {
+  health(): Promise<{
+    ok: boolean;
+    version: string;
+    embed?: boolean;
+    basePath?: string;
+  }> {
     return this.request("/api/health", { timeoutMs: 2000 });
   }
 
@@ -212,6 +218,8 @@ export function startOffice(options: StartOptions): ChildProcess {
       "--data-dir",
       options.dataDir,
       "--no-open",
+      "--base-path",
+      SPRITECUBBY_BASE_PATH,
       "--token",
       options.token,
       "--embed-key",

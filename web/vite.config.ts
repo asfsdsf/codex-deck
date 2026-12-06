@@ -24,6 +24,7 @@ export default defineConfig({
   server: {
     port: devWebPort,
     proxy: {
+      "/spritecubby": { target: devApiTarget, ws: true, changeOrigin: false },
       "/api/": {
         target: devApiTarget,
         changeOrigin: true,

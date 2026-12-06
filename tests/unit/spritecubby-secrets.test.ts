@@ -85,7 +85,7 @@ const server = createServer((request, response) => {
     return response.end(JSON.stringify({ error: "wrong token" }));
   }
   if (request.url === "/api/health")
-    return response.end(JSON.stringify({ ok: true, version: "1.0.0", embed: true }));
+    return response.end(JSON.stringify({ ok: true, version: "1.0.0", embed: true, basePath: "/spritecubby/" }));
   if (request.url === "/api/towns/default/plugins/api")
     return response.end(JSON.stringify({ features: ["embed", "providers.override"] }));
   if (request.url?.startsWith("/api/towns/default/plugins")) return response.end("{}");
@@ -192,9 +192,14 @@ test(
     assert.deepEqual(flags, { token, embedKey }, "the office got the new keys");
     const embed = await call<OfficeEmbedInfo | null>("embed");
     assert.deepEqual(
-      embed && { token: embed.token, embedKey: embed.embedKey },
-      { token, embedKey },
-      "the page embeds the office with the keys it started with",
+      embed && { url: embed.url, error: embed.error, embedKey: embed.embedKey },
+      { url: "/spritecubby/", error: null, embedKey },
+      "the page embeds through Deck with the matching handshake key",
+    );
+
+    assert.ok(
+      embed && !("token" in embed),
+      "the office token stays on the server",
     );
 
     // A key that works is kept: restarting does not change it.

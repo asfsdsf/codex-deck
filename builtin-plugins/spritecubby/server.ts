@@ -41,6 +41,7 @@ import {
   OFFICE_ACTIONS,
   OFFICE_BRIDGE_PLUGIN_ID,
   SPRITECUBBY_PLUGIN_ID,
+  SPRITECUBBY_BASE_PATH,
   checkMatchesSource,
   parseSettings,
   sameCommit,
@@ -962,7 +963,43 @@ export function spritecubbyServer(
       let agentsCache: { at: number; value: OfficeAgentsResponse } | null =
         null;
       let checking: Promise<SourceUpdateCheck> | null = null;
+      let proxyHealth: {
+        port: number;
+        token: string;
+        at: number;
+        supported: boolean;
+      } | null = null;
+      const proxyTarget = async () => {
+        const status = await readStatus(ctx);
+        if (
+          status.phase !== "running" ||
+          status.port === null ||
+          !status.managed
+        )
+          return null;
+        const token = await ctx.secrets.get("office-token");
+        if (!token) return null;
+        if (
+          !proxyHealth ||
+          proxyHealth.port !== status.port ||
+          proxyHealth.token !== token ||
+          Date.now() - proxyHealth.at > 2000
+        ) {
+          const health = await new OfficeClient({ port: status.port, token })
+            .health()
+            .catch(() => null);
+          proxyHealth = {
+            port: status.port,
+            token,
+            at: Date.now(),
+            supported: health?.basePath === SPRITECUBBY_BASE_PATH,
+          };
+        }
+        return proxyHealth.supported ? { port: status.port, token } : null;
+      };
       const service = {
+        // Server-only: deliberately absent from the browser's exposed methods.
+        proxyTarget,
         async state(): Promise<SpriteCubbyState> {
           const settings = await readSettings(ctx);
           const check = (
@@ -1054,7 +1091,10 @@ export function spritecubbyServer(
             return null;
           return {
             port: status.port,
-            token: await ensureSecret(ctx, "office-token"),
+            url: SPRITECUBBY_BASE_PATH,
+            error: (await proxyTarget())
+              ? null
+              : "Update and restart SpriteCubby to enable access through Codex Deck.",
             embedKey: await ensureSecret(ctx, "embed-key"),
           };
         },

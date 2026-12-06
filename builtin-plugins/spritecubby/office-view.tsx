@@ -31,7 +31,6 @@ import {
 } from "./ui-parts";
 
 export const SETTINGS_ID = "spritecubby";
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 /** A centered card for every state that is not the running office. */
 function Card({
@@ -254,16 +253,11 @@ function Failed({
 /** Why this browser cannot show the frame, when it cannot. */
 function frameBlocker(
   context: DeckContext,
-  status: OfficeStatus,
-  settings: SpriteCubbySettings,
+  embed: OfficeEmbedInfo,
 ): string | null {
   if (context.connection === "remote")
     return "Codex Deck is open through its remote server, which cannot carry the office. Open Codex Deck directly (on its machine or network) to see SpriteCubby.";
-  if (location.protocol === "https:")
-    return `Codex Deck is served over HTTPS here, and the office on port ${status.port} speaks plain HTTP, which a secure page cannot frame. Open it in a new tab instead.`;
-  if (settings.network === "local" && !LOOPBACK.has(location.hostname))
-    return "The office listens on Codex Deck's machine only. To open it from this device, set “Who can open it” to every device in SpriteCubby's settings.";
-  return null;
+  return embed.error;
 }
 
 function Running({
@@ -287,9 +281,9 @@ function Running({
   const frameState = useFrame(store);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [generation, setGeneration] = useState(0);
-  const origin = `${location.protocol}//${location.hostname}:${embed.port}`;
-  const src = `${origin}/?token=${encodeURIComponent(embed.token)}`;
-  const blocker = frameBlocker(context, status, settings);
+  const src = new URL(embed.url, location.href).href;
+  const origin = new URL(src).origin;
+  const blocker = frameBlocker(context, embed);
   useEffect(() => {
     const frame = frameRef.current;
     if (!frame || blocker) return;
