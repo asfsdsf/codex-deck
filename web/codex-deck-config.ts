@@ -4,6 +4,10 @@ import {
   isConversationHoverSetting,
   type ConversationHoverConfig,
 } from "../api/conversation-hover-settings";
+import {
+  isTranslationBackend,
+  type TranslationBackend,
+} from "../api/translation-settings";
 
 export interface EditableCodexHome {
   id: string;
@@ -27,11 +31,39 @@ export interface EditableProxyConfig {
   noProxy: string;
 }
 
-export interface EditableCodexDeckConfig {
+/** The translation keys, as Main and Current home settings edit them. */
+export interface EditableTranslationConfig {
+  /** Empty when the file does not set `translation_backend`. */
+  translationBackend: TranslationBackend | "";
+  translationCommand: string;
+  translationProvider: string;
+  translationPrompt: string;
+}
+
+export function emptyTranslationConfig(): EditableTranslationConfig {
+  return {
+    translationBackend: "",
+    translationCommand: "",
+    translationProvider: "",
+    translationPrompt: "",
+  };
+}
+
+function pickTranslationConfig(
+  config: EditableTranslationConfig,
+): EditableTranslationConfig {
+  return {
+    translationBackend: config.translationBackend,
+    translationCommand: config.translationCommand,
+    translationProvider: config.translationProvider,
+    translationPrompt: config.translationPrompt,
+  };
+}
+
+export interface EditableCodexDeckConfig extends EditableTranslationConfig {
   port: string;
   dev: boolean | null;
   open: boolean | null;
-  translationCommand: string;
   proxy: EditableProxyConfig;
   conversationHover: ConversationHoverConfig;
   codexHomes: EditableCodexHome[];
@@ -80,7 +112,7 @@ export function createEmptyCodexDeckConfig(): EditableCodexDeckConfig {
     port: "",
     dev: null,
     open: null,
-    translationCommand: "",
+    ...emptyTranslationConfig(),
     proxy: emptyProxyConfig(),
     conversationHover: {},
     codexHomes: [],
@@ -97,7 +129,10 @@ export function readCodexDeckConfigForm(
     port: config.port === undefined ? "" : String(config.port),
     dev: config.dev ?? null,
     open: config.open ?? null,
+    translationBackend: config.translationBackend ?? "",
     translationCommand: config.translationCommand ?? "",
+    translationProvider: config.translationProvider ?? "",
+    translationPrompt: config.translationPrompt ?? "",
     proxy: { ...emptyProxyConfig(), ...config.proxy },
     conversationHover: { ...config.conversationHover },
     codexHomes: Object.entries(config.codexHomes ?? {}).map(([id, home]) => ({
@@ -251,6 +286,15 @@ export function parseCodexDeckConfigContent(
       } else if (key === "translation_command") {
         config.translationCommand =
           parseTomlString(rawValue) ?? config.translationCommand;
+      } else if (key === "translation_backend") {
+        const value = parseTomlString(rawValue)?.trim();
+        if (isTranslationBackend(value)) config.translationBackend = value;
+      } else if (key === "translation_provider") {
+        config.translationProvider =
+          parseTomlString(rawValue)?.trim() ?? config.translationProvider;
+      } else if (key === "translation_prompt") {
+        config.translationPrompt =
+          parseTomlString(rawValue) ?? config.translationPrompt;
       }
       continue;
     }
@@ -386,8 +430,7 @@ function createHomeSection(home: EditableCodexHome): TomlSection {
 }
 
 /** The settings an additional Codex home's own file may set. */
-export interface EditableCodexHomeConfig {
-  translationCommand: string;
+export interface EditableCodexHomeConfig extends EditableTranslationConfig {
   proxy: EditableProxyConfig;
 }
 
@@ -396,7 +439,7 @@ export function readCodexHomeConfigForm(
 ): EditableCodexHomeConfig {
   const config = parseCodexDeckConfigContent(content);
   return {
-    translationCommand: config.translationCommand,
+    ...pickTranslationConfig(config),
     proxy: config.proxy,
   };
 }
@@ -408,7 +451,7 @@ export function updateCodexHomeConfigContent(
 ): string {
   return updateCodexDeckConfigContent(content, {
     ...parseCodexDeckConfigContent(content),
-    translationCommand: settings.translationCommand,
+    ...pickTranslationConfig(settings),
     proxy: settings.proxy,
   });
 }
@@ -423,7 +466,12 @@ export function updateCodexDeckConfigContent(
     port: config.port.trim() || undefined,
     dev: config.dev === null ? undefined : String(config.dev),
     open: config.open === null ? undefined : String(config.open),
+    translation_backend: config.translationBackend
+      ? serializeTomlString(config.translationBackend)
+      : undefined,
     translation_command: optionalString(config.translationCommand),
+    translation_provider: optionalString(config.translationProvider.trim()),
+    translation_prompt: optionalString(config.translationPrompt),
   });
 
   const proxyValues: Record<string, string | undefined> = {};

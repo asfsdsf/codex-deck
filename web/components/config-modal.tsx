@@ -9,6 +9,7 @@ import {
   StatusBadge,
 } from "./settings-fields";
 import {
+  NOT_SET_IN_MAIN_SETTINGS,
   ProxySettingsSection,
   TranslationSettingsSection,
 } from "./runtime-settings-sections";
@@ -101,8 +102,6 @@ interface ConfigModalProps {
 /** Main settings, or the selected Codex home's own settings. */
 type SettingsScope = "main" | "home";
 
-const NOT_SET_IN_MAIN_SETTINGS = "Not set in Main settings";
-
 type ConfigSection =
   | "general"
   | "hover"
@@ -140,7 +139,7 @@ const SECTIONS: Array<{
   { id: "advanced", label: "Advanced", icon: Code2 },
 ];
 
-/** The selected home's translation_command and [proxy]. */
+/** The selected home's translation_* keys and [proxy]. */
 const HOME_OVERRIDE_SECTIONS: typeof SECTIONS = [
   { id: "home-translation", label: "Translation", icon: Languages },
   { id: "home-proxy", label: "Proxy", icon: Network },
@@ -1113,11 +1112,12 @@ export default function ConfigModal(props: ConfigModalProps) {
 
                 {activeSection === "translation" ? (
                   <TranslationSettingsSection
-                    value={config.translationCommand}
-                    onChange={(translationCommand) =>
-                      updateStructuredConfig({ ...config, translationCommand })
+                    value={config}
+                    onChange={(translation) =>
+                      updateStructuredConfig({ ...config, ...translation })
                     }
                     disabled={disabled}
+                    providers={props.providers ?? []}
                     scopeWarning={mainScopeWarning("translation")}
                   />
                 ) : null}
@@ -1135,18 +1135,16 @@ export default function ConfigModal(props: ConfigModalProps) {
 
                 {activeSection === "home-translation" && homeEditor.settings ? (
                   <TranslationSettingsSection
-                    value={homeEditor.settings.translationCommand}
-                    onChange={(translationCommand) =>
+                    value={homeEditor.settings}
+                    onChange={(translation) =>
                       homeEditor.setSettings({
                         ...homeEditor.settings!,
-                        translationCommand,
+                        ...translation,
                       })
                     }
                     disabled={homeDisabled}
-                    placeholder={
-                      homeMainSettings?.translationCommand ??
-                      NOT_SET_IN_MAIN_SETTINGS
-                    }
+                    providers={props.providers ?? []}
+                    mainSettings={homeMainSettings ?? {}}
                     scopeWarning={homeScopeWarning("translation")}
                   />
                 ) : null}

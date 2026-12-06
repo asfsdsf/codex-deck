@@ -849,7 +849,11 @@ export interface CodexDeckConfigFileResponse {
 /** The settings an additional Codex home's own file may set. */
 export type CodexDeckHomeSettings = Pick<
   CodexDeckConfig,
-  "translationCommand" | "proxy"
+  | "translationBackend"
+  | "translationCommand"
+  | "translationProvider"
+  | "translationPrompt"
+  | "proxy"
 >;
 
 /** An additional Codex home's own `codex-deck/config.toml`. */

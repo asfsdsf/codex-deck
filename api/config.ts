@@ -7,6 +7,10 @@ import {
   isConversationHoverSetting,
   type ConversationHoverConfig,
 } from "./conversation-hover-settings";
+import {
+  isTranslationBackend,
+  type TranslationConfig,
+} from "./translation-settings";
 
 export interface CodexDeckRemoteConfig {
   serverUrl?: string;
@@ -29,12 +33,11 @@ export interface CodexDeckProxyConfig {
   noProxy?: string;
 }
 
-export interface CodexDeckConfig {
+export interface CodexDeckConfig extends TranslationConfig {
   port?: number;
   dir?: string;
   dev?: boolean;
   open?: boolean;
-  translationCommand?: string;
   proxy?: CodexDeckProxyConfig;
   conversationHover?: ConversationHoverConfig;
   codexHomes?: Record<string, CodexDeckHomeConfig>;
@@ -222,6 +225,27 @@ function assignTopLevel(
       }
       break;
     }
+    case "translation_backend": {
+      const value = parseTomlString(rawValue)?.trim();
+      if (isTranslationBackend(value)) {
+        config.translationBackend = value;
+      }
+      break;
+    }
+    case "translation_provider": {
+      const value = parseTomlString(rawValue)?.trim();
+      if (value) {
+        config.translationProvider = value;
+      }
+      break;
+    }
+    case "translation_prompt": {
+      const value = parseTomlString(rawValue);
+      if (value?.trim()) {
+        config.translationPrompt = value;
+      }
+      break;
+    }
     default:
       break;
   }
@@ -308,8 +332,8 @@ export function resolveMainCodexHome(input: {
 /**
  * Lists the keys a Codex home's own `codex-deck/config.toml` sets but may not
  * control. No config file selects the main home (`dir`). An additional
- * home's file only sets `translation_command` and `[proxy]`; everything else
- * comes from the main config.
+ * home's file only sets the `translation_*` keys and `[proxy]`; everything
+ * else comes from the main config.
  */
 export function getIgnoredHomeConfigKeys(
   config: CodexDeckConfig,
@@ -340,7 +364,7 @@ export function describeIgnoredHomeConfigKeys(
   const hint =
     scope === "main"
       ? "Set the main Codex home with --dir or CODEX_HOME."
-      : "An additional Codex home's file only sets translation_command and [proxy].";
+      : "An additional Codex home's file only sets the translation_* keys and [proxy].";
   return `Ignoring ${keys.join(", ")} in ${path}. ${hint}`;
 }
 

@@ -123,6 +123,63 @@ function completionRequest(
     body: { model: provider.model, reasoning_effort: effort, messages, stream },
   };
 }
+type ChatMessage = { role: string; content: string };
+
+/**
+ * Streams a Chat Completions reply, falling back to one JSON reply when the
+ * provider cannot stream. Throws when the request cannot be read.
+ */
+async function requestChatCompletion(
+  provider: LlmProviderInput,
+  messages: ChatMessage[],
+  options: {
+    effort?: string;
+    signal: AbortSignal;
+    onThinking?: (thinking: string) => Promise<void>;
+    onContent?: (content: string) => void;
+  },
+): Promise<
+  | { ok: false; status: number }
+  | { ok: true; content: string; thinking: string }
+> {
+  const request = (stream: boolean) => {
+    const { url, headers, body } = completionRequest(
+      provider,
+      messages,
+      stream,
+      options.effort,
+    );
+    return fetch(url, {
+      method: "POST",
+      redirect: "error",
+      signal: options.signal,
+      headers,
+      body: JSON.stringify(body),
+    });
+  };
+  let response = await request(true);
+  if ([400, 406, 422, 501].includes(response.status)) {
+    // A provider can support Chat Completions without implementing streaming.
+    const reason = await response.text();
+    if (
+      /stream/i.test(reason) ||
+      response.status === 406 ||
+      response.status === 501
+    )
+      response = await request(false);
+  }
+  if (!response.ok) {
+    if (!response.bodyUsed) await response.body?.cancel();
+    return { ok: false, status: response.status };
+  }
+  const { content, thinking } = await readChatCompletion(
+    response,
+    options.onThinking ?? (async () => {}),
+    options.onContent,
+  );
+  return { ok: true, content, thinking };
+}
+
 // Providers created before settings were editable have no revision on disk.
 const INITIAL_REVISION = "initial";
 
@@ -424,6 +481,65 @@ export class LlmConversations {
     return { status, content };
   }
 
+  /**
+   * Translates `text` with a provider's model and reasoning effort, using
+   * `instructions` as the system prompt. Each call is a fresh one-turn
+   * conversation, and nothing is saved to the provider's history.
+   */
+  async translate(input: {
+    providerId: string;
+    instructions: string;
+    text: string;
+    onProgress?: (text: string) => void;
+    signal?: AbortSignal;
+  }): Promise<string> {
+    const id = input.providerId.startsWith("llm:")
+      ? input.providerId.slice(4)
+      : input.providerId;
+    let provider: StoredProvider;
+    try {
+      provider = await this.provider(id);
+    } catch (error) {
+      if (error instanceof HTTPException && error.status === 404)
+        throw new Error(
+          "The chat provider chosen for translation no longer exists. Choose another one in Settings → Translation.",
+        );
+      throw error;
+    }
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const signal = input.signal
+      ? AbortSignal.any([input.signal, timeout])
+      : timeout;
+    let reply: Awaited<ReturnType<typeof requestChatCompletion>>;
+    try {
+      reply = await requestChatCompletion(
+        provider,
+        [
+          ...(input.instructions.trim()
+            ? [{ role: "system", content: input.instructions }]
+            : []),
+          { role: "user", content: input.text },
+        ],
+        { signal, onContent: input.onProgress },
+      );
+    } catch {
+      if (input.signal?.aborted) throw new Error("Translation was stopped.");
+      throw new Error(
+        timeout.aborted
+          ? "The translation provider timed out."
+          : "Could not read a reply from the translation provider. Check its API URL and connection.",
+      );
+    }
+    if (!reply.ok)
+      throw new Error(
+        `The translation provider returned HTTP ${reply.status}.`,
+      );
+    const translated = reply.content.trim();
+    if (!translated)
+      throw new Error("The translation provider returned an empty reply.");
+    return translated;
+  }
+
   private async providerAtRevision(id: string, revision: unknown) {
     const current = await this.provider(id);
     if (revision !== (current.revision ?? INITIAL_REVISION)) {
@@ -620,49 +736,21 @@ export class LlmConversations {
     messages.push({ role: "user", content: turn.user });
     let result: Pick<LlmTurn, "assistant" | "error">;
     try {
-      const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-      const request = (stream: boolean) => {
-        const { url, headers, body } = completionRequest(
-          provider,
-          messages,
-          stream,
-          turn.reasoningEffort,
-        );
-        return fetch(url, {
-          method: "POST",
-          redirect: "error",
-          signal,
-          headers,
-          body: JSON.stringify(body),
-        });
-      };
-      let response = await request(true);
-      if ([400, 406, 422, 501].includes(response.status)) {
-        // A provider can support Chat Completions without implementing streaming.
-        const reason = await response.text();
-        if (
-          /stream/i.test(reason) ||
-          response.status === 406 ||
-          response.status === 501
-        )
-          response = await request(false);
-      }
-      if (!response.ok) {
-        if (!response.bodyUsed) await response.body?.cancel();
-        result = { error: "Provider returned HTTP " + response.status + "." };
+      const reply = await requestChatCompletion(provider, messages, {
+        effort: turn.reasoningEffort,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        onThinking: async (partial) => {
+          turn.thinking = partial;
+          await writeJson(path, turn);
+        },
+      });
+      if (!reply.ok) {
+        result = { error: "Provider returned HTTP " + reply.status + "." };
       } else {
-        const { content, thinking } = await readChatCompletion(
-          response,
-          async (partial) => {
-            turn.thinking = partial;
-            await writeJson(path, turn);
-          },
-        );
-        if (thinking.trim()) turn.thinking = thinking;
-        result =
-          typeof content === "string" && content.trim()
-            ? { assistant: content }
-            : { error: "The provider returned an empty or unsupported reply." };
+        if (reply.thinking.trim()) turn.thinking = reply.thinking;
+        result = reply.content.trim()
+          ? { assistant: reply.content }
+          : { error: "The provider returned an empty or unsupported reply." };
       }
     } catch {
       result = {

@@ -9,6 +9,7 @@ import {
   translateText,
   TranslationUnavailableError,
 } from "../../builtin-plugins/translation/translation";
+import { DEFAULT_TRANSLATION_PROMPT } from "../../api/translation-settings";
 
 test("expandTranslationCommand substitutes shell-escaped values", () => {
   const expanded = expandTranslationCommand(
@@ -150,6 +151,86 @@ test("translateText is unavailable without a command on non-macOS platforms", as
       assert.ok(error instanceof TranslationUnavailableError);
       return true;
     },
+  );
+});
+
+test("translateText sends each chunk to the chosen chat provider with the prompt", async () => {
+  const calls: { providerId: string; instructions: string; text: string }[] =
+    [];
+  const progress: string[] = [];
+  const translated = await translateText({
+    text: "hello",
+    inputLang: "en",
+    outputLang: "zh",
+    backend: "provider",
+    // A command is kept but not used once a provider is chosen.
+    command: "printf command",
+    provider: "llm:provider",
+    prompt: "Translate.",
+    platform: "linux",
+    translateWithProvider: async ({ onProgress, ...input }) => {
+      calls.push(input as (typeof calls)[number]);
+      onProgress?.("你");
+      return "你好";
+    },
+    onProgress: (text) => progress.push(text),
+  });
+  assert.equal(translated, "你好");
+  assert.deepEqual(calls, [
+    {
+      providerId: "llm:provider",
+      instructions: "Translate.",
+      text: "hello",
+      signal: undefined,
+    },
+  ]);
+  assert.deepEqual(progress, ["你"]);
+
+  // A blank prompt uses the default one.
+  await translateText({
+    text: "hello",
+    inputLang: "en",
+    outputLang: "zh",
+    backend: "provider",
+    provider: "llm:provider",
+    prompt: "  ",
+    translateWithProvider: async (input) => {
+      assert.equal(input.instructions, DEFAULT_TRANSLATION_PROMPT);
+      return "ok";
+    },
+  });
+});
+
+test("translateText reports a chosen backend that is not set up", async () => {
+  const unavailable = (error: unknown) =>
+    error instanceof TranslationUnavailableError;
+  const base = { text: "hello", inputLang: "en", outputLang: "zh" };
+  await assert.rejects(
+    translateText({ ...base, backend: "command", command: " " }),
+    (error) =>
+      unavailable(error) && /translation_command is empty/.test(`${error}`),
+  );
+  await assert.rejects(
+    translateText({
+      ...base,
+      backend: "provider",
+      translateWithProvider: async () => "unused",
+    }),
+    (error) => unavailable(error) && /none is chosen/.test(`${error}`),
+  );
+  await assert.rejects(
+    translateText({ ...base, backend: "provider", provider: "llm:provider" }),
+    unavailable,
+  );
+  // macOS built-in ignores a configured command when it is chosen.
+  await assert.rejects(
+    translateText({
+      ...base,
+      backend: "macos",
+      command: "printf command",
+      platform: "linux",
+    }),
+    (error) => unavailable(error) && /Settings → Translation/.test(`${error}`),
   );
 });
 

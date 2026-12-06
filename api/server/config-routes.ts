@@ -63,12 +63,18 @@ const CONFIG_CONFLICT_ERROR =
 export function pickCodexDeckHomeSettings(
   config: CodexDeckConfig,
 ): CodexDeckHomeSettings {
-  return {
-    ...(config.translationCommand !== undefined
-      ? { translationCommand: config.translationCommand }
-      : {}),
-    ...(config.proxy ? { proxy: config.proxy } : {}),
-  };
+  const settings: CodexDeckHomeSettings = {};
+  for (const key of [
+    "translationBackend",
+    "translationCommand",
+    "translationProvider",
+    "translationPrompt",
+  ] as const) {
+    if (config[key] !== undefined)
+      Object.assign(settings, { [key]: config[key] });
+  }
+  if (config.proxy) settings.proxy = config.proxy;
+  return settings;
 }
 
 async function readWriteRequest(
@@ -178,8 +184,8 @@ export function registerConfigRoutes(
     }
   });
 
-  // An additional home's own codex-deck/config.toml. Only its
-  // translation_command and [proxy] apply; the rest come from the main config.
+  // An additional home's own codex-deck/config.toml. Only its translation_*
+  // keys and [proxy] apply; the rest come from the main config.
   const resolveHome = (
     homeId: string,
   ):

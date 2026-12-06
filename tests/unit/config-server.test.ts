@@ -176,7 +176,7 @@ test("home config routes read and save an additional home's own file", async () 
       proxy: { httpProxy: "http://main:1" },
     });
     assert.deepEqual(loaded.warnings, [
-      `Ignoring port in ${workPath}. An additional Codex home's file only sets translation_command and [proxy].`,
+      `Ignoring port in ${workPath}. An additional Codex home's file only sets the translation_* keys and [proxy].`,
     ]);
 
     const savedContent = 'port = 1234\ntranslation_command = "work-cmd-2"\n';

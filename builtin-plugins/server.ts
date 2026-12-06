@@ -19,6 +19,8 @@ import { spritecubbyServer } from "./spritecubby/server";
 import type { BridgeHome, CodexDriveDeps } from "./spritecubby/bridge";
 import { terminalServer } from "./terminal/server";
 import { registerTranslationRoutes } from "./translation/server";
+import type { ProviderTranslator } from "./translation/translation";
+import type { TranslationSettings } from "../api/translation-settings";
 import { turnChangesServer } from "./turn-changes/server";
 import { registerFeatureRoutes as usage } from "./usage/server";
 import { workflowServer } from "./workflow/server";
@@ -27,6 +29,10 @@ export interface BuiltinServerOptions {
   /** Subscribe the server to app-server events before a route reads live state. */
   subscribe?: () => void;
   getTranslationCommand?: () => string | undefined;
+  /** The translation backend and its settings, read on every translation. */
+  getTranslationSettings?: () => TranslationSettings;
+  /** Sends a translation to a Codex Deck chat provider. */
+  translateWithProvider?: ProviderTranslator;
   /** This Codex Deck's local address (for the browser extension's side panel). */
   deckUrl?: () => string | null;
   /** Backends of the pane built-ins; without them those built-ins are client-only. */
@@ -77,6 +83,8 @@ export function builtinServerDefinitions(
       apply(ctx) {
         registerTranslationRoutes(ctx.routes, {
           getTranslationCommand: options.getTranslationCommand,
+          getTranslationSettings: options.getTranslationSettings,
+          translateWithProvider: options.translateWithProvider,
           signal: ctx.signal,
         });
       },

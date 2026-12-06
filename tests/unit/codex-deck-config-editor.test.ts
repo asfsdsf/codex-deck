@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyCodexDeckConfigFormChanges,
+  emptyTranslationConfig,
   parseCodexDeckConfigContent,
   readCodexDeckConfigForm,
   readCodexHomeConfigForm,
@@ -146,7 +147,10 @@ test("config editor parses every supported Codex Deck setting", () => {
       'dir = "/data/main"',
       "dev = true",
       "open = false",
+      'translation_backend = "command"',
       'translation_command = "translate $PROMPT"',
+      'translation_provider = "llm:provider"',
+      'translation_prompt = "Translate."',
       "",
       "[proxy]",
       'http_proxy = "http://127.0.0.1:7890"',
@@ -172,7 +176,10 @@ test("config editor parses every supported Codex Deck setting", () => {
     port: "13000",
     dev: true,
     open: false,
+    translationBackend: "command",
     translationCommand: "translate $PROMPT",
+    translationProvider: "llm:provider",
+    translationPrompt: "Translate.",
     proxy: {
       httpProxy: "http://127.0.0.1:7890",
       httpsProxy: "http://127.0.0.1:7890",
@@ -298,23 +305,59 @@ test("current home settings edit only translation and proxy in the home file", (
     "",
   ].join("\n");
   assert.deepEqual(readCodexHomeConfigForm(content), {
+    ...emptyTranslationConfig(),
     translationCommand: "old",
     proxy: { httpProxy: "http://old:1", httpsProxy: "", noProxy: "localhost" },
   });
 
   const next = updateCodexHomeConfigContent(content, {
-    translationCommand: "",
+    ...emptyTranslationConfig(),
     proxy: { httpProxy: "http://new:2", httpsProxy: "", noProxy: "localhost" },
   });
   assert.match(next, /^# work home$/m);
   assert.match(next, /^port = 1234$/m);
   assert.doesNotMatch(next, /translation_command/);
   assert.deepEqual(readCodexHomeConfigForm(next), {
-    translationCommand: "",
+    ...emptyTranslationConfig(),
     proxy: { httpProxy: "http://new:2", httpsProxy: "", noProxy: "localhost" },
   });
   assert.equal(
     updateCodexHomeConfigContent(content, readCodexHomeConfigForm(content)),
     content,
   );
+});
+
+test("translation settings round-trip the backend, provider and a multi-line prompt", () => {
+  const content = 'port = 13000\ntranslation_command = "cmd $PROMPT"\n';
+  const previous = parseCodexDeckConfigContent(content);
+  assert.equal(previous.translationBackend, "");
+  const next = {
+    ...previous,
+    translationBackend: "provider" as const,
+    translationProvider: "llm:0f6c8c4e-62d4-4b8f-9b0b-3f5b0b0e7a11",
+    translationPrompt: 'Translate "this".\n\tKeep Markdown.',
+  };
+  const updated = updateCodexDeckConfigContent(
+    content,
+    applyCodexDeckConfigFormChanges(previous, previous, next),
+  );
+  assert.equal(
+    updated,
+    [
+      "port = 13000",
+      'translation_command = "cmd $PROMPT"',
+      'translation_backend = "provider"',
+      'translation_provider = "llm:0f6c8c4e-62d4-4b8f-9b0b-3f5b0b0e7a11"',
+      'translation_prompt = "Translate \\"this\\".\\n\\tKeep Markdown."',
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(parseCodexDeckConfigContent(updated), next);
+
+  // A home that goes back to Main settings drops every translation key.
+  const home = updateCodexHomeConfigContent(updated, {
+    ...readCodexHomeConfigForm(updated),
+    ...emptyTranslationConfig(),
+  });
+  assert.equal(home, "port = 13000\n");
 });

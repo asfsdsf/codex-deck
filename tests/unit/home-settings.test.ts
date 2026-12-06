@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { EditableCodexHomeConfig } from "../../web/codex-deck-config";
+import {
+  emptyTranslationConfig,
+  type EditableCodexHomeConfig,
+} from "../../web/codex-deck-config";
 import { isHomeSettingSet } from "../../web/home-settings";
 
 function homeSettings(
   overrides: Partial<EditableCodexHomeConfig> = {},
 ): EditableCodexHomeConfig {
   return {
-    translationCommand: "",
+    ...emptyTranslationConfig(),
     proxy: { httpProxy: "", httpsProxy: "", noProxy: "" },
     ...overrides,
   };
@@ -26,6 +29,17 @@ test("a home sets a setting only with a non-blank value", () => {
     ),
     true,
   );
+  // Choosing a backend or provider, or a prompt, sets the home's translation.
+  for (const overrides of [
+    { translationBackend: "macos" },
+    { translationProvider: "llm:provider" },
+    { translationPrompt: "Translate." },
+  ] as const) {
+    assert.equal(
+      isHomeSettingSet("translation", homeSettings(overrides)),
+      true,
+    );
+  }
 
   assert.equal(isHomeSettingSet("proxy", homeSettings()), false);
   assert.equal(

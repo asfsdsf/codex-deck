@@ -6,15 +6,24 @@ import type {
   TranslateTextResponse,
   TranslateTextProgress,
 } from "../../api/storage";
-import { TranslationUnavailableError, translateText } from "./translation";
+import {
+  TranslationUnavailableError,
+  translateText,
+  type ProviderTranslator,
+} from "./translation";
+import type { TranslationSettings } from "../../api/translation-settings";
 import { responseStatusForError, toErrorMessage } from "../../api/server/utils";
 
 const DEFAULT_INPUT_LANG = "en";
 const DEFAULT_OUTPUT_LANG = "zh";
 
 export interface TranslationRouteOptions {
+  /** A fixed command, for callers without config files. */
   translationCommand?: string;
   getTranslationCommand?: () => string | undefined;
+  /** Read on every translation; wins over the command options. */
+  getTranslationSettings?: () => TranslationSettings;
+  translateWithProvider?: ProviderTranslator;
   signal?: AbortSignal;
 }
 
@@ -107,13 +116,24 @@ export function registerTranslationRoutes(
       }
       // Accept full history exports, including requests from older browser
       // bundles. translateText bounds each backend invocation with chunking.
+      const settings = options.getTranslationSettings?.();
       const translationOptions = {
         signal: options.signal,
         text: body.text,
         inputLang: body.inputLang?.trim() || DEFAULT_INPUT_LANG,
         outputLang: body.outputLang?.trim() || DEFAULT_OUTPUT_LANG,
-        command:
-          options.getTranslationCommand?.() ?? options.translationCommand,
+        ...(settings
+          ? {
+              backend: settings.backend,
+              command: settings.command,
+              provider: settings.provider,
+              prompt: settings.prompt,
+            }
+          : {
+              command:
+                options.getTranslationCommand?.() ?? options.translationCommand,
+            }),
+        translateWithProvider: options.translateWithProvider,
       };
       if (body.stream) {
         // Keep active jobs safe for concurrent callers and bound retained output.

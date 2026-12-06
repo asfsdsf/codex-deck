@@ -4,6 +4,10 @@ import { existsSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { translateTextInChunks } from "./translation-chunks";
+import {
+  DEFAULT_TRANSLATION_PROMPT,
+  type TranslationBackend,
+} from "../../api/translation-settings";
 
 const COMMAND_TIMEOUT_MS = 120_000;
 const MACOS_RUN_TIMEOUT_MS = 60_000;
@@ -18,26 +22,49 @@ export class TranslationUnavailableError extends Error {
   }
 }
 
+/** Sends one chunk to a Codex Deck chat provider and returns its reply. */
+export type ProviderTranslator = (input: {
+  providerId: string;
+  /** The system prompt. */
+  instructions: string;
+  text: string;
+  onProgress?: (text: string) => void;
+  signal?: AbortSignal;
+}) => Promise<string>;
+
 export interface TranslateTextOptions {
   text: string;
   inputLang: string;
   outputLang: string;
-  /** `translation_command` from the config file; wins over macOS built-in. */
+  /**
+   * Which backend translates. Defaults to `command` when one is given,
+   * otherwise macOS built-in.
+   */
+  backend?: TranslationBackend;
+  /** `translation_command` from the config file. */
   command?: string;
-  /** Receives accumulated stdout as the translation backend produces it. */
+  /** `translation_provider`: a chat provider id (`llm:<uuid>`). */
+  provider?: string;
+  /** `translation_prompt`: the provider's system prompt. */
+  prompt?: string;
+  /** Sends a chunk to a chat provider; without it, providers are unavailable. */
+  translateWithProvider?: ProviderTranslator;
+  /** Receives accumulated output as the translation backend produces it. */
   onProgress?: (text: string) => void;
   signal?: AbortSignal;
   /** Injectable for tests; defaults to `process.platform`. */
   platform?: NodeJS.Platform;
 }
 
+const CHOOSE_BACKEND_HINT =
+  "Choose a translation command or chat provider in Settings → Translation, or set translation_backend in the codex-deck config.toml.";
+
 /**
- * Translates `text` from `inputLang` to `outputLang`.
- *
- * Backend selection:
- * 1. `command` (translation_command config) — any platform, wins on macOS.
- * 2. macOS built-in Translation framework (darwin only).
- * 3. TranslationUnavailableError otherwise.
+ * Translates `text` from `inputLang` to `outputLang` with the selected
+ * backend: a `translation_command` template (any platform), a Codex Deck chat
+ * provider (any platform), or the macOS built-in Translation framework
+ * (darwin only). Throws TranslationUnavailableError when the backend cannot
+ * serve the request.
  */
 export async function translateText(
   options: TranslateTextOptions,
@@ -48,33 +75,65 @@ export async function translateText(
     throw new Error("text must be a non-empty string");
   }
   const command = options.command?.trim();
-  const platform = options.platform ?? process.platform;
-  if (!command && platform !== "darwin") {
+  const backend = options.backend ?? (command ? "command" : "macos");
+  const translateChunk = selectBackend(backend, options, command);
+  return translateTextInChunks(text, translateChunk, options.onProgress);
+}
+
+function selectBackend(
+  backend: TranslationBackend,
+  options: TranslateTextOptions,
+  command: string | undefined,
+): (chunk: string, onProgress?: (text: string) => void) => Promise<string> {
+  const { inputLang, outputLang, signal } = options;
+  if (backend === "command") {
+    if (!command) {
+      throw new TranslationUnavailableError(
+        "Translation is set to run a command, but translation_command is empty. Enter a command in Settings → Translation.",
+      );
+    }
+    return (chunk, onProgress) =>
+      translateWithCommand(
+        command,
+        chunk,
+        inputLang,
+        outputLang,
+        onProgress,
+        signal,
+      );
+  }
+  if (backend === "provider") {
+    const providerId = options.provider?.trim();
+    const translateWithProvider = options.translateWithProvider;
+    if (!providerId) {
+      throw new TranslationUnavailableError(
+        "Translation is set to use a chat provider, but none is chosen. Choose one in Settings → Translation.",
+      );
+    }
+    if (!translateWithProvider) {
+      throw new TranslationUnavailableError(
+        "Chat provider translation is not available in this Codex Deck process.",
+      );
+    }
+    const instructions = options.prompt?.trim()
+      ? options.prompt
+      : DEFAULT_TRANSLATION_PROMPT;
+    return (chunk, onProgress) =>
+      translateWithProvider({
+        providerId,
+        instructions,
+        text: chunk,
+        onProgress,
+        signal,
+      });
+  }
+  if ((options.platform ?? process.platform) !== "darwin") {
     throw new TranslationUnavailableError(
-      "Translation is not available on this platform. Set translation_command in the codex-deck config.toml to enable translation.",
+      `macOS built-in translation is not available on this platform. ${CHOOSE_BACKEND_HINT}`,
     );
   }
-  return translateTextInChunks(
-    text,
-    (chunk, onProgress) =>
-      command
-        ? translateWithCommand(
-            command,
-            chunk,
-            options.inputLang,
-            options.outputLang,
-            onProgress,
-            options.signal,
-          )
-        : translateWithMacOSBuiltIn(
-            chunk,
-            options.inputLang,
-            options.outputLang,
-            onProgress,
-            options.signal,
-          ),
-    options.onProgress,
-  );
+  return (chunk, onProgress) =>
+    translateWithMacOSBuiltIn(chunk, inputLang, outputLang, onProgress, signal);
 }
 
 /** Wraps a value in single quotes so it is one safe shell word. */
@@ -365,7 +424,7 @@ async function compileMacOSTranslateBinary(): Promise<string> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new TranslationUnavailableError(
-      `Failed to build the macOS built-in translation helper (needs Xcode Command Line Tools). Set translation_command in config.toml to use a custom command instead. Detail: ${message}`,
+      `Failed to build the macOS built-in translation helper (needs Xcode Command Line Tools). Choose a translation command or chat provider in Settings → Translation instead. Detail: ${message}`,
     );
   }
   try {

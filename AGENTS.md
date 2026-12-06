@@ -48,12 +48,12 @@ Run the tests that match the surface you changed:
 Hono framework on Node.js HTTP server. Key modules:
 
 - **`index.ts`** — CLI entry point (Commander.js). Parses `--port`, `--dir`, `--dev`, `--no-open`, and remote-mode flags.
-- **`config.ts`** — Optional TOML config file at `<main home>/codex-deck/config.toml`; a `config.toml` in the daemon's working directory is never read. The main home is `--dir` > `$CODEX_HOME` > `~/.codex`; no config file sets `dir`. Additional-home runtimes read the same main config; only `translation_command` and `[proxy]` come from a home's own file. Option priority: CLI args > `CODEXDECK_*` env vars > config file > built-in defaults.
+- **`config.ts`** — Optional TOML config file at `<main home>/codex-deck/config.toml`; a `config.toml` in the daemon's working directory is never read. The main home is `--dir` > `$CODEX_HOME` > `~/.codex`; no config file sets `dir`. Additional-home runtimes read the same main config; only the `translation_*` keys and `[proxy]` come from a home's own file. Option priority: CLI args > `CODEXDECK_*` env vars > config file > built-in defaults.
 - **`server.ts`** — All Hono routes: session listing, conversation fetching, file diffs/tree/content, terminal runs, SSE streaming, and interactive Codex thread management. Also serves built frontend assets from `dist/web/`.
 - **`storage.ts`** — Reads/parses Codex session data from `~/.codex/` (history.jsonl + per-session .jsonl files). Exports all shared TypeScript interfaces used by both backend and frontend.
 - **`watcher.ts`** — Chokidar-based filesystem watcher with 20ms debounce. Monitors history.jsonl and sessions/ directory, fans out change events for SSE.
 - **`codex-app-server.ts`** — Bridges web UI to `codex app-server` subprocess via RPC for interactive mode (create threads, send messages, interrupt, handle user-input prompts).
-- **`translation.ts`** — Translates message text for `POST /api/translate` (route in `api/server/translation-routes.ts`). Uses the `translation_command` config template when set (any platform, wins on macOS); otherwise the macOS built-in Translation framework via a lazily compiled Swift helper cached under the OS temp dir.
+- **`translation.ts`** — Translates message text for the built-in translation plugin (`builtin-plugins/translation/`, routes at `/api/plugins/codex-deck.translation/routes`). The backend comes from `translation_backend` (`api/translation-settings.ts`): the `translation_command` template, a Codex Deck chat provider (`translation_provider`, with `translation_prompt` as the system prompt, sent through `LlmConversations.translate`), or the macOS built-in Translation framework via a lazily compiled Swift helper cached under the OS temp dir.
 - **`path-utils.ts`** — Backend path normalization.
 
 ### Remote Server Adoption (`server/`, `wire/`)

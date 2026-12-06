@@ -242,10 +242,10 @@ import {
 import {
   loadCodexDeckConfig,
   loadCodexDeckHomeConfig,
-  resolveCodexDeckRuntimeConfig,
   type CodexDeckConfig,
   type CodexDeckMainHomeSource,
 } from "../config";
+import { resolveTranslationSettings } from "../translation-settings";
 import { equalCodexProxyConfig } from "../codex-proxy";
 import { registerConfigRoutes } from "./config-routes";
 import { registerLlmRoutes } from "./llm-routes";
@@ -2131,6 +2131,16 @@ const REMOTE_CONFIG_KEYS = [
   ["pinnedOpaqueServerKey", "remote.pinned_opaque_server_key"],
 ] as const;
 
+/** Every runtime reads these on each translation: no restart. */
+const TRANSLATION_CONFIG_KEYS = [
+  ["translationBackend", "translation_backend"],
+  ["translationCommand", "translation_command"],
+  ["translationProvider", "translation_provider"],
+  ["translationPrompt", "translation_prompt"],
+] as const;
+const isTranslationConfigKey = (key: string) =>
+  TRANSLATION_CONFIG_KEYS.some(([, name]) => name === key);
+
 function getChangedConfigKeys(
   previous: CodexDeckConfig,
   next: CodexDeckConfig,
@@ -2141,8 +2151,10 @@ function getChangedConfigKeys(
       changed.push(key);
     }
   }
-  if (previous.translationCommand !== next.translationCommand) {
-    changed.push("translation_command");
+  for (const [property, key] of TRANSLATION_CONFIG_KEYS) {
+    if (previous[property] !== next[property]) {
+      changed.push(key);
+    }
   }
   if (!equalCodexProxyConfig(previous.proxy, next.proxy)) {
     changed.push("proxy");
@@ -2213,17 +2225,17 @@ export function createServer(options: ServerOptions) {
       )
     : null;
   // Read from the config files on each use, so edits apply without
-  // restarting anything. A home runtime layers its own file's
-  // translation_command over the main config.
-  const getTranslationCommand = () => {
+  // restarting anything. A home runtime layers its own file's translation_*
+  // keys over the main config.
+  const getTranslationSettings = () => {
     const mainCodexHome = options.conversationHoverCodexHome ?? getCodexDir();
     const mainConfig = loadCodexDeckConfig(mainCodexHome).config;
-    return mainCodexHome === getCodexDir()
-      ? mainConfig.translationCommand
-      : resolveCodexDeckRuntimeConfig(
-          mainConfig,
-          loadCodexDeckHomeConfig(getCodexDir()),
-        ).translationCommand;
+    return resolveTranslationSettings(
+      mainConfig,
+      mainCodexHome === getCodexDir()
+        ? {}
+        : loadCodexDeckHomeConfig(getCodexDir()),
+    );
   };
   const daemonUpdater =
     configuredDaemonUpdater ??
@@ -2291,7 +2303,9 @@ export function createServer(options: ServerOptions) {
       : allCodexHomes;
   const pluginServerDefinitions = builtinServerDefinitions({
     subscribe: () => ensureAppServerEventSourceSubscribed(),
-    getTranslationCommand,
+    getTranslationSettings,
+    // Chat providers live in the main home, so every home's runtime can use them.
+    translateWithProvider: (input) => llm.translate(input),
     deckUrl: () => `http://127.0.0.1:${port}`,
     bindHost: () => hostname,
     // An office agent whose CODEX_HOME is one of these runs through that
@@ -3024,15 +3038,13 @@ export function createServer(options: ServerOptions) {
         allCodexHomes.find((home) => home.id === homeId && !home.isMain) ??
         null,
       apply: async (_homeId, previousConfig, nextConfig) => {
-        // The home's runtime reads translation_command on each use.
+        // The home's runtime reads translation_* on each use.
         const changedKeys = getChangedConfigKeys(
           previousConfig,
           nextConfig,
-        ).filter((key) => key === "translation_command" || key === "proxy");
+        ).filter((key) => isTranslationConfigKey(key) || key === "proxy");
         return {
-          appliedKeys: changedKeys.filter(
-            (key) => key === "translation_command",
-          ),
+          appliedKeys: changedKeys.filter(isTranslationConfigKey),
           restartRequiredKeys: changedKeys.filter((key) => key === "proxy"),
           homes: await listOrigins(),
           mainHomeId: MAIN_CODEX_HOME_ID,
@@ -3048,10 +3060,8 @@ export function createServer(options: ServerOptions) {
         appliedKeys.push("conversation_hover");
       }
 
-      // Every runtime reads translation_command on each use.
-      if (changedKeys.includes("translation_command")) {
-        appliedKeys.push("translation_command");
-      }
+      // Every runtime reads translation_* on each use.
+      appliedKeys.push(...changedKeys.filter(isTranslationConfigKey));
 
       if (changedKeys.includes("codex_homes")) {
         await rebuildCodexHomes(nextConfig);

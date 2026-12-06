@@ -22,6 +22,10 @@ import {
   resolveMainCodexHome,
   writeCodexDeckHomeConfigFile,
 } from "../../api/config";
+import {
+  DEFAULT_TRANSLATION_PROMPT,
+  resolveTranslationSettings,
+} from "../../api/translation-settings";
 
 function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), "codex-deck-config-test-"));
@@ -130,6 +134,80 @@ test("parseConfigToml parses translation_command", () => {
   assert.equal(
     parseConfigToml("translation_command = nope").translationCommand,
     undefined,
+  );
+});
+
+test("parseConfigToml parses the translation backend, provider and prompt", () => {
+  const config = parseConfigToml(
+    [
+      'translation_backend = "provider"',
+      'translation_provider = " llm:0f6c8c4e-62d4-4b8f-9b0b-3f5b0b0e7a11 "',
+      'translation_prompt = "Translate.\\nKeep Markdown."',
+    ].join("\n"),
+  );
+  assert.equal(config.translationBackend, "provider");
+  assert.equal(
+    config.translationProvider,
+    "llm:0f6c8c4e-62d4-4b8f-9b0b-3f5b0b0e7a11",
+  );
+  assert.equal(config.translationPrompt, "Translate.\nKeep Markdown.");
+
+  // Unknown backends and blank values are ignored.
+  const ignored = parseConfigToml(
+    'translation_backend = "deepl"\ntranslation_provider = " "\ntranslation_prompt = ""',
+  );
+  assert.equal(ignored.translationBackend, undefined);
+  assert.equal(ignored.translationProvider, undefined);
+  assert.equal(ignored.translationPrompt, undefined);
+});
+
+test("translation settings pick a home's backend, else the main one, else macOS", () => {
+  const provider = "llm:0f6c8c4e-62d4-4b8f-9b0b-3f5b0b0e7a11";
+  assert.deepEqual(resolveTranslationSettings({}), {
+    backend: "macos",
+    prompt: DEFAULT_TRANSLATION_PROMPT,
+  });
+  // Without translation_backend, a provider wins over a command.
+  assert.equal(
+    resolveTranslationSettings({ translationCommand: "cmd" }).backend,
+    "command",
+  );
+  assert.equal(
+    resolveTranslationSettings({
+      translationCommand: "cmd",
+      translationProvider: provider,
+    }).backend,
+    "provider",
+  );
+  assert.equal(
+    resolveTranslationSettings({
+      translationBackend: "macos",
+      translationCommand: "cmd",
+      translationProvider: provider,
+    }).backend,
+    "macos",
+  );
+
+  const main = {
+    translationBackend: "provider",
+    translationProvider: provider,
+    translationPrompt: "Main prompt",
+  } as const;
+  // A home that only sets a command (as before backends existed) uses it.
+  assert.deepEqual(
+    resolveTranslationSettings(main, { translationCommand: "home $PROMPT" }),
+    {
+      backend: "command",
+      command: "home $PROMPT",
+      provider,
+      prompt: "Main prompt",
+    },
+  );
+  // A home that selects no backend uses Main settings' backend; its other
+  // keys still replace the main values one by one.
+  assert.deepEqual(
+    resolveTranslationSettings(main, { translationPrompt: "Home prompt" }),
+    { backend: "provider", provider, prompt: "Home prompt" },
   );
 });
 
@@ -263,14 +341,17 @@ test("startup config loads the selected home's file and ignores its dir", () => 
   assert.equal(fromCli.config.port, 13002);
 });
 
-test("an additional home's file only sets translation_command and [proxy]", () => {
+test("an additional home's file only sets the translation_* keys and [proxy]", () => {
   const config = parseConfigToml(
     [
       'dir = "/x"',
       "port = 13000",
       "dev = true",
       "open = false",
+      'translation_backend = "provider"',
       'translation_command = "cmd"',
+      'translation_provider = "llm:provider"',
+      'translation_prompt = "Translate."',
       "[proxy]",
       'http_proxy = "http://proxy:7890"',
       "[remote]",
@@ -294,7 +375,9 @@ test("an additional home's file only sets translation_command and [proxy]", () =
   assert.equal(
     describeIgnoredHomeConfigKeys(
       "/work/codex-deck/config.toml",
-      parseConfigToml('translation_command = "cmd"'),
+      parseConfigToml(
+        'translation_backend = "command"\ntranslation_command = "cmd"\ntranslation_provider = "llm:provider"\ntranslation_prompt = "Translate."',
+      ),
       "additional",
     ),
     null,

@@ -71,7 +71,9 @@ function splitReply(content: string, thinking: string) {
 
 async function* eventData(response: Response) {
   if (!response.body) throw new Error("Missing completion stream");
-  const input = Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>);
+  const input = Readable.fromWeb(
+    response.body as NodeReadableStream<Uint8Array>,
+  );
   const lines = createInterface({ input, crlfDelay: Infinity });
   let data: string[] = [];
   try {
@@ -93,6 +95,8 @@ async function* eventData(response: Response) {
 export async function readChatCompletion(
   response: Response,
   onThinking: (thinking: string) => Promise<void>,
+  /** Receives the reply so far, without thinking, at most every 100ms. */
+  onContent?: (content: string) => void,
 ) {
   if (
     !response.headers
@@ -112,6 +116,8 @@ export async function readChatCompletion(
   let finished = false;
   let publishedThinking = "";
   let lastWrite = 0;
+  let publishedContent = "";
+  let lastContent = 0;
   for await (const data of eventData(response)) {
     if (data.trim() === "[DONE]") {
       finished = true;
@@ -127,6 +133,14 @@ export async function readChatCompletion(
     const delta = replyText(choice.delta ?? {});
     content += delta.content;
     thinking += delta.thinking;
+    if (onContent && Date.now() - lastContent >= 100) {
+      const snapshot = splitReply(content, thinking).content;
+      if (snapshot && snapshot !== publishedContent) {
+        publishedContent = snapshot;
+        lastContent = Date.now();
+        onContent(snapshot);
+      }
+    }
     // Coalesce token writes; the completed turn always includes the last delta.
     if (Date.now() - lastWrite >= 200) {
       const snapshot = splitReply(content, thinking).thinking;

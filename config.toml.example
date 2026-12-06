@@ -19,12 +19,29 @@
 # Open the browser automatically on start (inverse of --no-open).
 # open = true
 
+# Which backend translates message text: "macos" (the macOS built-in
+# Translation framework), "command" (translation_command) or "provider" (a
+# Codex Deck chat provider, translation_provider). When unset, a provider is
+# used if translation_provider is set, else a command if translation_command
+# is set, else macOS built-in. On Linux, choose a command or a provider.
+# translation_backend = "provider"
+
 # Shell command used to translate message text. $PROMPT (the text to
 # translate), $INPUT_LANG and $OUTPUT_LANG are substituted with
 # shell-escaped values; the command must print the translated text to
-# stdout. On macOS this overrides the built-in system translation; on
-# Linux it is required for translation to work.
+# stdout.
 # translation_command = "translate_cmd $PROMPT $INPUT_LANG $OUTPUT_LANG"
+
+# The chat provider that translates, by its id ("llm:<uuid>", the file name
+# under <main-codex-home>/codex-deck/providers/). Its model and reasoning
+# effort are used. Choose it in Settings -> Translation.
+# translation_provider = "llm:00000000-0000-4000-8000-000000000000"
+
+# The provider's system prompt; the text to translate is the user message.
+# When unset, a built-in Chinese-English translator and dictionary prompt is
+# used: it translates English into Chinese and Chinese into English, and
+# gives a dictionary entry for a single word.
+# translation_prompt = "Translate the user's text into English."
 
 # Proxy environment for the Codex app-server. These values override matching
 # uppercase and lowercase proxy variables inherited from the shell and require
