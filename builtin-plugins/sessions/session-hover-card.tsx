@@ -9,7 +9,7 @@ import {
   getSessionCreatedTime,
   type SessionRowState,
 } from "../../web/session-list-model";
-import { getRowStateLabel, Spinner } from "./session-row";
+import { getRowStateLabel, Spinner, StateDot } from "./session-row";
 import type { SessionListItem, SessionRowExtension } from "./types";
 
 const CARD_WIDTH = 300;
@@ -64,6 +64,7 @@ export function SessionHoverCard({
   pinned,
   extensions,
   now,
+  showActivityTime = true,
 }: {
   session: SessionListItem;
   state: SessionRowState;
@@ -71,6 +72,8 @@ export function SessionHoverCard({
   pinned: boolean;
   extensions: SessionRowExtension[];
   now: number;
+  /** Off for rows that only know when they were created, like terminals. */
+  showActivityTime?: boolean;
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(anchor.top);
@@ -97,6 +100,7 @@ export function SessionHoverCard({
     session.organizationLabel
       ? `Codex project: ${session.organizationLabel}`
       : null,
+    ...(session.hoverDetails ?? []),
   ].filter((value): value is string => Boolean(value));
 
   return createPortal(
@@ -120,11 +124,13 @@ export function SessionHoverCard({
         </p>
       ) : null}
       <dl className="mt-2 space-y-0.5 text-[11px]">
-        <TimeLine
-          label="Last activity"
-          time={getSessionActivityTime(session)}
-          now={now}
-        />
+        {showActivityTime ? (
+          <TimeLine
+            label="Last activity"
+            time={getSessionActivityTime(session)}
+            now={now}
+          />
+        ) : null}
         {session.createdAt ? (
           <TimeLine
             label="Created"
@@ -142,10 +148,9 @@ export function SessionHoverCard({
               {state.kind === "running" ? (
                 <Spinner className="h-3 w-3 text-cyan-400" />
               ) : (
-                <span
-                  aria-hidden="true"
-                  className={`mx-0.5 h-2 w-2 rounded-full ${state.kind === "waiting" ? "bg-amber-400" : "bg-cyan-400"}`}
-                />
+                <span className="mx-0.5 inline-flex">
+                  <StateDot state={state} />
+                </span>
               )}
               {stateLabel}
             </p>

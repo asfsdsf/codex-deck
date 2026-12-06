@@ -53,7 +53,41 @@ export function getRowStateLabel(state: SessionRowState): string | null {
       return "Running";
     case "unread":
       return "Unread";
+    case "failed":
+      return "Failed";
+    case "draft":
+      return "Draft";
     case "idle":
+      return null;
+  }
+}
+
+/** The dot or ring for a state that is not running, sized `h-2 w-2`. */
+export function StateDot({ state }: { state: SessionRowState }) {
+  switch (state.kind) {
+    case "unread":
+      return (
+        <span className="h-2 w-2 rounded-full bg-cyan-400" aria-hidden="true" />
+      );
+    case "failed":
+      return (
+        <span className="h-2 w-2 rounded-full bg-red-400" aria-hidden="true" />
+      );
+    case "draft":
+      return (
+        <span
+          className="h-2 w-2 rounded-full border border-zinc-500"
+          aria-hidden="true"
+        />
+      );
+    case "waiting":
+      return (
+        <span
+          className="h-2 w-2 rounded-full bg-amber-400"
+          aria-hidden="true"
+        />
+      );
+    default:
       return null;
   }
 }
@@ -81,8 +115,8 @@ function StatusSlot({
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400/60 motion-reduce:animate-none" />
           <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-amber-400" />
         </span>
-      ) : state.kind === "unread" ? (
-        <span className="h-2 w-2 rounded-full bg-cyan-400" aria-hidden="true" />
+      ) : state.kind !== "idle" ? (
+        <StateDot state={state} />
       ) : leading ? (
         <span title={leading.label} className="inline-flex text-cyan-400/80">
           <leading.icon
@@ -121,9 +155,12 @@ function SessionTypeIcon({ type }: { type: SessionListItem["sessionType"] }) {
   );
 }
 
-function RoleChip({ label }: { label: string }) {
+function RoleChip({ label, title }: { label: string; title?: string }) {
   return (
-    <span className="shrink-0 rounded border border-zinc-700 px-1 text-[10px] leading-4 font-medium text-zinc-400">
+    <span
+      className="shrink-0 rounded border border-zinc-700 px-1 text-[10px] leading-4 font-medium text-zinc-400"
+      title={title}
+    >
       {label}
     </span>
   );
@@ -256,6 +293,8 @@ export interface SessionRowProps {
   renaming: boolean;
   menuOpen: boolean;
   hasMenu: boolean;
+  /** What a row is, for labels: "session", "terminal" or "workflow". */
+  noun?: string;
   onSelect: (sessionId: string) => void;
   onOpenMenu: (
     sessionId: string,
@@ -282,6 +321,7 @@ export const SessionRow = memo(function SessionRow({
   renaming,
   menuOpen,
   hasMenu,
+  noun = "session",
   onSelect,
   onOpenMenu,
   onRequestRename,
@@ -341,6 +381,7 @@ export const SessionRow = memo(function SessionRow({
 
   const hasMeta = Boolean(
     session.workflowRoleLabel ||
+    session.badge ||
     (showProject && session.projectName) ||
     session.organizationLabel,
   );
@@ -359,6 +400,9 @@ export const SessionRow = memo(function SessionRow({
       <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-zinc-500 @max-[13rem]:hidden">
         {session.workflowRoleLabel ? (
           <RoleChip label={session.workflowRoleLabel} />
+        ) : null}
+        {session.badge ? (
+          <RoleChip label={session.badge.label} title={session.badge.title} />
         ) : null}
         {showProject ? (
           <span className="truncate" title={session.project}>
@@ -387,6 +431,11 @@ export const SessionRow = memo(function SessionRow({
           </span>
         ) : null}
         {titleNode}
+        {!renaming && session.badge ? (
+          <span className="tabular-nums @max-[13rem]:hidden">
+            <RoleChip label={session.badge.label} title={session.badge.title} />
+          </span>
+        ) : null}
         {!renaming && showProject && session.projectName ? (
           <span
             className="max-w-[35%] shrink truncate text-[11px] text-zinc-500 @max-[17rem]:hidden"
@@ -482,7 +531,7 @@ export const SessionRow = memo(function SessionRow({
         <button
           ref={menuButtonRef}
           type="button"
-          aria-label={`Session actions ${session.id}`}
+          aria-label={`${capitalize(noun)} actions ${session.id}`}
           title="More actions"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
@@ -509,6 +558,11 @@ export interface GroupAggregate {
   running: number;
   waiting: number;
   unread: number;
+  failed: number;
+}
+
+function capitalize(word: string): string {
+  return word.charAt(0).toUpperCase() + word.slice(1);
 }
 
 export function SessionGroupHeader({
@@ -518,6 +572,7 @@ export function SessionGroupHeader({
   aggregate,
   timeLabel,
   timeTitle,
+  noun = "session",
   onToggle,
   onCreateSession,
   onOpenMenu,
@@ -526,6 +581,8 @@ export function SessionGroupHeader({
   collapsed: boolean;
   count: number;
   aggregate: GroupAggregate;
+  /** What the group holds, for labels: "session", "terminal" or "workflow". */
+  noun?: string;
   timeLabel: string;
   timeTitle: string;
   onToggle: (key: string) => void;
@@ -560,7 +617,7 @@ export function SessionGroupHeader({
       <button
         type="button"
         aria-expanded={!collapsed}
-        aria-label={`${group.label}, ${count} ${count === 1 ? "session" : "sessions"}`}
+        aria-label={`${group.label}, ${count} ${count === 1 ? noun : `${noun}s`}`}
         onClick={() => onToggle(group.key)}
         title={project ?? group.label}
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pr-2 pl-1 text-left text-[12px] font-medium text-zinc-400 transition-colors hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/50"
@@ -586,6 +643,14 @@ export function SessionGroupHeader({
                 aria-label={`${aggregate.waiting} waiting for you`}
                 title={`${aggregate.waiting} waiting for you`}
                 className="h-2 w-2 rounded-full bg-amber-400"
+              />
+            ) : null}
+            {aggregate.failed ? (
+              <span
+                role="img"
+                aria-label={`${aggregate.failed} failed`}
+                title={`${aggregate.failed} failed`}
+                className="h-2 w-2 rounded-full bg-red-400"
               />
             ) : null}
             {aggregate.running ? (
@@ -638,8 +703,8 @@ export function SessionGroupHeader({
           {onCreateSession && project ? (
             <button
               type="button"
-              aria-label={`New session in ${group.label}`}
-              title={`New session in ${project}`}
+              aria-label={`New ${noun} in ${group.label}`}
+              title={`New ${noun} in ${project}`}
               onClick={() => onCreateSession(project)}
               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-700/60 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
             >

@@ -40,7 +40,7 @@ Codex capabilities:
 - **Unified plugins** - The /plugins floating window lists Codex CLI marketplace plugins and Codex Deck plugin manifests, labeled by system. Codex Deck manifests are managed in the selected Codex home's data directory. [Plugin guide](docs/DECK_PLUGINS.md)
 - **Computer and browser use** - Open source computer use for Codex: a native macOS helper (Swift) that operates apps in the background with a visible "Codex" pointer, and a Chrome/Edge extension that operates pages and adds a Codex chat to the browser's side panel. Settings → Computer use and Browser use install them, guide the macOS permissions and connect them to Codex. [Computer use](docs/COMPUTER_USE.md)
 - **SpriteCubby office** - Run a [SpriteCubby](docs/SPRITECUBBY.md) pixel office of agents from a folder or Git repository (branch, tag or commit) and open it from the left pane. Its Codex agents share their sessions with the Codex pane through Codex Deck's own app-server, so either side can send, steer or stop, and you jump between an agent and its conversation in one click.
-- **Live session list** - Real-time session updates grouped by project or date, sorted by last activity or creation time, with pins, search, project and status filters, and rows that call out sessions waiting for an approval or an answer. Hover a row for its full title, path and times; the row's `…` or right-click menu pins, renames, archives, copies IDs and paths, marks read or unread, and switches plugin session toggles.
+- **Live session list** - Real-time session updates grouped by project or date, sorted by last activity or creation time, with pins, search, project and status filters, and rows that call out sessions waiting for an approval or an answer. Hover a row for its full title, path and times; the row's `…` or right-click menu pins, renames, archives, copies IDs and paths, marks read or unread, and switches plugin session toggles. The Terminal and Workflow lists in the left pane work the same way, with their own filters (workflows by running, draft or failed), pins and **New** button.
 - **Environment variables** - Pass environment variables into codex sessions.
 
 Remote mode:
@@ -429,7 +429,7 @@ You can chat with Codex at any time while working in the terminal.
 To use AI Terminal:
 
 1. Click `Terminal` in the left pane.
-2. Click `New Terminal`.
+2. Click `New` and pick a project, or type its path.
 3. Alternate between typing shell commands and chatting with the Codex session.
 
 You can also:
@@ -446,7 +446,7 @@ Using workflows is as easy as chatting.
 To create a new workflow:
 
 1. Click `Workflow` in the left pane.
-2. Click `New Workflow`.
+2. Click `New`, enter a workflow ID and pick a project, or type its path.
 3. Describe what you want in the chat.
 
 Example chat requests (user side only):

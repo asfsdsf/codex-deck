@@ -170,7 +170,6 @@ import type {
 } from "../../builtin-plugins/right-pane/types";
 import type TerminalViewComponent from "../../builtin-plugins/terminal/terminal-view";
 import type WorkflowViewComponent from "../../builtin-plugins/workflow/workflow-view";
-import ProjectSelector from "../components/project-selector";
 import CodexHomeSelector from "../components/codex-home-selector";
 import { LlmWorkspace } from "../components/llm-workspace";
 import {
@@ -201,7 +200,6 @@ import {
   type NewSessionCwdState,
   setNewSessionCwdFromUserInput,
 } from "../new-session-cwd-state";
-import { formatPathPlaceholder } from "../project-path-search";
 import { usePageVisibility } from "../hooks/use-page-visibility";
 import { useCodexMemories } from "../hooks/use-codex-memories";
 import { useIdeContext } from "../hooks/use-ide-context";
@@ -413,6 +411,13 @@ import {
 } from "../browser-title";
 import { useThreadReadStates } from "../hooks/use-thread-read-states";
 import { useCodexProjects } from "../hooks/use-codex-projects";
+import { usePinnedListIds } from "../hooks/use-pinned-list-ids";
+import {
+  buildTerminalListItem,
+  buildWorkflowListItem,
+  getProjectsByActivity,
+  projectFilterShowing,
+} from "../left-pane-list-items";
 import { getThreadOrganizationLabel } from "../codex-projects-view";
 import { getReadReceipt, resolveSessionReadStatus } from "../thread-read-state";
 import {
@@ -430,10 +435,6 @@ import {
   applyPendingRequestChange,
   countPendingRequests,
   getSessionActivityTime,
-  getSessionPinsStorageKey,
-  persistPinnedSessionIds,
-  readPinnedSessionIds,
-  togglePinnedSessionId,
   withoutBrowserContext,
   type PendingRequestIdsByThread,
 } from "../session-list-model";
@@ -1461,8 +1462,6 @@ export default function CodexDeckApp() {
   >(null);
   const [workflowStopHint, setWorkflowStopHint] = useState<string | null>(null);
   const [showWorkflowCreateModal, setShowWorkflowCreateModal] = useState(false);
-  const [showWorkflowIdPromptModal, setShowWorkflowIdPromptModal] =
-    useState(false);
   const [workflowSkillInstallPrompt, setWorkflowSkillInstallPrompt] = useState<{
     projectRoot: string;
   } | null>(null);
@@ -1646,8 +1645,17 @@ export default function CodexDeckApp() {
     useState<TrackedSessionStatusMap>(() =>
       readTrackedSessionStatuses(undefined, MAIN_CODEX_HOME_ID),
     );
-  const [pinnedSessionIds, setPinnedSessionIds] = useState<string[]>(() =>
-    readPinnedSessionIds(undefined, MAIN_CODEX_HOME_ID),
+  const [pinnedSessionIds, handleToggleSessionPin] = usePinnedListIds(
+    "session",
+    selectedCodexHomeId,
+  );
+  const [pinnedTerminalIds, handleToggleTerminalPin] = usePinnedListIds(
+    "terminal",
+    selectedCodexHomeId,
+  );
+  const [pinnedWorkflowKeys, handleToggleWorkflowPin] = usePinnedListIds(
+    "workflow",
+    selectedCodexHomeId,
   );
   const [pendingRequestIdsByThread, setPendingRequestIdsByThread] =
     useState<PendingRequestIdsByThread>({});
@@ -2208,7 +2216,6 @@ export default function CodexDeckApp() {
     setWorkflowActionResultOutput(null);
     setWorkflowStopHint(null);
     setShowWorkflowCreateModal(false);
-    setShowWorkflowIdPromptModal(false);
     setWorkflowSkillInstallPrompt(null);
     setTerminalSkillInstallPrompt(null);
     setTerminalBindingBusy(false);
@@ -2282,7 +2289,6 @@ export default function CodexDeckApp() {
     setTrackedSessionStatuses(
       readTrackedSessionStatuses(undefined, normalizedHomeId),
     );
-    setPinnedSessionIds(readPinnedSessionIds(undefined, normalizedHomeId));
     setPendingRequestIdsByThread({});
     setNewSessionCwdState(EMPTY_NEW_SESSION_CWD_STATE);
     setPendingUserMessagesBySession({});
@@ -3480,13 +3486,7 @@ export default function CodexDeckApp() {
   }, [selectedWorkflowProject, workflows]);
 
   const workflowListItems = useMemo(
-    () =>
-      filteredWorkflows.map((workflow) => ({
-        id: workflow.key,
-        display: `${workflow.title} · ${workflow.status} · ${workflow.taskCounts.success}/${workflow.taskCounts.total} done${workflow.taskCounts.running > 0 ? ` · ${workflow.taskCounts.running} running` : ""}${workflow.taskCounts.failed > 0 ? ` · ${workflow.taskCounts.failed} failed` : ""}`,
-        projectName: workflow.projectName,
-        timestamp: Date.parse(workflow.updatedAt || "") || 0,
-      })),
+    () => filteredWorkflows.map(buildWorkflowListItem),
     [filteredWorkflows],
   );
 
@@ -3768,30 +3768,6 @@ export default function CodexDeckApp() {
     [setThreadUnread, showCommandNoticeForDuration],
   );
 
-  const handleToggleSessionPin = useCallback(
-    (sessionId: string) => {
-      setPinnedSessionIds((current) => {
-        const next = togglePinnedSessionId(current, sessionId);
-        persistPinnedSessionIds(next, undefined, selectedCodexHomeId);
-        return next;
-      });
-    },
-    [selectedCodexHomeId],
-  );
-
-  useEffect(() => {
-    const handleStorage = (event: StorageEvent) => {
-      if (
-        event.key !== null &&
-        event.key !== getSessionPinsStorageKey(selectedCodexHomeId)
-      )
-        return;
-      setPinnedSessionIds(readPinnedSessionIds(undefined, selectedCodexHomeId));
-    };
-    window.addEventListener("storage", handleStorage);
-    return () => window.removeEventListener("storage", handleStorage);
-  }, [selectedCodexHomeId]);
-
   const handleCopySessionListText = useCallback(
     (text: string, description: string) => {
       void copyTextToClipboard(text).then(
@@ -3815,16 +3791,42 @@ export default function CodexDeckApp() {
     [sessionToggles, sessionUi],
   );
 
-  const sessionProjectsByActivity = useMemo(() => {
-    const latest = new Map<string, number>();
-    for (const session of sessions) {
-      if (!session.project) continue;
-      const time = getSessionActivityTime(session);
-      if (time > (latest.get(session.project) ?? -1))
-        latest.set(session.project, time);
-    }
-    return [...latest].sort((a, b) => b[1] - a[1]).map(([project]) => project);
-  }, [sessions]);
+  const sessionProjectActivity = useMemo(
+    () =>
+      sessions.map((session) => ({
+        project: session.project,
+        time: getSessionActivityTime(session),
+      })),
+    [sessions],
+  );
+  const sessionProjectsByActivity = useMemo(
+    () => getProjectsByActivity(sessionProjectActivity),
+    [sessionProjectActivity],
+  );
+  // A new terminal or workflow is suggested its own recent projects and the
+  // ones Codex worked in.
+  const terminalProjectsByActivity = useMemo(
+    () =>
+      getProjectsByActivity([
+        ...terminals.map((terminal) => ({
+          project: terminal.project,
+          time: terminal.timestamp,
+        })),
+        ...sessionProjectActivity,
+      ]),
+    [sessionProjectActivity, terminals],
+  );
+  const workflowProjectsByActivity = useMemo(
+    () =>
+      getProjectsByActivity([
+        ...workflows.map((workflow) => ({
+          project: workflow.projectRoot,
+          time: Date.parse(workflow.updatedAt || workflow.createdAt || "") || 0,
+        })),
+        ...sessionProjectActivity,
+      ]),
+    [sessionProjectActivity, workflows],
+  );
 
   useEffect(() => {
     if (!apiReady || !isPageVisible) {
@@ -5616,11 +5618,7 @@ export default function CodexDeckApp() {
   }, [terminals, selectedTerminalProject]);
 
   const terminalListItems = useMemo(
-    () =>
-      filteredTerminals.map((terminal) => ({
-        ...terminal,
-        display: terminal.firstCommand?.trim() || terminal.display,
-      })),
+    () => filteredTerminals.map(buildTerminalListItem),
     [filteredTerminals],
   );
 
@@ -6181,8 +6179,11 @@ export default function CodexDeckApp() {
     if (!selectedSessionWorkflowMatch) {
       return;
     }
-    setSelectedWorkflowProject(
-      selectedSessionWorkflowMatch.workflow.projectRoot,
+    setSelectedWorkflowProject((current) =>
+      projectFilterShowing(
+        current,
+        selectedSessionWorkflowMatch.workflow.projectRoot,
+      ),
     );
     setSelectedWorkflowTaskId(
       selectedSessionWorkflowMatch.role === "task"
@@ -6221,7 +6222,9 @@ export default function CodexDeckApp() {
           candidate.id === terminalId || candidate.terminalId === terminalId,
       ) ?? null;
     if (terminal?.project) {
-      setSelectedTerminalProject(terminal.project);
+      setSelectedTerminalProject((current) =>
+        projectFilterShowing(current, terminal.project),
+      );
     }
     handleSelectTerminal(terminalId);
   }, [handleSelectTerminal, selectedSessionTerminalRole, terminals]);
@@ -6277,7 +6280,9 @@ export default function CodexDeckApp() {
       try {
         const created = await createTerminal({ cwd });
         setPendingTerminalSelectionId(created.terminalId);
-        setSelectedTerminalProject(created.cwd);
+        setSelectedTerminalProject((current) =>
+          projectFilterShowing(current, created.cwd),
+        );
         setSelectedTerminalId(created.terminalId);
         setCenterView("terminal");
         if (sidePanesCoverPage) {
@@ -7743,50 +7748,61 @@ export default function CodexDeckApp() {
     });
   }, [initializeTerminalChatSession]);
 
-  const handleCreateEmptyWorkflowFromPrompt = useCallback(async () => {
-    const workflowId = workflowIdPromptDraft.trim();
-    if (!isValidWorkflowIdForPrompt(workflowId)) {
-      setInteractionError(
-        "Workflow ID must contain only letters, numbers, '-' or '_' (no spaces or special characters).",
-      );
-      return false;
-    }
+  const handleCreateEmptyWorkflow = useCallback(
+    async (projectOverride?: string): Promise<boolean> => {
+      const workflowId = workflowIdPromptDraft.trim();
+      if (!isValidWorkflowIdForPrompt(workflowId)) {
+        setInteractionError(
+          "Workflow ID must contain only letters, numbers, '-' or '_' (no spaces or special characters).",
+        );
+        return false;
+      }
 
-    const projectRoot = resolveWorkflowCreateProjectRoot();
-    if (!projectRoot) {
-      setInteractionError("Set a project path before creating a new workflow.");
-      return false;
-    }
+      const projectRoot =
+        projectOverride?.trim() || resolveWorkflowCreateProjectRoot();
+      if (!projectRoot) {
+        setInteractionError(
+          "Set a project path before creating a new workflow.",
+        );
+        return false;
+      }
 
-    setWorkflowActionBusy(true);
-    setWorkflowActionLabel("Creating workflow...");
-    setInteractionError(null);
-    try {
-      const response = await createWorkflowRequest(
-        buildEmptyWorkflowCreateRequest(workflowId, projectRoot),
-      );
-      setShowWorkflowIdPromptModal(false);
-      setWorkflowIdPromptDraft("");
-      setSelectedWorkflowProject(projectRoot);
-      setPendingWorkflowSelectionKey(response.workflowKey);
-      await refreshWorkflowSidebar(response.workflowKey);
-      setSelectedWorkflowKey(response.workflowKey);
-      setCenterView("workflow");
-      return true;
-    } catch (error) {
-      setInteractionError(
-        error instanceof Error ? error.message : String(error),
-      );
-      return false;
-    } finally {
-      setWorkflowActionBusy(false);
-      setWorkflowActionLabel(null);
-    }
-  }, [
-    refreshWorkflowSidebar,
-    resolveWorkflowCreateProjectRoot,
-    workflowIdPromptDraft,
-  ]);
+      setWorkflowActionBusy(true);
+      setWorkflowActionLabel("Creating workflow...");
+      setInteractionError(null);
+      try {
+        const response = await createWorkflowRequest(
+          buildEmptyWorkflowCreateRequest(workflowId, projectRoot),
+        );
+        setWorkflowIdPromptDraft("");
+        setSelectedWorkflowProject((current) =>
+          projectFilterShowing(current, projectRoot),
+        );
+        setPendingWorkflowSelectionKey(response.workflowKey);
+        await refreshWorkflowSidebar(response.workflowKey);
+        setSelectedWorkflowKey(response.workflowKey);
+        setCenterView("workflow");
+        if (sidePanesCoverPage) {
+          setSidebarCollapsed(true);
+        }
+        return true;
+      } catch (error) {
+        setInteractionError(
+          error instanceof Error ? error.message : String(error),
+        );
+        return false;
+      } finally {
+        setWorkflowActionBusy(false);
+        setWorkflowActionLabel(null);
+      }
+    },
+    [
+      refreshWorkflowSidebar,
+      resolveWorkflowCreateProjectRoot,
+      sidePanesCoverPage,
+      workflowIdPromptDraft,
+    ],
+  );
 
   const handleCreateWorkflow = useCallback(async (): Promise<boolean> => {
     const projectRoot = resolveWorkflowCreateProjectRoot();
@@ -7854,7 +7870,9 @@ export default function CodexDeckApp() {
           throw error;
         }
         waitSuppressSessionsRef.current.delete(sessionId);
-        setSelectedWorkflowProject(importedDraft.projectRoot);
+        setSelectedWorkflowProject((current) =>
+          projectFilterShowing(current, importedDraft.projectRoot),
+        );
         await Promise.all([
           refreshWorkflowSidebar(importedDraft.workflowKey),
           refreshSelectedWorkflow(importedDraft.workflowKey),
@@ -7913,7 +7931,9 @@ export default function CodexDeckApp() {
         ),
       });
       closeWorkflowCreateModal({ resetFields: true });
-      setSelectedWorkflowProject(projectRoot);
+      setSelectedWorkflowProject((current) =>
+        projectFilterShowing(current, projectRoot),
+      );
       setPendingWorkflowSelectionKey(response.workflowKey);
       await refreshWorkflowSidebar(response.workflowKey);
       setSelectedWorkflowKey(response.workflowKey);
@@ -12090,6 +12110,8 @@ export default function CodexDeckApp() {
   const newSessionPlaceholder =
     (centerView === "terminal" ? terminalCurrentCwd : sessionCurrentCwd) ||
     "Project path";
+  /** What the left pane lists: "session", "terminal" or "workflow". */
+  const leftListNoun = centerView;
   const contextWindowText =
     typeof contextLeftPercent === "number"
       ? `${Math.max(0, Math.min(100, Math.round(contextLeftPercent)))}% context left`
@@ -12885,19 +12907,18 @@ export default function CodexDeckApp() {
                     (centerView === "workflow" && workflowActionBusy)
                   }
                   onClick={() => {
-                    if (centerView === "workflow") {
-                      setInteractionError(null);
-                      setWorkflowIdPromptDraft("");
-                      setShowWorkflowIdPromptModal(true);
-                    } else if (
-                      centerView !== "terminal" &&
+                    if (
+                      // A workflow always needs an ID first; otherwise ask
+                      // only when there is no folder to start in yet, where
+                      // the sidebar does, instead of failing.
+                      centerView === "workflow" ||
                       !resolveNewSessionCwdForCreate(
                         newSessionCwd,
-                        sessionCurrentCwd,
+                        centerView === "terminal"
+                          ? terminalCurrentCwd
+                          : sessionCurrentCwd,
                       )
                     ) {
-                      // No folder to start in yet: ask for one where the
-                      // sidebar does, instead of failing.
                       setInteractionError(null);
                       setNewSessionPromptRequested(true);
                       openLeftPane();
@@ -12908,8 +12929,8 @@ export default function CodexDeckApp() {
                     }
                   }}
                   className="flex h-9 w-full items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-                  aria-label={`New ${centerView === "terminal" ? "terminal" : centerView === "workflow" ? "workflow" : "session"}`}
-                  title={`New ${centerView === "terminal" ? "terminal" : centerView === "workflow" ? "workflow" : "session"}`}
+                  aria-label={`New ${leftListNoun}`}
+                  title={`New ${leftListNoun}`}
                 >
                   <Plus className="h-4 w-4" />
                 </button>
@@ -12920,145 +12941,11 @@ export default function CodexDeckApp() {
                     focusSessionSearchInput();
                   }}
                   className="flex h-9 w-full items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/60"
-                  aria-label="Search sessions"
-                  title="Search sessions"
+                  aria-label={`Search ${leftListNoun}s`}
+                  title={`Search ${leftListNoun}s`}
                 >
                   <Search className="h-4 w-4" />
                 </button>
-              </>
-            )
-          }
-          controls={
-            !leftPluginEntry &&
-            centerView !== "session" && (
-              <>
-                {" "}
-                <label
-                  htmlFor={"select-project"}
-                  className="block w-full min-w-0"
-                >
-                  <ProjectSelector
-                    buttonId="select-project"
-                    projects={
-                      centerView === "terminal"
-                        ? terminalProjects
-                        : centerView === "workflow"
-                          ? workflowProjects
-                          : projects
-                    }
-                    selectedProject={
-                      centerView === "terminal"
-                        ? selectedTerminalProject
-                        : centerView === "workflow"
-                          ? selectedWorkflowProject
-                          : selectedProject
-                    }
-                    allLabel={
-                      centerView === "terminal"
-                        ? "All terminals"
-                        : centerView === "workflow"
-                          ? "All workflows"
-                          : "All Projects"
-                    }
-                    searchPlaceholder={
-                      centerView === "terminal"
-                        ? "Type to narrow terminals..."
-                        : centerView === "workflow"
-                          ? "Type to narrow workflows..."
-                          : "Type to narrow projects..."
-                    }
-                    ariaLabel={
-                      centerView === "terminal"
-                        ? "Terminals"
-                        : centerView === "workflow"
-                          ? "Workflows"
-                          : "Projects"
-                    }
-                    noMatchLabel={
-                      centerView === "terminal"
-                        ? "No terminals match this search."
-                        : centerView === "workflow"
-                          ? "No workflows match this search."
-                          : "No projects match this search."
-                    }
-                    onSelectProject={(project) => {
-                      if (centerView === "terminal") {
-                        setSelectedTerminalProject(project);
-                      } else if (centerView === "workflow") {
-                        setSelectedWorkflowProject(project);
-                        setSelectedWorkflowKey(null);
-                      } else {
-                        setSelectedProject(project);
-                      }
-                      setNewSessionCwdState(
-                        clearNewSessionCwdForProjectSelection(),
-                      );
-                    }}
-                  />
-                </label>
-                {centerView === "workflow" ? (
-                  <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-                    <input
-                      type="text"
-                      value={workflowCreateProjectRoot}
-                      onChange={(event) =>
-                        setWorkflowCreateProjectRoot(event.target.value)
-                      }
-                      placeholder={formatPathPlaceholder(
-                        selectedWorkflowSummary?.projectRoot ||
-                          selectedWorkflowProject ||
-                          "Project path",
-                      )}
-                      className="project-path-placeholder-tail min-w-0 flex-1 h-8 bg-zinc-800/40 text-zinc-200 text-[12px] rounded-lg border border-transparent px-2.5 placeholder:text-zinc-500 transition-colors hover:bg-zinc-800/60 focus:border-zinc-600 focus:bg-zinc-900 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInteractionError(null);
-                        setWorkflowIdPromptDraft("");
-                        setShowWorkflowIdPromptModal(true);
-                      }}
-                      disabled={workflowActionBusy}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-zinc-100 px-3 text-[12px] font-medium text-zinc-950 transition-colors hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      New Workflow
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-                    <input
-                      type="text"
-                      value={newSessionCwd}
-                      onChange={(event) =>
-                        setNewSessionCwdState(
-                          setNewSessionCwdFromUserInput(event.target.value),
-                        )
-                      }
-                      placeholder={formatPathPlaceholder(newSessionPlaceholder)}
-                      className="project-path-placeholder-tail min-w-0 flex-1 h-8 bg-zinc-800/40 text-zinc-200 text-[12px] rounded-lg border border-transparent px-2.5 placeholder:text-zinc-500 transition-colors hover:bg-zinc-800/60 focus:border-zinc-600 focus:bg-zinc-900 focus:outline-none"
-                    />
-                    <button
-                      onClick={() => {
-                        void (centerView === "terminal"
-                          ? handleCreateTerminal()
-                          : handleCreateSession());
-                      }}
-                      disabled={creatingSession}
-                      className="h-8 min-w-0 max-w-full shrink truncate rounded-lg bg-zinc-100 px-3 text-[12px] font-medium text-zinc-950 transition-colors hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
-                      title={
-                        centerView === "terminal"
-                          ? "Start a new terminal"
-                          : "Start a new Codex session"
-                      }
-                    >
-                      {creatingSession
-                        ? "Creating..."
-                        : centerView === "terminal"
-                          ? "New Terminal"
-                          : "New Session"}
-                    </button>
-                  </div>
-                )}
               </>
             )
           }
@@ -13084,6 +12971,10 @@ export default function CodexDeckApp() {
           ) : SessionListView ? (
             <Suspense fallback={<PanelLoading />}>
               <SessionListView
+                // Each list keeps its own view options, collapsed groups and
+                // search, so switching lists starts a fresh instance.
+                key={centerView}
+                kind={centerView}
                 sessions={
                   centerView === "terminal"
                     ? terminalListItems
@@ -13100,10 +12991,38 @@ export default function CodexDeckApp() {
                 }
                 onSelectSession={handleSelectLeftPaneItem}
                 onRequestDeleteSession={handleRequestDeleteLeftPaneItem}
-                enableViewOptions={centerView === "session"}
+                enableViewOptions
                 toolbarActions={
-                  centerView === "session" ? (
+                  centerView === "workflow" ? (
                     <NewSessionPopover
+                      noun="workflow"
+                      nameField={{
+                        label: "Workflow ID",
+                        value: workflowIdPromptDraft,
+                        onChange: setWorkflowIdPromptDraft,
+                        placeholder: "feature-delivery",
+                        hint: 'Letters, numbers, "-" and "_".',
+                        validate: (value) =>
+                          !value.trim()
+                            ? "Enter a workflow ID."
+                            : isValidWorkflowIdForPrompt(value)
+                              ? null
+                              : 'Use only letters, numbers, "-" and "_".',
+                      }}
+                      cwd={workflowCreateProjectRoot}
+                      placeholder={
+                        resolveWorkflowCreateProjectRoot() || "Project path"
+                      }
+                      onCwdChange={setWorkflowCreateProjectRoot}
+                      onCreate={(cwd) => handleCreateEmptyWorkflow(cwd)}
+                      creating={workflowActionBusy}
+                      projects={workflowProjectsByActivity}
+                      openRequested={newSessionPromptRequested}
+                      onOpenRequestHandled={handleNewSessionPromptHandled}
+                    />
+                  ) : (
+                    <NewSessionPopover
+                      noun={centerView}
                       cwd={newSessionCwd}
                       placeholder={newSessionPlaceholder}
                       onCwdChange={(value) =>
@@ -13111,17 +13030,35 @@ export default function CodexDeckApp() {
                           setNewSessionCwdFromUserInput(value),
                         )
                       }
-                      onCreate={(cwd) => handleCreateSession(cwd)}
+                      onCreate={(cwd) =>
+                        centerView === "terminal"
+                          ? handleCreateTerminal(cwd)
+                          : handleCreateSession(cwd)
+                      }
                       creating={creatingSession}
-                      projects={sessionProjectsByActivity}
+                      projects={
+                        centerView === "terminal"
+                          ? terminalProjectsByActivity
+                          : sessionProjectsByActivity
+                      }
                       openRequested={newSessionPromptRequested}
                       onOpenRequestHandled={handleNewSessionPromptHandled}
                     />
-                  ) : undefined
+                  )
                 }
-                pinnedSessionIds={pinnedSessionIds}
+                pinnedSessionIds={
+                  centerView === "terminal"
+                    ? pinnedTerminalIds
+                    : centerView === "workflow"
+                      ? pinnedWorkflowKeys
+                      : pinnedSessionIds
+                }
                 onTogglePin={
-                  centerView === "session" ? handleToggleSessionPin : undefined
+                  centerView === "terminal"
+                    ? handleToggleTerminalPin
+                    : centerView === "workflow"
+                      ? handleToggleWorkflowPin
+                      : handleToggleSessionPin
                 }
                 onRenameSession={
                   centerView === "session" ? handleRenameThread : undefined
@@ -13131,11 +13068,17 @@ export default function CodexDeckApp() {
                     ? (threadId) => void handleArchiveThread(threadId)
                     : undefined
                 }
-                onCreateSessionInProject={
-                  centerView === "session"
-                    ? (project) => void handleCreateSession(project)
-                    : undefined
-                }
+                onCreateSessionInProject={(project) => {
+                  if (centerView === "terminal") {
+                    void handleCreateTerminal(project);
+                  } else if (centerView === "workflow") {
+                    // A workflow needs an ID: open New workflow in this project.
+                    setWorkflowCreateProjectRoot(project);
+                    setNewSessionPromptRequested(true);
+                  } else {
+                    void handleCreateSession(project);
+                  }
+                }}
                 pendingRequests={
                   centerView === "session" ? pendingRequestCounts : undefined
                 }
@@ -13144,20 +13087,34 @@ export default function CodexDeckApp() {
                     ? getSessionRowExtensions
                     : undefined
                 }
-                projectOptions={projects}
+                projectOptions={
+                  centerView === "terminal"
+                    ? terminalProjects
+                    : centerView === "workflow"
+                      ? workflowProjects
+                      : projects
+                }
                 projectFilter={
-                  centerView === "session" ? selectedProject : null
+                  centerView === "terminal"
+                    ? selectedTerminalProject
+                    : centerView === "workflow"
+                      ? selectedWorkflowProject
+                      : selectedProject
                 }
-                onProjectFilterChange={
-                  centerView === "session"
-                    ? (project) => {
-                        setSelectedProject(project);
-                        setNewSessionCwdState(
-                          clearNewSessionCwdForProjectSelection(),
-                        );
-                      }
-                    : undefined
-                }
+                onProjectFilterChange={(project) => {
+                  if (centerView === "workflow") {
+                    setSelectedWorkflowProject(project);
+                    return;
+                  }
+                  if (centerView === "terminal") {
+                    setSelectedTerminalProject(project);
+                  } else {
+                    setSelectedProject(project);
+                  }
+                  setNewSessionCwdState(
+                    clearNewSessionCwdForProjectSelection(),
+                  );
+                }}
                 onCopyText={handleCopySessionListText}
                 copyIdLabel={
                   centerView === "terminal"
@@ -13196,13 +13153,7 @@ export default function CodexDeckApp() {
                       ? "No workflows match"
                       : "No sessions match"
                 }
-                countLabel={
-                  centerView === "terminal"
-                    ? "terminal"
-                    : centerView === "workflow"
-                      ? "workflow"
-                      : "session"
-                }
+                countLabel={centerView}
                 deleteButtonLabel={
                   centerView === "terminal"
                     ? "Terminate terminal"
@@ -14223,85 +14174,6 @@ export default function CodexDeckApp() {
               </button>
             </div>
           </CenteredConfirmDialog>
-        )}
-
-        {showWorkflowIdPromptModal && (
-          <div
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center"
-            onClick={(event) => {
-              if (event.target !== event.currentTarget || workflowActionBusy) {
-                return;
-              }
-              setShowWorkflowIdPromptModal(false);
-            }}
-          >
-            <div className="w-full max-w-md rounded-xl border border-zinc-700 bg-zinc-900/95 shadow-2xl backdrop-blur">
-              <div className="border-b border-zinc-800 px-4 py-3">
-                <div className="text-sm font-semibold text-zinc-100">
-                  New Workflow
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Enter a workflow ID to create an empty workflow draft.
-                </div>
-              </div>
-              <div className="space-y-3 p-4">
-                <label className="space-y-1 text-xs text-zinc-400">
-                  <span>Workflow ID</span>
-                  <input
-                    value={workflowIdPromptDraft}
-                    onChange={(event) =>
-                      setWorkflowIdPromptDraft(event.target.value)
-                    }
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter" || workflowActionBusy) {
-                        return;
-                      }
-                      event.preventDefault();
-                      void handleCreateEmptyWorkflowFromPrompt();
-                    }}
-                    disabled={workflowActionBusy}
-                    autoFocus
-                    className="w-full rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                    placeholder="Example: feature-delivery"
-                  />
-                </label>
-                <label className="space-y-1 text-xs text-zinc-400">
-                  <span>Project Path</span>
-                  <textarea
-                    value={resolveWorkflowCreateProjectRoot()}
-                    readOnly
-                    rows={1}
-                    wrap="off"
-                    className="w-full resize-none overflow-x-auto overflow-y-hidden rounded border border-dashed border-zinc-800/70 bg-zinc-950/40 px-3 py-1.5 text-xs text-zinc-400 focus:outline-none font-mono cursor-default caret-transparent"
-                    placeholder="No project path selected"
-                  />
-                </label>
-                <div className="text-[11px] text-zinc-500">
-                  Allowed characters: letters, numbers, "-" and "_".
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 border-t border-zinc-800 px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => setShowWorkflowIdPromptModal(false)}
-                  disabled={workflowActionBusy}
-                  className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleCreateEmptyWorkflowFromPrompt();
-                  }}
-                  disabled={workflowActionBusy}
-                  className="h-8 rounded border border-cyan-600/70 bg-cyan-600/20 px-3 text-xs text-cyan-100 transition-colors hover:bg-cyan-600/30 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {workflowActionBusy ? "Creating..." : "Create empty workflow"}
-                </button>
-              </div>
-            </div>
-          </div>
         )}
 
         {diffSkillInstallProject && (

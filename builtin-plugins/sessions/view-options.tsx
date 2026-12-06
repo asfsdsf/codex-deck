@@ -1,7 +1,11 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import {
-  DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+  SESSION_LIST_KINDS,
+  SESSION_LIST_SHOW_LABELS,
+  getDefaultSessionListViewOptions,
+  type SessionListKind,
+  type SessionListSortBy,
   type SessionListViewOptions,
 } from "../../web/session-list-model";
 import { anchorBelow, FloatingPanel, type PopoverAnchor } from "./popover";
@@ -49,6 +53,17 @@ export function Segmented<T extends string>({
   );
 }
 
+const SORT_LABELS: Record<SessionListSortBy, string> = {
+  activity: "Last activity",
+  created: "Created",
+};
+
+const KIND_NOUNS: Record<SessionListKind, string> = {
+  session: "Session",
+  terminal: "Terminal",
+  workflow: "Workflow",
+};
+
 function projectLabel(project: string): string {
   return (
     project
@@ -65,7 +80,9 @@ export function SessionListViewOptionsButton({
   projectFilter,
   onProjectFilterChange,
   showSideChatOption,
+  kind = "session",
 }: {
+  kind?: SessionListKind;
   options: SessionListViewOptions;
   onChange: (options: SessionListViewOptions) => void;
   projectOptions?: readonly string[];
@@ -84,9 +101,11 @@ export function SessionListViewOptionsButton({
       ),
     [projectOptions],
   );
+  const spec = SESSION_LIST_KINDS[kind];
+  const defaults = getDefaultSessionListViewOptions(kind);
   const customized =
-    options.groupBy !== DEFAULT_SESSION_LIST_VIEW_OPTIONS.groupBy ||
-    options.sortBy !== DEFAULT_SESSION_LIST_VIEW_OPTIONS.sortBy ||
+    options.groupBy !== defaults.groupBy ||
+    options.sortBy !== defaults.sortBy ||
     options.show !== "all" ||
     Boolean(projectFilter);
   const update = (patch: Partial<SessionListViewOptions>) =>
@@ -120,7 +139,7 @@ export function SessionListViewOptionsButton({
         <FloatingPanel
           anchor={anchor}
           role="dialog"
-          label="Session list view options"
+          label={`${KIND_NOUNS[kind]} list view options`}
           triggerRef={triggerRef}
           onClose={() => setAnchor(null)}
           className="w-[272px] space-y-3 p-2.5"
@@ -135,26 +154,28 @@ export function SessionListViewOptionsButton({
             ]}
             onChange={(groupBy) => update({ groupBy })}
           />
-          <Segmented
-            label="Sort by"
-            value={options.sortBy}
-            options={[
-              { value: "activity", label: "Last activity" },
-              { value: "created", label: "Created" },
-            ]}
-            onChange={(sortBy) => update({ sortBy })}
-          />
-          <Segmented
-            label="Show"
-            value={options.show}
-            options={[
-              { value: "all", label: "All" },
-              { value: "unread", label: "Unread" },
-              { value: "running", label: "Running" },
-              { value: "waiting", label: "Waiting" },
-            ]}
-            onChange={(show) => update({ show })}
-          />
+          {spec.sortBy.length > 1 ? (
+            <Segmented
+              label="Sort by"
+              value={options.sortBy}
+              options={spec.sortBy.map((value) => ({
+                value,
+                label: SORT_LABELS[value],
+              }))}
+              onChange={(sortBy) => update({ sortBy })}
+            />
+          ) : null}
+          {spec.show.length > 1 ? (
+            <Segmented
+              label="Show"
+              value={options.show}
+              options={spec.show.map((value) => ({
+                value,
+                label: SESSION_LIST_SHOW_LABELS[value],
+              }))}
+              onChange={(show) => update({ show })}
+            />
+          ) : null}
           <Segmented
             label="Density"
             value={options.density}

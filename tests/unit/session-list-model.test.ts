@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+  SESSION_LIST_KINDS,
   SESSION_LIST_VIEW_STORAGE_KEY,
   abbreviateHomePath,
   applyPendingRequestChange,
@@ -14,6 +15,7 @@ import {
   getSessionPinsStorageKey,
   getSessionRowState,
   matchesSessionListShow,
+  readCollapsedSessionGroups,
   readPinnedSessionIds,
   readSessionListViewOptions,
   togglePinnedSessionId,
@@ -259,6 +261,74 @@ test("pins are stored per Codex home and toggled to the front", () => {
   assert.deepEqual(readPinnedSessionIds(storage), []);
   assert.deepEqual(togglePinnedSessionId(["a"], "b"), ["b", "a"]);
   assert.deepEqual(togglePinnedSessionId(["a", "b"], "a"), ["b"]);
+});
+
+test("terminal and workflow lists keep their own view options, groups and pins", () => {
+  const stored = new Map<string, string>([
+    [
+      SESSION_LIST_VIEW_STORAGE_KEY,
+      JSON.stringify({ groupBy: "date", show: "unread" }),
+    ],
+    [
+      SESSION_LIST_KINDS.workflow.viewStorageKey,
+      JSON.stringify({ groupBy: "none", show: "failed", sortBy: "created" }),
+    ],
+    [
+      SESSION_LIST_KINDS.terminal.viewStorageKey,
+      JSON.stringify({
+        show: "running",
+        sortBy: "activity",
+        includeSideChats: true,
+      }),
+    ],
+    [SESSION_LIST_KINDS.terminal.collapsedStorageKey, JSON.stringify(["x"])],
+  ]);
+  const storage = { getItem: (key: string) => stored.get(key) ?? null };
+
+  assert.deepEqual(readSessionListViewOptions(storage), {
+    ...DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+    groupBy: "date",
+    show: "unread",
+  });
+  assert.deepEqual(readSessionListViewOptions(storage, "workflow"), {
+    ...DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+    groupBy: "none",
+    sortBy: "created",
+    show: "failed",
+  });
+  // Terminals only know when they started and have no status filters.
+  assert.deepEqual(readSessionListViewOptions(storage, "terminal"), {
+    ...DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+    sortBy: "created",
+  });
+  // A Codex-only filter does not carry over to workflows.
+  assert.equal(
+    readSessionListViewOptions(
+      {
+        getItem: (key) =>
+          key === SESSION_LIST_KINDS.workflow.viewStorageKey
+            ? JSON.stringify({ show: "unread" })
+            : null,
+      },
+      "workflow",
+    ).show,
+    "all",
+  );
+  assert.deepEqual(readCollapsedSessionGroups(storage, "terminal"), ["x"]);
+  assert.deepEqual(readCollapsedSessionGroups(storage), []);
+  assert.notEqual(
+    getSessionPinsStorageKey("main", "terminal"),
+    getSessionPinsStorageKey("main", "workflow"),
+  );
+  assert.equal(getSessionPinsStorageKey("main"), getSessionPinsStorageKey());
+  assert.match(getSessionPinsStorageKey("work", "workflow"), /:work$/);
+});
+
+test("draft and failed rows match their show filters", () => {
+  assert.equal(matchesSessionListShow({ kind: "failed" }, "failed"), true);
+  assert.equal(matchesSessionListShow({ kind: "draft" }, "draft"), true);
+  assert.equal(matchesSessionListShow({ kind: "draft" }, "failed"), false);
+  assert.equal(matchesSessionListShow({ kind: "failed" }, "all"), true);
 });
 
 test("relative times stay compact", () => {

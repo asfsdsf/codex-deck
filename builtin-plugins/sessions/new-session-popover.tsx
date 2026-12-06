@@ -19,10 +19,22 @@ function projectName(project: string): string {
   );
 }
 
+/** A required name asked for before the project path, such as a workflow ID. */
+export interface NewItemNameField {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  hint?: string;
+  /** Why the value cannot be used, or null when it can. */
+  validate: (value: string) => string | null;
+}
+
 /**
- * Toolbar button that opens a small form for the new session's project path.
- * The most recently active projects are one press away, and typing narrows
- * every known project with a fuzzy match.
+ * Toolbar button that opens a small form for the new session's (or
+ * terminal's, or workflow's) project path. The most recently active projects
+ * are one press away, and typing narrows every known project with a fuzzy
+ * match.
  */
 export function NewSessionPopover({
   cwd,
@@ -33,6 +45,8 @@ export function NewSessionPopover({
   projects,
   openRequested = false,
   onOpenRequestHandled,
+  noun = "session",
+  nameField,
 }: {
   cwd: string;
   placeholder: string;
@@ -44,19 +58,27 @@ export function NewSessionPopover({
   /** Open as soon as shown (asked for elsewhere, e.g. the collapsed rail). */
   openRequested?: boolean;
   onOpenRequestHandled?: () => void;
+  /** What the button creates: "session", "terminal" or "workflow". */
+  noun?: string;
+  nameField?: NewItemNameField;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
   const [highlighted, setHighlighted] = useState(-1);
+  const [nameError, setNameError] = useState<string | null>(null);
   useEffect(() => {
     if (!openRequested || !triggerRef.current) return;
     setAnchor(anchorBelow(triggerRef.current, "end"));
     onOpenRequestHandled?.();
   }, [openRequested, onOpenRequestHandled]);
   useEffect(() => {
-    if (!anchor) setHighlighted(-1);
+    if (anchor) return;
+    setHighlighted(-1);
+    setNameError(null);
   }, [anchor]);
   const inputId = useId();
+  const nameId = `${inputId}-name`;
   const listId = `${inputId}-projects`;
   const query = cwd.trim();
   const shownProjects = useMemo(
@@ -68,10 +90,17 @@ export function NewSessionPopover({
   );
   const activeIndex = highlighted < shownProjects.length ? highlighted : -1;
   const create = (cwdOverride?: string) => {
+    const problem = nameField?.validate(nameField.value) ?? null;
+    if (problem) {
+      setNameError(problem);
+      nameInputRef.current?.focus();
+      return;
+    }
     void onCreate(cwdOverride).then((created) => {
       if (created) setAnchor(null);
     });
   };
+  const title = `New ${noun}`;
 
   return (
     <>
@@ -80,8 +109,8 @@ export function NewSessionPopover({
         type="button"
         aria-haspopup="dialog"
         aria-expanded={Boolean(anchor)}
-        title="New session"
-        aria-label="New session"
+        title={title}
+        aria-label={title}
         disabled={creating}
         onClick={() =>
           setAnchor((current) =>
@@ -97,7 +126,7 @@ export function NewSessionPopover({
         <FloatingPanel
           anchor={anchor}
           role="dialog"
-          label="New session"
+          label={title}
           triggerRef={triggerRef}
           onClose={() => setAnchor(null)}
           className="w-[300px] p-2.5"
@@ -109,6 +138,43 @@ export function NewSessionPopover({
             }}
             className="space-y-2"
           >
+            {nameField ? (
+              <>
+                <label
+                  htmlFor={nameId}
+                  className="block px-0.5 text-[11px] font-medium text-zinc-500"
+                >
+                  {nameField.label}
+                </label>
+                <input
+                  ref={nameInputRef}
+                  id={nameId}
+                  type="text"
+                  value={nameField.value}
+                  placeholder={nameField.placeholder}
+                  aria-invalid={nameError ? true : undefined}
+                  aria-describedby={`${nameId}-hint`}
+                  onChange={(event) => {
+                    setNameError(null);
+                    nameField.onChange(event.target.value);
+                  }}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  autoComplete="off"
+                  className={`h-8 w-full rounded-md border bg-zinc-900 px-2 font-mono text-[12px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none pointer-coarse:h-10 pointer-coarse:text-base ${nameError ? "border-red-500/70 focus:border-red-400" : "border-zinc-700 focus:border-zinc-500"}`}
+                />
+                {nameError || nameField.hint ? (
+                  <p
+                    id={`${nameId}-hint`}
+                    role={nameError ? "alert" : undefined}
+                    className={`px-0.5 text-[11px] ${nameError ? "text-red-400" : "text-zinc-500"}`}
+                  >
+                    {nameError ?? nameField.hint}
+                  </p>
+                ) : null}
+              </>
+            ) : null}
             <label
               htmlFor={inputId}
               className="block px-0.5 text-[11px] font-medium text-zinc-500"
@@ -154,7 +220,7 @@ export function NewSessionPopover({
               disabled={creating}
               className="h-8 w-full rounded-md bg-zinc-100 text-[12px] font-medium text-zinc-950 transition-colors hover:bg-zinc-200 disabled:cursor-wait disabled:opacity-60 pointer-coarse:h-10"
             >
-              {creating ? "Creating..." : "Create session"}
+              {creating ? "Creating..." : `Create ${noun}`}
             </button>
           </form>
           {projects.length ? (
@@ -179,7 +245,7 @@ export function NewSessionPopover({
                       role="option"
                       aria-selected={index === activeIndex}
                       aria-disabled={creating || undefined}
-                      title={`New session in ${project}`}
+                      title={`New ${noun} in ${project}`}
                       // Keep focus in the path field so typing carries on.
                       onMouseDown={(event) => event.preventDefault()}
                       onMouseEnter={() => setHighlighted(index)}
@@ -210,7 +276,7 @@ export function NewSessionPopover({
                 </ul>
               ) : (
                 <p className="px-0.5 pb-0.5 text-[11px] text-zinc-500">
-                  No known project matches. Create session uses the path as
+                  No known project matches. Create {noun} uses the path as
                   typed.
                 </p>
               )}

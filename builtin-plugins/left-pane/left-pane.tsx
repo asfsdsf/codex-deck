@@ -33,7 +33,8 @@ export interface LeftPaneProps<E extends LeftPaneEntry = LeftPaneEntry> {
   connection: ReactNode;
   home: ReactNode;
   machine: ReactNode;
-  controls: ReactNode;
+  /** Extra controls under the pane switcher; the built-in lists have none. */
+  controls?: ReactNode;
   railActions: ReactNode;
   children: ReactNode;
   footer?: ReactNode;

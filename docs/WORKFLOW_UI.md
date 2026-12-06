@@ -29,9 +29,12 @@ This document records the current button-to-command mapping for the Workflow pan
 - The Workflow pane uses the same browser-side local/remote transport abstraction as the rest of the app, so browsing workflows, opening logs, and invoking actions work in both local and remote mode.
 - Workflow list, daemon status, and selected workflow detail all auto-refresh through the shared local/remote transport subscriptions.
 - Workflow follow-up refreshes are targeted: workflow mutations and daemon-side workflow summary changes wake the existing workflow list and selected-detail subscriptions immediately, so new scheduler/session/thread state shows up in the selected workflow viewport without waiting for a manual reselect.
-- In the left Workflow pane, `Refresh` lives on the search row and `New Workflow` uses the adjacent project-path input as the workflow project root.
-- `New Workflow` now opens a lightweight ID prompt modal.
-- The prompt validates workflow IDs before submit and creates an empty workflow draft (`tasks: []`) from that ID through the backend's native workflow-file writer; it does not require the `codex-deck-flow` skill to be installed.
+- The left Workflow pane lists workflows the way the Codex pane lists sessions: a search box, a view-options button and a `New` button on one row, and rows grouped by project (or by date, or not at all), sorted by last update or creation time, with pins, collapsible groups and a hover card. View options, collapsed groups and pins are stored apart from the Codex list's, per Codex home for pins.
+- Each row shows the workflow title, its state (a spinner while running, a red dot when failed, a ring while still a draft; completed and cancelled workflows show none), `done/total` tasks once it has tasks, and its time. The hover card adds the status, task counts, workflow ID and target branch.
+- The view options' `Show` filter narrows the list to running, draft or failed workflows, and its `Project` choice to one project. An active filter shows as a chip under the search row that clears it.
+- A row's `…` button or right-click menu pins it, copies its workflow key or project path, shows only its project, or deletes it. A project group's `+` opens `New` for that project.
+- `New` opens a small form with a `Workflow ID` field, a `Project path` field and the most recently used projects (workflow projects and Codex session projects). Choosing a project or pressing `Create workflow` creates the workflow there; an empty path uses the selected workflow's project. The collapsed rail's `+` opens the same form.
+- The form validates workflow IDs before submit and creates an empty workflow draft (`tasks: []`) from that ID through the backend's native workflow-file writer; it does not require the `codex-deck-flow` skill to be installed. Creating a workflow in another project clears a project filter that would hide it.
 - In the main Workflow viewport header, `Chat in session` and `Stop All` are exposed; merge actions are not exposed there.
 - The main Workflow viewport header no longer exposes `Validate` or `Trigger`; those commands are still available through workflow control flows outside that header.
 - In the shared main-content header, the workflow subtitle project name is now clickable and copies the full workflow `projectRoot` to the clipboard; the equivalent project-name labels in the Terminal and Codex headers behave the same way.
@@ -134,19 +137,18 @@ This document records the current button-to-command mapping for the Workflow pan
 - Behavior: switch the app to Codex mode and open the related session
 - No `codex-deck-flow` script command is invoked
 
-### New Workflow
+### New workflow
 
-- UI button: `New Workflow`
-- Adjacent UI input: `Project path`
-- Prompt behavior:
-  - Opens an ID prompt modal.
-  - Validates the entered ID locally. Allowed characters are letters, numbers, `-`, `_`; spaces and other special characters are rejected.
+- UI button: `New` in the left Workflow pane (also a project group's `+` and the collapsed rail's `+`)
+- Form fields: `Workflow ID` and `Project path`, with recent projects to pick from
+- Form behavior:
+  - Validates the entered ID locally and shows the problem under the field. Allowed characters are letters, numbers, `-`, `_`; spaces and other special characters are rejected.
   - On submit, creates an empty workflow draft by calling the workflow create API with:
     - `workflowId = [entered id]`
     - `title = [entered id]`
     - `request = "Empty workflow scaffold"`
     - `tasksJson = []`
-  - Uses the adjacent `Project path` as `projectRoot`.
+  - Uses the chosen project, or the typed `Project path`, as `projectRoot`.
   - The backend writes the workflow JSON, lock file, and registry entry directly; no `codex-deck-flow` skill command is invoked.
 
 ### Chat in session

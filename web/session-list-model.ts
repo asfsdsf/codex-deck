@@ -2,8 +2,16 @@ import type { SessionStatus } from "./session-status";
 
 export type SessionListGroupBy = "project" | "date" | "none";
 export type SessionListSortBy = "activity" | "created";
-export type SessionListShow = "all" | "unread" | "running" | "waiting";
+export type SessionListShow =
+  | "all"
+  | "unread"
+  | "running"
+  | "waiting"
+  | "draft"
+  | "failed";
 export type SessionListDensity = "compact" | "comfortable";
+/** Which left-pane list: Codex sessions, terminals or workflows. */
+export type SessionListKind = "session" | "terminal" | "workflow";
 
 export interface SessionListViewOptions {
   groupBy: SessionListGroupBy;
@@ -27,6 +35,66 @@ export const SESSION_LIST_COLLAPSED_STORAGE_KEY =
   "codex-deck:session-list-collapsed:v1";
 export const SESSION_PINS_STORAGE_KEY = "codex-deck:session-pins:v1";
 const MAIN_CODEX_HOME_ID = "main";
+
+export interface SessionListKindSpec {
+  viewStorageKey: string;
+  collapsedStorageKey: string;
+  pinsStorageKey: string;
+  /** Sort choices, the default first; with one the choice is not offered. */
+  sortBy: readonly SessionListSortBy[];
+  /** Show filters, "all" first; with only "all" the filter is not offered. */
+  show: readonly SessionListShow[];
+  /** Whether rows can be side chats that live inside another conversation. */
+  sideChats: boolean;
+}
+
+export const SESSION_LIST_KINDS: Record<SessionListKind, SessionListKindSpec> =
+  {
+    session: {
+      viewStorageKey: SESSION_LIST_VIEW_STORAGE_KEY,
+      collapsedStorageKey: SESSION_LIST_COLLAPSED_STORAGE_KEY,
+      pinsStorageKey: SESSION_PINS_STORAGE_KEY,
+      sortBy: ["activity", "created"],
+      show: ["all", "unread", "running", "waiting"],
+      sideChats: true,
+    },
+    // A terminal only knows when it started.
+    terminal: {
+      viewStorageKey: "codex-deck:terminal-list-view:v1",
+      collapsedStorageKey: "codex-deck:terminal-list-collapsed:v1",
+      pinsStorageKey: "codex-deck:terminal-pins:v1",
+      sortBy: ["created"],
+      show: ["all"],
+      sideChats: false,
+    },
+    workflow: {
+      viewStorageKey: "codex-deck:workflow-list-view:v1",
+      collapsedStorageKey: "codex-deck:workflow-list-collapsed:v1",
+      pinsStorageKey: "codex-deck:workflow-pins:v1",
+      sortBy: ["activity", "created"],
+      show: ["all", "running", "draft", "failed"],
+      sideChats: false,
+    },
+  };
+
+export const SESSION_LIST_SHOW_LABELS: Record<SessionListShow, string> = {
+  all: "All",
+  unread: "Unread",
+  running: "Running",
+  waiting: "Waiting",
+  draft: "Draft",
+  failed: "Failed",
+};
+
+/** The defaults a kind starts from, before anything is stored. */
+export function getDefaultSessionListViewOptions(
+  kind: SessionListKind = "session",
+): SessionListViewOptions {
+  return {
+    ...DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+    sortBy: SESSION_LIST_KINDS[kind].sortBy[0],
+  };
+}
 
 /** Sessions a project group shows before "Show more". */
 /**
@@ -66,11 +134,13 @@ function pickOption<T extends string>(
 
 export function readSessionListViewOptions(
   storage?: ReadableStorage | null,
+  kind: SessionListKind = "session",
 ): SessionListViewOptions {
   const target = storage ?? defaultStorage();
-  const defaults = DEFAULT_SESSION_LIST_VIEW_OPTIONS;
+  const spec = SESSION_LIST_KINDS[kind];
+  const defaults = getDefaultSessionListViewOptions(kind);
   try {
-    const raw = target?.getItem(SESSION_LIST_VIEW_STORAGE_KEY);
+    const raw = target?.getItem(spec.viewStorageKey);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ...defaults };
@@ -82,23 +152,15 @@ export function readSessionListViewOptions(
         ["project", "date", "none"],
         defaults.groupBy,
       ),
-      sortBy: pickOption(
-        value.sortBy,
-        ["activity", "created"],
-        defaults.sortBy,
-      ),
-      show: pickOption(
-        value.show,
-        ["all", "unread", "running", "waiting"],
-        defaults.show,
-      ),
+      sortBy: pickOption(value.sortBy, spec.sortBy, defaults.sortBy),
+      show: pickOption(value.show, spec.show, defaults.show),
       density: pickOption(
         value.density,
         ["compact", "comfortable"],
         defaults.density,
       ),
       includeSideChats:
-        typeof value.includeSideChats === "boolean"
+        spec.sideChats && typeof value.includeSideChats === "boolean"
           ? value.includeSideChats
           : defaults.includeSideChats,
     };
@@ -110,10 +172,11 @@ export function readSessionListViewOptions(
 export function persistSessionListViewOptions(
   options: SessionListViewOptions,
   storage?: WritableStorage | null,
+  kind: SessionListKind = "session",
 ): void {
   try {
     (storage ?? defaultStorage())?.setItem(
-      SESSION_LIST_VIEW_STORAGE_KEY,
+      SESSION_LIST_KINDS[kind].viewStorageKey,
       JSON.stringify(options),
     );
   } catch {
@@ -157,36 +220,44 @@ function writeStringList(
 
 export function readCollapsedSessionGroups(
   storage?: ReadableStorage | null,
+  kind: SessionListKind = "session",
 ): string[] {
-  return readStringList(storage, SESSION_LIST_COLLAPSED_STORAGE_KEY);
+  return readStringList(storage, SESSION_LIST_KINDS[kind].collapsedStorageKey);
 }
 
 export function persistCollapsedSessionGroups(
   keys: readonly string[],
   storage?: WritableStorage | null,
+  kind: SessionListKind = "session",
 ): void {
-  writeStringList(storage, SESSION_LIST_COLLAPSED_STORAGE_KEY, keys);
+  writeStringList(storage, SESSION_LIST_KINDS[kind].collapsedStorageKey, keys);
 }
 
-export function getSessionPinsStorageKey(homeId = MAIN_CODEX_HOME_ID): string {
+export function getSessionPinsStorageKey(
+  homeId = MAIN_CODEX_HOME_ID,
+  kind: SessionListKind = "session",
+): string {
+  const base = SESSION_LIST_KINDS[kind].pinsStorageKey;
   return homeId === MAIN_CODEX_HOME_ID
-    ? SESSION_PINS_STORAGE_KEY
-    : `${SESSION_PINS_STORAGE_KEY}:${encodeURIComponent(homeId)}`;
+    ? base
+    : `${base}:${encodeURIComponent(homeId)}`;
 }
 
 export function readPinnedSessionIds(
   storage?: ReadableStorage | null,
   homeId = MAIN_CODEX_HOME_ID,
+  kind: SessionListKind = "session",
 ): string[] {
-  return readStringList(storage, getSessionPinsStorageKey(homeId));
+  return readStringList(storage, getSessionPinsStorageKey(homeId, kind));
 }
 
 export function persistPinnedSessionIds(
   ids: readonly string[],
   storage?: WritableStorage | null,
   homeId = MAIN_CODEX_HOME_ID,
+  kind: SessionListKind = "session",
 ): void {
-  writeStringList(storage, getSessionPinsStorageKey(homeId), ids);
+  writeStringList(storage, getSessionPinsStorageKey(homeId, kind), ids);
 }
 
 export function togglePinnedSessionId(
@@ -485,6 +556,10 @@ export type SessionRowState =
   | { kind: "waiting"; label: "Approval" | "Answer"; title: string }
   | { kind: "running" }
   | { kind: "unread" }
+  /** A workflow that stopped on a failure. */
+  | { kind: "failed" }
+  /** A workflow that has not started yet. */
+  | { kind: "draft" }
   | { kind: "idle" };
 
 /** Waiting outranks running, which outranks an unread finished turn. */
@@ -530,6 +605,10 @@ export function matchesSessionListShow(
       return state.kind === "running";
     case "waiting":
       return state.kind === "waiting";
+    case "draft":
+      return state.kind === "draft";
+    case "failed":
+      return state.kind === "failed";
   }
 }
 

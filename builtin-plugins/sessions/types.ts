@@ -1,11 +1,20 @@
 import type { ComponentType } from "react";
 import type { SessionStatus } from "../../web/session-status";
-import type { SessionListModelItem } from "../../web/session-list-model";
+import type {
+  SessionListModelItem,
+  SessionRowState,
+} from "../../web/session-list-model";
 
 export interface SessionListItem extends SessionListModelItem {
   workflowRoleLabel?: string | null;
   sessionType?: "diff-guide" | "review" | "side";
   status?: SessionStatus;
+  /** The row's state when it is not a Codex session (a workflow's status). */
+  rowState?: SessionRowState;
+  /** Short text beside the title, such as a workflow's tasks done. */
+  badge?: { label: string; title: string };
+  /** Extra lines for the hover card. */
+  hoverDetails?: readonly string[];
   /** Shared Codex read receipt; absent when the app-server has none. */
   readReceipt?: "read" | "unread" | null;
   /** Named Codex project/section ("Project · Section"), if assigned. */

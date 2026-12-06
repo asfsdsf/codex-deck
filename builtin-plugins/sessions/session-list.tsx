@@ -28,12 +28,13 @@ import type {
   SessionContentSearchResponse,
 } from "@codex-deck/api";
 import {
-  DEFAULT_SESSION_LIST_VIEW_OPTIONS,
   SESSION_GROUP_INITIAL_LIMIT,
+  SESSION_LIST_KINDS,
   SESSION_GROUP_SHOW_MORE_STEP,
   buildSessionListGroups,
   formatAbsoluteSessionTime,
   formatCompactRelativeTime,
+  getDefaultSessionListViewOptions,
   getGroupVisibleCount,
   getSessionRowState,
   getSessionSortTime,
@@ -43,6 +44,7 @@ import {
   readCollapsedSessionGroups,
   readSessionListViewOptions,
   type SessionListGroup,
+  type SessionListKind,
   type SessionListShow,
   type SessionListViewOptions,
   type SessionPendingRequests,
@@ -77,9 +79,16 @@ const SHOW_FILTER_LABELS: Record<Exclude<SessionListShow, "all">, string> = {
   unread: "Unread",
   running: "Running",
   waiting: "Waiting for you",
+  draft: "Draft",
+  failed: "Failed",
 };
 
 interface SessionListProps {
+  /**
+   * Which list this is; it picks the stored view options, collapsed groups
+   * and offered filters. Read once, so give each kind its own instance.
+   */
+  kind?: SessionListKind;
   sessions: SessionListItem[];
   selectedSession: string | null;
   onSelectSession: (sessionId: string) => void;
@@ -162,6 +171,7 @@ function matchesQuery(session: SessionListItem, query: string): boolean {
 
 const SessionList = memo(function SessionList(props: SessionListProps) {
   const {
+    kind = "session",
     sessions,
     selectedSession,
     onSelectSession,
@@ -202,22 +212,28 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   const [deepSearchError, setDeepSearchError] = useState<string | null>(null);
   const deepSearchRequestIdRef = useRef(0);
 
+  const spec = SESSION_LIST_KINDS[kind];
   const [storedViewOptions, setStoredViewOptions] =
-    useState<SessionListViewOptions>(() => readSessionListViewOptions());
+    useState<SessionListViewOptions>(() =>
+      readSessionListViewOptions(undefined, kind),
+    );
   const viewOptions: SessionListViewOptions = enableViewOptions
     ? storedViewOptions
     : {
-        ...DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+        ...getDefaultSessionListViewOptions(kind),
         groupBy: "none",
         density: storedViewOptions.density,
       };
-  const updateViewOptions = useCallback((next: SessionListViewOptions) => {
-    setStoredViewOptions(next);
-    persistSessionListViewOptions(next);
-  }, []);
+  const updateViewOptions = useCallback(
+    (next: SessionListViewOptions) => {
+      setStoredViewOptions(next);
+      persistSessionListViewOptions(next, undefined, kind);
+    },
+    [kind],
+  );
 
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
-    () => new Set(readCollapsedSessionGroups()),
+    () => new Set(readCollapsedSessionGroups(undefined, kind)),
   );
   const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -286,7 +302,8 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     for (const session of sessions) {
       states.set(
         session.id,
-        getSessionRowState(session.status, pendingRequests?.[session.id]),
+        session.rowState ??
+          getSessionRowState(session.status, pendingRequests?.[session.id]),
       );
     }
     return states;
@@ -361,12 +378,18 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     for (const group of groups) {
       const collapsed = Boolean(group.label) && collapsedGroups.has(group.key);
       if (group.label) {
-        const aggregate: GroupAggregate = { running: 0, waiting: 0, unread: 0 };
+        const aggregate: GroupAggregate = {
+          running: 0,
+          waiting: 0,
+          unread: 0,
+          failed: 0,
+        };
         for (const session of group.sessions) {
-          const kind = stateOf(session.id).kind;
-          if (kind === "running") aggregate.running += 1;
-          else if (kind === "waiting") aggregate.waiting += 1;
-          else if (kind === "unread") aggregate.unread += 1;
+          const state = stateOf(session.id).kind;
+          if (state === "running") aggregate.running += 1;
+          else if (state === "waiting") aggregate.waiting += 1;
+          else if (state === "unread") aggregate.unread += 1;
+          else if (state === "failed") aggregate.failed += 1;
         }
         list.push({
           type: "header",
@@ -562,21 +585,24 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   const menuTriggerRef = useRef<HTMLElement | null>(null);
   menuTriggerRef.current = menu?.trigger ?? null;
 
-  const toggleGroup = useCallback((key: string) => {
-    setCollapsedGroups((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      persistCollapsedSessionGroups([...next]);
-      return next;
-    });
-    setGroupLimits((current) => {
-      if (!(key in current)) return current;
-      const next = { ...current };
-      delete next[key];
-      return next;
-    });
-  }, []);
+  const toggleGroup = useCallback(
+    (key: string) => {
+      setCollapsedGroups((current) => {
+        const next = new Set(current);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        persistCollapsedSessionGroups([...next], undefined, kind);
+        return next;
+      });
+      setGroupLimits((current) => {
+        if (!(key in current)) return current;
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+    },
+    [kind],
+  );
 
   const requestRename = useCallback(
     (sessionId: string) => {
@@ -635,7 +661,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
           {onCreateSessionInProject ? (
             <MenuItem
               icon={Plus}
-              label="New session here"
+              label={`New ${countLabel} here`}
               onSelect={() => {
                 closeMenu();
                 onCreateSessionInProject(project);
@@ -848,7 +874,10 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
               projectOptions={projectOptions}
               projectFilter={projectFilter}
               onProjectFilterChange={onProjectFilterChange}
-              showSideChatOption={hasAttached || viewOptions.includeSideChats}
+              showSideChatOption={
+                spec.sideChats && (hasAttached || viewOptions.includeSideChats)
+              }
+              kind={kind}
             />
           ) : null}
           {toolbarActions}
@@ -890,7 +919,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                 {SHOW_FILTER_LABELS[viewOptions.show]}
                 <X
                   className="h-3 w-3 shrink-0"
-                  aria-label="Show all sessions"
+                  aria-label={`Show all ${countLabel}s`}
                 />
               </button>
             ) : null}
@@ -968,11 +997,12 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                       collapsed={entry.collapsed}
                       count={entry.group.sessions.length}
                       aggregate={entry.aggregate}
+                      noun={countLabel}
                       timeLabel={formatCompactRelativeTime(
                         entry.group.time,
                         now,
                       )}
-                      timeTitle={`${viewOptions.sortBy === "created" ? "Newest session created" : "Last activity"}: ${formatAbsoluteSessionTime(entry.group.time)}`}
+                      timeTitle={`${viewOptions.sortBy === "created" ? `Newest ${countLabel} created` : "Last activity"}: ${formatAbsoluteSessionTime(entry.group.time)}`}
                       onToggle={toggleGroup}
                       onCreateSession={onCreateSessionInProject}
                       onOpenMenu={openGroupMenu}
@@ -1018,6 +1048,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                         menu.sessionId === entry.session.id
                       }
                       hasMenu={hasRowMenu}
+                      noun={countLabel}
                       onSelect={onSelectSession}
                       onOpenMenu={openSessionMenu}
                       onRequestRename={
@@ -1052,6 +1083,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
           pinned={pinnedSet.has(hoveredSession.id)}
           extensions={extensionsFor(hoveredSession.id)}
           now={now}
+          showActivityTime={spec.sortBy.includes("activity")}
         />
       ) : null}
     </div>
