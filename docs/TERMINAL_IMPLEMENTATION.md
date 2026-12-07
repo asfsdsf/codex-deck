@@ -343,8 +343,8 @@ On each assistant message batch:
 
 The visual result in the terminal pane is:
 
-- frozen snapshots and AI terminal cards first, in artifact timeline order
-- the live shell below them, at the height the user chose (see "Terminal height and full page")
+- frozen snapshots and AI terminal cards first, in artifact timeline order, in their own scrolling area
+- the live shell pinned to the bottom of the pane below them, at the height the user chose (see "Terminal height and full page")
 
 ### Plan approval flow
 
@@ -529,11 +529,12 @@ Only the write owner may resize. That keeps the server-side PTY dimensions autho
 
 ### Terminal height and full page
 
-Without timeline entries the live terminal fills the pane. With chat cards or snapshots, the cards come first and the terminal sits below them at a fixed height under a divider (`role="separator"`):
+Without timeline entries the live terminal fills the pane. With chat cards or snapshots, the pane splits in two: the cards scroll in their own area at the top, and a divider (`role="separator"`) and the terminal, at a fixed height, are pinned to the bottom of the pane below it. The cards area takes whatever height is left.
 
-- Dragging the divider (pointer events with pointer capture, so touch works too) or pressing Up/Down on it changes the height, at least `MIN_TERMINAL_HEIGHT` and at most what lets the divider and terminal fill the timeline viewport, which a `ResizeObserver` measures.
-- Because the divider sits above the terminal, a height change would move the content above it. Before the change the view records where the divider should land (its old position minus the height change); after the render it measures where the divider actually is and scrolls the timeline by the difference. Measuring covers the browser's own scroll clamping when the content shrinks while scrolled to the bottom. Scroll anchoring is turned off while dragging.
-- The height is one preference for the whole browser, stored by `web/terminal-preferences.ts` under `codex-deck:terminal-height` (default 16rem) once a drag ends or after a key press. A stored height taller than the current viewport is clamped when rendered, not overwritten.
+- Dragging the divider (pointer events with pointer capture, so touch works too) or pressing Up/Down on it changes the height. Because the terminal is pinned to the bottom, the divider moves by exactly the height change and stays under the pointer, however many cards there are and wherever they are scrolled.
+- The height is at least `MIN_TERMINAL_HEIGHT` and at most what leaves the cards area a 64px strip, measured from the pane body with a `ResizeObserver`. On a pane shorter than the minimum terminal, the terminal shrinks instead of overflowing.
+- Growing the terminal shrinks the cards area from the bottom. If the cards were scrolled to the newest one, a `ResizeObserver` on the cards area keeps them there; otherwise their scroll position is left alone. Scroll events arrive a frame late, so one that comes after a further resize is ignored and the observer decides.
+- The height is one preference for the whole browser, stored by `web/terminal-preferences.ts` under `codex-deck:terminal-height` (default 16rem) once a drag ends or after a key press. A stored height taller than the current pane allows is clamped when rendered, not overwritten.
 - The xterm host's `ResizeObserver` refits the terminal and, for the write owner, resizes the PTY, as for any other size change.
 
 The full-page toolbar button (`fullPage` / `onFullPageChange` props) reuses the app's view mode, the same state the Codex pane's canvas double-click sets: `data-conversation-view-mode` on the app root hides the side panes, the center header, the composer and `[data-conversation-chrome]` overlays (including the "Chatting..." overlay), and `TerminalView` hides its timeline so the live terminal fills the page. The terminal toolbar stays, and its button turns full page off again; Escape is left to the shell. The app turns view mode off when the selected session, Codex home or center view changes, and when the selected terminal changes while terminals are shown. Turning full page on or off keeps keyboard focus in the terminal on devices with a fine pointer; on touch devices it does not focus the terminal, so the on-screen keyboard does not open.
@@ -563,7 +564,7 @@ The pane combines three render modes:
 The result is a mixed timeline:
 
 - persisted AI cards and frozen snapshots first, when present
-- the live shell below them, resizable with the divider above it, or alone in full page
+- the live shell pinned below them, resizable with the divider above it, or alone in full page
 
 This is why the pane needs both a live output buffer and a separate `timelineEntries` model.
 
