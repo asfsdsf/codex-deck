@@ -19,7 +19,12 @@ export interface ConversationHoverSettingsHandlers {
 }
 
 export interface SessionsStreamHandlers {
-  onSessions: (sessions: Session[]) => void;
+  /**
+   * The full session list. `replay` marks the list a shared connection has
+   * built up so far, handed to a subscriber that joined it after the server
+   * sent its own (which it does once per connection).
+   */
+  onSessions: (sessions: Session[], info?: { replay: boolean }) => void;
   onSessionsUpdate: (sessions: Session[]) => void;
   onSessionsRemoved: (sessionIds: string[]) => void;
   onSkillsChanged?: (payload: { sessionId: string }) => void;

@@ -238,9 +238,14 @@ export class AgentsStore {
 
   private async loadListPage(more: boolean, token: number): Promise<void> {
     const { agent } = this.snapshot;
-    if (!agent) return;
+    // The latest listing owns the spinner (an earlier one it replaced stops
+    // quietly), so one that cannot run clears it.
+    if (!agent) {
+      this.set({ listLoading: false });
+      return;
+    }
     if (!agent.available) {
-      this.set({ listError: agent.unavailableReason });
+      this.set({ listLoading: false, listError: agent.unavailableReason });
       return;
     }
     const cursor = more ? this.snapshot.list?.nextCursor : null;
@@ -281,6 +286,10 @@ export class AgentsStore {
         needsSignIn: false,
       });
     } catch (error) {
+      if (token !== this.listToken) {
+        this.set({ connecting: false });
+        return;
+      }
       this.set({
         listLoading: false,
         connecting: false,

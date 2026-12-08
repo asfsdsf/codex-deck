@@ -5103,7 +5103,12 @@ export default function CodexDeckApp() {
     const data: Session[] = JSON.parse(event.data);
     setSessions((current) => {
       if (current.length === 0) {
-        return data;
+        // A replayed list keeps updated sessions where they were.
+        return [...data].sort(
+          (left, right) =>
+            getSessionLastUserMessageAt(right) -
+            getSessionLastUserMessageAt(left),
+        );
       }
 
       const sessionMap = new Map(
@@ -5376,6 +5381,8 @@ export default function CodexDeckApp() {
     changes: Parameters<typeof applyPendingRequestChange>[1][];
   } | null>(null);
   const pendingRequestsRefreshIdRef = useRef(0);
+  // The home generation whose full session list has arrived (-1: none).
+  const sessionsListGenerationRef = useRef(-1);
   const refreshPendingRequests = useCallback(() => {
     const generation = codexHomeGenerationRef.current;
     const id = ++pendingRequestsRefreshIdRef.current;
@@ -5436,13 +5443,21 @@ export default function CodexDeckApp() {
 
   useEffect(() => {
     if (!apiReady || !isPageVisible) {
+      // No updates arrive meanwhile: take the open stream's list on return.
+      sessionsListGenerationRef.current = -1;
       return;
     }
 
     const generation = codexHomeGenerationRef.current;
     return subscribeSessionsStream({
-      onSessions: (sessions) => {
+      onSessions: (sessions, info) => {
         if (codexHomeGenerationRef.current !== generation) return;
+        // A shared connection replays its list to every new subscriber;
+        // after a home switch (or a hidden page) that list is the one this
+        // home's spinner waits for, otherwise the list is already here.
+        if (info?.replay && sessionsListGenerationRef.current === generation)
+          return;
+        sessionsListGenerationRef.current = generation;
         const event = new MessageEvent("sessions", {
           data: JSON.stringify(sessions),
         });

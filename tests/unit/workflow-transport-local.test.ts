@@ -601,3 +601,117 @@ test("local terminal stream keeps bootstrap events when seq matches fromSeq", as
     restoreEventSource();
   }
 });
+
+function sessionNamed(id: string, lastUserMessageAt: number): Session {
+  return {
+    id,
+    display: id,
+    timestamp: lastUserMessageAt,
+    lastUserMessageAt,
+    project: "/repo",
+  } as unknown as Session;
+}
+
+test("a sessions subscriber that joins an open shared stream gets its list", () => {
+  const restoreEventSource = installMockEventSource();
+  const transport = createLocalTransport();
+  const unsubscribes: Array<() => void> = [];
+  try {
+    // Another view (here the floating tips) keeps the stream open, as on an
+    // agent home, whose pages use the main home's stream.
+    unsubscribes.push(
+      transport.subscribeConversationHoverSettings({ onSettings: () => {} }),
+    );
+    const source = MockEventSource.instances[0]!;
+    source.emit("sessions", [sessionNamed("a", 1), sessionNamed("b", 2)]);
+    source.emit("sessionsUpdate", [sessionNamed("c", 3)]);
+    source.emit("sessionsRemoved", { sessionIds: ["a"] });
+
+    const seen: Array<[string[], unknown]> = [];
+    unsubscribes.push(
+      transport.subscribeSessionsStream({
+        onSessions: (sessions, info) =>
+          seen.push([sessions.map((session) => session.id), info]),
+        onSessionsUpdate: () => {},
+        onSessionsRemoved: () => {},
+      }),
+    );
+    assert.equal(MockEventSource.instances.length, 1);
+    assert.deepEqual(seen, [[["b", "c"], { replay: true }]]);
+
+    // The server's own list on a reconnect still reaches it as usual.
+    source.emit("sessions", [sessionNamed("d", 4)]);
+    assert.deepEqual(seen.at(-1), [["d"], undefined]);
+  } finally {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+    restoreEventSource();
+  }
+});
+
+test("after a home switch, lists another subscriber's connection received reach late subscribers", async () => {
+  const restoreEventSource = installMockEventSource();
+  const originalFetch = globalThis.fetch;
+  const fetched: string[] = [];
+  globalThis.fetch = async (input: RequestInfo | URL) => {
+    fetched.push(String(input));
+    return jsonResponse({ workflows: [createWorkflowSummary()] });
+  };
+  const transport = createLocalTransport();
+  const unsubscribes: Array<() => void> = [];
+  try {
+    const stale: string[][] = [];
+    unsubscribes.push(
+      transport.subscribeSessionsStream({
+        onSessions: (sessions) =>
+          stale.push(sessions.map((session) => session.id)),
+        onSessionsUpdate: () => {},
+        onSessionsRemoved: () => {},
+      }),
+    );
+    // The switch: a terminal view resubscribes first and moves the stream
+    // to the new home, whose lists arrive before the session list's own
+    // subscription is renewed.
+    setActiveCodexHomeId("work");
+    unsubscribes.push(
+      transport.subscribeTerminalsStream({ onTerminals: () => {} }),
+    );
+    assert.equal(MockEventSource.instances.length, 2);
+    const work = MockEventSource.instances[1]!;
+    assert.equal(work.url, "/api/sessions/stream?codexHome=work");
+    work.emit("sessions", [sessionNamed("w", 1)]);
+    work.emit("terminals", []);
+    assert.deepEqual(stale, [["w"]]);
+
+    const sessions: string[][] = [];
+    unsubscribes.push(
+      transport.subscribeSessionsStream({
+        onSessions: (list) => sessions.push(list.map((session) => session.id)),
+        onSessionsUpdate: () => {},
+        onSessionsRemoved: () => {},
+      }),
+    );
+    const terminals: TerminalSummary[][] = [];
+    unsubscribes.push(
+      transport.subscribeTerminalsStream({
+        onTerminals: (list) => terminals.push(list),
+      }),
+    );
+    const workflows: WorkflowSummary[][] = [];
+    unsubscribes.push(
+      transport.subscribeWorkflowsStream({
+        onWorkflows: (list) => workflows.push(list),
+      }),
+    );
+    await flushAsyncWork();
+    assert.equal(MockEventSource.instances.length, 2);
+    assert.deepEqual(sessions, [["w"]]);
+    assert.deepEqual(terminals, [[]]);
+    assert.equal(workflows.length, 1);
+    assert.ok(fetched.some((url) => url.includes("/workflows")));
+  } finally {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+    globalThis.fetch = originalFetch;
+    setActiveCodexHomeId("main");
+    restoreEventSource();
+  }
+});

@@ -1,5 +1,6 @@
 import type {
   CodexAppServerEvent,
+  Session,
   TerminalSummary,
   TerminalStreamEvent,
   WorkflowDaemonStatusResponse,
@@ -190,6 +191,12 @@ export function createLocalTransport(): WebTransport {
   // Where the current connection's plugin events are: the cursor it opened
   // with, then the cursor of its latest batch (null: no plugin events).
   let sharedRealtimePluginSince: string | null = null;
+  // The lists the open connection has sent, kept current. The server sends
+  // each list once when a connection opens, so a subscriber that joins an
+  // open connection (switching homes while another view keeps it open)
+  // starts from these instead of waiting for a list that never comes.
+  let sessionsSnapshot: Map<string, Session> | null = null;
+  let terminalsSnapshot: TerminalSummary[] | null = null;
 
   const pluginSinceFor = (homeId: string): string | null => {
     let subscribed = false;
@@ -221,19 +228,24 @@ export function createLocalTransport(): WebTransport {
     unsubscribeSharedRealtimeStream = null;
     sharedRealtimeUrl = null;
     sharedRealtimeHomeId = null;
+    sessionsSnapshot = null;
+    terminalsSnapshot = null;
   };
 
-  const ensureSharedRealtimeStream = (reconnect = false) => {
+  /** Open (or keep) the stream of the active home; true when kept. */
+  const ensureSharedRealtimeStream = (reconnect = false): boolean => {
     const url = addCodexHomeToApiUrl("/api/sessions/stream");
     if (
       unsubscribeSharedRealtimeStream &&
       sharedRealtimeUrl === url &&
       !reconnect
     ) {
-      return;
+      return true;
     }
     unsubscribeSharedRealtimeStream?.();
     sharedRealtimeUrl = url;
+    sessionsSnapshot = null;
+    terminalsSnapshot = null;
     const homeId = getActiveCodexHomeId();
     sharedRealtimeHomeId = homeId;
 
@@ -259,7 +271,10 @@ export function createLocalTransport(): WebTransport {
           }
         });
         eventSource.addEventListener("sessions", (event) => {
-          const sessions = JSON.parse(event.data);
+          const sessions = JSON.parse(event.data) as Session[];
+          sessionsSnapshot = new Map(
+            sessions.map((session) => [session.id, session]),
+          );
           for (const subscriber of sessionsStreamSubscribers) {
             subscriber.onSessions(sessions);
           }
@@ -273,7 +288,9 @@ export function createLocalTransport(): WebTransport {
           }
         });
         eventSource.addEventListener("sessionsUpdate", (event) => {
-          const sessions = JSON.parse(event.data);
+          const sessions = JSON.parse(event.data) as Session[];
+          for (const session of sessions)
+            sessionsSnapshot?.set(session.id, session);
           for (const subscriber of sessionsStreamSubscribers) {
             subscriber.onSessionsUpdate(sessions);
           }
@@ -283,6 +300,8 @@ export function createLocalTransport(): WebTransport {
           const sessionIds = Array.isArray(payload.sessionIds)
             ? payload.sessionIds
             : [];
+          for (const sessionId of sessionIds)
+            sessionsSnapshot?.delete(sessionId);
           for (const subscriber of sessionsStreamSubscribers) {
             subscriber.onSessionsRemoved(sessionIds);
           }
@@ -315,6 +334,7 @@ export function createLocalTransport(): WebTransport {
         });
         eventSource.addEventListener("terminals", (event) => {
           const terminals = JSON.parse(event.data) as TerminalSummary[];
+          terminalsSnapshot = terminals;
           for (const subscriber of terminalsStreamSubscribers) {
             subscriber.onTerminals(terminals);
           }
@@ -364,6 +384,7 @@ export function createLocalTransport(): WebTransport {
         }
       },
     });
+    return false;
   };
 
   return {
@@ -401,6 +422,8 @@ export function createLocalTransport(): WebTransport {
     subscribeSessionsStream(handlers: SessionsStreamHandlers): () => void {
       sessionsStreamSubscribers.add(handlers);
       ensureSharedRealtimeStream();
+      if (sessionsSnapshot)
+        handlers.onSessions([...sessionsSnapshot.values()], { replay: true });
 
       return () => {
         sessionsStreamSubscribers.delete(handlers);
@@ -431,6 +454,7 @@ export function createLocalTransport(): WebTransport {
     subscribeTerminalsStream(handlers: TerminalsStreamHandlers): () => void {
       terminalsStreamSubscribers.add(handlers);
       ensureSharedRealtimeStream();
+      if (terminalsSnapshot) handlers.onTerminals(terminalsSnapshot);
 
       return () => {
         terminalsStreamSubscribers.delete(handlers);
@@ -512,7 +536,9 @@ export function createLocalTransport(): WebTransport {
         onError: handlers.onError,
       };
       workflowsStreamSubscribers.add(workflowSubscriber);
-      ensureSharedRealtimeStream();
+      // An open connection sent its workflow list before this subscriber
+      // joined; read it instead.
+      if (ensureSharedRealtimeStream()) void refreshWorkflows();
 
       return () => {
         unregisterWake();
