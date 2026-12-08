@@ -26,10 +26,17 @@ async function runInstaller(
   args: string[],
   extraEnv: NodeJS.ProcessEnv = {},
 ): Promise<{ stdout: string; stderr: string }> {
+  // A daemon-started shell's settings would point the installer at the
+  // live daemon's state folder.
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("CODEX_DECK_DAEMON_"),
+    ),
+  );
   return await execFileAsync(installerPath, args, {
     cwd: repositoryRoot,
     env: {
-      ...process.env,
+      ...inherited,
       HOME: home,
       CODEX_HOME: "",
       XDG_CONFIG_HOME: join(home, ".config"),

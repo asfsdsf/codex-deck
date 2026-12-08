@@ -35,6 +35,15 @@ const browserStateDir =
   process.env.CODEX_DECK_BROWSER_STATE_DIR ??
   mkdtempSync(join(tmpdir(), "codex-deck-unit-browser-"));
 
+// A shell that Codex Deck's daemon started (its terminal, a Codex session)
+// carries the daemon's settings; tests that see them write into the live
+// daemon's state folder. Run tests as if no daemon managed them.
+const testEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([name]) => !name.startsWith("CODEX_DECK_DAEMON_"),
+  ),
+);
+
 const runnerCommand = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const result = spawnSync(
   runnerCommand,
@@ -49,7 +58,7 @@ const result = spawnSync(
   ],
   {
     stdio: "inherit",
-    env: { ...process.env, CODEX_DECK_BROWSER_STATE_DIR: browserStateDir },
+    env: { ...testEnv, CODEX_DECK_BROWSER_STATE_DIR: browserStateDir },
     shell: process.platform === "win32",
   },
 );
