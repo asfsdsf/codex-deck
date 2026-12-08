@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import type { PluginContext, PluginDefinition } from "../api/plugins/types";
 import type { CodexFacadeService } from "../api/plugins/core/types";
+import { agentsServer } from "./agents/server";
 import { browserUseServer } from "./browser-use/server";
 import { computerUseServer } from "./computer-use/server";
 import { registerFeatureRoutes as daybreak } from "./daybreak/server";
@@ -26,6 +27,8 @@ import { registerFeatureRoutes as usage } from "./usage/server";
 import { workflowServer } from "./workflow/server";
 
 export interface BuiltinServerOptions {
+  /** This Codex Deck's version, sent to agents that ask who their client is. */
+  appVersion?: string;
   /** Subscribe the server to app-server events before a route reads live state. */
   subscribe?: () => void;
   getTranslationCommand?: () => string | undefined;
@@ -97,6 +100,7 @@ export function builtinServerDefinitions(
     },
     "codex-deck.computer-use": computerUseServer({ deckUrl: options.deckUrl }),
     "codex-deck.browser-use": browserUseServer({ deckUrl: options.deckUrl }),
+    "codex-deck.agents": agentsServer({ version: options.appVersion }),
     "codex-deck.spritecubby": spritecubbyServer({
       drive: options.codexDrive,
       deckUrl: options.deckUrl ?? (() => null),

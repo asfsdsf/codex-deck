@@ -48,6 +48,22 @@ test("API URL scoping preserves main URLs and existing query parameters", () => 
   );
 });
 
+test("a chat provider or an agent uses the main home's services", () => {
+  for (const origin of ["agent:kimi", "llm:openai"]) {
+    assert.equal(
+      addCodexHomeToApiUrl(
+        "/api/plugins/codex-deck.translation/routes/translate",
+        origin,
+      ),
+      "/api/plugins/codex-deck.translation/routes/translate",
+    );
+    assert.equal(
+      addCodexHomeToApiUrl("/api/sessions/kimi%2Fabc/diff", origin),
+      "/api/sessions/kimi%2Fabc/diff",
+    );
+  }
+});
+
 test("Codex model caches are isolated by active home", async () => {
   const originalFetch = globalThis.fetch;
   const calls: string[] = [];

@@ -1,0 +1,560 @@
+/**
+ * Builds Codex Deck conversation messages from ACP session updates, so an
+ * agent's session renders with the same blocks as a Codex session: text and
+ * reasoning stream into one message each, a tool call is one assistant
+ * message holding its `tool_use` and, once it ends, its `tool_result`, named
+ * so Codex's renderers pick it up (`bash`, `read`, `grep`, `apply_patch`,
+ * `update_plan`, ...).
+ *
+ * Every message carries `sequence` (its position, from 1) and `revision`
+ * (raised on every change), so a browser fetches only what changed.
+ */
+import { structuredPatch } from "diff";
+import type { ContentBlock, ConversationMessage } from "../../api/storage";
+import type {
+  AcpContentBlock,
+  AcpPlanEntry,
+  AcpSessionUpdate,
+  AcpStopReason,
+  AcpToolCallContent,
+  AcpToolCallFields,
+} from "./acp-types";
+
+type TextKind = "user" | "assistant" | "reasoning";
+
+interface ToolState extends AcpToolCallFields {
+  index: number;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+/** Names Codex Deck's renderers treat specially, kept away from free titles. */
+const RENDERER_NAMES = new Set([
+  "apply_patch",
+  "bash",
+  "exec",
+  "exec_command",
+  "write_stdin",
+  "read",
+  "grep",
+  "glob",
+  "edit",
+  "write",
+  "update_plan",
+  "todowrite",
+  "task",
+  "spawn_agent",
+  "wait",
+  "web_search",
+  "request_user_input",
+  "askuserquestion",
+]);
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function commandText(raw: Record<string, unknown>): string | undefined {
+  const command = raw.command ?? raw.cmd;
+  if (
+    Array.isArray(command) &&
+    command.every((part) => typeof part === "string")
+  )
+    return command.join(" ");
+  return str(command);
+}
+
+function patchLines(
+  diff: Extract<AcpToolCallContent, { type: "diff" }>,
+): string[] {
+  const oldText = diff.oldText ?? "";
+  const patch = structuredPatch(
+    diff.path,
+    diff.path,
+    oldText,
+    diff.newText,
+    "",
+    "",
+    {
+      context: 3,
+    },
+  );
+  const lines: string[] = [];
+  for (const hunk of patch.hunks) {
+    lines.push(
+      `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
+    );
+    for (const line of hunk.lines) if (!line.startsWith("\\")) lines.push(line);
+  }
+  return lines;
+}
+
+/** Codex's patch format, which its patch card renders with line numbers. */
+export function diffsToPatch(
+  diffs: Extract<AcpToolCallContent, { type: "diff" }>[],
+  kind?: string | null,
+): string {
+  const lines = ["*** Begin Patch"];
+  for (const diff of diffs) {
+    if (diff.oldText === null || diff.oldText === undefined) {
+      lines.push(`*** Add File: ${diff.path}`);
+      for (const line of diff.newText.split("\n")) lines.push("+" + line);
+      if (diff.newText.endsWith("\n")) lines.pop();
+    } else if (kind === "delete" && diff.newText === "") {
+      lines.push(`*** Delete File: ${diff.path}`);
+    } else {
+      lines.push(`*** Update File: ${diff.path}`);
+      lines.push(...patchLines(diff));
+    }
+  }
+  lines.push("*** End Patch");
+  return lines.join("\n");
+}
+
+/** The Codex tool name and input that show an ACP tool call best. */
+export function toolNameAndInput(tool: AcpToolCallFields): {
+  name: string;
+  input: Record<string, unknown>;
+} {
+  const raw = record(tool.rawInput) ?? {};
+  const title = tool.title?.trim() ?? "";
+  const location = tool.locations?.[0];
+  const path =
+    location?.path ??
+    str(raw.file_path) ??
+    str(raw.filePath) ??
+    str(raw.path) ??
+    str(raw.abs_path);
+  const diffs = (tool.content ?? []).filter(
+    (item): item is Extract<AcpToolCallContent, { type: "diff" }> =>
+      item.type === "diff",
+  );
+  if (diffs.length)
+    return {
+      name: "apply_patch",
+      input: { raw: diffsToPatch(diffs, tool.kind) },
+    };
+  switch (tool.kind) {
+    case "execute": {
+      const command = commandText(raw) ?? title;
+      if (command)
+        return {
+          name: "bash",
+          input: {
+            command,
+            ...(title && title !== command ? { description: title } : {}),
+          },
+        };
+      break;
+    }
+    case "read":
+      if (path)
+        return {
+          name: "read",
+          input: {
+            file_path: path,
+            ...(typeof location?.line === "number"
+              ? { offset: location.line }
+              : {}),
+          },
+        };
+      break;
+    case "search": {
+      const pattern =
+        str(raw.pattern) ?? str(raw.query) ?? str(raw.regex) ?? str(raw.glob);
+      if (pattern)
+        return { name: "grep", input: { pattern, ...(path ? { path } : {}) } };
+      break;
+    }
+    case "fetch": {
+      const url = str(raw.url) ?? str(raw.uri);
+      return {
+        name: "web_fetch",
+        input: url
+          ? { url, ...(title && title !== url ? { title } : {}) }
+          : { title },
+      };
+    }
+  }
+  const base = title.slice(0, 80) || tool.kind || "tool";
+  const name = RENDERER_NAMES.has(base.toLowerCase())
+    ? `${tool.kind ?? "tool"}: ${base}`
+    : base;
+  const input: Record<string, unknown> =
+    Object.keys(raw).length > 0
+      ? raw
+      : tool.rawInput !== undefined && tool.rawInput !== null
+        ? { input: tool.rawInput }
+        : path
+          ? { path }
+          : {};
+  return { name, input };
+}
+
+function contentText(content: AcpToolCallContent[] | null | undefined): string {
+  const parts: string[] = [];
+  for (const item of content ?? []) {
+    if (item.type !== "content") continue;
+    const block = item.content;
+    if (block.type === "text") parts.push(block.text);
+    else if (block.type === "resource_link") parts.push(block.uri);
+    else if (block.type === "resource" && block.resource.text)
+      parts.push(block.resource.text);
+  }
+  return parts.join("\n");
+}
+
+function resultContent(tool: ToolState, name: string): string {
+  const failed = tool.status === "failed";
+  let output = contentText(tool.content);
+  if (!output && tool.rawOutput !== undefined && tool.rawOutput !== null)
+    output =
+      typeof tool.rawOutput === "string"
+        ? tool.rawOutput
+        : JSON.stringify(tool.rawOutput, null, 2);
+  if (name === "apply_patch") {
+    const files = (tool.content ?? [])
+      .filter((item) => item.type === "diff")
+      .map((item) => `M ${(item as { path: string }).path}`)
+      .join("\n");
+    return JSON.stringify({
+      output:
+        output ||
+        (failed
+          ? "The edit failed."
+          : `Success. Updated the following files:\n${files}`),
+      metadata: { exit_code: failed ? 1 : 0 },
+    });
+  }
+  return output || (failed ? "Failed." : "Done.");
+}
+
+function imageBlock(block: { data: string; mimeType: string }): ContentBlock {
+  return {
+    type: "image",
+    image_url: `data:${block.mimeType};base64,${block.data}`,
+  };
+}
+
+/** One session's messages, rebuilt from scratch whenever it is reloaded. */
+export class AcpTranscript {
+  readonly messages: ConversationMessage[] = [];
+  revision = 0;
+  private open: {
+    kind: TextKind;
+    index: number;
+    messageId: string | null;
+  } | null = null;
+  private readonly tools = new Map<string, ToolState>();
+  private planIndex: number | null = null;
+  private planCount = 0;
+
+  constructor(
+    private readonly sessionId: string,
+    private readonly now: () => string = () => new Date().toISOString(),
+  ) {}
+
+  /** Everything the agent has said about a tool call so far. */
+  tool(toolCallId: string): AcpToolCallFields | undefined {
+    return this.tools.get(toolCallId);
+  }
+
+  /** The text of the first user message, for a session the agent leaves untitled. */
+  firstUserText(): string | null {
+    for (const message of this.messages) {
+      if (message?.type !== "user") continue;
+      const content = message.message?.content;
+      const text =
+        typeof content === "string"
+          ? content
+          : (content ?? [])
+              .map((block) =>
+                block.type === "text" && typeof block.text === "string"
+                  ? block.text
+                  : "",
+              )
+              .join(" ");
+      const line = text.replace(/\s+/g, " ").trim();
+      if (line) return line;
+    }
+    return null;
+  }
+
+  /** Messages that changed after `revision`, in order. */
+  changedSince(revision: number): ConversationMessage[] {
+    return this.messages.filter(
+      (message) => (message.revision ?? 0) > revision,
+    );
+  }
+
+  /** Apply one `session/update`; false when it carries no message content. */
+  apply(
+    update: AcpSessionUpdate,
+    options: { ignoreUserEcho?: boolean } = {},
+  ): boolean {
+    switch (update.sessionUpdate) {
+      case "user_message_chunk":
+        if (options.ignoreUserEcho) return false;
+        return this.appendChunk(
+          "user",
+          update as { content: AcpContentBlock; messageId?: string | null },
+        );
+      case "agent_message_chunk":
+        return this.appendChunk(
+          "assistant",
+          update as { content: AcpContentBlock; messageId?: string | null },
+        );
+      case "agent_thought_chunk":
+        return this.appendChunk(
+          "reasoning",
+          update as { content: AcpContentBlock; messageId?: string | null },
+        );
+      case "tool_call":
+      case "tool_call_update":
+        return this.applyTool(update as unknown as AcpToolCallFields);
+      case "plan":
+        return this.applyPlan(
+          (update as { entries: AcpPlanEntry[] }).entries ?? [],
+        );
+      default:
+        return false;
+    }
+  }
+
+  /** The prompt Codex Deck sent; agents do not echo it while a turn runs. */
+  addUserPrompt(
+    text: string,
+    images: { data: string; mimeType: string }[] = [],
+  ): void {
+    this.closeText();
+    const content: ContentBlock[] = [];
+    if (text) content.push({ type: "text", text });
+    for (const image of images) content.push(imageBlock(image));
+    this.put(null, {
+      type: "user",
+      timestamp: this.now(),
+      message: { role: "user", content },
+    });
+  }
+
+  /** A red card in the conversation (an error, a refused turn). */
+  addNotice(title: string, text: string): void {
+    this.closeText();
+    this.put(null, {
+      type: "system_error",
+      summary: title,
+      timestamp: this.now(),
+      message: { role: "assistant", content: text },
+    });
+  }
+
+  /** Close the turn: streaming text ends, and an unusual stop gets a card. */
+  endTurn(stopReason: AcpStopReason | null): void {
+    this.closeText();
+    const now = this.now();
+    for (const tool of this.tools.values())
+      if (tool.status === "pending" || tool.status === "in_progress") {
+        if (stopReason !== "cancelled") continue;
+        tool.status = "failed";
+        tool.finishedAt = now;
+        this.putTool(tool);
+      }
+    if (stopReason === "cancelled")
+      this.put(null, {
+        type: "turn_aborted",
+        timestamp: now,
+        message: { role: "assistant", content: "The turn was stopped." },
+      });
+    else if (stopReason === "max_tokens")
+      this.addNotice("Stopped", "The agent reached its output token limit.");
+    else if (stopReason === "max_turn_requests")
+      this.addNotice(
+        "Stopped",
+        "The agent reached its request limit for this turn.",
+      );
+    else if (stopReason === "refusal")
+      this.addNotice("Refused", "The agent refused to continue this turn.");
+  }
+
+  private put(index: number | null, message: ConversationMessage): number {
+    const position = index ?? this.messages.length;
+    this.revision += 1;
+    this.messages[position] = {
+      ...message,
+      sessionId: this.sessionId,
+      uuid: `acp:${position + 1}`,
+      sequence: position + 1,
+      revision: this.revision,
+    };
+    return position;
+  }
+
+  private closeText(): void {
+    const open = this.open;
+    this.open = null;
+    if (!open) return;
+    const message = this.messages[open.index];
+    if (message?.streaming)
+      this.put(open.index, { ...message, streaming: false });
+  }
+
+  private appendChunk(
+    kind: TextKind,
+    update: { content: AcpContentBlock; messageId?: string | null },
+  ): boolean {
+    const block = update.content;
+    if (!block) return false;
+    const messageId = update.messageId ?? null;
+    const open = this.open;
+    if (
+      !open ||
+      open.kind !== kind ||
+      (messageId !== null &&
+        open.messageId !== null &&
+        open.messageId !== messageId)
+    ) {
+      this.closeText();
+      const index = this.put(null, this.emptyMessage(kind));
+      this.open = { kind, index, messageId };
+    } else if (messageId !== null && open.messageId === null) {
+      open.messageId = messageId;
+    }
+    const index = this.open!.index;
+    const message = this.messages[index]!;
+    const content = [...((message.message?.content as ContentBlock[]) ?? [])];
+    const textType = kind === "reasoning" ? "reasoning" : "text";
+    let addition: string | null = null;
+    if (block.type === "text") addition = block.text;
+    else if (block.type === "resource_link")
+      addition = `[${block.title || block.name}](${block.uri})`;
+    else if (block.type === "resource")
+      addition = block.resource.text ?? block.resource.uri;
+    if (addition !== null) {
+      const last = content.at(-1);
+      if (last && last.type === textType)
+        content[content.length - 1] = {
+          ...last,
+          text: (last.text ?? "") + addition,
+        };
+      else content.push({ type: textType, text: addition });
+    } else if (block.type === "image" && kind !== "reasoning") {
+      content.push(imageBlock(block));
+    } else {
+      return false;
+    }
+    this.put(index, {
+      ...message,
+      message: { ...message.message!, content },
+    });
+    return true;
+  }
+
+  private emptyMessage(kind: TextKind): ConversationMessage {
+    const timestamp = this.now();
+    if (kind === "user")
+      return {
+        type: "user",
+        timestamp,
+        message: { role: "user", content: [] },
+      };
+    return {
+      type: kind,
+      timestamp,
+      streaming: true,
+      message: { role: "assistant", content: [] },
+    };
+  }
+
+  private applyTool(update: AcpToolCallFields): boolean {
+    if (!update.toolCallId) return false;
+    this.closeText();
+    const existing = this.tools.get(update.toolCallId);
+    const tool: ToolState = existing ?? {
+      toolCallId: update.toolCallId,
+      index: -1,
+      startedAt: this.now(),
+    };
+    for (const key of [
+      "title",
+      "kind",
+      "status",
+      "content",
+      "locations",
+      "rawInput",
+      "rawOutput",
+    ] as const)
+      if (update[key] !== undefined && update[key] !== null)
+        (tool as unknown as Record<string, unknown>)[key] = update[key];
+    if (
+      (tool.status === "completed" || tool.status === "failed") &&
+      !tool.finishedAt
+    )
+      tool.finishedAt = this.now();
+    this.tools.set(tool.toolCallId, tool);
+    this.putTool(tool);
+    return true;
+  }
+
+  private putTool(tool: ToolState): void {
+    const { name, input } = toolNameAndInput(tool);
+    const done = tool.status === "completed" || tool.status === "failed";
+    const content: ContentBlock[] = [
+      {
+        type: "tool_use",
+        id: tool.toolCallId,
+        name,
+        input,
+        timestamp: tool.startedAt,
+      },
+    ];
+    if (done)
+      content.push({
+        type: "tool_result",
+        tool_use_id: tool.toolCallId,
+        name,
+        content: resultContent(tool, name),
+        is_error: tool.status === "failed",
+        timestamp: tool.finishedAt,
+      });
+    tool.index = this.put(tool.index >= 0 ? tool.index : null, {
+      type: "assistant",
+      timestamp: tool.startedAt,
+      message: { role: "assistant", content },
+    });
+  }
+
+  private applyPlan(entries: AcpPlanEntry[]): boolean {
+    this.closeText();
+    const replaceLast =
+      this.planIndex !== null && this.planIndex === this.messages.length - 1;
+    if (!replaceLast) this.planCount += 1;
+    const message: ConversationMessage = {
+      type: "assistant",
+      timestamp: this.now(),
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: `plan-${this.planCount}`,
+            name: "update_plan",
+            input: {
+              plan: entries.map((entry) => ({
+                step: entry.content,
+                status: entry.status,
+              })),
+            },
+          },
+        ],
+      },
+    };
+    this.planIndex = this.put(replaceLast ? this.planIndex : null, message);
+    return true;
+  }
+}

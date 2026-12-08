@@ -643,6 +643,20 @@ test("a slow call becomes a job; jobs long-poll and cancel aborts the call", asy
     ],
     { callWaitMs: 30 },
   );
+  // A caller may ask for a shorter wait (a relay with a short timeout), not a
+  // longer one: the call becomes a job either way.
+  const asked = await s.call("POST", "/services/slow/forever?waitMs=0", {});
+  assert.equal(asked.status, 202);
+  await s.call("DELETE", `/jobs/${asked.body.jobId}`);
+  const capped = Date.now();
+  const longer = await s.call(
+    "POST",
+    "/services/slow/forever?waitMs=20000",
+    {},
+  );
+  assert.equal(longer.status, 202);
+  assert.ok(Date.now() - capped < 2_000);
+  await s.call("DELETE", `/jobs/${longer.body.jobId}`);
   const started = await s.call("POST", "/services/slow/later", {});
   assert.equal(started.status, 202);
   assert.equal(started.body.done, false);

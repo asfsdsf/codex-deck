@@ -196,9 +196,13 @@ export function createPluginApi(
         url(plugin(pluginId, "/status-action")),
         json("POST", { threadId, actionId }),
       ),
+    // A call still running after `waitMs` becomes a job. Naming the wait
+    // also gives the remote relay its long-poll timeout, which is longer.
     startServiceCall: (service, method, request, signal) =>
       requestJson(
-        url(`/services${segment(service)}${segment(method)}`),
+        url(`/services${segment(service)}${segment(method)}`, {
+          waitMs: PLUGIN_JOB_WAIT_MS,
+        }),
         json("POST", request, signal),
       ),
     readJob: (jobId, waitMs = PLUGIN_JOB_WAIT_MS, signal) =>

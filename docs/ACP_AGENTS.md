@@ -1,0 +1,203 @@
+# Agents over ACP
+
+The Agents built-in (`codex-deck.agents`, `builtin-plugins/agents/`) runs
+coding agents other than Codex (Claude Code, Gemini CLI, Antigravity CLI,
+OpenCode, Kimi Code and others) through the
+[Agent Client Protocol](https://agentclientprotocol.com). Codex is not one of
+them: Codex homes keep using Codex Deck's own app-server integration. For the
+user the two look the same; only what answers underneath differs.
+
+It is an optional built-in: turning it off (Plugins) removes every agent home
+from the home picker and the settings.
+
+## Agent homes
+
+Nothing is listed until the user adds an agent home, as a Codex home is
+added: Settings › Codex homes › Agent homes › Add agent home
+(`agent-settings.tsx`), or "Add agent home" in the home picker. An agent home
+has an ID, a label, a type and, where the type allows, a directory:
+
+- **Built-in types** come from `catalog.ts`, the launch table (as in
+  AionUi): the command that starts each agent as an ACP server on stdio, for
+  example `opencode acp`, `gemini --acp`, `agy acp`, `kimi acp`, `dsh --profile acp`, and Claude
+  Code through `npx -y @agentclientprotocol/claude-agent-acp`. Codex is not
+  one of them.
+- **Custom** takes any command that speaks ACP, its arguments, and
+  optionally the variable that selects its home.
+
+Every agent home may add environment variables. Commands are looked up on
+PATH plus the usual install folders (`~/.local/bin`, `/opt/homebrew/bin`,
+...).
+
+The directory is where the agent keeps its settings, sign-ins and sessions.
+A type has one only when the agent has its own variable for it:
+
+| Type             | Home variable       | Default home      |
+| ---------------- | ------------------- | ----------------- |
+| Claude Code      | `CLAUDE_CONFIG_DIR` | `~/.claude`       |
+| Gemini CLI       | `GEMINI_CLI_HOME`   | `~` (`~/.gemini`) |
+| Antigravity      | `GEMINI_HOME`       | `~/.gemini`       |
+| Kimi Code        | `KIMI_CODE_HOME`    | `~/.kimi-code`    |
+| DeepSeek harness | `DSH_HOME`          | `~/.dsh`          |
+
+An empty directory is the agent's default home (the variable as Codex
+Deck's own environment has it). Other types have no directory field: they
+always use their own folder. Codex Deck never sets `HOME` (or `USERPROFILE`)
+for an agent; settings that try are refused.
+
+## Where agent homes appear
+
+- **Home picker.** Each agent home is an entry next to Codex homes and chat
+  providers (`agent:<id>`, badge "Agent"). The server adds them to
+  `GET /api/codex-homes` while the built-in runs in the main home
+  (`agents: true` in the response).
+- **Workspace.** Choosing one shows `AgentWorkspace`
+  (`builtin-plugins/agents/workspace.tsx`), the Codex session UI with an
+  agent behind it: the Codex session list with its New popover, the same
+  main-pane header, error and notice bars, the conversation (`SessionView`
+  with `suppliedMessages` and `suppliedApprovalRequests`, so approval cards
+  and queued messages show where Codex shows them), the "Working..."
+  indicator while a turn runs, and the composer with its message history
+  (Up/Down) and Codex's toolbar (`composer-toolbar.tsx`: Plan, model,
+  reasoning effort, context meter, compact "Show controls" layout on narrow
+  screens). Hover settings come from `/api/codex-deck/hover-settings/stream`.
+  The tab title, the settle chime and Escape on dialogs work as in Codex.
+- **Main home services.** A chat provider or an agent has no Codex home of
+  its own, so the page's API calls from such an origin carry no
+  `codexHome` (`addCodexHomeToApiUrl`): translation, plugins and the
+  session routes are the main home's.
+- **Session list.** Rows use the agent's own session ID (what "Copy session
+  ID" copies and the agent's CLI resumes). The page long-polls
+  `watchSessions`, so sessions running, waiting for approval ("Approval"
+  badge) or started in another page update live; a turn that ends while
+  another session is shown leaves Codex's unread dot (kept in the
+  browser's storage; "Mark as read/unread" sets it). Pins, the project
+  filter and the copy actions work as in Codex; the copy helper
+  (`web/clipboard.ts`) falls back to a hidden textarea where the Clipboard
+  API is missing or refuses. Rename, archive and delete are not offered:
+  ACP has no such calls. A full `session/list` runs again when the page returns after a
+  while away. The list loads every page of `session/list` on its own (up
+  to 20), as Codex lists every session; agents that give no times (such
+  as DeepSeek harness) keep their own order (`listOrder`). A session the
+  agent leaves untitled is named by its first message, as Codex names a
+  thread (kept in memory; an agent that cannot replay a session leaves it
+  untitled until a message is sent).
+- **Right pane.** The Files and Git panes (`AGENT_PANE_KEYS` in the app
+  shell) serve the open session. The shell targets them at the session key
+  (`<home>/<session>`), and the server resolves it through
+  `addSessionProjectResolver` (`api/server/route-helpers.ts`) to the folder
+  the Agents runtime knows (`sessionCwd`), so the session file, diff, file
+  search and Git routes work unchanged; file links in the conversation open
+  in Files. Git's Session tab shows the last turn's edits from the agent's
+  transcript (`addSessionConversationResolver`, `sessionMessages`). Hooks,
+  Skills, Process, Tasks and Changes read Codex's own threads or settings
+  and stay Codex-only.
+- **Composer.** `@` mentions search the session's folder; Codex's `$skill`
+  picker is left out (`skillSelector={false}`, agents list skills as
+  commands) and images are offered only to agents that take them
+  (`imageInput`). The slash palette lists the agent's commands and skills
+  (`available_commands_update`, given a leading "/" so typing filters
+  them), then Codex's page commands the agent has no command for: `/model`,
+  `/plan [prompt]`, `/collab`, `/status`, `/new`, `/pwd` and `/copy`, and
+  the plugin command `/diff` (opens Git).
+  Agent pickers list only the agent's choices (`choicesOnly`).
+
+## Parity with a Codex home
+
+What a Codex home offers and how an agent home matches it. "Same" means
+Codex's own component or code path; "Not offered" lists what needs Codex
+itself (an app-server thread, Codex settings) or a call ACP does not have.
+
+| Area                                               | Codex home                                                                                                                                                | Agent home                                                                                                                                                                                                                 |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Session list                                       | Search, view options (group, sort, filters, density), project groups, pins, project filter, New popover, rail New button, hover card                      | Same                                                                                                                                                                                                                       |
+| Row state                                          | Running, waiting for approval, unread                                                                                                                     | Same (`watchSessions`; unread kept in the browser)                                                                                                                                                                         |
+| Session menu                                       | Pin, rename, mark read/unread, copy session ID, copy project path, archive, delete                                                                        | Same except rename, archive and delete (no ACP calls)                                                                                                                                                                      |
+| Project menu                                       | New session here, copy project path, show only this project                                                                                               | Same                                                                                                                                                                                                                       |
+| Deep search of message text                        | Yes                                                                                                                                                       | Not offered (agents have no search call)                                                                                                                                                                                   |
+| Left-pane views (Terminal, Workflow, plugin views) | Yes                                                                                                                                                       | Not offered, as for chat providers: they belong to a Codex home                                                                                                                                                            |
+| Header                                             | Title, project chip (copy path), time, Text Mode, search, theme, Copy ID, right pane                                                                      | Same                                                                                                                                                                                                                       |
+| Conversation                                       | Message blocks, tool cards, plans, approvals in place, queued and steered messages, translate, copy, hover details, navigator, pager, file links to Files | Same                                                                                                                                                                                                                       |
+| Working indicator, tab title, settle chime         | Yes                                                                                                                                                       | Same                                                                                                                                                                                                                       |
+| Composer                                           | History (Up/Down), slash palette, `@` files, images, translate, Steer / Queue / Interrupt & send, Stop                                                    | Same; images only for agents that take them; `$skill` picker left out (agents list skills as commands); voice input not offered (Codex audio)                                                                              |
+| Toolbar                                            | Plan, model, reasoning effort, context meter, compact layout                                                                                              | Same, from the agent's modes and options; meter once the agent reports usage                                                                                                                                               |
+| Page slash commands                                | `/model`, `/plan`, `/collab`, `/status`, `/new`, `/pwd`, `/copy`, `/diff` and Codex-only ones                                                             | The listed ones, unless the agent has a command of that name                                                                                                                                                               |
+| Right pane                                         | Files, Git (with Session tab), Hooks, Skills, Process, Tasks, Changes                                                                                     | Files and Git (with Session tab); the others read Codex's threads or settings                                                                                                                                              |
+| Settings                                           | Codex homes, chat providers                                                                                                                               | Agent homes (type, folder, environment)                                                                                                                                                                                    |
+| Remote mode                                        | Yes                                                                                                                                                       | Same: tried with the standalone remote server (PGlite) and a CLI connected to it (sessions, Steer, Git pane, translation, idle long polls); plugin service calls name their wait (`waitMs`) so the relay allows long polls |
+
+## Sessions and history
+
+The built-in stores no session history. Settings are the only thing it
+writes (`<main home>/codex-deck/global/plugin-data/codex-deck.agents/`).
+
+- The session list is the agent's `session/list`, paged with its cursor. An
+  agent without it lists only the sessions open in this process, and the
+  list offers opening a session by its ID.
+- Opening a session calls `session/load`, which replays its history as
+  `session/update`s, or `session/resume` (no replay; the conversation says
+  earlier messages are missing). ACP replays carry no original times, so
+  replayed messages show when they were replayed.
+- `transcript.ts` turns updates into Codex messages: text and thoughts
+  stream into one message each; a tool call is one message holding its
+  `tool_use` and `tool_result`, named for Codex's renderers (`bash`, `read`,
+  `grep`, `apply_patch` from ACP diffs, `update_plan` from plans). Messages
+  carry `sequence` and `revision`, so browsers fetch only what changed.
+
+## Runtime
+
+`runtime.ts` runs one agent process per agent home in the main home's
+Codex Deck process, whatever Codex home a page shows; browsers call the
+service on the main home (`codexHome=main`). The process starts on first use
+(`initialize`; Codex Deck offers no file-system or terminal methods, so
+agents use their own tools), serves every session of that home, and stops
+after ten idle minutes. Settings that change how it starts restart it once
+no turn runs.
+
+- **Live updates** are long polls (`watch`, at most 20 s, coalesced to one
+  answer per 60 ms of streaming), the same locally and through the remote
+  relay. A session that is no longer open answers `{ missing: true }` and
+  the page opens it again.
+- **Permissions** (`session/request_permission`) show as Codex approval
+  cards, one button per offered option; the first answer from any page
+  wins. Stopping a turn (`session/cancel`) answers open requests with
+  `cancelled`.
+- **Sign-in.** An agent that asks for one (`auth_required`, when listing,
+  starting or opening a session) gets its own sign-in methods as buttons
+  (`authenticate`); some open a browser on the computer running Codex
+  Deck. The method that worked is kept with the agent home (`authMethod`,
+  never a credential) and applied again each time its process starts.
+- **Sending during a turn** works as in Codex. Enter steers (`steer`):
+  the message goes to the agent at once, as a second `session/prompt`
+  while the first runs, which the ACP v2 prompt RFD allows ("insert it
+  right away or hold it"). Until the agent shows it took the message, the
+  conversation shows it with Codex's "Steering" caption. The agent took it
+  when another of the session's prompts ends meanwhile, or when it has not
+  refused within 1.5 s; then the message enters the conversation. Agents
+  differ: OpenCode adds it to the work in progress, Copilot and
+  Antigravity end the current work and go on with it, and Kimi Code
+  refuses ("another turn is already in progress"). A refused steer is held
+  at the front of the queue and runs when the turn ends, as Codex keeps a
+  message a turn cannot take. Tab and the Queue action queue the message
+  (`prompt`); "Interrupt & send" queues it and sends it now. The queue
+  lives in the session in the runtime (`view.queue`, with `steered` for
+  steers on their way), so every page sees it; queued messages can be
+  edited, moved, cancelled or sent now (`sendQueuedNow` stops the running
+  turn and runs it next).
+- **Modes, models and options** come from `session/new`/`session/load`
+  (`modes`, the older `models`, `configOptions` with their ACP `category`).
+  The toolbar maps them to Codex's controls: the Plan pill switches between
+  the agent's plan mode (a mode named "plan") and its default mode, and is
+  amber in any other mode; `/collab` opens Codex's mode dialog with all of
+  the agent's modes and `/plan [prompt]` switches to plan mode (both only
+  when the agent has no command of that name). The `model` option (or
+  `models`) uses Codex's model picker, a `thought_level` option the
+  reasoning-effort picker, and other options extra pickers after them.
+- **Context meter.** The agent's `usage_update` (tokens used of the
+  window) feeds Codex's context meter; it is hidden until an agent reports
+  usage.
+
+`acp-connection.ts` speaks newline-delimited JSON-RPC 2.0 itself (protocol
+version 1, `acp-types.ts`). `tests/helpers/mock-acp-agent.mjs` is a scripted
+agent for tests and manual QA; add it as a custom agent (command: node,
+argument: the script, home variable `MOCK_ACP_HOME`).

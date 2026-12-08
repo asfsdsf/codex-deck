@@ -39,32 +39,45 @@ test("server exposes the home catalog and rejects invalid selections", async () 
   try {
     const catalog = await server.app.request("/api/codex-homes");
     assert.equal(catalog.status, 200);
-    assert.deepEqual(await catalog.json(), {
-      homes: [
-        {
-          id: "main",
-          label: "Main",
-          isMain: true,
-          available: true,
-          unavailableReason: null,
-        },
-        {
-          id: "work",
-          label: "Work",
-          isMain: false,
-          available: true,
-          unavailableReason: null,
-        },
-        {
-          id: "missing",
-          label: "Missing",
-          isMain: false,
-          available: false,
-          unavailableReason: "Directory does not exist",
-        },
-      ],
-      mainHomeId: "main",
-    });
+    const body = (await catalog.json()) as {
+      homes: { kind?: string }[];
+      mainHomeId: string;
+      agents: unknown;
+    };
+    // Agents (the Agents built-in) depend on what is installed here.
+    assert.equal(typeof body.agents, "boolean");
+    assert.deepEqual(
+      {
+        homes: body.homes.filter((home) => home.kind !== "agent"),
+        mainHomeId: body.mainHomeId,
+      },
+      {
+        homes: [
+          {
+            id: "main",
+            label: "Main",
+            isMain: true,
+            available: true,
+            unavailableReason: null,
+          },
+          {
+            id: "work",
+            label: "Work",
+            isMain: false,
+            available: true,
+            unavailableReason: null,
+          },
+          {
+            id: "missing",
+            label: "Missing",
+            isMain: false,
+            available: false,
+            unavailableReason: "Directory does not exist",
+          },
+        ],
+        mainHomeId: "main",
+      },
+    );
 
     assert.equal(
       (await server.app.request("/api/projects?codexHome=unknown")).status,

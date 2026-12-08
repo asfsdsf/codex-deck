@@ -13,12 +13,11 @@ import {
   Field,
   INPUT_CLASS,
   REMOVE_BUTTON,
+  SETTINGS_BUTTON as BUTTON,
   SETTINGS_CARD,
 } from "./settings-fields";
 
 const PROVIDERS = "/api/codex-homes/providers";
-const BUTTON =
-  "h-8 rounded border border-zinc-700 bg-zinc-900 px-3 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50";
 
 function providerPath(id: string) {
   return PROVIDERS + "/" + encodeURIComponent(id.slice("llm:".length));

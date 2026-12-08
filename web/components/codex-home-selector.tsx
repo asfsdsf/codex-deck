@@ -1,6 +1,35 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { CodexHomeDescriptor } from "@codex-deck/api";
-import { Check, ChevronDown, House, Plus } from "lucide-react";
+import { Check, ChevronDown, House, Plus, type LucideIcon } from "lucide-react";
+
+/** The picker's wording, so other home lists (agents' homes) can reuse it. */
+export interface HomeSelectorLabels {
+  /** The trigger's accessible name, before the selected label. */
+  subject: string;
+  /** The menu's heading. */
+  heading: string;
+  /** The menu's and the list's accessible names. */
+  menu: string;
+  list: string;
+  loading: string;
+  fallback: string;
+  addHome: string;
+  addProvider: string;
+  /** Badge of the default entry. */
+  defaultBadge: string;
+}
+
+const CODEX_LABELS: HomeSelectorLabels = {
+  subject: "Codex home",
+  heading: "Codex homes, chat providers and agents",
+  menu: "Codex homes",
+  list: "Available Codex homes",
+  loading: "Loading homes…",
+  fallback: "Main",
+  addHome: "Add Codex home",
+  addProvider: "Add chat provider",
+  defaultBadge: "Default",
+};
 
 interface CodexHomeSelectorProps {
   homes: CodexHomeDescriptor[];
@@ -8,8 +37,18 @@ interface CodexHomeSelectorProps {
   loading: boolean;
   onSelectHome: (homeId: string) => void;
   onAddHome: () => void;
-  onAddProvider: () => void;
+  /** Without it the menu offers no chat providers. */
+  onAddProvider?: () => void;
+  /** Offered while the Agents built-in runs: add an agent home (ACP). */
+  onAddAgent?: () => void;
   onOpen?: () => void;
+  labels?: Partial<HomeSelectorLabels>;
+  icon?: LucideIcon;
+  /** A note under an entry's label (shown for available entries too). */
+  detail?: (home: CodexHomeDescriptor) => string | null;
+  disabled?: boolean;
+  /** The trigger's tooltip. */
+  title?: string;
 }
 
 export default function CodexHomeSelector({
@@ -19,15 +58,24 @@ export default function CodexHomeSelector({
   onSelectHome,
   onAddHome,
   onAddProvider,
+  onAddAgent,
   onOpen,
+  labels: labelOverrides,
+  icon: Icon = House,
+  detail,
+  disabled = false,
+  title,
 }: CodexHomeSelectorProps) {
+  const labels = { ...CODEX_LABELS, ...labelOverrides };
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const selectedHome = homes.find((home) => home.id === selectedHomeId);
-  const label = loading ? "Loading homes…" : (selectedHome?.label ?? "Main");
+  const label = loading
+    ? labels.loading
+    : (selectedHome?.label ?? labels.fallback);
 
   useEffect(() => {
     if (!isOpen) {
@@ -103,8 +151,9 @@ export default function CodexHomeSelector({
       <button
         ref={triggerRef}
         type="button"
-        disabled={loading}
-        aria-label={`Codex home: ${label}`}
+        disabled={loading || disabled}
+        title={title}
+        aria-label={`${labels.subject}: ${label}`}
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
@@ -121,7 +170,7 @@ export default function CodexHomeSelector({
         }}
         className={`flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-zinc-300 transition-colors hover:bg-zinc-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/50 disabled:cursor-wait disabled:opacity-60 ${isOpen ? "bg-zinc-800/60" : ""}`}
       >
-        <House className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
+        <Icon className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{label}</span>
         <ChevronDown
           aria-hidden="true"
@@ -134,7 +183,7 @@ export default function CodexHomeSelector({
           ref={menuRef}
           id={menuId}
           role="menu"
-          aria-label="Codex homes"
+          aria-label={labels.menu}
           onKeyDown={handleMenuKeyDown}
           className="absolute left-0 right-0 z-40 mt-1.5 overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-900 p-1 shadow-xl"
         >
@@ -142,15 +191,18 @@ export default function CodexHomeSelector({
             className="px-2.5 pb-1.5 pt-2 text-[11px] font-medium text-zinc-500"
             aria-hidden="true"
           >
-            Codex homes and providers
+            {labels.heading}
           </div>
           <div
             role="group"
-            aria-label="Available Codex homes"
+            aria-label={labels.list}
             className="max-h-[min(20rem,calc(100dvh-12rem))] overflow-y-auto overscroll-contain"
           >
             {homes.map((home) => {
               const selected = home.id === selectedHomeId;
+              const note = home.available
+                ? (detail?.(home) ?? null)
+                : home.unavailableReason || "Unavailable";
               return (
                 <button
                   key={home.id}
@@ -179,15 +231,19 @@ export default function CodexHomeSelector({
                     <span className="block truncate text-[13px] font-medium text-zinc-100">
                       {home.label}
                     </span>
-                    {!home.available && (
+                    {note && (
                       <span className="mt-0.5 block truncate text-[11px] text-zinc-500">
-                        {home.unavailableReason || "Unavailable"}
+                        {note}
                       </span>
                     )}
                   </span>
-                  {(home.isMain || home.kind === "llm") && (
+                  {(home.isMain || home.kind) && (
                     <span className="shrink-0 text-[10px] text-zinc-500">
-                      {home.isMain ? "Default" : "Chat provider"}
+                      {home.isMain
+                        ? labels.defaultBadge
+                        : home.kind === "agent"
+                          ? "Agent"
+                          : "Chat provider"}
                     </span>
                   )}
                 </button>
@@ -212,24 +268,44 @@ export default function CodexHomeSelector({
               className="h-4 w-4 shrink-0 text-zinc-400"
               aria-hidden="true"
             />
-            Add Codex home
+            {labels.addHome}
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            onClick={() => {
-              setIsOpen(false);
-              onAddProvider();
-            }}
-            className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-300 hover:bg-zinc-800/70 focus:bg-zinc-800/70"
-          >
-            <Plus
-              className="h-3.5 w-3.5 shrink-0 text-zinc-400"
-              aria-hidden="true"
-            />
-            Add chat provider
-          </button>
+          {onAddProvider && (
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              onClick={() => {
+                setIsOpen(false);
+                onAddProvider();
+              }}
+              className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-300 hover:bg-zinc-800/70 focus:bg-zinc-800/70"
+            >
+              <Plus
+                className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+                aria-hidden="true"
+              />
+              {labels.addProvider}
+            </button>
+          )}
+          {onAddAgent && (
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              onClick={() => {
+                setIsOpen(false);
+                onAddAgent();
+              }}
+              className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-zinc-300 hover:bg-zinc-800/70 focus:bg-zinc-800/70"
+            >
+              <Plus
+                className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+                aria-hidden="true"
+              />
+              Add agent home
+            </button>
+          )}
         </div>
       )}
     </div>

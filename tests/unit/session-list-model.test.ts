@@ -387,3 +387,29 @@ test("home-rooted paths are shortened to ~", () => {
   assert.equal(abbreviateHomePath("C:\\Users\\me\\app"), "~\\app");
   assert.equal(abbreviateHomePath("/opt/app"), "/opt/app");
 });
+
+test("sessions without times keep their source's order, groups too", () => {
+  const item = (id: string, project: string, listOrder: number) => ({
+    id,
+    display: id,
+    project,
+    projectName: project.split("/").at(-1) ?? project,
+    timestamp: 0,
+    listOrder,
+  });
+  const groups = buildSessionListGroups(
+    [
+      item("a", "/work/zeta", 0),
+      item("b", "/work/alpha", 1),
+      item("c", "/work/zeta", 2),
+    ],
+    { groupBy: "project", sortBy: "activity" },
+  );
+  assert.deepEqual(
+    groups.map((group) => [group.label, group.sessions.map((s) => s.id)]),
+    [
+      ["zeta", ["a", "c"]],
+      ["alpha", ["b"]],
+    ],
+  );
+});

@@ -37,6 +37,11 @@ interface CodexValuePickerProps {
   error?: string;
   refreshing?: boolean;
   refreshAriaLabel?: string;
+  /**
+   * Only the listed options (an agent's): no "default" row and no custom
+   * value; Enter picks the first match.
+   */
+  choicesOnly?: boolean;
 }
 
 const CodexValuePicker = forwardRef<
@@ -57,6 +62,7 @@ const CodexValuePicker = forwardRef<
     error,
     refreshing = false,
     refreshAriaLabel = "Refresh options",
+    choicesOnly = false,
   } = props;
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -141,6 +147,11 @@ const CodexValuePicker = forwardRef<
       return;
     }
     event.preventDefault();
+    if (choicesOnly) {
+      const first = filteredOptions[0];
+      if (first) selectValue(first.value);
+      return;
+    }
     selectValue(customValue);
   };
 
@@ -210,21 +221,23 @@ const CodexValuePicker = forwardRef<
             </p>
           )}
           <div className="max-h-64 overflow-y-auto py-1">
-            <button
-              type="button"
-              role="option"
-              aria-selected={!value}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => selectValue("")}
-              className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors ${
-                !value ? "bg-zinc-800" : "hover:bg-zinc-800/60"
-              }`}
-            >
-              <span className="min-w-0 flex-1 truncate text-zinc-200">
-                {defaultLabel}
-              </span>
-              {!value && <Check aria-hidden="true" className="h-3.5 w-3.5" />}
-            </button>
+            {!choicesOnly && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={!value}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => selectValue("")}
+                className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                  !value ? "bg-zinc-800" : "hover:bg-zinc-800/60"
+                }`}
+              >
+                <span className="min-w-0 flex-1 truncate text-zinc-200">
+                  {defaultLabel}
+                </span>
+                {!value && <Check aria-hidden="true" className="h-3.5 w-3.5" />}
+              </button>
+            )}
 
             {filteredOptions.map((option) => {
               const isSelected = option.value === value;
@@ -260,7 +273,7 @@ const CodexValuePicker = forwardRef<
               );
             })}
 
-            {query.trim() && (
+            {query.trim() && !choicesOnly && (
               <button
                 type="button"
                 role="option"

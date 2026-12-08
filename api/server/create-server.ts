@@ -39,6 +39,11 @@ import {
   type OfficeProxyTarget,
 } from "../../builtin-plugins/spritecubby/proxy";
 import { SPRITECUBBY_PLUGIN_ID } from "../../builtin-plugins/spritecubby/types";
+import {
+  AGENTS_PLUGIN_ID,
+  type AgentsServerService,
+} from "../../builtin-plugins/agents/types";
+import type { CodexHomeDescriptor } from "../storage";
 import { builtinServerDefinitions } from "../../builtin-plugins/server";
 import { codexProxyEnvironment } from "../codex-proxy";
 import { registerThreadHistoryRoutes } from "./thread-history-routes";
@@ -260,6 +265,9 @@ import {
   onTerminalBindingChange,
 } from "../terminal-bindings";
 import {
+  addSessionConversationResolver,
+  addSessionProjectResolver,
+  resolveExternalSessionConversation,
   resolveSessionProjectPath,
   resolveWorkflowProjectPath,
 } from "./route-helpers";
@@ -2035,10 +2043,12 @@ async function buildLastTurnDiffResponse(
   sessionId: string,
   projectPath: string | null,
 ): Promise<SessionDiffResponse> {
-  const messages = await getConversation(sessionId);
+  const external = await resolveExternalSessionConversation(sessionId);
+  const messages = external ?? (await getConversation(sessionId));
   const conversationFiles =
     extractLastTurnFileChangesFromConversation(messages);
-  if (conversationFiles.length > 0) {
+  // An agent's session: its transcript is all there is (no Codex thread).
+  if (conversationFiles.length > 0 || external) {
     return {
       sessionId,
       mode: "last-turn",
@@ -2280,14 +2290,46 @@ export function createServer(options: ServerOptions) {
     options.conversationHoverCodexHome ?? getCodexDir(),
     (listener) => hoverSettingsRoutes.subscribe(listener),
   );
+  // The Agents built-in's agents and homes, while it runs in the main home
+  // (a disabled plugin offers none).
+  const agentsService = () =>
+    pluginHost.services.resolve(AGENTS_PLUGIN_ID, {
+      kind: "plugin",
+      pluginId: "codex-deck.host",
+    }) as AgentsServerService | undefined;
+  // An agent session's key (`<agent home>/<session>`) resolves to its project
+  // folder, so the Files and Git panes serve agent sessions too.
+  const removeAgentSessionResolver = addSessionProjectResolver(
+    async (sessionId) =>
+      sessionId.includes("/")
+        ? agentsService()?.sessionCwd(sessionId)
+        : undefined,
+  );
+  const removeAgentConversationResolver = addSessionConversationResolver(
+    async (sessionId) =>
+      sessionId.includes("/")
+        ? agentsService()?.sessionMessages(sessionId)
+        : undefined,
+  );
+  const agentOrigins = async (): Promise<CodexHomeDescriptor[]> => {
+    const service = agentsService();
+    if (!service) return [];
+    try {
+      return await service.origins();
+    } catch {
+      return [];
+    }
+  };
   const listOrigins = async () => [
     ...allCodexHomes.map(toCodexHomeDescriptor),
     ...(await llm.providers()),
+    ...(await agentOrigins()),
   ];
   app.get("/api/codex-homes", async (c) =>
     c.json({
       homes: await listOrigins(),
       mainHomeId: MAIN_CODEX_HOME_ID,
+      agents: !!agentsService(),
     }),
   );
 
@@ -2302,6 +2344,7 @@ export function createServer(options: ServerOptions) {
         })
       : allCodexHomes;
   const pluginServerDefinitions = builtinServerDefinitions({
+    appVersion,
     subscribe: () => ensureAppServerEventSourceSubscribed(),
     getTranslationSettings,
     // Chat providers live in the main home, so every home's runtime can use them.
@@ -6432,6 +6475,8 @@ export function createServer(options: ServerOptions) {
         pluginHost.stop(),
       );
       hoverSettingsRoutes.stop();
+      removeAgentSessionResolver();
+      removeAgentConversationResolver();
       offHistoryChange(handleHistoryChange);
       offSessionChange(handleSessionChange);
       if (unsubscribeAppServerEventSource) {

@@ -65,6 +65,7 @@ import {
 } from "./session-row";
 import { SessionHoverCard } from "./session-hover-card";
 import { SessionListViewOptionsButton } from "./view-options";
+import { copyTextToClipboard } from "../../web/clipboard";
 import type { SessionListItem, SessionRowExtension } from "./types";
 
 export type { SessionListItem, SessionRowExtension } from "./types";
@@ -155,7 +156,8 @@ type MenuState =
     };
 
 function copyWithFallback(text: string): void {
-  void navigator.clipboard?.writeText(text).catch(() => undefined);
+  // Also where the Clipboard API is missing (a page over plain HTTP).
+  void copyTextToClipboard(text).catch(() => undefined);
 }
 
 function matchesQuery(session: SessionListItem, query: string): boolean {

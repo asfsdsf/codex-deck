@@ -188,6 +188,8 @@ interface CodexModelsResponse {
 interface CodexHomesResponse {
   homes: CodexHomeDescriptor[];
   mainHomeId: string;
+  /** The Agents built-in runs in the main home. */
+  agents: boolean;
 }
 
 export interface RemoteAdminSetupToken {
@@ -227,6 +229,7 @@ export async function listCodexHomes(): Promise<CodexHomesResponse> {
       typeof response.mainHomeId === "string" && response.mainHomeId.trim()
         ? response.mainHomeId
         : "main",
+    agents: response.agents === true,
   };
 }
 

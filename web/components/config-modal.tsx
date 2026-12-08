@@ -1,5 +1,7 @@
 import { LlmProviderSettings } from "./llm-provider-settings";
+import { AgentSettings } from "../../builtin-plugins/agents/agent-settings";
 import {
+  ADD_BUTTON_CLASS,
   EmptySettingsList,
   Field,
   INPUT_CLASS,
@@ -83,6 +85,14 @@ interface ConfigModalProps {
   pluginPageOnOpen?: string | null;
   addHomeOnOpen?: boolean;
   addProviderOnOpen?: boolean;
+  /** Open on the agents (Codex homes section). */
+  agentsOnOpen?: boolean;
+  /** Also start a new custom agent's card. */
+  addAgentOnOpen?: boolean;
+  /** The Agents built-in runs, so its settings are shown. */
+  agentsEnabled?: boolean;
+  /** Agents or their homes changed: refresh the home picker. */
+  onAgentsSaved?: () => void;
   providers?: import("@codex-deck/api").CodexHomeDescriptor[];
   onProviderSaved: (
     provider: import("@codex-deck/api").CodexHomeDescriptor,
@@ -120,9 +130,6 @@ interface ConfigValidation {
   homes: Record<number, string[]>;
   count: number;
 }
-
-const ADD_BUTTON_CLASS =
-  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded border border-cyan-600/60 bg-cyan-500/10 px-2.5 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/15 disabled:cursor-not-allowed disabled:opacity-50";
 
 const SECTIONS: Array<{
   id: ConfigSection;
@@ -297,6 +304,8 @@ export default function ConfigModal(props: ConfigModalProps) {
     open,
     addHomeOnOpen = false,
     addProviderOnOpen = false,
+    agentsOnOpen = false,
+    addAgentOnOpen = false,
     onClose,
     onApplied,
     pluginPageOnOpen = null,
@@ -550,7 +559,7 @@ export default function ConfigModal(props: ConfigModalProps) {
     } else {
       setSettingsScope("main");
       setMainSection(
-        addHomeOnOpen || addProviderOnOpen
+        addHomeOnOpen || addProviderOnOpen || agentsOnOpen
           ? "homes"
           : pluginPageOnOpen
             ? `plugin:${pluginPageOnOpen}`
@@ -561,7 +570,7 @@ export default function ConfigModal(props: ConfigModalProps) {
     setUpdateStatus(null);
     setUpdateError(null);
     setUpdateResult(null);
-  }, [addHomeOnOpen, addProviderOnOpen, open, pluginPageOnOpen]);
+  }, [addHomeOnOpen, addProviderOnOpen, agentsOnOpen, open, pluginPageOnOpen]);
   // A settings page whose plugin unloads falls back to the general section.
   const activePluginPage = activeSection.startsWith("plugin:")
     ? pluginPages.find((page) => `plugin:${page.id}` === activeSection)
@@ -1196,6 +1205,13 @@ export default function ConfigModal(props: ConfigModalProps) {
                       onSaved={props.onProviderSaved}
                       onRemoved={props.onProviderRemoved}
                     />
+                    {props.agentsEnabled && (
+                      <AgentSettings
+                        key={String(open)}
+                        addOnOpen={open && addAgentOnOpen}
+                        onSaved={props.onAgentsSaved}
+                      />
+                    )}
                     <SectionHeader
                       title="Additional Codex homes"
                       badge={<StatusBadge tone="live">Applies now</StatusBadge>}

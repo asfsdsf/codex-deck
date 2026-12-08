@@ -49,6 +49,7 @@ import { AutoReviewDenials } from "../components/auto-review";
 import { parsePermissionArgs } from "../permission-args";
 import VoiceSessionBar from "../components/voice-session-bar";
 import { ContextUsageMeter } from "../components/context-usage-meter";
+import { copyTextToClipboard } from "../clipboard";
 import VoiceSettings from "../components/voice-settings";
 import { getVoiceController } from "../voice/voice-controller";
 import {
@@ -172,6 +173,7 @@ import type TerminalViewComponent from "../../builtin-plugins/terminal/terminal-
 import type WorkflowViewComponent from "../../builtin-plugins/workflow/workflow-view";
 import CodexHomeSelector from "../components/codex-home-selector";
 import { LlmWorkspace } from "../components/llm-workspace";
+import { AgentWorkspace } from "../../builtin-plugins/agents/workspace";
 import {
   SessionHeader,
   SessionSearchBar,
@@ -355,7 +357,11 @@ import {
   bindTerminalSession,
   getTerminalSessionRoles as getTerminalSessionRolesRequest,
 } from "../api";
-import { MAIN_CODEX_HOME_ID, setActiveCodexHomeId } from "../codex-home-scope";
+import {
+  MAIN_CODEX_HOME_ID,
+  isNonCodexOriginId,
+  setActiveCodexHomeId,
+} from "../codex-home-scope";
 import {
   buildAiTerminalRejectionFeedback,
   extractConversationMessageText,
@@ -483,6 +489,20 @@ type TerminalViewProps = ComponentProps<typeof TerminalViewComponent>;
 type WorkflowViewProps = ComponentProps<typeof WorkflowViewComponent>;
 
 const NO_PANES: readonly PluginPaneEntry[] = [];
+// Right panes that work for an agent session: they need only its project
+// folder (the others read Codex's own threads, hooks or skills).
+const AGENT_PANE_KEYS: ReadonlySet<string> = new Set(["files", "git"]);
+// Plugin commands that work for an agent session (/diff opens Git).
+const AGENT_PLUGIN_COMMANDS: ReadonlySet<string> = new Set(["/diff"]);
+
+interface AgentPaneSession {
+  originId: string;
+  key: string;
+  cwd: string;
+  title: string | null;
+  /** Bumped when the session changes, to refresh the panes. */
+  revision: number;
+}
 const NOT_LOADED: Readable<boolean> = {
   subscribe: () => () => {},
   getSnapshot: () => false,
@@ -953,34 +973,6 @@ function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-async function copyTextToClipboard(text: string): Promise<void> {
-  if (
-    typeof navigator !== "undefined" &&
-    navigator.clipboard &&
-    typeof navigator.clipboard.writeText === "function"
-  ) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-
-  if (typeof document === "undefined") {
-    throw new Error("Clipboard API is unavailable.");
-  }
-
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.top = "-9999px";
-  document.body.appendChild(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  document.body.removeChild(textarea);
-  if (!copied) {
-    throw new Error("Failed to copy text.");
-  }
-}
-
 function homeScopedStorageKey(baseKey: string, homeId: string): string {
   return homeId === MAIN_CODEX_HOME_ID
     ? baseKey
@@ -1372,6 +1364,8 @@ export default function CodexDeckApp() {
     string | null
   >(null);
   const [codexHomes, setCodexHomes] = useState<CodexHomeDescriptor[]>([]);
+  // The Agents built-in runs in the main home (its agents are in the list).
+  const [agentsEnabled, setAgentsEnabled] = useState(false);
   const [selectedCodexHomeId, setSelectedCodexHomeId] =
     useState(MAIN_CODEX_HOME_ID);
   const [codexHomesLoading, setCodexHomesLoading] = useState(true);
@@ -1744,7 +1738,21 @@ export default function CodexDeckApp() {
   const selectedProvider = codexHomes.find(
     (home) => home.kind === "llm" && home.id === selectedCodexHomeId,
   );
-  const apiReady = connectionReady && !selectedCodexHomeId.startsWith("llm:");
+  // An agent over ACP (the Agents built-in) and one of its homes.
+  const selectedAgentOrigin = codexHomes.find(
+    (home) => home.kind === "agent" && home.id === selectedCodexHomeId,
+  );
+  // A chat provider or an agent: a workspace of its own, without Codex.
+  const nonCodexOrigin = selectedProvider ?? selectedAgentOrigin;
+  // The agent session open in the agent workspace: the right pane's Files
+  // and Git panes show its project folder.
+  const [agentPaneSession, setAgentPaneSession] =
+    useState<AgentPaneSession | null>(null);
+  const agentPaneSessionForOrigin =
+    selectedAgentOrigin && agentPaneSession?.originId === selectedAgentOrigin.id
+      ? agentPaneSession
+      : null;
+  const apiReady = connectionReady && !isNonCodexOriginId(selectedCodexHomeId);
   const configScopeKey = JSON.stringify([
     connectionMode,
     remoteConnected,
@@ -1792,10 +1800,16 @@ export default function CodexDeckApp() {
   const pluginConnection = remoteConnected ? "remote" : "local";
   const [pluginRegistry, setPluginRegistry] =
     useState<PluginClientRegistry | null>(null);
+  // An agent home uses the main home's plugins (its Files and Git panes).
+  const pluginRegistryHomeId = selectedAgentOrigin
+    ? MAIN_CODEX_HOME_ID
+    : apiReady
+      ? selectedCodexHomeId
+      : null;
   useEffect(() => {
-    if (!apiReady) return;
+    if (!pluginRegistryHomeId) return;
     const registry = createPluginHost({
-      homeId: selectedCodexHomeId,
+      homeId: pluginRegistryHomeId,
       connection: pluginConnection,
     });
     void registry.reconcile(initialBuiltinSnapshot(), builtinClientModules);
@@ -1805,7 +1819,7 @@ export default function CodexDeckApp() {
       setPluginRegistry((current) => (current === registry ? null : current));
       void registry.dispose();
     };
-  }, [apiReady, selectedCodexHomeId, configScopeKey, pluginConnection]);
+  }, [pluginRegistryHomeId, configScopeKey, pluginConnection]);
   const pluginSnapshotLoaded = useReadable(
     pluginRegistry?.snapshotLoaded ?? NOT_LOADED,
   );
@@ -1828,13 +1842,22 @@ export default function CodexDeckApp() {
   );
   const leftEntries = usePaneEntries("left", pluginRegistry);
   const registeredRightEntries = usePaneEntries("right", pluginRegistry);
-  const rightEntries = selectedProvider ? NO_PANES : registeredRightEntries;
+  const agentRightEntries = useMemo(
+    () =>
+      registeredRightEntries.filter((entry) => AGENT_PANE_KEYS.has(entry.key)),
+    [registeredRightEntries],
+  );
+  const rightEntries = selectedAgentOrigin
+    ? agentRightEntries
+    : nonCodexOrigin
+      ? NO_PANES
+      : registeredRightEntries;
   const leftLayout = useLayout("left", pluginRegistry);
   const rightLayout = useLayout("right", pluginRegistry);
   const LeftPane = shellComponent<LeftPaneProps<PluginPaneEntry>>(
     leftLayout,
   ) as LeftPaneComponent | null;
-  const RightPane: RightPaneComponent | null = selectedProvider
+  const RightPane: RightPaneComponent | null = nonCodexOrigin
     ? RightPaneView
     : shellComponent<RightPaneProps>(rightLayout);
   const SessionListView = shellComponent<SessionListProps>(
@@ -1847,6 +1870,30 @@ export default function CodexDeckApp() {
     leftEntries.find((entry) => entry.key === "workflow"),
   );
   const pluginCommands = useCommands(pluginRegistry);
+  const agentPluginCommands = useMemo(
+    () =>
+      pluginCommands
+        .filter((command) => AGENT_PLUGIN_COMMANDS.has(command.name))
+        .map((command) => ({
+          name: command.name,
+          description: command.description,
+          supportsInlineArgs: command.supportsInlineArgs,
+          run: async (args: string) => {
+            const context = pluginRegistry?.context.getSnapshot();
+            if (!context) return false;
+            await command.run({
+              args: args.trim(),
+              context: {
+                ...context,
+                threadId: agentPaneSessionForOrigin?.key ?? null,
+                cwd: agentPaneSessionForOrigin?.cwd ?? null,
+              },
+            });
+            return true;
+          },
+        })),
+    [agentPaneSessionForOrigin, pluginCommands, pluginRegistry],
+  );
   const pluginViews = useViews(pluginRegistry);
   const sessionToggles = useSessionToggles(pluginRegistry);
   const sessionUi = useReadable(pluginRegistry?.sessionUi ?? NO_SESSION_UI);
@@ -1878,7 +1925,7 @@ export default function CodexDeckApp() {
     )
       setCenterView("session");
     if (leftPluginKey && !leftPluginEntry) setLeftPluginKey(null);
-    if (!rightLayout && !selectedProvider) setDiffPaneCollapsed(true);
+    if (!rightLayout && !nonCodexOrigin) setDiffPaneCollapsed(true);
     if (!RightPane) setSecondaryPaneMode(null);
     if (
       selectedPaneMode !== "home" &&
@@ -1893,7 +1940,7 @@ export default function CodexDeckApp() {
     leftPluginKey,
     leftPluginEntry,
     rightLayout,
-    selectedProvider,
+    nonCodexOrigin,
     RightPane,
     selectedPaneMode,
     rightEntries,
@@ -1918,13 +1965,13 @@ export default function CodexDeckApp() {
   useEffect(() => {
     // The view's plugin was disabled or unloaded.
     if (
-      !selectedProvider &&
+      !nonCodexOrigin &&
       pluginDialog &&
       pluginSnapshotLoaded &&
       !pluginDialogEntry
     )
       setPluginDialog(null);
-  }, [pluginDialog, pluginDialogEntry, pluginSnapshotLoaded, selectedProvider]);
+  }, [pluginDialog, pluginDialogEntry, pluginSnapshotLoaded, nonCodexOrigin]);
   const [nativeDialog, setNativeDialog] = useState<{
     kind: "mcp" | "voice-settings" | OrganizationDialogKind;
     model?: string | null;
@@ -1951,7 +1998,7 @@ export default function CodexDeckApp() {
   );
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [configModalAction, setConfigModalAction] = useState<
-    "settings" | "add-home" | "add-provider" | null
+    "settings" | "add-home" | "add-provider" | "agents" | "add-agent" | null
   >(null);
   const showConfigModal = configModalAction !== null;
   // A plugin settings page to open with the modal (ctx.navigate.settings).
@@ -2396,6 +2443,7 @@ export default function CodexDeckApp() {
       const response = await listCodexHomes();
       if (generation !== codexHomeGenerationRef.current) return;
       setCodexHomes(response.homes);
+      setAgentsEnabled(response.agents === true);
       if (
         !response.homes.some(
           (home) => home.id === selectedCodexHomeId && home.available,
@@ -2410,7 +2458,7 @@ export default function CodexDeckApp() {
   const watchOrigins =
     connectionReady &&
     isPageVisible &&
-    (showConfigModal || selectedCodexHomeId.startsWith("llm:"));
+    (showConfigModal || isNonCodexOriginId(selectedCodexHomeId));
   useEventSource("/api/codex-homes/providers/stream", {
     enabled: watchOrigins && !remoteConnected,
     events: [
@@ -2440,6 +2488,7 @@ export default function CodexDeckApp() {
           return;
         }
         setCodexHomes(response.homes);
+        setAgentsEnabled(response.agents === true);
         const selectedHome = response.homes.find(
           (home) => home.id === selectedCodexHomeId,
         );
@@ -3635,20 +3684,32 @@ export default function CodexDeckApp() {
     onError: (message) => setInteractionError(message || null),
     onNotice: showCommandNoticeForDuration,
   });
-  const activeBrowserTitleProjectPath =
-    centerView === "workflow"
+  const activeBrowserTitleProjectPath = selectedAgentOrigin
+    ? agentPaneSessionForOrigin?.cwd
+    : centerView === "workflow"
       ? workflowRightPaneProjectPath
       : centerView === "terminal"
         ? selectedTerminalData?.cwd
         : selectedSessionData?.project;
-  const activeBrowserTitleProjectName =
-    centerView === "workflow"
+  const activeBrowserTitleProjectName = selectedAgentOrigin
+    ? agentPaneSessionForOrigin?.cwd
+      ? getPathBaseName(agentPaneSessionForOrigin.cwd)
+      : null
+    : centerView === "workflow"
       ? selectedWorkflowSummary?.projectName
       : centerView === "terminal"
         ? selectedTerminalData?.projectName
         : selectedSessionData?.project
           ? getPathBaseName(selectedSessionData.project)
           : null;
+  const activeBrowserTitleSessionDisplay = selectedAgentOrigin
+    ? agentPaneSessionForOrigin
+      ? agentPaneSessionForOrigin.title || "Untitled session"
+      : null
+    : activeComposerSessionData?.display ||
+      selectedWorkflowSummary?.title ||
+      selectedTerminalData?.display ||
+      null;
 
   useEffect(() => {
     if (typeof document === "undefined") {
@@ -3656,21 +3717,15 @@ export default function CodexDeckApp() {
     }
     document.title = buildBrowserTitle({
       mode: browserTitleMode,
-      sessionDisplay:
-        activeComposerSessionData?.display ||
-        selectedWorkflowSummary?.title ||
-        selectedTerminalData?.display ||
-        null,
+      sessionDisplay: activeBrowserTitleSessionDisplay,
       projectPath: activeBrowserTitleProjectPath,
       projectName: activeBrowserTitleProjectName,
     });
   }, [
     activeBrowserTitleProjectName,
     activeBrowserTitleProjectPath,
-    activeComposerSessionData?.display,
+    activeBrowserTitleSessionDisplay,
     browserTitleMode,
-    selectedTerminalData?.display,
-    selectedWorkflowSummary?.title,
   ]);
   const workflowComposerProjectRoot =
     workflowDetail?.summary.projectRoot ??
@@ -3682,6 +3737,10 @@ export default function CodexDeckApp() {
   );
 
   const rightPaneTarget = useMemo<RightPaneTarget>(() => {
+    if (selectedAgentOrigin)
+      return agentPaneSessionForOrigin
+        ? { kind: "session", sessionId: agentPaneSessionForOrigin.key }
+        : null;
     return resolveRightPaneTarget({
       centerView,
       selectedSessionId: selectedSession,
@@ -3690,6 +3749,8 @@ export default function CodexDeckApp() {
       workflowKey: workflowRightPaneWorkflowKey,
     });
   }, [
+    selectedAgentOrigin,
+    agentPaneSessionForOrigin,
     centerView,
     selectedSession,
     terminalComposerSessionId,
@@ -3932,14 +3993,28 @@ export default function CodexDeckApp() {
     workflowCreateChatSessionId,
   ]);
 
-  const rightPaneSessionData = useMemo(() => {
+  const rightPaneSessionData = useMemo((): Session | null => {
     if (!rightPaneSessionId || rightPaneTarget?.kind !== "session") {
       return null;
     }
+    if (agentPaneSessionForOrigin?.key === rightPaneSessionId)
+      return {
+        id: agentPaneSessionForOrigin.key,
+        display: agentPaneSessionForOrigin.title || "Untitled session",
+        project: agentPaneSessionForOrigin.cwd,
+        projectName: getPathBaseName(agentPaneSessionForOrigin.cwd),
+        // Changes when a turn ends, so the panes refresh like Codex's.
+        timestamp: agentPaneSessionForOrigin.revision,
+      };
     return (
       sessionsWithThreadNames.find((s) => s.id === rightPaneSessionId) || null
     );
-  }, [rightPaneSessionId, rightPaneTarget, sessionsWithThreadNames]);
+  }, [
+    agentPaneSessionForOrigin,
+    rightPaneSessionId,
+    rightPaneTarget,
+    sessionsWithThreadNames,
+  ]);
   const rightPaneRefreshToken =
     rightPaneTarget?.kind === "session"
       ? rightPaneSessionData?.timestamp
@@ -3974,9 +4049,14 @@ export default function CodexDeckApp() {
   });
   const previousRightPaneDataKeyRef = useRef<string | null>(null);
 
+  const selectedPaneModeRef = useRef(selectedPaneMode);
+  selectedPaneModeRef.current = selectedPaneMode;
   const handleChangePaneMode = useCallback(
     (mode: RightPaneMode) => {
       pendingFilePathLinkTargetRef.current = null;
+      // Picking the pane already shown (a file's tab while Files shows)
+      // keeps what it shows; clearing it would leave the file unloaded.
+      if (mode === selectedPaneModeRef.current) return;
       setSelectedPaneMode(mode);
       setSelectedDiffFilePath(null);
       setSelectedFileTargetLine(null);
@@ -10955,6 +11035,7 @@ export default function CodexDeckApp() {
         projectCandidates.push(normalized);
       };
 
+      registerProjectCandidate(agentPaneSessionForOrigin?.cwd);
       registerProjectCandidate(selectedSessionData?.project);
       registerProjectCandidate(selectedProject);
       for (const session of sessions) {
@@ -10990,6 +11071,7 @@ export default function CodexDeckApp() {
       return true;
     },
     [
+      agentPaneSessionForOrigin?.cwd,
       filesEnabled,
       openRightPane,
       selectedSessionData?.project,
@@ -12709,6 +12791,9 @@ export default function CodexDeckApp() {
       onSelectHome={handleSelectCodexHome}
       onAddHome={() => setConfigModalAction("add-home")}
       onAddProvider={() => setConfigModalAction("add-provider")}
+      onAddAgent={
+        agentsEnabled ? () => setConfigModalAction("add-agent") : undefined
+      }
       onOpen={refreshOrigins}
     />
   );
@@ -12798,12 +12883,16 @@ export default function CodexDeckApp() {
       open={showConfigModal}
       addHomeOnOpen={configModalAction === "add-home"}
       addProviderOnOpen={configModalAction === "add-provider"}
+      agentsOnOpen={
+        configModalAction === "agents" || configModalAction === "add-agent"
+      }
+      addAgentOnOpen={configModalAction === "add-agent"}
+      agentsEnabled={agentsEnabled}
+      onAgentsSaved={() => void refreshOrigins()}
       currentCodexHome={
         codexHomes.find(
           (home) =>
-            home.id === selectedCodexHomeId &&
-            home.kind !== "llm" &&
-            home.available,
+            home.id === selectedCodexHomeId && !home.kind && home.available,
         ) ?? null
       }
       providers={codexHomes}
@@ -12833,7 +12922,7 @@ export default function CodexDeckApp() {
       }}
     />
   );
-  const expandRightPane = (selectedProvider || rightLayout) &&
+  const expandRightPane = (nonCodexOrigin || rightLayout) &&
     diffPaneCollapsed && (
       <button
         type="button"
@@ -12868,6 +12957,38 @@ export default function CodexDeckApp() {
         messageBoxHeight,
         onResizeMessageBoxStart: handleResizeMessageBoxStart,
       }}
+    />
+  ) : selectedAgentOrigin ? (
+    <AgentWorkspace
+      key={configScopeKey + selectedAgentOrigin.id}
+      origin={selectedAgentOrigin}
+      leftPane={leftPaneChrome}
+      expandRightPane={expandRightPane}
+      viewMode={conversationViewMode}
+      onViewModeChange={setConversationViewMode}
+      header={{
+        copied,
+        onCopySessionId: handleCopySessionId,
+        isMobilePhone,
+        resolvedTheme,
+        onToggleTheme: handleToggleTheme,
+        railCollapsedByDefault,
+        onToggleRailCollapsedByDefault: () =>
+          setRailCollapsedByDefault((current) => !current),
+      }}
+      composerSize={{
+        messageBoxHeight,
+        onResizeMessageBoxStart: handleResizeMessageBoxStart,
+      }}
+      onOpenSettings={() => setConfigModalAction("agents")}
+      remote={remoteConnected}
+      onOpenSessionChange={(session) =>
+        setAgentPaneSession(
+          session ? { ...session, originId: selectedAgentOrigin.id } : null,
+        )
+      }
+      onFilePathLinkClick={handleFilePathLinkClick}
+      pluginCommands={agentPluginCommands}
     />
   ) : (
     <>
@@ -15048,7 +15169,7 @@ export default function CodexDeckApp() {
         data-conversation-view-mode={conversationViewMode || undefined}
       >
         {workspace}
-        {!selectedProvider &&
+        {!nonCodexOrigin &&
           rightLayout &&
           rightLayout.source !== "builtin" &&
           rightPackageContext && (
@@ -15071,15 +15192,19 @@ export default function CodexDeckApp() {
             homeId={selectedCodexHomeId}
             onBrowsePlugins={openDeckPlugins}
             onCreatePlugin={
-              selectedProvider ? undefined : () => createPanePlugin("right")
+              nonCodexOrigin ? undefined : () => createPanePlugin("right")
             }
             runtimeScopeKey={selectedCodexHomeId}
             connectionMode={connectionMode}
             collapsed={diffPaneCollapsed}
             fileLinkOpenVersion={fileLinkOpenVersion}
             isMobilePhone={isMobilePhone}
-            mode={selectedProvider ? "home" : selectedPaneMode}
-            sessionId={selectedProvider ? null : rightPaneSessionId}
+            mode={
+              nonCodexOrigin && !selectedAgentOrigin ? "home" : selectedPaneMode
+            }
+            sessionId={
+              nonCodexOrigin && !selectedAgentOrigin ? null : rightPaneSessionId
+            }
             threadId={
               rightPaneTarget?.kind === "session"
                 ? rightPaneTarget.sessionId
@@ -15168,7 +15293,7 @@ export default function CodexDeckApp() {
             title={pluginDialogEntry?.title ?? "Plugins"}
             onClose={closePluginDialog}
           >
-            {selectedProvider ? (
+            {nonCodexOrigin ? (
               <Suspense fallback={<p role="status">Loading plugins...</p>}>
                 <DeckPluginsDirectory homeId={MAIN_CODEX_HOME_ID} />
               </Suspense>
@@ -15193,7 +15318,7 @@ export default function CodexDeckApp() {
           </NativeDialog>
         )}
         <PluginToastHost />
-        {!selectedProvider && (
+        {!nonCodexOrigin && (
           <>
             <PetPicker
               open={showPetPicker}

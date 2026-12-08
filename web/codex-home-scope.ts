@@ -2,6 +2,11 @@ export const MAIN_CODEX_HOME_ID = "main";
 
 let activeCodexHomeId = MAIN_CODEX_HOME_ID;
 
+/** A chat provider (`llm:`) or an agent (`agent:`): no Codex runs there. */
+export function isNonCodexOriginId(homeId: string): boolean {
+  return homeId.startsWith("llm:") || homeId.startsWith("agent:");
+}
+
 export function getActiveCodexHomeId(): string {
   return activeCodexHomeId;
 }
@@ -19,8 +24,9 @@ export function addCodexHomeToApiUrl(
     !url.startsWith("/api/") ||
     url.startsWith("/api/codex-homes") ||
     url.startsWith("/api/codex-deck/config") ||
-    (homeId.startsWith("llm:") &&
-      url.startsWith("/api/plugins/codex-deck.translation/routes/"))
+    // A chat provider or an agent has no Codex home of its own: its pages
+    // use the main home's services (translation, files, plugins).
+    isNonCodexOriginId(homeId)
   ) {
     return url;
   }

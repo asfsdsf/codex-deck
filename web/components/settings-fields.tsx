@@ -4,6 +4,12 @@ import { AlertTriangle, type LucideIcon } from "lucide-react";
 export const INPUT_CLASS =
   "h-9 w-full rounded border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none transition-colors placeholder:text-zinc-500 focus:border-cyan-500 disabled:cursor-not-allowed disabled:opacity-60";
 export const SETTINGS_CARD = "rounded-md border bg-zinc-900/45 p-3";
+/** The "+ Add …" button in a settings section header. */
+export const ADD_BUTTON_CLASS =
+  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded border border-cyan-600/60 bg-cyan-500/10 px-2.5 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/15 disabled:cursor-not-allowed disabled:opacity-50";
+/** Save and Cancel in a settings item's form. */
+export const SETTINGS_BUTTON =
+  "h-8 rounded border border-zinc-700 bg-zinc-900 px-3 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50";
 export const REMOVE_BUTTON =
   "h-9 w-8 shrink-0 rounded text-zinc-500 transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-50";
 

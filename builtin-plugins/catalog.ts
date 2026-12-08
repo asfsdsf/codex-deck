@@ -1,4 +1,5 @@
 import { parsePluginManifest } from "../api/plugins/manifest";
+import { agentsPlugin } from "./agents/manifest";
 import { daybreakPlugin } from "./daybreak/manifest";
 import { diagnosticsPlugin } from "./diagnostics/manifest";
 import { experimentalPlugin } from "./experimental/manifest";
@@ -29,6 +30,7 @@ export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   memoryPlugin,
   computerUsePlugin,
   browserUsePlugin,
+  agentsPlugin,
   spritecubbyPlugin,
 ];
 

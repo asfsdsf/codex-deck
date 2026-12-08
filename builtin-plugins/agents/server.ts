@@ -1,0 +1,352 @@
+import { PluginError } from "../../api/plugins/errors";
+import type {
+  Json,
+  PluginContext,
+  PluginDefinition,
+} from "../../api/plugins/types";
+import { AgentsRuntime } from "./runtime";
+import type { CodexHomeDescriptor } from "../../api/storage";
+import {
+  AGENTS_PLUGIN_ID,
+  agentOriginId,
+  EMPTY_AGENTS_SETTINGS,
+  parseAgentsSettings,
+  parseSessionKey,
+  type AgentConnectionInfo,
+  type AgentSessionList,
+  type AgentSessionView,
+  type AgentSessionResult,
+  type AgentWatchResult,
+  type AgentSessionsWatch,
+  type AgentsSettings,
+  type AgentsState,
+} from "./types";
+
+const SETTINGS_KEY = "settings";
+/** Methods the browser may call. */
+const EXPOSED = [
+  "state",
+  "saveSettings",
+  "connect",
+  "authenticate",
+  "listSessions",
+  "newSession",
+  "openSession",
+  "watch",
+  "watchSessions",
+  "prompt",
+  "steer",
+  "cancel",
+  "respondPermission",
+  "setMode",
+  "setModel",
+  "setConfigOption",
+  "closeSession",
+  "cancelQueued",
+  "editQueued",
+  "moveQueued",
+  "sendQueuedNow",
+] as const;
+
+type Params = Record<string, unknown> | null | undefined;
+
+function text(params: Params, name: string, required = true): string {
+  const value = params?.[name];
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (!required && (value === undefined || value === null || value === ""))
+    return "";
+  throw new PluginError("invalid-input", `${name} is required.`);
+}
+
+function key(params: Params): string {
+  const value = text(params, "key");
+  if (!parseSessionKey(value))
+    throw new PluginError(
+      "invalid-input",
+      "That is not a session of an agent.",
+    );
+  return value;
+}
+
+function number(params: Params, name: string, fallback: number): number {
+  const value = params?.[name];
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function images(params: Params): { data: string; mimeType: string }[] {
+  const value = params?.images;
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value))
+    throw new PluginError("invalid-input", "images must be a list.");
+  return value.map((image) => {
+    const item = image as { data?: unknown; mimeType?: unknown };
+    if (typeof item?.data !== "string" || typeof item.mimeType !== "string")
+      throw new PluginError(
+        "invalid-input",
+        "Each image needs data and a type.",
+      );
+    return { data: item.data, mimeType: item.mimeType };
+  });
+}
+
+async function readSettings(ctx: PluginContext): Promise<AgentsSettings> {
+  const stored = (await ctx.storage.get<unknown>(SETTINGS_KEY))?.value;
+  if (stored === undefined || stored === null) return EMPTY_AGENTS_SETTINGS;
+  try {
+    return parseAgentsSettings(stored);
+  } catch (error) {
+    ctx.logger.warn(
+      `The saved Agents settings are not valid and were ignored: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return EMPTY_AGENTS_SETTINGS;
+  }
+}
+
+/**
+ * The Agents built-in: other coding agents over ACP, next to Codex.
+ * Settings are global (one list of agents and homes for every Codex home);
+ * browsers drive the agents of the main home's process, so a session keeps
+ * running whichever Codex home a page shows.
+ */
+export function agentsServer(
+  options: { version?: string } = {},
+): PluginDefinition {
+  return {
+    provides: [AGENTS_PLUGIN_ID],
+    apply(ctx) {
+      const runtime = new AgentsRuntime({
+        settings: () => readSettings(ctx),
+        clientVersion: options.version,
+        log: (level, message) => ctx.logger[level](message),
+        // Remember the sign-in method that worked; it applies on every start.
+        onAuthenticated: async (agentId, methodId) => {
+          const settings = await readSettings(ctx);
+          const homes = settings.homes.map((home) =>
+            home.id === agentId ? { ...home, authMethod: methodId } : home,
+          );
+          await ctx.storage.set(SETTINGS_KEY, { homes } as unknown as Json);
+        },
+      });
+      // A sign-in is an expected state: answered as data so every transport
+      // keeps it apart from failures.
+      const signIn = async (
+        run: () => Promise<AgentSessionView>,
+      ): Promise<AgentSessionResult> => {
+        try {
+          return await run();
+        } catch (error) {
+          if (error instanceof PluginError && error.code === "not-permitted")
+            return { needsSignIn: true, error: error.message };
+          throw error;
+        }
+      };
+      // The agent processes stop with the plugin.
+      ctx.signal.addEventListener("abort", () => runtime.dispose(), {
+        once: true,
+      });
+
+      const state = async (): Promise<AgentsState> => ({
+        settings: await readSettings(ctx),
+        agents: await runtime.describeAgents(),
+      });
+
+      const service = {
+        // Server-only: Codex Deck lists the agent homes the user added next
+        // to Codex homes and chat providers (none until one is added).
+        async origins(): Promise<CodexHomeDescriptor[]> {
+          return (await runtime.describeAgents()).map((agent) => ({
+            id: agentOriginId(agent.id),
+            kind: "agent",
+            agentId: agent.id,
+            label: agent.label,
+            isMain: false,
+            available: agent.available,
+            unavailableReason: agent.unavailableReason,
+          }));
+        },
+        async sessionCwd(key: string): Promise<string | undefined> {
+          return typeof key === "string" ? runtime.sessionCwd(key) : undefined;
+        },
+        async sessionMessages(key: string) {
+          return typeof key === "string"
+            ? runtime.sessionMessages(key)
+            : undefined;
+        },
+        state,
+        async saveSettings(params: Params): Promise<AgentsState> {
+          let settings: AgentsSettings;
+          try {
+            settings = parseAgentsSettings(params?.settings);
+          } catch (error) {
+            throw new PluginError(
+              "invalid-input",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          await ctx.storage.set(SETTINGS_KEY, settings as unknown as Json);
+          await runtime.settingsChanged();
+          return state();
+        },
+        connect(params: Params): Promise<AgentConnectionInfo> {
+          return runtime.connect(text(params, "agentId"));
+        },
+        authenticate(params: Params): Promise<AgentConnectionInfo> {
+          return runtime.authenticate(
+            text(params, "agentId"),
+            text(params, "methodId"),
+          );
+        },
+        async listSessions(params: Params): Promise<AgentSessionList> {
+          try {
+            return await runtime.listSessions(text(params, "agentId"), {
+              cwd: text(params, "cwd", false) || null,
+              cursor: text(params, "cursor", false) || null,
+            });
+          } catch (error) {
+            // A sign-in is an expected state, answered as data so every
+            // transport keeps it apart from failures.
+            if (error instanceof PluginError && error.code === "not-permitted")
+              return {
+                supported: false,
+                sessions: [],
+                nextCursor: null,
+                needsSignIn: true,
+                error: error.message,
+              };
+            throw error;
+          }
+        },
+        newSession(params: Params): Promise<AgentSessionResult> {
+          return signIn(() =>
+            runtime.newSession(text(params, "agentId"), text(params, "cwd")),
+          );
+        },
+        openSession(params: Params): Promise<AgentSessionResult> {
+          return signIn(() =>
+            runtime.openSession(
+              text(params, "agentId"),
+              text(params, "sessionId"),
+              text(params, "cwd"),
+            ),
+          );
+        },
+        async watch(
+          params: Params,
+          call?: { signal?: AbortSignal },
+        ): Promise<AgentWatchResult> {
+          try {
+            return await runtime.watch(
+              key(params),
+              {
+                epoch: text(params, "epoch", false) || null,
+                revision: number(params, "revision", -1),
+                version: number(params, "version", -1),
+                waitMs: number(params, "waitMs", 0),
+              },
+              call?.signal,
+            );
+          } catch (error) {
+            if (error instanceof PluginError && error.code === "not-found")
+              return { missing: true };
+            throw error;
+          }
+        },
+        /** The agent home's open sessions once they change (long poll). */
+        watchSessions(
+          params: Params,
+          call?: { signal?: AbortSignal },
+        ): Promise<AgentSessionsWatch> {
+          return runtime.watchSessions(
+            text(params, "agentId"),
+            {
+              revision: number(params, "revision", -1),
+              waitMs: number(params, "waitMs", 0),
+            },
+            call?.signal,
+          );
+        },
+        async prompt(
+          params: Params,
+        ): Promise<{ ok: true; queued: string | null }> {
+          const value = params?.text;
+          const result = await runtime.prompt(key(params), {
+            text: typeof value === "string" ? value : "",
+            images: images(params),
+          });
+          return { ok: true, ...result };
+        },
+        /** Send into the running turn (Codex's Steer); idle, a plain send. */
+        async steer(params: Params): Promise<{
+          ok: true;
+          queued: string | null;
+          steered: string | null;
+        }> {
+          const value = params?.text;
+          const result = await runtime.steer(key(params), {
+            text: typeof value === "string" ? value : "",
+            images: images(params),
+          });
+          return { ok: true, ...result };
+        },
+        cancelQueued(params: Params): { ok: true } {
+          runtime.cancelQueued(key(params), text(params, "id"));
+          return { ok: true };
+        },
+        editQueued(params: Params): { ok: true } {
+          const value = params?.text;
+          runtime.editQueued(
+            key(params),
+            text(params, "id"),
+            typeof value === "string" ? value : "",
+          );
+          return { ok: true };
+        },
+        moveQueued(params: Params): { ok: true } {
+          const direction = params?.direction === "down" ? "down" : "up";
+          runtime.moveQueued(key(params), text(params, "id"), direction);
+          return { ok: true };
+        },
+        sendQueuedNow(params: Params): { ok: true } {
+          runtime.sendQueuedNow(key(params), text(params, "id"));
+          return { ok: true };
+        },
+        cancel(params: Params): { ok: true } {
+          runtime.cancel(key(params));
+          return { ok: true };
+        },
+        respondPermission(params: Params): { ok: true } {
+          runtime.respondPermission(
+            key(params),
+            text(params, "requestId"),
+            text(params, "optionId"),
+          );
+          return { ok: true };
+        },
+        setMode(params: Params): Promise<AgentSessionView> {
+          return runtime.setMode(key(params), text(params, "modeId"));
+        },
+        setModel(params: Params): Promise<AgentSessionView> {
+          return runtime.setModel(key(params), text(params, "modelId"));
+        },
+        setConfigOption(params: Params): Promise<AgentSessionView> {
+          const value = params?.value;
+          if (typeof value !== "string" && typeof value !== "boolean")
+            throw new PluginError(
+              "invalid-input",
+              "value must be text or true/false.",
+            );
+          return runtime.setConfigOption(
+            key(params),
+            text(params, "configId"),
+            value,
+          );
+        },
+        async closeSession(params: Params): Promise<{ ok: true }> {
+          await runtime.closeSession(key(params));
+          return { ok: true };
+        },
+      };
+      ctx.provide(AGENTS_PLUGIN_ID, service, { expose: EXPOSED });
+    },
+  };
+}

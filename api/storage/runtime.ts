@@ -818,7 +818,12 @@ export interface SystemContextResponse {
 }
 
 export interface CodexHomeDescriptor {
-  kind?: "llm";
+  /**
+   * `llm`: a chat provider. `agent`: an agent home over ACP (the Agents
+   * built-in), with `agentId`.
+   */
+  kind?: "llm" | "agent";
+  agentId?: string;
   model?: string;
   providerRevision?: string;
   reasoningEffort?: string;
@@ -832,6 +837,8 @@ export interface CodexHomeDescriptor {
 export interface CodexHomesResponse {
   homes: CodexHomeDescriptor[];
   mainHomeId: string;
+  /** The Agents built-in runs in the main home, so agents can be added. */
+  agents?: boolean;
 }
 
 export interface CodexDeckConfigFileResponse {

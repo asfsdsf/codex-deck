@@ -261,6 +261,15 @@ interface SessionViewProps {
   suppliedHoverSettings?: ReturnType<typeof useConversationHoverSettings>;
   projectPath?: string | null;
   pendingUserMessages?: PendingUserMessage[];
+  /**
+   * Approval requests supplied by a non-Codex session (an agent over ACP),
+   * shown where Codex's own show; answers go to `onRespondSuppliedApproval`.
+   */
+  suppliedApprovalRequests?: CodexApprovalRequest[];
+  onRespondSuppliedApproval?: (
+    request: CodexApprovalRequest,
+    response: CodexApprovalResponsePayload,
+  ) => Promise<void>;
   pluginHookWait?: Omit<PluginHookWaitBannerProps, "variant"> | null;
   /** The latest Codex turn error, shown after the transcript. */
   turnError?: Omit<TurnErrorCardProps, "messageInTranscript"> | null;
@@ -592,14 +601,23 @@ function extractMessageText(message: ConversationMessage): string {
   return textParts.join("\n").trim();
 }
 
-function extractUserInputHistory(messages: ConversationMessage[]): string[] {
-  return getComposerUserMessages(messages)
+function extractUserInputHistory(
+  messages: ConversationMessage[],
+  codexBootstrap = true,
+): string[] {
+  return getComposerUserMessages(messages, codexBootstrap)
     .map(extractMessageText)
     .filter((text) => text.length > 0);
 }
 
+/**
+ * The user's messages. A Codex session opens with its AGENTS.md message
+ * before the first prompt (two user messages in a row); `codexBootstrap`
+ * leaves that one out. Other transcripts (an agent's) have no such message.
+ */
 function getComposerUserMessages(
   messages: ConversationMessage[],
+  codexBootstrap = true,
 ): ConversationMessage[] {
   const userMessages = messages.filter((message) => message.type === "user");
   if (userMessages.length === 0) {
@@ -613,7 +631,9 @@ function getComposerUserMessages(
   const firstMessage = displayMessages[0];
   const secondMessage = displayMessages[1];
   const skipFirstUserMessage =
-    firstMessage?.type === "user" && secondMessage?.type === "user";
+    codexBootstrap &&
+    firstMessage?.type === "user" &&
+    secondMessage?.type === "user";
 
   return skipFirstUserMessage
     ? userMessages.filter((message) => message !== firstMessage)
@@ -667,9 +687,15 @@ const SessionView = memo(
       const [userInputErrors, setUserInputErrors] = useState<
         Record<string, string>
       >({});
-      const [pendingApprovalRequests, setPendingApprovalRequests] = useState<
+      const [polledApprovalRequests, setPendingApprovalRequests] = useState<
         CodexApprovalRequest[]
       >([]);
+      const pendingApprovalRequests =
+        props.suppliedApprovalRequests ?? polledApprovalRequests;
+      const onRespondSuppliedApprovalRef = useRef(
+        props.onRespondSuppliedApproval,
+      );
+      onRespondSuppliedApprovalRef.current = props.onRespondSuppliedApproval;
       const [approvalErrors, setApprovalErrors] = useState<
         Record<string, string>
       >({});
@@ -1406,7 +1432,10 @@ const SessionView = memo(
           );
 
           try {
-            await respondCodexApprovalRequest(sessionId, requestId, response);
+            if (onRespondSuppliedApprovalRef.current)
+              await onRespondSuppliedApprovalRef.current(request, response);
+            else
+              await respondCodexApprovalRequest(sessionId, requestId, response);
           } catch (error) {
             if (
               mountedRef.current &&
@@ -1429,7 +1458,8 @@ const SessionView = memo(
             setSubmittingApprovalRequestIds((previous) =>
               previous.filter((id) => id !== requestId),
             );
-            void pollPendingApprovalRequests();
+            if (!onRespondSuppliedApprovalRef.current)
+              void pollPendingApprovalRequests();
           }
         },
         [pollPendingApprovalRequests, sessionId],
@@ -2251,6 +2281,7 @@ const SessionView = memo(
         requestAnimationFrame(scrollToBottom);
       }, [scrollToBottom, totalPages]);
       const agentsBootstrapMessage =
+        isCodexSession &&
         chatMessages.length >= 2 &&
         chatMessages[0].type === "user" &&
         chatMessages[1].type === "user"
@@ -2832,9 +2863,11 @@ const SessionView = memo(
       }, [autoScroll, firstVisiblePage]);
 
       useEffect(() => {
-        const history = extractUserInputHistory(messages);
-        const confirmedUserMessageCount =
-          getComposerUserMessages(messages).length;
+        const history = extractUserInputHistory(messages, isCodexSession);
+        const confirmedUserMessageCount = getComposerUserMessages(
+          messages,
+          isCodexSession,
+        ).length;
         const nextHistoryKey = JSON.stringify(history);
         if (nextHistoryKey === lastReportedHistoryKeyRef.current) {
           onMessageHistoryChangeRef.current?.(
@@ -2851,7 +2884,7 @@ const SessionView = memo(
           history,
           confirmedUserMessageCount,
         );
-      }, [messages, sessionId]);
+      }, [isCodexSession, messages, sessionId]);
 
       useEffect(() => {
         const previousTotalPages = totalPagesRef.current;
@@ -3749,9 +3782,12 @@ const SessionView = memo(
                 />
                 {isCodexSession && (
                   <>
-                    <AutoReviewActivity key={sessionId} sessionId={sessionId} />
+                    <AutoReviewActivity
+                      key={`review:${sessionId}`}
+                      sessionId={sessionId}
+                    />
                     <PendingElicitations
-                      key={sessionId}
+                      key={`elicitations:${sessionId}`}
                       sessionId={sessionId}
                       revision={elicitationRevision}
                     />
@@ -3785,7 +3821,7 @@ const SessionView = memo(
           />
 
           <ConversationNavigator
-            key={sessionId}
+            key={`navigator:${sessionId}`}
             containerRef={containerRef}
             items={navigationItems}
             onNavigate={(messageNumber) => jumpToMessage(messageNumber, true)}
@@ -3793,7 +3829,7 @@ const SessionView = memo(
 
           {totalMessageCount > 0 && (
             <ConversationPager
-              key={sessionId}
+              key={`pager:${sessionId}`}
               containerRef={containerRef}
               totalMessages={totalMessageCount}
               messagesPerPage={MESSAGES_PER_PAGE}

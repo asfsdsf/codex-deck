@@ -1,0 +1,421 @@
+/**
+ * Shared, browser-safe contracts of the Agents built-in: its settings, the
+ * agents and homes it offers, and what the browser reads from the service.
+ *
+ * The built-in keeps no session history of its own. Session lists and
+ * transcripts come from each agent over ACP (`session/list`,
+ * `session/load`); what the server holds in memory for an open session is a
+ * view of what the agent sent, gone when the process stops.
+ */
+import type {
+  CodexApprovalRequest,
+  CodexHomeDescriptor,
+  ConversationMessage,
+} from "../../api/storage";
+import { AGENT_CATALOG, catalogEntry } from "./catalog";
+
+export const AGENTS_PLUGIN_ID = "codex-deck.agents";
+/** The type of an agent home whose command the user gives. */
+export const CUSTOM_AGENT_TYPE = "custom";
+
+const HOME_ID = /^[A-Za-z0-9_-]{1,40}$/;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Never set for an agent: moving HOME moves every tool the agent runs. */
+const RESERVED_ENV = new Set(["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"]);
+
+/**
+ * An agent home the user added, as a Codex home is added: an agent type
+ * (one of the catalog, or a custom command) and, where the type has a home
+ * variable, the folder it keeps its settings, sign-in and sessions in.
+ */
+export interface AgentHomeSetting {
+  /** Unique among agent homes; the picker entry is `agent:<id>`. */
+  id: string;
+  label: string;
+  /** A catalog agent id, or `custom`. */
+  type: string;
+  /**
+   * The home folder (absolute or `~/…`); empty leaves the home variable as
+   * Codex Deck has it (the agent's default home). Always empty for a type
+   * without a home variable.
+   */
+  path: string;
+  env: Record<string, string>;
+  /** Custom type: the command that starts the agent in ACP mode. */
+  command: string;
+  args: string[];
+  /** Custom type: the variable that selects its home; empty when none. */
+  homeEnv: string;
+  /**
+   * The sign-in method last chosen for this home (an id the agent offers),
+   * applied again each time its process starts. Never a credential.
+   */
+  authMethod?: string;
+}
+
+export interface AgentsSettings {
+  homes: AgentHomeSetting[];
+}
+
+export const EMPTY_AGENTS_SETTINGS: AgentsSettings = { homes: [] };
+
+/** An agent home as the picker and settings show it, its command resolved. */
+export interface AgentDescriptor {
+  id: string;
+  label: string;
+  type: string;
+  /** The type's name: "Claude Code", "Custom", … */
+  typeName: string;
+  custom: boolean;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  homeEnv: string | null;
+  /** The chosen folder, or null for the default home. */
+  homePath: string | null;
+  /** Where the default home is (for display). */
+  defaultHome: string | null;
+  install: string | null;
+  /** The executable found for `command`, or null when it is not installed. */
+  resolvedCommand: string | null;
+  available: boolean;
+  unavailableReason: string | null;
+}
+
+export interface AgentsState {
+  settings: AgentsSettings;
+  /** Every agent home, in settings order. */
+  agents: AgentDescriptor[];
+}
+
+/** What a connected agent told Codex Deck in `initialize`. */
+export interface AgentConnectionInfo {
+  /** The agent home. */
+  agentId: string;
+  name: string | null;
+  version: string | null;
+  protocolVersion: number | null;
+  canList: boolean;
+  canLoad: boolean;
+  canResume: boolean;
+  canClose: boolean;
+  images: boolean;
+  authMethods: { id: string; name: string; description: string | null }[];
+}
+
+export interface AgentSessionSummary {
+  /** The browser's handle: the agent home and the agent's session id. */
+  key: string;
+  sessionId: string;
+  cwd: string;
+  title: string | null;
+  updatedAt: string | null;
+  /** Open in this Codex Deck process. */
+  open: boolean;
+  running: boolean;
+  /** Permission requests waiting for an answer (open sessions only). */
+  waiting?: number;
+}
+
+/**
+ * The agent home's open sessions as they change (running, title, waiting
+ * approvals), for the session list; `revision` is for the next long poll.
+ */
+export interface AgentSessionsWatch {
+  revision: number;
+  sessions: AgentSessionSummary[];
+}
+
+export interface AgentSessionList {
+  /** False when the agent cannot list sessions; only open ones are shown. */
+  supported: boolean;
+  sessions: AgentSessionSummary[];
+  nextCursor: string | null;
+  /** The agent wants a sign-in first; `error` says what it answered. */
+  needsSignIn?: boolean;
+  error?: string | null;
+}
+
+/**
+ * What `watch` answers. A session that is no longer open in this process
+ * (its agent stopped while idle) is `{ missing: true }`, not an error, so a
+ * browser can tell it apart through any transport and open it again.
+ */
+export type AgentWatchResult = AgentSessionView | { missing: true };
+
+/** A session that could not start or open until the user signs in. */
+export interface AgentSignInNeeded {
+  needsSignIn: true;
+  error: string;
+}
+
+/** What `newSession` and `openSession` answer. */
+export type AgentSessionResult = AgentSessionView | AgentSignInNeeded;
+
+export type AgentSessionStatus =
+  | "loading"
+  | "idle"
+  | "running"
+  | "closed"
+  | "error";
+
+export interface AgentChoice {
+  id: string;
+  name: string;
+  description: string | null;
+}
+
+export interface AgentConfigOption {
+  id: string;
+  name: string;
+  description: string | null;
+  /** ACP's semantic category: "mode", "model", "thought_level" or null. */
+  category: string | null;
+  type: "select" | "boolean";
+  value: string | boolean;
+  options: AgentChoice[];
+}
+
+export interface AgentCommand {
+  name: string;
+  description: string;
+  hint: string | null;
+}
+
+/** An ACP permission request shaped as a Codex approval card. */
+export type AgentPermissionRequest = CodexApprovalRequest;
+
+/** One open session as a browser sees it. */
+export interface AgentSessionView {
+  key: string;
+  /** The agent home. */
+  agentId: string;
+  sessionId: string;
+  cwd: string;
+  title: string | null;
+  status: AgentSessionStatus;
+  error: string | null;
+  /** Changes when the transcript is rebuilt; a browser then starts over. */
+  epoch: string;
+  /** The transcript's revision: messages changed after it are sent. */
+  revision: number;
+  /** Raised on any change (messages, status, requests, options). */
+  version: number;
+  /** Every message when `reset`, otherwise those changed after `after`. */
+  messages: ConversationMessage[];
+  reset: boolean;
+  permissions: AgentPermissionRequest[];
+  modes: { current: string | null; available: AgentChoice[] };
+  models: { current: string | null; available: AgentChoice[] };
+  configOptions: AgentConfigOption[];
+  commands: AgentCommand[];
+  images: boolean;
+  /** Why earlier messages are missing, when the agent could not replay them. */
+  historyNote: string | null;
+  /** Steers on their way into the turn, then messages waiting for it. */
+  queue: {
+    id: string;
+    text: string;
+    images: string[];
+    /** Sent to the agent mid-turn, not yet in the conversation (a steer). */
+    steered: boolean;
+  }[];
+  /** Context tokens used of the window, from the agent's `usage_update`. */
+  usage: { used: number; size: number } | null;
+}
+
+/** An agent home in the Codex home and provider picker. */
+export function agentOriginId(agentId: string): string {
+  return `agent:${agentId}`;
+}
+
+/** Server-only methods of the service (Codex Deck's home catalog). */
+export interface AgentsServerService {
+  /** Each agent home as an entry of the home picker. */
+  origins(): Promise<CodexHomeDescriptor[]>;
+  /**
+   * The project folder of an agent session (`<home>/<session>` key) that is
+   * open or was listed; undefined for any other ID.
+   */
+  sessionCwd(key: string): Promise<string | undefined>;
+  /**
+   * The messages of an open agent session, with `uuid` led by its position
+   * (`<n>:`) as Codex's readers of a transcript expect; undefined otherwise.
+   */
+  sessionMessages(key: string): Promise<ConversationMessage[] | undefined>;
+}
+
+export function sessionKey(agentId: string, sessionId: string): string {
+  return [agentId, sessionId].map(encodeURIComponent).join("/");
+}
+
+export function parseSessionKey(
+  key: string,
+): { agentId: string; sessionId: string } | null {
+  const parts = key.split("/");
+  if (parts.length !== 2) return null;
+  try {
+    const [agentId, sessionId] = parts.map(decodeURIComponent);
+    if (!agentId || !sessionId) return null;
+    return { agentId, sessionId };
+  } catch {
+    return null;
+  }
+}
+
+function fail(message: string): never {
+  throw new Error(message);
+}
+
+function record(value: unknown, what: string): Record<string, unknown> {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value))
+    fail(`${what} must be an object.`);
+  return value as Record<string, unknown>;
+}
+
+function text(value: unknown, what: string, fallback = ""): string {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "string") fail(`${what} must be text.`);
+  return value.trim();
+}
+
+function textList(value: unknown, what: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string"))
+    fail(`${what} must be a list of text.`);
+  return value as string[];
+}
+
+function parseEnv(value: unknown, what: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, raw] of Object.entries(record(value, what))) {
+    if (!ENV_NAME.test(name)) fail(`${what}: ${name} is not a variable name.`);
+    if (RESERVED_ENV.has(name.toUpperCase()))
+      fail(`${what}: Codex Deck never sets ${name} for an agent.`);
+    if (typeof raw !== "string") fail(`${what}: ${name} must be text.`);
+    env[name] = raw;
+  }
+  return env;
+}
+
+function isHomePath(path: string): boolean {
+  return (
+    path.startsWith("/") ||
+    path === "~" ||
+    path.startsWith("~/") ||
+    /^[A-Za-z]:[\\/]/.test(path) ||
+    path.startsWith("\\\\")
+  );
+}
+
+function parseHomeEnv(value: unknown, what: string): string {
+  const name = text(value, what);
+  if (!name) return "";
+  if (!ENV_NAME.test(name)) fail(`${what}: ${name} is not a variable name.`);
+  if (RESERVED_ENV.has(name.toUpperCase()))
+    fail(
+      `${what}: Codex Deck never changes ${name}; use the agent's own home variable.`,
+    );
+  return name;
+}
+
+/** The name of an agent type, for labels and errors. */
+export function agentTypeName(type: string): string {
+  return type === CUSTOM_AGENT_TYPE
+    ? "Custom"
+    : (catalogEntry(type)?.name ?? type);
+}
+
+/** Validate settings from the browser or storage; throws a readable error. */
+export function parseAgentsSettings(input: unknown): AgentsSettings {
+  const root = record(input, "Settings");
+  const list = root.homes ?? [];
+  if (!Array.isArray(list)) fail("Agent homes must be a list.");
+  const seen = new Set<string>();
+  const homes = list.map((raw, index): AgentHomeSetting => {
+    const value = record(raw, `Agent home ${index + 1}`);
+    const id = text(value.id, `Agent home ${index + 1} ID`);
+    if (!HOME_ID.test(id))
+      fail(
+        `Agent home "${id}": an ID is letters, digits, - and _, up to 40 characters.`,
+      );
+    if (seen.has(id)) fail(`The agent home ID "${id}" is used twice.`);
+    seen.add(id);
+    const label = text(value.label, `Agent home "${id}" label`) || id;
+    const type = text(value.type, `${label} type`);
+    const entry = catalogEntry(type);
+    if (type !== CUSTOM_AGENT_TYPE && !entry)
+      fail(`${label}: "${type}" is not an agent type.`);
+    const custom = type === CUSTOM_AGENT_TYPE;
+    const command = custom ? text(value.command, `${label} command`) : "";
+    if (custom && !command) fail(`${label} needs a command.`);
+    const homeEnv = custom
+      ? parseHomeEnv(value.homeEnv, `${label} home variable`)
+      : (entry?.homeEnv ?? "");
+    const path = text(value.path, `${label} folder`);
+    if (path && !homeEnv)
+      fail(
+        `${label}: ${agentTypeName(type)} has no home setting, so it cannot have a home folder.`,
+      );
+    if (path && !isHomePath(path))
+      fail(`${label}: the folder must be an absolute path.`);
+    const authMethod = text(value.authMethod, `${label} sign-in method`);
+    return {
+      id,
+      label,
+      type,
+      path,
+      env: parseEnv(value.env, `${label} environment`),
+      command,
+      args: custom ? textList(value.args, `${label} arguments`) : [],
+      homeEnv: custom ? homeEnv : "",
+      ...(authMethod ? { authMethod } : {}),
+    };
+  });
+  return { homes };
+}
+
+/** An agent home's launch details, before PATH lookup. */
+export interface AgentLaunchSpec {
+  id: string;
+  label: string;
+  type: string;
+  typeName: string;
+  custom: boolean;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  homeEnv: string | null;
+  homePath: string | null;
+  defaultHome: string | null;
+  install: string | null;
+  authMethod: string | null;
+}
+
+/** Every agent home with its type's command filled in. */
+export function agentLaunchSpecs(settings: AgentsSettings): AgentLaunchSpec[] {
+  return settings.homes.map((home): AgentLaunchSpec => {
+    const custom = home.type === CUSTOM_AGENT_TYPE;
+    const entry = custom ? undefined : catalogEntry(home.type);
+    const homeEnv = (custom ? home.homeEnv : entry?.homeEnv) || null;
+    return {
+      id: home.id,
+      label: home.label,
+      type: home.type,
+      typeName: agentTypeName(home.type),
+      custom,
+      command: custom ? home.command : (entry?.command ?? ""),
+      args: custom ? home.args : (entry?.args ?? []),
+      env: home.env,
+      homeEnv,
+      homePath: homeEnv && home.path ? home.path : null,
+      defaultHome: entry?.defaultHome ?? null,
+      install: entry?.install ?? null,
+      authMethod: home.authMethod || null,
+    };
+  });
+}
+
+/** The catalog, for the type picker. */
+export { AGENT_CATALOG };

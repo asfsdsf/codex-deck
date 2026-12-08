@@ -5,7 +5,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -200,6 +200,16 @@ function renderCodeContent(language: string, codeContent: string): ReactNode {
   return <code>{codeContent}</code>;
 }
 
+// "notes.md:12" or "src/app.ts:3:5": a relative file link with a line, which
+// the default transform would read as a URL scheme ("notes.md:") and drop.
+const RELATIVE_FILE_LINE_LINK =
+  /^(?:\.{0,2}\/)?[\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z0-9]+:\d+(?::\d+)?$/;
+
+/** Keep relative file links with a line; everything else as by default. */
+export function markdownUrlTransform(url: string): string {
+  return RELATIVE_FILE_LINE_LINK.test(url) ? url : defaultUrlTransform(url);
+}
+
 const FilePathLinkContext =
   createContext<MarkdownRendererProps["onFilePathLinkClick"]>(undefined);
 
@@ -212,7 +222,12 @@ function MarkdownLink({ href, children }: ComponentProps<"a">) {
       rel="noopener noreferrer"
       className="text-cyan-400 hover:text-cyan-300 underline underline-offset-2"
       onClick={(event) => {
-        if (!href || !onFilePathLinkClick) {
+        // A link whose target was dropped as unsafe would reload the page.
+        if (!href) {
+          event.preventDefault();
+          return;
+        }
+        if (!onFilePathLinkClick) {
           return;
         }
         const handled = onFilePathLinkClick(href);
@@ -414,6 +429,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={[rehypeKatex]}
           components={markdownComponents}
+          urlTransform={markdownUrlTransform}
         >
           {markdown}
         </Markdown>

@@ -310,6 +310,7 @@ The plugin manager shows every plugin's UUID in its details.
 | Memory insights       | `codex-deck.memory`       | `658cb993-65bc-4550-9c76-dfe14cf998d6` |
 | Computer use          | `codex-deck.computer-use` | `842407f2-6e5b-4dfe-8115-92d1b9f47b7e` |
 | Browser use           | `codex-deck.browser-use`  | `84eb7fad-68a2-4b8d-a9e0-310f380e3153` |
+| Agents                | `codex-deck.agents`       | `71b7a99a-117e-4446-9a2a-6454eb4b6826` |
 | SpriteCubby           | `codex-deck.spritecubby`  | `a88fa3b6-2318-40db-8aa3-c5ab35f18727` |
 
 ## Server definition

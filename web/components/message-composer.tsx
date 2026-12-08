@@ -80,6 +80,12 @@ interface ComposerImageAttachment {
 
 interface MessageComposerProps {
   textOnly?: boolean;
+  /** Replaces the default placeholder (for agents other than Codex). */
+  placeholder?: string;
+  /** False when the session cannot take images (no attach, paste or drop). */
+  imageInput?: boolean;
+  /** False to leave out Codex's `$skill` picker (agents list skills as commands). */
+  skillSelector?: boolean;
   inputDisabled?: boolean;
   sessionId: string | null;
   draftResetKey?: string;
@@ -213,6 +219,9 @@ const MessageComposer = memo(function MessageComposer(
   const {
     sessionId,
     textOnly = false,
+    placeholder,
+    imageInput = true,
+    skillSelector = true,
     inputDisabled = false,
     draftResetKey,
     history,
@@ -274,6 +283,7 @@ const MessageComposer = memo(function MessageComposer(
   }, [sidePanelPageKey]);
   const sidePanelPage =
     !textOnly && attachSidePanelPage ? sidePanel.page : null;
+  const imagesAllowed = !textOnly && imageInput;
   const [showMobileAttachMenu, setShowMobileAttachMenu] = useState(false);
   const [cursorPosition, setCursorPosition] = useState(0);
   const [slashPaletteDismissed, setSlashPaletteDismissed] = useState(false);
@@ -454,19 +464,22 @@ const MessageComposer = memo(function MessageComposer(
     };
   }, []);
 
-  const addImageFiles = useCallback((files: File[]) => {
-    const imageFiles = files.filter(isImageFile);
-    if (imageFiles.length === 0) {
-      return;
-    }
+  const addImageFiles = useCallback(
+    (files: File[]) => {
+      const imageFiles = imageInput ? files.filter(isImageFile) : [];
+      if (imageFiles.length === 0) {
+        return;
+      }
 
-    const nextAttachments = imageFiles.map((file) => ({
-      id: createComposerAttachmentId(),
-      file,
-      previewUrl: URL.createObjectURL(file),
-    }));
-    setImageAttachments((current) => [...current, ...nextAttachments]);
-  }, []);
+      const nextAttachments = imageFiles.map((file) => ({
+        id: createComposerAttachmentId(),
+        file,
+        previewUrl: URL.createObjectURL(file),
+      }));
+      setImageAttachments((current) => [...current, ...nextAttachments]);
+    },
+    [imageInput],
+  );
 
   const removeImageAttachment = useCallback((id: string) => {
     setImageAttachments((current) => {
@@ -744,8 +757,10 @@ const MessageComposer = memo(function MessageComposer(
   }, [activeFileMention, fileMentionResults, fileMentionSearchLoading]);
   const activeSkillSelector = useMemo(
     () =>
-      textOnly ? null : findActiveSkillSelectorToken(draft, cursorPosition),
-    [cursorPosition, draft, textOnly],
+      textOnly || !skillSelector
+        ? null
+        : findActiveSkillSelectorToken(draft, cursorPosition),
+    [cursorPosition, draft, textOnly, skillSelector],
   );
   const filteredSkillSelectorOptions = useMemo<SkillSelectorOption[]>(() => {
     if (!activeSkillSelector) {
@@ -1292,7 +1307,7 @@ const MessageComposer = memo(function MessageComposer(
           onError={audio.setError}
         />
       )}
-      {!textOnly && (
+      {imagesAllowed && (
         <div className="relative flex">
           <input
             ref={cameraInputRef}
@@ -1421,10 +1436,10 @@ const MessageComposer = memo(function MessageComposer(
         <div
           ref={composerContainerRef}
           className="relative"
-          onDragEnter={textOnly ? undefined : handleComposerDragEnter}
-          onDragOver={textOnly ? undefined : handleComposerDragOver}
-          onDragLeave={textOnly ? undefined : handleComposerDragLeave}
-          onDrop={textOnly ? undefined : handleComposerDrop}
+          onDragEnter={imagesAllowed ? handleComposerDragEnter : undefined}
+          onDragOver={imagesAllowed ? handleComposerDragOver : undefined}
+          onDragLeave={imagesAllowed ? handleComposerDragLeave : undefined}
+          onDrop={imagesAllowed ? handleComposerDrop : undefined}
         >
           {!textOnly && sidePanel.page && (
             <BrowserPageChip
@@ -1802,8 +1817,10 @@ const MessageComposer = memo(function MessageComposer(
                 void handleSendMessage("textarea-enter");
               }
             }}
-            onPaste={textOnly ? undefined : handleComposerPaste}
-            placeholder={textOnly ? "Message" : "Ask Codex anything..."}
+            onPaste={imagesAllowed ? handleComposerPaste : undefined}
+            placeholder={
+              placeholder ?? (textOnly ? "Message" : "Ask Codex anything...")
+            }
             rows={2}
             style={{ height: `${messageBoxHeight}px` }}
             className="block w-full min-h-[36px] resize-none border-0 bg-transparent px-4 pt-1.5 pb-1 text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"

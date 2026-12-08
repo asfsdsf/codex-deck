@@ -246,7 +246,7 @@ test("the plugin API scopes every endpoint to its home and follows the HTTP cont
       "PUT /api/plugins/acme.demo/secrets?codexHome=work",
       "POST /api/plugins/acme.demo/toggle?codexHome=work",
       "POST /api/plugins/acme.demo/status-action?codexHome=work",
-      "POST /api/plugins/services/acme.demo/run?codexHome=work",
+      "POST /api/plugins/services/acme.demo/run?waitMs=20000&codexHome=work",
       "GET /api/plugins/jobs/job%201?waitMs=20000&codexHome=work",
       "DELETE /api/plugins/jobs/job%201?codexHome=work",
       "GET /api/plugins/events?since=e1%3A4&waitMs=0&codexHome=work",

@@ -1,0 +1,1039 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { createTestHarness } from "../../api/plugins/testing";
+import type { ContentBlock, ConversationMessage } from "../../api/storage";
+import { AGENT_CATALOG } from "../../builtin-plugins/agents/catalog";
+import { AgentsRuntime } from "../../builtin-plugins/agents/runtime";
+import { agentsServer } from "../../builtin-plugins/agents/server";
+import { mergeMessages } from "../../builtin-plugins/agents/store";
+import {
+  agentSlashCommands,
+  sessionControls,
+} from "../../builtin-plugins/agents/controls";
+import {
+  AcpTranscript,
+  diffsToPatch,
+  toolNameAndInput,
+} from "../../builtin-plugins/agents/transcript";
+import {
+  AGENTS_PLUGIN_ID,
+  agentLaunchSpecs,
+  parseAgentsSettings,
+  parseSessionKey,
+  sessionKey,
+  type AgentSessionList,
+  type AgentSessionView,
+  type AgentWatchResult,
+  type AgentsServerService,
+  type AgentsSettings,
+} from "../../builtin-plugins/agents/types";
+
+const MOCK_AGENT = resolve("tests/helpers/mock-acp-agent.mjs");
+
+function blocks(message: ConversationMessage | undefined): ContentBlock[] {
+  const content = message?.message?.content;
+  return Array.isArray(content) ? content : [];
+}
+
+function textOf(message: ConversationMessage | undefined): string {
+  return blocks(message)
+    .map((block) => block.text ?? "")
+    .join("");
+}
+
+describe("Agents settings", () => {
+  test("the catalog leaves Codex to Codex Deck's own integration", () => {
+    assert.ok(!AGENT_CATALOG.some((agent) => /codex/i.test(agent.id)));
+    assert.ok(
+      !AGENT_CATALOG.some((agent) => /codex-acp/.test(agent.args.join(" "))),
+    );
+  });
+
+  test("there are no agent homes until the user adds one", () => {
+    assert.deepEqual(parseAgentsSettings({}), { homes: [] });
+    // Settings of the earlier shape are not agent homes.
+    assert.deepEqual(parseAgentsSettings({ agents: {}, custom: [] }), {
+      homes: [],
+    });
+  });
+
+  test("a folder is accepted only for types with a home variable", () => {
+    const settings = parseAgentsSettings({
+      homes: [
+        {
+          id: "claude-work",
+          label: "Claude work",
+          type: "claude",
+          path: "/tmp/cw",
+        },
+        { id: "claude", type: "claude" },
+        { id: "oc", label: "OpenCode", type: "opencode" },
+        { id: "dsh-work", type: "dsh", path: "~/dsh-work" },
+      ],
+    });
+    assert.deepEqual(
+      agentLaunchSpecs(settings).map((spec) => [
+        spec.id,
+        spec.label,
+        spec.homeEnv,
+        spec.homePath,
+      ]),
+      [
+        ["claude-work", "Claude work", "CLAUDE_CONFIG_DIR", "/tmp/cw"],
+        ["claude", "claude", "CLAUDE_CONFIG_DIR", null],
+        ["oc", "OpenCode", null, null],
+        ["dsh-work", "dsh-work", "DSH_HOME", "~/dsh-work"],
+      ],
+    );
+    assert.throws(
+      () =>
+        parseAgentsSettings({
+          homes: [{ id: "oc", type: "opencode", path: "/tmp/oc" }],
+        }),
+      /OpenCode has no home setting/,
+    );
+    assert.throws(
+      () =>
+        parseAgentsSettings({
+          homes: [{ id: "x", type: "claude", path: "relative/path" }],
+        }),
+      /absolute path/,
+    );
+  });
+
+  test("HOME is never set for an agent", () => {
+    assert.throws(
+      () =>
+        parseAgentsSettings({
+          homes: [{ id: "g", type: "gemini", env: { HOME: "/tmp/x" } }],
+        }),
+      /never sets HOME/,
+    );
+    assert.throws(
+      () =>
+        parseAgentsSettings({
+          homes: [
+            { id: "mine", type: "custom", command: "mine", homeEnv: "HOME" },
+          ],
+        }),
+      /never changes HOME/,
+    );
+  });
+
+  test("agent homes are validated", () => {
+    assert.throws(
+      () => parseAgentsSettings({ homes: [{ id: "x", type: "codex" }] }),
+      /not an agent type/,
+    );
+    assert.throws(
+      () => parseAgentsSettings({ homes: [{ id: "x", type: "custom" }] }),
+      /needs a command/,
+    );
+    assert.throws(
+      () =>
+        parseAgentsSettings({
+          homes: [
+            { id: "x", type: "gemini" },
+            { id: "x", type: "agy" },
+          ],
+        }),
+      /used twice/,
+    );
+    assert.throws(
+      () =>
+        parseAgentsSettings({
+          homes: [
+            { id: "mine", type: "custom", command: "mine", path: "/tmp" },
+          ],
+        }),
+      /no home setting/,
+    );
+    const parsed = parseAgentsSettings({
+      homes: [
+        {
+          id: "mine",
+          label: "Mine",
+          type: "custom",
+          command: "mine",
+          args: ["acp"],
+          homeEnv: "MINE_HOME",
+          path: "~/mine",
+        },
+      ],
+    });
+    assert.deepEqual(parsed.homes[0], {
+      id: "mine",
+      label: "Mine",
+      type: "custom",
+      path: "~/mine",
+      env: {},
+      command: "mine",
+      args: ["acp"],
+      homeEnv: "MINE_HOME",
+    });
+  });
+
+  test("session keys round-trip ids with slashes", () => {
+    const key = sessionKey("claude-work", "a/b c");
+    assert.deepEqual(parseSessionKey(key), {
+      agentId: "claude-work",
+      sessionId: "a/b c",
+    });
+    assert.equal(parseSessionKey("nope"), null);
+  });
+});
+
+describe("ACP transcript", () => {
+  test("chunks stream into one message per kind and close at the turn's end", () => {
+    const transcript = new AcpTranscript("s", () => "2026-12-07T00:00:00.000Z");
+    transcript.addUserPrompt("hi");
+    transcript.apply({
+      sessionUpdate: "agent_thought_chunk",
+      content: { type: "text", text: "Hm" },
+    });
+    transcript.apply({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Hel" },
+    });
+    transcript.apply({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "lo" },
+    });
+    assert.equal(transcript.messages.length, 3);
+    assert.equal(transcript.messages[1]?.type, "reasoning");
+    assert.equal(textOf(transcript.messages[2]), "Hello");
+    assert.equal(transcript.messages[2]?.streaming, true);
+    const before = transcript.revision;
+    transcript.endTurn("end_turn");
+    assert.equal(transcript.messages[2]?.streaming, false);
+    assert.deepEqual(
+      transcript.changedSince(before).map((message) => message.sequence),
+      [3],
+    );
+  });
+
+  test("user echoes are skipped while a prompt runs", () => {
+    const transcript = new AcpTranscript("s");
+    transcript.addUserPrompt("hi");
+    transcript.apply(
+      {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "hi" },
+      },
+      { ignoreUserEcho: true },
+    );
+    assert.equal(transcript.messages.length, 1);
+  });
+
+  test("tool calls use Codex's renderers", () => {
+    assert.deepEqual(
+      toolNameAndInput({
+        toolCallId: "1",
+        kind: "execute",
+        title: "List",
+        rawInput: { command: ["ls", "-1"] },
+      }),
+      { name: "bash", input: { command: "ls -1", description: "List" } },
+    );
+    assert.deepEqual(
+      toolNameAndInput({
+        toolCallId: "2",
+        kind: "read",
+        title: "Read a",
+        locations: [{ path: "/a", line: 3 }],
+      }),
+      { name: "read", input: { file_path: "/a", offset: 3 } },
+    );
+    assert.equal(
+      toolNameAndInput({
+        toolCallId: "3",
+        kind: "other",
+        title: "read",
+        rawInput: {},
+      }).name,
+      "other: read",
+    );
+    const patch = diffsToPatch([
+      {
+        type: "diff",
+        path: "/a.txt",
+        oldText: "one\ntwo\n",
+        newText: "one\nTWO\n",
+      },
+    ]);
+    assert.match(
+      patch,
+      /^\*\*\* Begin Patch\n\*\*\* Update File: \/a\.txt\n@@ -1,2 \+1,2 @@\n one\n-two\n\+TWO\n\*\*\* End Patch$/,
+    );
+    assert.match(
+      diffsToPatch([{ type: "diff", path: "/new.txt", newText: "x\ny\n" }]),
+      /\*\*\* Add File: \/new\.txt\n\+x\n\+y\n\*\*\* End Patch/,
+    );
+  });
+
+  test("a tool call is one message updated in place", () => {
+    const transcript = new AcpTranscript("s");
+    transcript.apply({
+      sessionUpdate: "tool_call",
+      toolCallId: "t",
+      title: "Run",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { command: "ls" },
+    });
+    transcript.apply({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      status: "failed",
+      content: [{ type: "content", content: { type: "text", text: "boom" } }],
+    });
+    assert.equal(transcript.messages.length, 1);
+    const [use, result] = blocks(transcript.messages[0]);
+    assert.equal(use?.name, "bash");
+    assert.equal(result?.type, "tool_result");
+    assert.equal(result?.is_error, true);
+    assert.equal(result?.content, "boom");
+  });
+
+  test("plans update the last plan card and a stop leaves a card", () => {
+    const transcript = new AcpTranscript("s");
+    transcript.apply({
+      sessionUpdate: "plan",
+      entries: [{ content: "a", status: "pending" }],
+    });
+    transcript.apply({
+      sessionUpdate: "plan",
+      entries: [{ content: "a", status: "completed" }],
+    });
+    assert.equal(transcript.messages.length, 1);
+    assert.deepEqual(
+      (blocks(transcript.messages[0])[0]?.input as { plan: unknown }).plan,
+      [{ step: "a", status: "completed" }],
+    );
+    transcript.endTurn("cancelled");
+    assert.equal(transcript.messages.at(-1)?.type, "turn_aborted");
+  });
+});
+
+describe("Agents runtime with a mock ACP agent", () => {
+  let root: string;
+  let project: string;
+  let homeA: string;
+  let homeB: string;
+  let settings: AgentsSettings;
+  const runtimes: AgentsRuntime[] = [];
+
+  const runtimeFor = () => {
+    const runtime = new AgentsRuntime({
+      settings: async () => settings,
+      clientVersion: "test",
+      startTimeoutMs: 15_000,
+      openTimeoutMs: 15_000,
+    });
+    runtimes.push(runtime);
+    return runtime;
+  };
+
+  async function until(
+    runtime: AgentsRuntime,
+    view: AgentSessionView,
+    done: (view: AgentSessionView) => boolean,
+  ): Promise<AgentSessionView> {
+    const messages = new Map<number, ConversationMessage>();
+    let current = view;
+    const keep = (next: AgentSessionView) => {
+      if (next.reset) messages.clear();
+      for (const message of next.messages)
+        messages.set(message.sequence!, message);
+      current = {
+        ...next,
+        messages: [...messages.values()].sort(
+          (a, b) => a.sequence! - b.sequence!,
+        ),
+      };
+    };
+    keep(view);
+    for (let i = 0; i < 100 && !done(current); i++)
+      keep(
+        await runtime.watch(current.key, {
+          epoch: current.epoch,
+          revision: current.revision,
+          version: current.version,
+          waitMs: 2000,
+        }),
+      );
+    assert.ok(done(current), `condition not met; status ${current.status}`);
+    return current;
+  }
+
+  before(() => {
+    root = mkdtempSync(join(tmpdir(), "codex-deck-agents-"));
+    project = join(root, "project");
+    homeA = join(root, "home-a");
+    homeB = join(root, "home-b");
+    for (const dir of [project, homeA, homeB]) mkdirSync(dir);
+    const mock = (
+      id: string,
+      path: string,
+      env: Record<string, string> = {},
+    ) => ({
+      id,
+      label: id,
+      type: "custom",
+      path,
+      env,
+      command: process.execPath,
+      args: [MOCK_AGENT],
+      homeEnv: path ? "MOCK_ACP_HOME" : "",
+    });
+    settings = {
+      homes: [
+        mock("mock-a", homeA),
+        mock("mock-b", homeB),
+        mock("resume-only", homeA, { MOCK_ACP_NO_LOAD: "1" }),
+        mock("locked", "", { MOCK_ACP_AUTH: "1" }),
+        mock("missing", join(root, "missing")),
+        mock("busy", "", { MOCK_ACP_STEER: "reject" }),
+      ],
+    };
+  });
+
+  after(() => {
+    for (const runtime of runtimes) runtime.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("describes each agent home with its command and folder", async () => {
+    const agents = await runtimeFor().describeAgents();
+    assert.deepEqual(
+      agents.map((agent) => [
+        agent.id,
+        agent.available,
+        agent.homePath !== null,
+      ]),
+      [
+        ["mock-a", true, true],
+        ["mock-b", true, true],
+        ["resume-only", true, true],
+        ["locked", true, false],
+        ["missing", false, true],
+        ["busy", true, false],
+      ],
+    );
+    assert.match(
+      agents.find((agent) => agent.id === "missing")?.unavailableReason ?? "",
+      /does not exist/,
+    );
+  });
+
+  test("a prompt streams text, tools, a plan and an edit as Codex blocks", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    assert.equal(created.status, "idle");
+    assert.equal(created.modes.current, "default");
+    assert.equal(created.configOptions[0]?.value, "fast");
+    await runtime.prompt(created.key, { text: "please tool edit plan" });
+    const done = await until(
+      runtime,
+      created,
+      (view) => view.status === "idle" && view.messages.length >= 6,
+    );
+    const names = done.messages.flatMap((message) =>
+      blocks(message)
+        .filter((block) => block.type === "tool_use")
+        .map((block) => block.name),
+    );
+    assert.deepEqual(names.sort(), ["apply_patch", "bash", "update_plan"]);
+    assert.equal(done.messages[0]?.type, "user");
+    assert.ok(
+      done.messages.some(
+        (message) => textOf(message) === "Echo: please tool edit plan",
+      ),
+    );
+    assert.ok(done.messages.every((message) => !message.streaming));
+    assert.equal(done.title, "please tool edit plan");
+    assert.deepEqual(
+      done.commands.map((command) => command.name),
+      ["review"],
+    );
+  });
+
+  test("permission requests go to the first answer", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    await runtime.prompt(created.key, { text: "permission" });
+    const asking = await until(
+      runtime,
+      created,
+      (view) => view.permissions.length === 1,
+    );
+    const request = asking.permissions[0]!;
+    assert.equal(request.kind, "commandExecution");
+    assert.equal(request.command, "rm -rf build");
+    assert.deepEqual(
+      request.availableDecisions.map((option) => option.id),
+      ["yes", "no"],
+    );
+    runtime.respondPermission(created.key, request.requestId, "yes");
+    assert.throws(
+      () => runtime.respondPermission(created.key, request.requestId, "no"),
+      /already answered/,
+    );
+    const done = await until(runtime, asking, (view) => view.status === "idle");
+    const result = done.messages
+      .flatMap(blocks)
+      .find(
+        (block) =>
+          block.type === "tool_result" && block.tool_use_id === "call-rm",
+      );
+    assert.equal(result?.content, "Removed.");
+  });
+
+  test("a running turn can be stopped", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    await runtime.prompt(created.key, { text: "slow" });
+    runtime.cancel(created.key);
+    const done = await until(
+      runtime,
+      created,
+      (view) =>
+        view.status === "idle" &&
+        view.messages.some((message) => message.type === "turn_aborted"),
+    );
+    assert.equal(done.messages.at(-1)?.type, "turn_aborted");
+  });
+
+  test("messages sent during a turn queue and run after it, as in Codex", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    await runtime.prompt(created.key, { text: "slow" });
+    const again = await runtime.prompt(created.key, { text: "again" });
+    const third = await runtime.prompt(created.key, { text: "third" });
+    assert.ok(again.queued && third.queued);
+    runtime.moveQueued(created.key, third.queued!, "up");
+    let view = await runtime.watch(created.key, {});
+    assert.deepEqual(
+      view.queue.map((item) => item.text),
+      ["third", "again"],
+    );
+    runtime.cancelQueued(created.key, again.queued!);
+    assert.throws(
+      () => runtime.cancelQueued(created.key, again.queued!),
+      /already sent/,
+    );
+    // "Send now" stops the running turn; the message runs next.
+    runtime.sendQueuedNow(created.key, third.queued!);
+    view = await until(
+      runtime,
+      created,
+      (next) =>
+        next.status === "idle" &&
+        next.queue.length === 0 &&
+        next.messages.some((message) => textOf(message) === "Echo: third"),
+    );
+    const users = view.messages
+      .filter((message) => message.type === "user")
+      .map(textOf);
+    assert.deepEqual(users, ["slow", "third"]);
+    assert.ok(view.messages.some((message) => message.type === "turn_aborted"));
+  });
+
+  test("a session the agent leaves untitled is named by its first message", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    assert.equal(created.title, null);
+    await runtime.prompt(created.key, { text: "slow   first\nmessage" });
+    const view = await runtime.watch(created.key, {});
+    assert.equal(view.title, "slow first message");
+    const listed = await runtime.watchSessions("mock-a", { waitMs: 0 });
+    assert.equal(listed.sessions[0]?.title, "slow first message");
+    runtime.cancel(created.key);
+  });
+
+  test("Steer sends into the running turn, as in Codex", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    await runtime.prompt(created.key, { text: "slow" });
+    const steer = await runtime.steer(created.key, { text: "steer now" });
+    assert.ok(steer.steered && !steer.queued);
+    const view = await until(
+      runtime,
+      created,
+      (next) =>
+        next.status === "idle" &&
+        next.messages.some((message) => textOf(message) === "Echo: steer now"),
+    );
+    // The agent ended the slow work and went on with the steer; it never
+    // waited in the queue.
+    assert.deepEqual(
+      view.messages.filter((message) => message.type === "user").map(textOf),
+      ["slow", "steer now"],
+    );
+    assert.deepEqual(view.queue, []);
+    // Idle, Steer is a plain send.
+    const idle = await runtime.steer(created.key, { text: "idle send" });
+    assert.ok(!idle.steered && !idle.queued);
+  });
+
+  test("a steer the agent refuses runs right after the turn", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("busy", project);
+    await runtime.prompt(created.key, { text: "slow" });
+    await runtime.prompt(created.key, { text: "queued by Tab" });
+    await runtime.steer(created.key, { text: "refused steer" });
+    let view = await until(
+      runtime,
+      created,
+      (next) => next.queue.length === 2 && !next.queue[0]!.steered,
+    );
+    // Held ahead of the message queued with Tab.
+    assert.deepEqual(
+      view.queue.map((item) => item.text),
+      ["refused steer", "queued by Tab"],
+    );
+    runtime.cancel(created.key);
+    view = await until(
+      runtime,
+      created,
+      (next) =>
+        next.status === "idle" &&
+        next.queue.length === 0 &&
+        next.messages.some(
+          (message) => textOf(message) === "Echo: queued by Tab",
+        ),
+    );
+    assert.deepEqual(
+      view.messages.filter((message) => message.type === "user").map(textOf),
+      ["slow", "refused steer", "queued by Tab"],
+    );
+  });
+
+  test("the session list follows open sessions: running, approvals, closing", async () => {
+    const runtime = runtimeFor();
+    const first = await runtime.watchSessions("mock-a", { waitMs: 0 });
+    assert.deepEqual(first.sessions, []);
+    const created = await runtime.newSession("mock-a", project);
+    let watch = await runtime.watchSessions("mock-a", {
+      revision: first.revision,
+      waitMs: 5_000,
+    });
+    assert.ok(watch.revision > first.revision);
+    assert.equal(watch.sessions.length, 1);
+    assert.equal(watch.sessions[0]?.running, false);
+    // The project folder serves the Files and Git panes.
+    assert.equal(runtime.sessionCwd(created.key), project);
+    assert.equal(runtime.sessionCwd("mock-a/unknown"), undefined);
+
+    const waiting = runtime.watchSessions("mock-a", {
+      revision: watch.revision,
+      waitMs: 5_000,
+    });
+    await runtime.prompt(created.key, { text: "permission" });
+    watch = await waiting;
+    assert.equal(watch.sessions[0]?.running, true);
+    await until(runtime, created, (view) => view.permissions.length === 1);
+    watch = await runtime.watchSessions("mock-a", { waitMs: 0 });
+    assert.equal(watch.sessions[0]?.waiting, 1);
+
+    // An unchanged list waits; another agent home's sessions are not in it.
+    const quiet = await runtime.watchSessions("mock-b", { waitMs: 0 });
+    assert.deepEqual(quiet.sessions, []);
+
+    runtime.cancel(created.key);
+    await until(runtime, created, (view) => view.status === "idle");
+    await runtime.closeSession(created.key);
+    watch = await runtime.watchSessions("mock-a", { waitMs: 0 });
+    assert.deepEqual(watch.sessions, []);
+  });
+
+  test("an open session's messages feed Codex's last-turn changes", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    await runtime.prompt(created.key, { text: "edit" });
+    await until(
+      runtime,
+      created,
+      (view) =>
+        view.status === "idle" &&
+        view.messages.some((message) =>
+          blocks(message).some((block) => block.name === "apply_patch"),
+        ),
+    );
+    const messages = runtime.sessionMessages(created.key) ?? [];
+    assert.ok(messages.every((message) => /^\d+:/.test(message.uuid ?? "")));
+    const patch = messages
+      .flatMap(blocks)
+      .find(
+        (block) => block.type === "tool_use" && block.name === "apply_patch",
+      );
+    const raw = (patch?.input as { raw?: string } | undefined)?.raw ?? "";
+    assert.match(raw, /^\*\*\* Update File: notes\.md$/m);
+    assert.equal(runtime.sessionMessages("mock-a/unknown"), undefined);
+  });
+
+  test("a failed prompt leaves an error card and the session usable", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    await runtime.prompt(created.key, { text: "fail" });
+    const done = await until(
+      runtime,
+      created,
+      (view) => view.status === "idle" && view.messages.length >= 2,
+    );
+    assert.equal(done.messages.at(-1)?.type, "system_error");
+  });
+
+  test("history comes back from the agent's own store, per home", async () => {
+    const first = runtimeFor();
+    const created = await first.newSession("mock-b", project);
+    await first.prompt(created.key, { text: "remember tool" });
+    await until(
+      first,
+      created,
+      (view) => view.status === "idle" && view.messages.length >= 4,
+    );
+    first.dispose();
+
+    const second = runtimeFor();
+    const listed = await second.listSessions("mock-b");
+    assert.equal(listed.supported, true);
+    assert.ok(
+      listed.sessions.some((item) => item.sessionId === created.sessionId),
+    );
+    const other = await second.listSessions("mock-a");
+    assert.ok(
+      !other.sessions.some((item) => item.sessionId === created.sessionId),
+    );
+
+    const reopened = await second.openSession(
+      "mock-b",
+      created.sessionId,
+      project,
+    );
+    assert.equal(reopened.historyNote, null);
+    assert.equal(reopened.title, "remember tool");
+    assert.equal(reopened.messages[0]?.type, "user");
+    assert.equal(textOf(reopened.messages[0]), "remember tool");
+    assert.ok(
+      reopened.messages.some((message) =>
+        blocks(message).some((block) => block.type === "tool_result"),
+      ),
+    );
+    assert.ok(reopened.messages.every((message) => !message.streaming));
+  });
+
+  test("an agent that can only resume says why history is missing", async () => {
+    const first = runtimeFor();
+    const created = await first.newSession("resume-only", project);
+    await first.prompt(created.key, { text: "hello" });
+    await until(
+      first,
+      created,
+      (view) => view.status === "idle" && view.messages.length >= 3,
+    );
+    first.dispose();
+    const second = runtimeFor();
+    const reopened = await second.openSession(
+      "resume-only",
+      created.sessionId,
+      project,
+    );
+    assert.deepEqual(reopened.messages, []);
+    assert.match(reopened.historyNote ?? "", /only new ones appear/);
+  });
+
+  test("an agent that needs a sign-in asks for it", async () => {
+    const runtime = runtimeFor();
+    await assert.rejects(
+      runtime.listSessions("locked"),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.code, "not-permitted");
+        return true;
+      },
+    );
+    const info = await runtime.authenticate("locked", "mock-login");
+    assert.deepEqual(
+      info.authMethods.map((method) => method.id),
+      ["mock-login"],
+    );
+    const listed = await runtime.listSessions("locked");
+    assert.equal(listed.supported, true);
+  });
+
+  test("an agent home whose folder is missing does not start", async () => {
+    const runtime = runtimeFor();
+    await assert.rejects(runtime.connect("missing"), /does not exist/);
+    await assert.rejects(runtime.connect("nope"), /no agent home "nope"/);
+  });
+});
+
+describe("Agents service", () => {
+  test("lists agents and homes for the picker and answers expected states as data", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codex-deck-agents-service-"));
+    const home = join(root, "home");
+    mkdirSync(home);
+    const harness = await createTestHarness(agentsServer({ version: "test" }), {
+      id: AGENTS_PLUGIN_ID,
+      builtin: true,
+    });
+    t.after(async () => {
+      await harness.dispose();
+      rmSync(root, { recursive: true, force: true });
+    });
+    assert.deepEqual(
+      await harness.service<AgentsServerService>(AGENTS_PLUGIN_ID).origins(),
+      [],
+      "no agent homes until one is added",
+    );
+    const settings = {
+      homes: [
+        {
+          id: "mock-work",
+          label: "Mock work",
+          type: "custom",
+          command: process.execPath,
+          args: [MOCK_AGENT],
+          homeEnv: "MOCK_ACP_HOME",
+          path: home,
+        },
+        {
+          id: "locked",
+          label: "Locked",
+          type: "custom",
+          command: process.execPath,
+          args: [MOCK_AGENT],
+          env: { MOCK_ACP_AUTH: "1" },
+        },
+        {
+          id: "gone",
+          label: "Gone",
+          type: "custom",
+          command: "/no/such/agent",
+        },
+      ],
+    };
+    await harness.callExposed(AGENTS_PLUGIN_ID, "saveSettings", { settings });
+    await assert.rejects(
+      harness.callExposed(AGENTS_PLUGIN_ID, "saveSettings", {
+        settings: {
+          homes: [
+            { id: "x", type: "custom", command: "x", env: { HOME: "/" } },
+          ],
+        },
+      }),
+      /never sets HOME/,
+    );
+
+    const origins = await harness
+      .service<AgentsServerService>(AGENTS_PLUGIN_ID)
+      .origins();
+    assert.deepEqual(
+      origins.map((origin) => [
+        origin.id,
+        origin.label,
+        origin.kind,
+        origin.agentId,
+        origin.available,
+      ]),
+      [
+        ["agent:mock-work", "Mock work", "agent", "mock-work", true],
+        ["agent:locked", "Locked", "agent", "locked", true],
+        ["agent:gone", "Gone", "agent", "gone", false],
+      ],
+    );
+    // `origins` is for Codex Deck's catalog, not for browsers.
+    await assert.rejects(
+      harness.callExposed(AGENTS_PLUGIN_ID, "origins"),
+      /does not expose/,
+    );
+
+    const locked = (await harness.callExposed(
+      AGENTS_PLUGIN_ID,
+      "listSessions",
+      { agentId: "locked" },
+    )) as AgentSessionList;
+    assert.equal(locked.needsSignIn, true);
+
+    const blocked = (await harness.callExposed(AGENTS_PLUGIN_ID, "newSession", {
+      agentId: "locked",
+      cwd: root,
+    })) as { needsSignIn?: boolean; error?: string };
+    assert.equal(blocked.needsSignIn, true);
+    await harness.callExposed(AGENTS_PLUGIN_ID, "authenticate", {
+      agentId: "locked",
+      methodId: "mock-login",
+    });
+    // The method that worked is kept for the home's next start.
+    const kept = (await harness.callExposed(AGENTS_PLUGIN_ID, "state")) as {
+      settings: AgentsSettings;
+    };
+    assert.equal(
+      kept.settings.homes.find((home) => home.id === "locked")?.authMethod,
+      "mock-login",
+    );
+
+    const missing = (await harness.callExposed(AGENTS_PLUGIN_ID, "watch", {
+      key: sessionKey("mock-work", "nope"),
+    })) as AgentWatchResult;
+    assert.deepEqual(missing, { missing: true });
+  });
+
+  test("watch updates merge into the full list by sequence", () => {
+    const base = { reset: false } as AgentSessionView;
+    const first = mergeMessages([], {
+      ...base,
+      reset: true,
+      messages: [
+        { type: "user", sequence: 1, revision: 1 },
+        { type: "assistant", sequence: 2, revision: 2, streaming: true },
+      ],
+    });
+    const next = mergeMessages(first, {
+      ...base,
+      messages: [
+        { type: "assistant", sequence: 2, revision: 3, streaming: false },
+        { type: "assistant", sequence: 3, revision: 4 },
+      ],
+    });
+    assert.deepEqual(
+      next.map((message) => [message.sequence, message.revision]),
+      [
+        [1, 1],
+        [2, 3],
+        [3, 4],
+      ],
+    );
+  });
+});
+
+describe("composer controls", () => {
+  function viewWith(
+    patch: Partial<
+      Pick<AgentSessionView, "modes" | "models" | "configOptions">
+    >,
+  ): AgentSessionView {
+    return {
+      modes: { current: null, available: [] },
+      models: { current: null, available: [] },
+      configOptions: [],
+      ...patch,
+    } as unknown as AgentSessionView;
+  }
+  const choice = (id: string, name = id) => ({ id, name, description: null });
+
+  test("the Plan pill finds the plan and default modes, the pickers their options", () => {
+    const controls = sessionControls(
+      viewWith({
+        modes: {
+          current: "acceptEdits",
+          available: [
+            choice("default", "Default"),
+            choice("acceptEdits", "Accept Edits"),
+            choice("plan", "Plan Mode"),
+          ],
+        },
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            description: null,
+            category: "model",
+            type: "select",
+            value: "a",
+            options: [choice("a"), choice("b")],
+          },
+          {
+            id: "reasoning",
+            name: "Thinking",
+            description: null,
+            category: "thought_level",
+            type: "select",
+            value: "high",
+            options: [choice("low"), choice("high")],
+          },
+          {
+            id: "web",
+            name: "Web search",
+            description: null,
+            category: null,
+            type: "boolean",
+            value: true,
+            options: [],
+          },
+        ],
+      }),
+    );
+    assert.equal(controls.planMode?.id, "plan");
+    assert.equal(controls.defaultMode?.id, "default");
+    assert.equal(controls.currentMode, "acceptEdits");
+    assert.equal(controls.modelOption?.id, "model");
+    assert.equal(controls.effortOption?.id, "reasoning");
+    assert.deepEqual(
+      controls.others.map((option) => option.id),
+      ["web"],
+    );
+  });
+
+  test("a mode config option wins over the older modes list", () => {
+    const controls = sessionControls(
+      viewWith({
+        modes: { current: "x", available: [choice("x")] },
+        configOptions: [
+          {
+            id: "agent-mode",
+            name: "Mode",
+            description: null,
+            category: "mode",
+            type: "select",
+            value: "build",
+            options: [choice("build", "Build"), choice("plan", "Plan")],
+          },
+        ],
+      }),
+    );
+    assert.equal(controls.modeOption?.id, "agent-mode");
+    assert.equal(controls.currentMode, "build");
+    assert.equal(controls.planMode?.id, "plan");
+    assert.equal(controls.defaultMode?.id, "build");
+    assert.equal(controls.others.length, 0);
+  });
+
+  test("an agent without a plan mode has no Plan pill", () => {
+    const controls = sessionControls(
+      viewWith({
+        modes: { current: "a", available: [choice("a"), choice("b")] },
+      }),
+    );
+    assert.equal(controls.planMode, undefined);
+  });
+
+  test("slash commands: the agent's own with a leading slash, then the page's", () => {
+    const { list, agent } = agentSlashCommands(
+      [
+        { name: "compact", description: "Compact", hint: null },
+        { name: "skill:review", description: "Review", hint: "what" },
+        { name: "compact", description: "Again", hint: null },
+        { name: "/status", description: "Agent status", hint: null },
+      ],
+      [
+        { name: "/status", description: "Codex status" },
+        { name: "/copy", description: "Copy" },
+      ],
+    );
+    assert.deepEqual(
+      list.map((command) => [command.name, command.description]),
+      [
+        ["/compact", "Compact"],
+        ["/skill:review", "Review"],
+        ["/status", "Agent status"],
+        ["/copy", "Copy"],
+      ],
+    );
+    assert.equal(list[1]?.supportsInlineArgs, true);
+    assert.ok(agent.has("/status") && !agent.has("/copy"));
+  });
+});

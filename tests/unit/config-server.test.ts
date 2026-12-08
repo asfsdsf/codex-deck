@@ -284,7 +284,10 @@ test("config routes save the main home file and apply runtime settings", async (
     ]);
     assert.deepEqual(applied.restartRequiredKeys, ["proxy"]);
     assert.deepEqual(
-      applied.homes.map((home) => [home.id, home.label]),
+      applied.homes
+        // Agents (the Agents built-in) depend on what is installed here.
+        .filter((home) => home.kind !== "agent")
+        .map((home) => [home.id, home.label]),
       [
         ["main", "Main"],
         ["work", "Work"],

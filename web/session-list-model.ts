@@ -278,6 +278,15 @@ export interface SessionListModelItem {
   createdAt?: number;
   lastUserMessageAt?: number;
   timestamp: number;
+  /**
+   * Position in a source that orders its sessions without giving times (an
+   * agent's list, newest first): it breaks ties between equal times.
+   */
+  listOrder?: number;
+}
+
+function compareListOrder(a?: number, b?: number): number {
+  return a === undefined || b === undefined ? 0 : a - b;
 }
 
 function finiteTime(value: number | undefined): number | null {
@@ -309,7 +318,7 @@ export function getSessionSortTime(
     : getSessionActivityTime(session);
 }
 
-/** Newest first; equal times keep a stable order by ID. */
+/** Newest first; equal times keep the source's order, then order by ID. */
 export function sortSessionsForList<T extends SessionListModelItem>(
   sessions: readonly T[],
   sortBy: SessionListSortBy,
@@ -319,6 +328,7 @@ export function sortSessionsForList<T extends SessionListModelItem>(
     .sort(
       (a, b) =>
         b.time - a.time ||
+        compareListOrder(a.session.listOrder, b.session.listOrder) ||
         (a.session.id < b.session.id
           ? -1
           : a.session.id > b.session.id
@@ -488,6 +498,7 @@ export function buildSessionListGroups<T extends SessionListModelItem>(
     projectGroups.sort(
       (a, b) =>
         b.time - a.time ||
+        compareListOrder(a.sessions[0]?.listOrder, b.sessions[0]?.listOrder) ||
         a.label.localeCompare(b.label) ||
         a.key.localeCompare(b.key),
     );

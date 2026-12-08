@@ -1,0 +1,1497 @@
+/**
+ * The agents this Codex Deck process runs over ACP.
+ *
+ * One process per agent and home serves every session of that pair (ACP
+ * multiplexes sessions on one connection). A process starts on first use
+ * and stops after it has been idle for a while; settings that change how it
+ * starts stop it once no turn is running.
+ *
+ * Nothing here is written to disk. An open session's messages are what the
+ * agent sent since it was opened (on `session/load`, its whole history),
+ * held in memory for the browsers that watch it and dropped when the
+ * process stops. Every browser watching a session sees the same state, and
+ * a permission request is answered by whichever browser answers first.
+ */
+import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { isAbsolute } from "node:path";
+import { PluginError } from "../../api/plugins/errors";
+import type { ConversationMessage } from "../../api/storage";
+import { AcpConnection, AcpError } from "./acp-connection";
+import {
+  ACP_ERRORS,
+  ACP_PROTOCOL_VERSION,
+  type AcpAvailableCommand,
+  type AcpConfigOption,
+  type AcpInitializeResponse,
+  type AcpListSessionsResponse,
+  type AcpModeState,
+  type AcpModelState,
+  type AcpNewSessionResponse,
+  type AcpPermissionOutcome,
+  type AcpPromptResponse,
+  type AcpRequestPermissionRequest,
+  type AcpSessionNotification,
+  type AcpSessionSetup,
+  type AcpSessionUpdate,
+} from "./acp-types";
+import {
+  agentPath,
+  expandHome,
+  folderProblem,
+  resolveCommand,
+} from "./executable";
+import { AcpTranscript } from "./transcript";
+import {
+  agentLaunchSpecs,
+  sessionKey,
+  type AgentConfigOption,
+  type AgentConnectionInfo,
+  type AgentDescriptor,
+  type AgentPermissionRequest,
+  type AgentSessionList,
+  type AgentSessionStatus,
+  type AgentSessionSummary,
+  type AgentSessionView,
+  type AgentSessionsWatch,
+  type AgentsSettings,
+} from "./types";
+
+export interface AgentsRuntimeOptions {
+  settings: () => Promise<AgentsSettings>;
+  /** A sign-in method worked for an agent home: keep it for next time. */
+  onAuthenticated?: (agentId: string, methodId: string) => Promise<void> | void;
+  /** Codex Deck's version, sent in `initialize`. */
+  clientVersion?: string;
+  log?: (level: "info" | "warn" | "error", message: string) => void;
+  /** Stop an agent process nobody has used for this long. */
+  idleMs?: number;
+  /** `initialize` and sign-in may wait for an npx download or a browser. */
+  startTimeoutMs?: number;
+  /** `session/new`, `session/load` and `session/resume`. */
+  openTimeoutMs?: number;
+}
+
+type AcpImage = { data: string; mimeType: string };
+
+const DEFAULT_IDLE_MS = 10 * 60_000;
+// Listed sessions whose folder is remembered for the Files and Git panes.
+const MAX_LISTED_CWDS = 5000;
+const DEFAULT_START_TIMEOUT_MS = 120_000;
+const DEFAULT_OPEN_TIMEOUT_MS = 180_000;
+const QUICK_TIMEOUT_MS = 60_000;
+const AUTH_TIMEOUT_MS = 10 * 60_000;
+const MAX_WAIT_MS = 20_000;
+// A steer the agent has not refused by then is taken as accepted (agents
+// that refuse a prompt during a turn do so at once).
+const STEER_ACCEPT_MS = 1_500;
+/** Coalesce streaming chunks into one browser update. */
+const WAKE_DELAY_MS = 60;
+const MAX_BUFFERED_UPDATES = 500;
+
+interface Launch {
+  agentId: string;
+  name: string;
+  /** Sign in with this method right after `initialize`, when offered. */
+  authMethod: string | null;
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  fingerprint: string;
+}
+
+function invalid(message: string): PluginError {
+  return new PluginError("invalid-input", message);
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isAuthError(error: unknown): boolean {
+  return (
+    error instanceof AcpError &&
+    (error.code === ACP_ERRORS.authRequired ||
+      /auth(entication)? required|not (signed|logged) in|sign in|log ?in/i.test(
+        error.message,
+      ))
+  );
+}
+
+/** Agent errors as plugin errors, so browsers get a code they can act on. */
+function toPluginError(error: unknown, agentName: string): PluginError {
+  if (error instanceof PluginError) return error;
+  if (isAuthError(error))
+    return new PluginError(
+      "not-permitted",
+      `${agentName} needs you to sign in: ${describeError(error)}`,
+    );
+  if (error instanceof AcpError) {
+    if (error.code === ACP_ERRORS.resourceNotFound)
+      return new PluginError("not-found", describeError(error));
+    if (error.code === ACP_ERRORS.invalidParams)
+      return new PluginError("invalid-input", describeError(error));
+    if (error.code === -32098) return new PluginError("timeout", error.message);
+  }
+  return new PluginError("upstream", `${agentName}: ${describeError(error)}`);
+}
+
+function choices(
+  list: { id: string; name: string; description?: string | null }[],
+) {
+  return list.map((item) => ({
+    id: item.id,
+    name: item.name,
+    description: item.description ?? null,
+  }));
+}
+
+function configOptionsOf(options: AcpConfigOption[]): AgentConfigOption[] {
+  return options.map((option) => {
+    if (option.type === "boolean")
+      return {
+        id: option.id,
+        name: option.name,
+        description: option.description ?? null,
+        category: option.category ?? null,
+        type: "boolean",
+        value: option.currentValue,
+        options: [],
+      };
+    const flat = (option.options ?? []).flatMap((item) =>
+      "group" in item ? item.options : [item],
+    );
+    return {
+      id: option.id,
+      name: option.name,
+      description: option.description ?? null,
+      category: option.category ?? null,
+      type: "select",
+      value: option.currentValue,
+      options: flat.map((item) => ({
+        id: item.value,
+        name: item.name,
+        description: item.description ?? null,
+      })),
+    };
+  });
+}
+
+class LiveSession {
+  readonly key: string;
+  transcript: AcpTranscript;
+  epoch = randomUUID();
+  version = 0;
+  status: AgentSessionStatus = "loading";
+  error: string | null = null;
+  title: string | null = null;
+  updatedAt: string | null = null;
+  historyNote: string | null = null;
+  modes: AcpModeState | null = null;
+  /**
+   * Messages waiting for the running turn to end; each then starts a turn,
+   * in order. `held` marks a steer the agent refused, which goes first.
+   */
+  queue: { id: string; text: string; images: AcpImage[]; held?: boolean }[] =
+    [];
+  /** Steers sent to the agent mid-turn and not yet in the conversation. */
+  steering: { id: string; text: string; images: AcpImage[] }[] = [];
+  /** The agent's last `usage_update`: context tokens used of its size. */
+  usage: { used: number; size: number } | null = null;
+  models: AcpModelState | null = null;
+  configOptions: AcpConfigOption[] = [];
+  commands: AcpAvailableCommand[] = [];
+  readonly permissions = new Map<
+    string,
+    {
+      request: AgentPermissionRequest;
+      optionIds: Set<string>;
+      resolve: (outcome: AcpPermissionOutcome) => void;
+    }
+  >();
+  /** `session/prompt` requests the agent has not answered yet. */
+  outstanding = 0;
+  get prompting(): boolean {
+    return this.outstanding > 0;
+  }
+  lastUsed = Date.now();
+  private waiters = new Set<() => void>();
+  private wakeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    readonly process: AgentProcess,
+    readonly sessionId: string,
+    public cwd: string,
+  ) {
+    this.key = sessionKey(process.launch.agentId, sessionId);
+    this.transcript = new AcpTranscript(this.key);
+  }
+
+  /** Set by the runtime: a change the session list may show. */
+  onChange: (() => void) | null = null;
+
+  changed(): void {
+    this.version += 1;
+    // Untitled by the agent: named by its first message, as Codex names a
+    // thread (an agent's own title replaces it).
+    if (!this.title) {
+      const first = this.transcript.firstUserText();
+      if (first)
+        this.title = first.length > 80 ? `${first.slice(0, 79)}…` : first;
+    }
+    this.onChange?.();
+    if (this.wakeTimer || this.waiters.size === 0) return;
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = null;
+      const waiters = [...this.waiters];
+      this.waiters.clear();
+      for (const wake of waiters) wake();
+    }, WAKE_DELAY_MS);
+  }
+
+  waitForChange(
+    version: number,
+    waitMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.version > version || waitMs <= 0 || signal?.aborted)
+      return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.waiters.delete(done);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, waitMs);
+      this.waiters.add(done);
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  applySetup(setup: AcpSessionSetup | null | undefined): void {
+    if (!setup) return;
+    if (setup.modes) this.modes = setup.modes;
+    if (setup.models) this.models = setup.models;
+    if (setup.configOptions) this.configOptions = setup.configOptions;
+  }
+
+  applyUpdate(update: AcpSessionUpdate): void {
+    let touched = this.transcript.apply(update, {
+      ignoreUserEcho: this.prompting,
+    });
+    switch (update.sessionUpdate) {
+      case "available_commands_update":
+        this.commands =
+          (update as { availableCommands: AcpAvailableCommand[] })
+            .availableCommands ?? [];
+        touched = true;
+        break;
+      case "current_mode_update":
+        if (this.modes)
+          this.modes = {
+            ...this.modes,
+            currentModeId: (update as { currentModeId: string }).currentModeId,
+          };
+        touched = true;
+        break;
+      case "config_option_update":
+        this.configOptions =
+          (update as { configOptions: AcpConfigOption[] }).configOptions ?? [];
+        touched = true;
+        break;
+      case "usage_update": {
+        const usage = update as { used?: unknown; size?: unknown };
+        if (typeof usage.used === "number" && typeof usage.size === "number")
+          this.usage = { used: usage.used, size: usage.size };
+        touched = true;
+        break;
+      }
+      case "session_info_update": {
+        const info = update as {
+          title?: string | null;
+          updatedAt?: string | null;
+        };
+        if (info.title !== undefined) this.title = info.title;
+        if (info.updatedAt !== undefined) this.updatedAt = info.updatedAt;
+        touched = true;
+        break;
+      }
+    }
+    if (touched) this.changed();
+  }
+
+  /** Answer every open permission request with `cancelled`. */
+  cancelPermissions(): void {
+    if (this.permissions.size === 0) return;
+    for (const pending of this.permissions.values())
+      pending.resolve({ outcome: "cancelled" });
+    this.permissions.clear();
+    this.changed();
+  }
+
+  view(after: number, images: boolean): AgentSessionView {
+    const reset = after < 0;
+    return {
+      key: this.key,
+      agentId: this.process.launch.agentId,
+      sessionId: this.sessionId,
+      cwd: this.cwd,
+      title: this.title,
+      status: this.status,
+      error: this.error,
+      epoch: this.epoch,
+      revision: this.transcript.revision,
+      version: this.version,
+      messages: reset
+        ? [...this.transcript.messages]
+        : this.transcript.changedSince(after),
+      reset,
+      permissions: [...this.permissions.values()].map((item) => item.request),
+      modes: {
+        current: this.modes?.currentModeId ?? null,
+        available: choices(this.modes?.availableModes ?? []),
+      },
+      models: {
+        current: this.models?.currentModelId ?? null,
+        available: (this.models?.availableModels ?? []).map((model) => ({
+          id: model.modelId,
+          name: model.name,
+          description: model.description ?? null,
+        })),
+      },
+      configOptions: configOptionsOf(this.configOptions),
+      commands: this.commands.map((command) => ({
+        name: command.name,
+        description: command.description,
+        hint: command.input?.hint ?? null,
+      })),
+      images,
+      historyNote: this.historyNote,
+      queue: [
+        ...this.steering.map((item) => ({ ...item, steered: true })),
+        ...this.queue.map((item) => ({ ...item, steered: false })),
+      ].map((item) => ({
+        id: item.id,
+        text: item.text,
+        images: item.images.map(
+          (image) => `data:${image.mimeType};base64,${image.data}`,
+        ),
+        steered: item.steered,
+      })),
+      usage: this.usage,
+    };
+  }
+}
+
+class AgentProcess {
+  connection: AcpConnection | null = null;
+  info: AcpInitializeResponse | null = null;
+  lastUsed = Date.now();
+  stale = false;
+  private starting: Promise<void> | null = null;
+  /** Updates for sessions not open yet (they arrive around `session/new`). */
+  readonly buffered = new Map<string, AcpSessionUpdate[]>();
+
+  constructor(
+    readonly launch: Launch,
+    private readonly owner: AgentsRuntime,
+  ) {}
+
+  get running(): boolean {
+    return !!this.connection?.alive && !!this.info;
+  }
+
+  get canList(): boolean {
+    return !!this.info?.agentCapabilities?.sessionCapabilities?.list;
+  }
+  get canLoad(): boolean {
+    return this.info?.agentCapabilities?.loadSession === true;
+  }
+  get canResume(): boolean {
+    return !!this.info?.agentCapabilities?.sessionCapabilities?.resume;
+  }
+  get canClose(): boolean {
+    return !!this.info?.agentCapabilities?.sessionCapabilities?.close;
+  }
+  get images(): boolean {
+    return this.info?.agentCapabilities?.promptCapabilities?.image === true;
+  }
+
+  connectionInfo(): AgentConnectionInfo {
+    return {
+      agentId: this.launch.agentId,
+      name: this.info?.agentInfo?.title || this.info?.agentInfo?.name || null,
+      version: this.info?.agentInfo?.version ?? null,
+      protocolVersion: this.info?.protocolVersion ?? null,
+      canList: this.canList,
+      canLoad: this.canLoad,
+      canResume: this.canResume,
+      canClose: this.canClose,
+      images: this.images,
+      authMethods: (this.info?.authMethods ?? []).map((method) => ({
+        id: method.id,
+        name: method.name,
+        description: method.description ?? null,
+      })),
+    };
+  }
+
+  ensure(): Promise<void> {
+    this.lastUsed = Date.now();
+    if (this.running) return Promise.resolve();
+    this.starting ??= this.start().finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+
+  private async start(): Promise<void> {
+    const { launch } = this;
+    const connection = new AcpConnection({
+      command: launch.command,
+      args: launch.args,
+      env: launch.env,
+      cwd: homedir(),
+      onNotification: (method, params) =>
+        this.owner.notification(this, method, params),
+      onRequest: (method, params) =>
+        this.owner.agentRequest(this, method, params),
+      onExit: (reason) => {
+        if (this.connection === connection) {
+          this.connection = null;
+          this.info = null;
+          this.owner.processExited(this, reason);
+        }
+      },
+    });
+    this.connection = connection;
+    try {
+      this.info = await connection.request<AcpInitializeResponse>(
+        "initialize",
+        {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: {
+            name: "codex-deck",
+            title: "Codex Deck",
+            version: this.owner.clientVersion,
+          },
+        },
+        this.owner.startTimeoutMs,
+      );
+      this.owner.log("info", `${launch.name} started over ACP.`);
+      // A home's chosen sign-in method applies again on every start.
+      const method = launch.authMethod;
+      if (method && this.info.authMethods?.some((item) => item.id === method))
+        await connection
+          .request("authenticate", { methodId: method }, AUTH_TIMEOUT_MS)
+          .catch((error: unknown) =>
+            this.owner.log(
+              "warn",
+              `${launch.name}: signing in with ${method} failed: ${describeError(error)}`,
+            ),
+          );
+    } catch (error) {
+      this.connection = null;
+      this.info = null;
+      connection.close();
+      throw toPluginError(
+        error instanceof AcpError && error.code === -32099
+          ? new Error(`${launch.name} did not start: ${error.message}`)
+          : error,
+        launch.name,
+      );
+    }
+  }
+
+  async request<T>(
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+  ): Promise<T> {
+    await this.ensure();
+    this.lastUsed = Date.now();
+    try {
+      return await this.connection!.request<T>(method, params, timeoutMs);
+    } catch (error) {
+      throw toPluginError(error, this.launch.name);
+    }
+  }
+
+  notify(method: string, params: unknown): void {
+    this.connection?.notify(method, params);
+  }
+
+  stop(): void {
+    const connection = this.connection;
+    this.connection = null;
+    this.info = null;
+    connection?.close();
+  }
+}
+
+export class AgentsRuntime {
+  readonly clientVersion: string;
+  readonly startTimeoutMs: number;
+  private readonly openTimeoutMs: number;
+  private readonly idleMs: number;
+  private readonly processes = new Map<string, AgentProcess>();
+  private readonly sessions = new Map<string, LiveSession>();
+  private readonly opening = new Map<string, Promise<LiveSession>>();
+  /**
+   * What the agent's list said of its sessions (memory only): the folder
+   * for `sessionCwd`, the title and time for a session opened from the list.
+   */
+  private readonly listed = new Map<
+    string,
+    { cwd: string; title: string | null; updatedAt: string | null }
+  >();
+  /** Titles of sessions named here (their first message), memory only. */
+  private readonly knownTitles = new Map<string, string>();
+  /** Per agent home: what its session list shows of its open sessions. */
+  private readonly sessionWatches = new Map<
+    string,
+    {
+      revision: number;
+      shown: Map<string, string>;
+      waiters: Set<() => void>;
+    }
+  >();
+  private readonly reaper: ReturnType<typeof setInterval>;
+  private disposed = false;
+
+  constructor(private readonly options: AgentsRuntimeOptions) {
+    this.clientVersion = options.clientVersion ?? "0.0.0";
+    this.startTimeoutMs = options.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS;
+    this.openTimeoutMs = options.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS;
+    this.idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
+    this.reaper = setInterval(
+      () => this.reapIdle(),
+      Math.min(60_000, this.idleMs),
+    );
+    this.reaper.unref?.();
+  }
+
+  log(level: "info" | "warn" | "error", message: string): void {
+    this.options.log?.(level, message);
+  }
+
+  /** Every agent home, its command and folder checked on this machine. */
+  async describeAgents(): Promise<AgentDescriptor[]> {
+    const settings = await this.options.settings();
+    const path = agentPath();
+    return agentLaunchSpecs(settings).map((spec) => {
+      const resolved = resolveCommand(spec.command, path);
+      const folder = spec.homePath ? folderProblem(spec.homePath) : null;
+      const inherited = spec.homeEnv ? process.env[spec.homeEnv] : undefined;
+      return {
+        id: spec.id,
+        label: spec.label,
+        type: spec.type,
+        typeName: spec.typeName,
+        custom: spec.custom,
+        command: spec.command,
+        args: spec.args,
+        env: spec.env,
+        homeEnv: spec.homeEnv,
+        homePath: spec.homePath,
+        defaultHome: inherited || spec.defaultHome,
+        install: spec.install,
+        resolvedCommand: resolved,
+        available: !!resolved && !folder,
+        unavailableReason: !resolved
+          ? `${spec.command} is not installed (not found on PATH).`
+          : folder
+            ? `${spec.homePath}: ${folder}`
+            : null,
+      };
+    });
+  }
+
+  private async resolveLaunch(agentId: string): Promise<Launch> {
+    const settings = await this.options.settings();
+    const spec = agentLaunchSpecs(settings).find((item) => item.id === agentId);
+    if (!spec)
+      throw new PluginError(
+        "not-found",
+        `There is no agent home "${agentId}".`,
+      );
+    let homePath: string | null = null;
+    if (spec.homeEnv && spec.homePath) {
+      const problem = folderProblem(spec.homePath);
+      if (problem) throw invalid(`${spec.label}: ${problem}`);
+      homePath = expandHome(spec.homePath);
+    }
+    const path = agentPath();
+    const command = resolveCommand(spec.command, path);
+    if (!command)
+      throw invalid(
+        `${spec.command} is not installed (not found on PATH).${spec.install ? ` ${spec.install}` : ""}`,
+      );
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: path, ...spec.env };
+    if (spec.homeEnv && homePath) env[spec.homeEnv] = homePath;
+    return {
+      agentId,
+      name: spec.label,
+      authMethod: spec.authMethod,
+      command,
+      args: spec.args,
+      env,
+      fingerprint: JSON.stringify([
+        command,
+        spec.args,
+        spec.env,
+        spec.homeEnv,
+        homePath,
+      ]),
+    };
+  }
+
+  private async process(agentId: string): Promise<AgentProcess> {
+    if (this.disposed)
+      throw new PluginError("service-unavailable", "Agents are stopping.");
+    const id = agentId;
+    // Settings live in files other Codex Deck processes may change, so the
+    // launch is worked out every time and a changed one starts a new process.
+    const launch = await this.resolveLaunch(agentId);
+    const current = this.processes.get(id);
+    if (current && current.launch.fingerprint === launch.fingerprint) {
+      await current.ensure();
+      return current;
+    }
+    if (current) {
+      current.stale = true;
+      if (this.hasRunningTurn(current))
+        throw new PluginError(
+          "busy",
+          `${launch.name}'s settings changed; it restarts when its running turn ends.`,
+        );
+      this.stopProcess(current, "Its settings changed.");
+    }
+    const created = new AgentProcess(launch, this);
+    this.processes.set(id, created);
+    await created.ensure();
+    return created;
+  }
+
+  async connect(agentId: string): Promise<AgentConnectionInfo> {
+    return (await this.process(agentId)).connectionInfo();
+  }
+
+  async authenticate(
+    agentId: string,
+    methodId: string,
+  ): Promise<AgentConnectionInfo> {
+    const agent = await this.process(agentId);
+    if (!agent.info?.authMethods?.some((method) => method.id === methodId))
+      throw invalid("Choose one of the agent's sign-in methods.");
+    await agent.request("authenticate", { methodId }, AUTH_TIMEOUT_MS);
+    await this.options.onAuthenticated?.(agentId, methodId);
+    return agent.connectionInfo();
+  }
+
+  private summaryOf(session: LiveSession): AgentSessionSummary {
+    return {
+      key: session.key,
+      sessionId: session.sessionId,
+      cwd: session.cwd,
+      title: session.title,
+      updatedAt: session.updatedAt,
+      open: true,
+      running: session.status === "running",
+      waiting: session.permissions.size,
+    };
+  }
+
+  private sessionWatch(agentId: string) {
+    let watch = this.sessionWatches.get(agentId);
+    if (!watch) {
+      // Starts from the clock, so a page notices a restarted Codex Deck.
+      watch = { revision: Date.now(), shown: new Map(), waiters: new Set() };
+      this.sessionWatches.set(agentId, watch);
+    }
+    return watch;
+  }
+
+  /** An open session changed: wake session-list watches if its row did. */
+  private sessionChanged(session: LiveSession): void {
+    if (session.title) this.knownTitles.set(session.key, session.title);
+    const watch = this.sessionWatch(session.process.launch.agentId);
+    const live = this.sessions.get(session.key) === session;
+    const shown = live
+      ? JSON.stringify([
+          session.status === "running",
+          session.title,
+          session.updatedAt,
+          session.permissions.size,
+          session.cwd,
+        ])
+      : null;
+    if ((watch.shown.get(session.key) ?? null) === shown) return;
+    if (shown === null) watch.shown.delete(session.key);
+    else watch.shown.set(session.key, shown);
+    watch.revision += 1;
+    const waiters = [...watch.waiters];
+    watch.waiters.clear();
+    for (const wake of waiters) wake();
+  }
+
+  /**
+   * The open sessions of an agent home once they differ from `revision`
+   * (at most `waitMs` later). It never starts the agent.
+   */
+  async watchSessions(
+    agentId: string,
+    options: { revision?: number | null; waitMs?: number },
+    signal?: AbortSignal,
+  ): Promise<AgentSessionsWatch> {
+    const watch = this.sessionWatch(agentId);
+    const waitMs = Math.min(Math.max(options.waitMs ?? 0, 0), MAX_WAIT_MS);
+    if (options.revision === watch.revision && waitMs > 0 && !signal?.aborted)
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          watch.waiters.delete(done);
+          signal?.removeEventListener("abort", done);
+          resolve();
+        };
+        const timer = setTimeout(done, waitMs);
+        watch.waiters.add(done);
+        signal?.addEventListener("abort", done, { once: true });
+      });
+    return {
+      revision: watch.revision,
+      sessions: [...this.sessions.values()]
+        .filter((session) => session.process.launch.agentId === agentId)
+        .map((session) => this.summaryOf(session)),
+    };
+  }
+
+  /**
+   * The messages of an open session, `uuid` led by their position (`<n>:`)
+   * for Codex Deck's transcript readers (the last turn's file changes).
+   */
+  sessionMessages(key: string): ConversationMessage[] | undefined {
+    const session = this.sessions.get(key);
+    if (!session) return undefined;
+    // ACP paths are absolute; Codex's are relative to the project.
+    const folder = session.cwd.replace(/[\\/]+$/, "") + "/";
+    const relative = (patch: string) =>
+      patch.replace(
+        /^(\*\*\* (?:Update|Add|Delete) File: )(.*)$/gm,
+        (_line, head: string, path: string) =>
+          head + (path.startsWith(folder) ? path.slice(folder.length) : path),
+      );
+    return session.transcript.changedSince(-1).map((message, index) => {
+      const content = message.message?.content;
+      return {
+        ...message,
+        uuid: `${index + 1}:${message.uuid ?? ""}`,
+        ...(Array.isArray(content) && message.message
+          ? {
+              message: {
+                ...message.message,
+                content: content.map((block) =>
+                  block.type === "tool_use" &&
+                  block.name === "apply_patch" &&
+                  typeof (block.input as { raw?: unknown })?.raw === "string"
+                    ? {
+                        ...block,
+                        input: {
+                          ...(block.input as object),
+                          raw: relative((block.input as { raw: string }).raw),
+                        },
+                      }
+                    : block,
+                ),
+              },
+            }
+          : {}),
+      };
+    });
+  }
+
+  /**
+   * The project folder of an open or listed session, so Codex Deck's Files
+   * and Git panes can show it; undefined for a key it does not know.
+   */
+  sessionCwd(key: string): string | undefined {
+    return this.sessions.get(key)?.cwd ?? this.listed.get(key)?.cwd;
+  }
+
+  async listSessions(
+    agentId: string,
+    options: { cwd?: string | null; cursor?: string | null } = {},
+  ): Promise<AgentSessionList> {
+    const agent = await this.process(agentId);
+    const open = [...this.sessions.values()].filter(
+      (session) => session.process === agent,
+    );
+    const summary = (session: LiveSession) => this.summaryOf(session);
+    if (!agent.canList)
+      return {
+        supported: false,
+        sessions: open.map(summary),
+        nextCursor: null,
+      };
+    const response = await agent.request<AcpListSessionsResponse>(
+      "session/list",
+      {
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.cursor ? { cursor: options.cursor } : {}),
+      },
+      QUICK_TIMEOUT_MS,
+    );
+    const listed = (response?.sessions ?? []).map(
+      (info): AgentSessionSummary => {
+        const key = sessionKey(agentId, info.sessionId);
+        const live = this.sessions.get(key);
+        return {
+          key,
+          sessionId: info.sessionId,
+          cwd: info.cwd,
+          title: live?.title || info.title || this.knownTitles.get(key) || null,
+          updatedAt: info.updatedAt ?? live?.updatedAt ?? null,
+          open: !!live,
+          running: live?.status === "running",
+          ...(live ? { waiting: live.permissions.size } : {}),
+        };
+      },
+    );
+    for (const item of listed) {
+      if (!item.cwd) continue;
+      this.listed.delete(item.key);
+      this.listed.set(item.key, {
+        cwd: item.cwd,
+        title: item.title,
+        updatedAt: item.updatedAt,
+      });
+    }
+    while (this.listed.size > MAX_LISTED_CWDS)
+      this.listed.delete(this.listed.keys().next().value!);
+    const seen = new Set(listed.map((item) => item.key));
+    const extra = options.cursor
+      ? []
+      : open
+          .filter((session) => !seen.has(session.key))
+          .filter((session) => !options.cwd || session.cwd === options.cwd)
+          .map(summary);
+    return {
+      supported: true,
+      sessions: [...extra, ...listed],
+      nextCursor: response?.nextCursor ?? null,
+    };
+  }
+
+  private checkCwd(cwd: string): string {
+    const path = expandHome(cwd.trim());
+    if (!path || !isAbsolute(path))
+      throw invalid("Choose the project folder by its full path.");
+    const problem = folderProblem(path);
+    if (problem) throw invalid(`${path}: ${problem}`);
+    return path;
+  }
+
+  private adopt(
+    agent: AgentProcess,
+    sessionId: string,
+    cwd: string,
+  ): LiveSession {
+    const session = new LiveSession(agent, sessionId, cwd);
+    // A session opened from the list keeps the title the list showed until
+    // the agent sends one (`session/load` does not say it).
+    const known = this.listed.get(session.key);
+    session.title = known?.title || this.knownTitles.get(session.key) || null;
+    session.updatedAt = known?.updatedAt ?? null;
+    this.sessions.set(session.key, session);
+    session.onChange = () => this.sessionChanged(session);
+    this.sessionChanged(session);
+    const buffered = agent.buffered.get(sessionId);
+    if (buffered) {
+      agent.buffered.delete(sessionId);
+      for (const update of buffered) session.applyUpdate(update);
+    }
+    return session;
+  }
+
+  async newSession(agentId: string, cwd: string): Promise<AgentSessionView> {
+    const folder = this.checkCwd(cwd);
+    const agent = await this.process(agentId);
+    const response = await agent.request<AcpNewSessionResponse>(
+      "session/new",
+      { cwd: folder, mcpServers: [] },
+      this.openTimeoutMs,
+    );
+    if (!response?.sessionId)
+      throw new PluginError(
+        "upstream",
+        `${agent.launch.name} did not return a session.`,
+      );
+    const session = this.adopt(agent, response.sessionId, folder);
+    session.applySetup(response);
+    session.status = "idle";
+    session.changed();
+    return session.view(-1, agent.images);
+  }
+
+  async openSession(
+    agentId: string,
+    sessionId: string,
+    cwd: string,
+  ): Promise<AgentSessionView> {
+    const key = sessionKey(agentId, sessionId);
+    const existing = this.sessions.get(key);
+    if (
+      existing &&
+      existing.status !== "closed" &&
+      existing.status !== "error"
+    ) {
+      existing.lastUsed = Date.now();
+      return existing.view(-1, existing.process.images);
+    }
+    if (existing) this.forget(existing);
+    let opening = this.opening.get(key);
+    if (!opening) {
+      opening = this.load(agentId, sessionId, cwd).finally(() =>
+        this.opening.delete(key),
+      );
+      this.opening.set(key, opening);
+    }
+    const session = await opening;
+    return session.view(-1, session.process.images);
+  }
+
+  private async load(
+    agentId: string,
+    sessionId: string,
+    cwd: string,
+  ): Promise<LiveSession> {
+    const folder = this.checkCwd(cwd);
+    const agent = await this.process(agentId);
+    if (!agent.canLoad && !agent.canResume)
+      throw new PluginError(
+        "conflict",
+        `${agent.launch.name} cannot reopen earlier sessions over ACP.`,
+      );
+    const session = this.adopt(agent, sessionId, folder);
+    session.changed();
+    try {
+      const params = { sessionId, cwd: folder, mcpServers: [] };
+      if (agent.canLoad) {
+        session.applySetup(
+          await agent.request<AcpSessionSetup>(
+            "session/load",
+            params,
+            this.openTimeoutMs,
+          ),
+        );
+      } else {
+        session.applySetup(
+          await agent.request<AcpSessionSetup>(
+            "session/resume",
+            params,
+            this.openTimeoutMs,
+          ),
+        );
+        session.historyNote = `${agent.launch.name} continues this session without sending its earlier messages, so only new ones appear here.`;
+      }
+    } catch (error) {
+      this.forget(session);
+      throw error;
+    }
+    session.transcript.endTurn(null);
+    session.status = "idle";
+    session.changed();
+    return session;
+  }
+
+  private session(key: string): LiveSession {
+    const session = this.sessions.get(key);
+    if (!session)
+      throw new PluginError(
+        "not-found",
+        "This session is not open here. Open it again.",
+      );
+    session.lastUsed = Date.now();
+    session.process.lastUsed = Date.now();
+    return session;
+  }
+
+  async watch(
+    key: string,
+    options: {
+      epoch?: string | null;
+      revision?: number;
+      version?: number;
+      waitMs?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<AgentSessionView> {
+    const session = this.session(key);
+    const sameEpoch = options.epoch === session.epoch;
+    const version = sameEpoch ? (options.version ?? -1) : -1;
+    await session.waitForChange(
+      version,
+      Math.min(Math.max(options.waitMs ?? 0, 0), MAX_WAIT_MS),
+      signal,
+    );
+    const current = this.sessions.get(key) ?? session;
+    const after =
+      current === session && sameEpoch ? (options.revision ?? -1) : -1;
+    return current.view(after, current.process.images);
+  }
+
+  /**
+   * Send a message. While a turn runs it waits in the session's queue, as a
+   * Codex session queues it, and starts its own turn when the running one
+   * ends. Returns the queued message's id, or null when it started now.
+   */
+  async prompt(
+    key: string,
+    input: { text: string; images?: AcpImage[] },
+  ): Promise<{ queued: string | null }> {
+    const session = this.session(key);
+    const text = input.text ?? "";
+    const images = session.process.images ? (input.images ?? []) : [];
+    if (!text.trim() && images.length === 0)
+      throw invalid("Write a message first.");
+    if (session.status === "running") {
+      const item = { id: randomUUID(), text, images };
+      session.queue.push(item);
+      session.changed();
+      return { queued: item.id };
+    }
+    if (session.status !== "idle")
+      throw new PluginError(
+        "conflict",
+        "This session is not ready. Open it again.",
+      );
+    this.startTurn(session, text, images);
+    return { queued: null };
+  }
+
+  /**
+   * Steer the running turn, as Codex does: the message goes to the agent
+   * now (a `session/prompt` while one runs). An agent that takes it either
+   * adds it to the work in progress or ends that work and goes on with it;
+   * one that refuses (busy) keeps it for right after the turn, as Codex
+   * keeps a message a turn cannot take. When idle, it is a plain send.
+   */
+  async steer(
+    key: string,
+    input: { text: string; images?: AcpImage[] },
+  ): Promise<{ queued: string | null; steered: string | null }> {
+    const session = this.session(key);
+    if (session.status !== "running") {
+      const result = await this.prompt(key, input);
+      return { ...result, steered: null };
+    }
+    const text = input.text ?? "";
+    const images = session.process.images ? (input.images ?? []) : [];
+    if (!text.trim() && images.length === 0)
+      throw invalid("Write a message first.");
+    const item = { id: randomUUID(), text, images };
+    session.steering.push(item);
+    session.changed();
+    this.sendPrompt(session, item, true);
+    return { queued: null, steered: item.id };
+  }
+
+  private startTurn(session: LiveSession, text: string, images: AcpImage[]) {
+    this.sendPrompt(session, { id: randomUUID(), text, images }, false);
+  }
+
+  /**
+   * One `session/prompt`. The session runs while any is unanswered. A steer
+   * enters the conversation once the agent shows it took it: another prompt
+   * of the session ended meanwhile (the agent went on with the steer), or
+   * the agent did not refuse it within `STEER_ACCEPT_MS`.
+   */
+  private sendPrompt(
+    session: LiveSession,
+    item: { id: string; text: string; images: AcpImage[] },
+    steer: boolean,
+  ) {
+    const { text, images } = item;
+    session.outstanding += 1;
+    session.status = "running";
+    session.error = null;
+    // The session list sorts by activity, as Codex's does.
+    session.updatedAt = new Date().toISOString();
+    const accept = () => {
+      const index = session.steering.indexOf(item);
+      if (index < 0) return false;
+      session.steering.splice(index, 1);
+      session.transcript.addUserPrompt(text, images);
+      session.changed();
+      return true;
+    };
+    if (!steer) session.transcript.addUserPrompt(text, images);
+    session.changed();
+    const acceptTimer = steer ? setTimeout(accept, STEER_ACCEPT_MS) : null;
+    acceptTimer?.unref?.();
+    const prompt = [
+      ...(text ? [{ type: "text", text }] : []),
+      ...images.map((image) => ({
+        type: "image",
+        data: image.data,
+        mimeType: image.mimeType,
+      })),
+    ];
+    const agent = session.process;
+    void agent
+      .request<AcpPromptResponse>("session/prompt", {
+        sessionId: session.sessionId,
+        prompt,
+      })
+      .then(
+        (response) => {
+          if (steer) accept();
+          session.transcript.endTurn(response?.stopReason ?? "end_turn");
+        },
+        (error: unknown) => {
+          const index = steer ? session.steering.indexOf(item) : -1;
+          if (index >= 0) {
+            // Refused before it took it (busy): run it right after the turn.
+            session.steering.splice(index, 1);
+            const first = session.queue.findIndex((queued) => !queued.held);
+            session.queue.splice(first < 0 ? session.queue.length : first, 0, {
+              ...item,
+              held: true,
+            });
+            return;
+          }
+          session.transcript.endTurn(null);
+          session.transcript.addNotice("Error", describeError(error));
+        },
+      )
+      .finally(() => {
+        if (acceptTimer) clearTimeout(acceptTimer);
+        session.outstanding = Math.max(0, session.outstanding - 1);
+        if (session.outstanding > 0) {
+          // This prompt ended while a steer runs: the agent went on with it.
+          for (const next of session.steering.splice(0))
+            session.transcript.addUserPrompt(next.text, next.images);
+          session.changed();
+          return;
+        }
+        session.cancelPermissions();
+        if (session.status === "running") session.status = "idle";
+        session.updatedAt = new Date().toISOString();
+        session.changed();
+        if (agent.stale && !this.hasRunningTurn(agent)) {
+          this.stopProcess(agent, "Its settings changed.");
+          return;
+        }
+        const next =
+          session.status === "idle" ? session.queue.shift() : undefined;
+        if (next) this.startTurn(session, next.text, next.images);
+      });
+  }
+
+  cancel(key: string): void {
+    const session = this.session(key);
+    if (session.status !== "running") return;
+    session.process.notify("session/cancel", { sessionId: session.sessionId });
+    session.cancelPermissions();
+  }
+
+  private queued(key: string, id: string) {
+    const session = this.session(key);
+    const index = session.queue.findIndex((item) => item.id === id);
+    if (index < 0)
+      throw new PluginError("conflict", "This message was already sent.");
+    return { session, index };
+  }
+
+  /** Drop a queued message. */
+  cancelQueued(key: string, id: string): void {
+    const { session, index } = this.queued(key, id);
+    session.queue.splice(index, 1);
+    session.changed();
+  }
+
+  editQueued(key: string, id: string, text: string): void {
+    const { session, index } = this.queued(key, id);
+    if (!text.trim() && session.queue[index]!.images.length === 0)
+      throw invalid("Write a message first.");
+    session.queue[index] = { ...session.queue[index]!, text };
+    session.changed();
+  }
+
+  moveQueued(key: string, id: string, direction: "up" | "down"): void {
+    const { session, index } = this.queued(key, id);
+    const target = direction === "up" ? index - 1 : index + 1;
+    if (target < 0 || target >= session.queue.length) return;
+    const [item] = session.queue.splice(index, 1);
+    session.queue.splice(target, 0, item!);
+    session.changed();
+  }
+
+  /** Send a queued message now: it goes first and the running turn stops. */
+  sendQueuedNow(key: string, id: string): void {
+    const { session, index } = this.queued(key, id);
+    const [item] = session.queue.splice(index, 1);
+    session.queue.unshift(item!);
+    session.changed();
+    if (session.status === "running") this.cancel(key);
+    else if (session.status === "idle") {
+      session.queue.shift();
+      this.startTurn(session, item!.text, item!.images);
+    }
+  }
+
+  respondPermission(key: string, requestId: string, optionId: string): void {
+    const session = this.session(key);
+    const pending = session.permissions.get(requestId);
+    if (!pending)
+      throw new PluginError("conflict", "This request was already answered.");
+    if (!pending.optionIds.has(optionId))
+      throw invalid("Choose one of the offered answers.");
+    session.permissions.delete(requestId);
+    pending.resolve({ outcome: "selected", optionId });
+    session.changed();
+  }
+
+  async setMode(key: string, modeId: string): Promise<AgentSessionView> {
+    const session = this.session(key);
+    await session.process.request(
+      "session/set_mode",
+      { sessionId: session.sessionId, modeId },
+      QUICK_TIMEOUT_MS,
+    );
+    if (session.modes)
+      session.modes = { ...session.modes, currentModeId: modeId };
+    session.changed();
+    return session.view(-1, session.process.images);
+  }
+
+  async setModel(key: string, modelId: string): Promise<AgentSessionView> {
+    const session = this.session(key);
+    await session.process.request(
+      "session/set_model",
+      { sessionId: session.sessionId, modelId },
+      QUICK_TIMEOUT_MS,
+    );
+    if (session.models)
+      session.models = { ...session.models, currentModelId: modelId };
+    session.changed();
+    return session.view(-1, session.process.images);
+  }
+
+  async setConfigOption(
+    key: string,
+    configId: string,
+    value: string | boolean,
+  ): Promise<AgentSessionView> {
+    const session = this.session(key);
+    const response = await session.process.request<{
+      configOptions?: AcpConfigOption[];
+    }>(
+      "session/set_config_option",
+      {
+        sessionId: session.sessionId,
+        configId,
+        value,
+        ...(typeof value === "boolean" ? { type: "boolean" } : {}),
+      },
+      QUICK_TIMEOUT_MS,
+    );
+    if (response?.configOptions) session.configOptions = response.configOptions;
+    session.changed();
+    return session.view(-1, session.process.images);
+  }
+
+  /** Stop showing a session here; the agent keeps it in its own store. */
+  async closeSession(key: string): Promise<void> {
+    const session = this.sessions.get(key);
+    if (!session) return;
+    if (session.status === "running") this.cancel(key);
+    const agent = session.process;
+    this.forget(session);
+    if (agent.running && agent.canClose)
+      await agent
+        .request(
+          "session/close",
+          { sessionId: session.sessionId },
+          QUICK_TIMEOUT_MS,
+        )
+        .catch(() => {});
+  }
+
+  /** Settings changed: agents that would start differently restart. */
+  async settingsChanged(): Promise<void> {
+    for (const agent of [...this.processes.values()]) {
+      let fingerprint: string | null = null;
+      try {
+        fingerprint = (await this.resolveLaunch(agent.launch.agentId))
+          .fingerprint;
+      } catch {
+        fingerprint = null;
+      }
+      if (fingerprint === agent.launch.fingerprint) continue;
+      agent.stale = true;
+      if (!this.hasRunningTurn(agent))
+        this.stopProcess(agent, "Its settings changed.");
+    }
+  }
+
+  notification(agent: AgentProcess, method: string, params: unknown): void {
+    if (method !== "session/update") return;
+    const { sessionId, update } = (params ?? {}) as AcpSessionNotification;
+    if (!sessionId || !update || typeof update.sessionUpdate !== "string")
+      return;
+    const session = this.sessions.get(
+      sessionKey(agent.launch.agentId, sessionId),
+    );
+    if (session && session.process === agent) {
+      session.applyUpdate(update);
+      return;
+    }
+    const list = agent.buffered.get(sessionId) ?? [];
+    if (list.length < MAX_BUFFERED_UPDATES) list.push(update);
+    agent.buffered.set(sessionId, list);
+  }
+
+  async agentRequest(
+    agent: AgentProcess,
+    method: string,
+    params: unknown,
+  ): Promise<unknown> {
+    if (method !== "session/request_permission")
+      throw new AcpError(
+        ACP_ERRORS.methodNotFound,
+        `Codex Deck does not offer ${method}.`,
+      );
+    const request = (params ?? {}) as AcpRequestPermissionRequest;
+    const session = this.sessions.get(
+      sessionKey(agent.launch.agentId, String(request.sessionId)),
+    );
+    if (
+      !session ||
+      session.process !== agent ||
+      !Array.isArray(request.options)
+    )
+      return { outcome: { outcome: "cancelled" } };
+    const asked = request.toolCall ?? { toolCallId: "" };
+    if (asked.toolCallId)
+      session.applyUpdate({ sessionUpdate: "tool_call_update", ...asked });
+    // The request may name only the call; its earlier updates carry the rest.
+    const tool =
+      (asked.toolCallId && session.transcript.tool(asked.toolCallId)) || asked;
+    const requestId = randomUUID();
+    const isEdit =
+      tool.kind === "edit" || tool.kind === "delete" || tool.kind === "move";
+    const raw = (
+      tool.rawInput && typeof tool.rawInput === "object" ? tool.rawInput : {}
+    ) as Record<string, unknown>;
+    const command =
+      tool.kind === "execute"
+        ? typeof raw.command === "string"
+          ? raw.command
+          : Array.isArray(raw.command)
+            ? raw.command.join(" ")
+            : (tool.title ?? null)
+        : null;
+    const kindLabels: Record<string, string> = {
+      allow_once: "Allow this time",
+      allow_always: "Allow from now on",
+      reject_once: "Deny this time",
+      reject_always: "Deny from now on",
+    };
+    const approval: AgentPermissionRequest = {
+      requestId,
+      threadId: session.key,
+      turnId: null,
+      itemId: tool.toolCallId || requestId,
+      kind: isEdit ? "fileChange" : "commandExecution",
+      reason: tool.title ?? `${agent.launch.name} asks for permission.`,
+      command,
+      cwd: session.cwd,
+      permissions: null,
+      availableDecisions: request.options.map((option) => ({
+        id: option.optionId,
+        label: option.name,
+        description: kindLabels[option.kind] ?? option.kind,
+      })),
+    };
+    const outcome = await new Promise<AcpPermissionOutcome>((resolve) => {
+      session.permissions.set(requestId, {
+        request: approval,
+        optionIds: new Set(request.options.map((option) => option.optionId)),
+        resolve,
+      });
+      session.changed();
+    });
+    return { outcome };
+  }
+
+  processExited(agent: AgentProcess, reason: string): void {
+    const id = agent.launch.agentId;
+    if (this.processes.get(id) === agent) this.processes.delete(id);
+    agent.buffered.clear();
+    for (const session of [...this.sessions.values()]) {
+      if (session.process !== agent) continue;
+      session.cancelPermissions();
+      if (session.status === "running") session.transcript.endTurn(null);
+      session.status = "closed";
+      session.error = `${agent.launch.name} stopped. ${reason}`.trim();
+      session.outstanding = 0;
+      session.steering = [];
+      session.changed();
+    }
+    if (!this.disposed)
+      this.log("warn", `${agent.launch.name} stopped: ${reason}`);
+  }
+
+  private hasRunningTurn(agent: AgentProcess): boolean {
+    for (const session of this.sessions.values())
+      if (session.process === agent && session.status === "running")
+        return true;
+    return false;
+  }
+
+  private forget(session: LiveSession): void {
+    session.cancelPermissions();
+    if (this.sessions.get(session.key) === session)
+      this.sessions.delete(session.key);
+    session.status = "closed";
+    session.changed();
+  }
+
+  private stopProcess(agent: AgentProcess, reason: string): void {
+    const id = agent.launch.agentId;
+    if (this.processes.get(id) === agent) this.processes.delete(id);
+    for (const session of [...this.sessions.values()])
+      if (session.process === agent) {
+        session.error = reason;
+        this.forget(session);
+      }
+    agent.stop();
+  }
+
+  private reapIdle(): void {
+    const now = Date.now();
+    for (const agent of [...this.processes.values()]) {
+      if (this.hasRunningTurn(agent)) continue;
+      let lastUsed = agent.lastUsed;
+      for (const session of this.sessions.values())
+        if (session.process === agent)
+          lastUsed = Math.max(lastUsed, session.lastUsed);
+      if (now - lastUsed >= this.idleMs)
+        this.stopProcess(agent, "It was idle.");
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    clearInterval(this.reaper);
+    for (const agent of [...this.processes.values()])
+      this.stopProcess(agent, "Codex Deck stopped it.");
+    this.processes.clear();
+  }
+}

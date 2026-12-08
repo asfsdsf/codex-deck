@@ -603,7 +603,10 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
             settle({ done: true, error: body.error, code: body.code });
           },
         );
-      const timer = delay(callWaitMs);
+      // A caller behind a relay with a shorter timeout asks for less.
+      const timer = delay(
+        Math.min(waitParam(c.req.query("waitMs"), callWaitMs), callWaitMs),
+      );
       await Promise.race([job.settled, timer.promise]);
       timer.cancel();
       const outcome = job.outcome as PluginJobResponse | null;
