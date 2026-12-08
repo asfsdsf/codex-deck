@@ -441,3 +441,23 @@ export function normalizeToolUse(
   }
   return calls.length === 1 ? calls[0] : { ...original, calls };
 }
+
+/**
+ * Every `tools.<name>(…)` call of a code-mode `exec` script, for counting:
+ * the calls `normalizeToolUse` understands with their input, any other call
+ * by name alone. Null when the script cannot be scanned.
+ */
+export function listScriptToolCalls(raw: string): NormalizedToolUse[] | null {
+  const toolCalls = findToolCalls(raw);
+  if (!toolCalls) return null;
+  return toolCalls.map(
+    (call) =>
+      (call.name === "apply_patch"
+        ? parseApplyPatch(raw, call.argumentStart)
+        : call.name === "exec_command"
+          ? parseExecCommand(raw, call.argumentStart)
+          : call.name === "write_stdin"
+            ? parseWriteStdin(raw, call.argumentStart)
+            : null) ?? { name: call.name, input: {} },
+  );
+}

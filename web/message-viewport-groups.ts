@@ -3,7 +3,10 @@ import type { ContentBlock, ConversationMessage } from "@codex-deck/api";
 import { shouldShowTokenLimitNotice } from "./token-limit-notices";
 import { formatDurationMs, sanitizeText } from "./utils";
 import { parseGoalInternalContext } from "./goal-internal-context";
-import { normalizeToolUse } from "./tool-use-normalization";
+import {
+  listScriptToolCalls,
+  normalizeToolUse,
+} from "./tool-use-normalization";
 import {
   getPatchLineTotals,
   parsePatchSummaryRows,
@@ -1036,4 +1039,265 @@ export function getCollapsedViewportLine(
   }
 
   return null;
+}
+
+// What a run of default messages did, for the line above it (Claude app
+// style: "Ran 3 commands, read 2 files, edited a file").
+type DefaultRunAction =
+  | "command"
+  | "read"
+  | "list"
+  | "search"
+  | "create"
+  | "edit"
+  | "delete"
+  | "web"
+  | "fetch"
+  | "image"
+  | "agent"
+  | "wait"
+  | "tool"
+  | "goal";
+
+const DEFAULT_RUN_PHRASES: Record<
+  DefaultRunAction,
+  readonly [one: string, many: (count: number) => string]
+> = {
+  command: ["ran a command", (n) => `ran ${n} commands`],
+  read: ["read a file", (n) => `read ${n} files`],
+  list: ["listed a folder", (n) => `listed ${n} folders`],
+  search: ["searched for a pattern", (n) => `searched for ${n} patterns`],
+  create: ["created a file", (n) => `created ${n} files`],
+  edit: ["edited a file", (n) => `edited ${n} files`],
+  delete: ["deleted a file", (n) => `deleted ${n} files`],
+  web: ["searched the web", (n) => `searched the web ${n} times`],
+  fetch: ["fetched a page", (n) => `fetched ${n} pages`],
+  image: ["viewed an image", (n) => `viewed ${n} images`],
+  agent: ["started an agent", (n) => `started ${n} agents`],
+  wait: ["waited", (n) => `waited ${n} times`],
+  tool: ["used a tool", (n) => `used ${n} tools`],
+  goal: ["updated the goal", (n) => `updated the goal ${n} times`],
+};
+
+type AddDefaultRunAction = (action: DefaultRunAction, key?: string) => void;
+
+function classifyDefaultRunToolCall(
+  toolName: string,
+  input: Record<string, unknown>,
+  context: CollapsedViewportContext,
+  add: AddDefaultRunAction,
+): void {
+  const tool = toolName.toLowerCase();
+  if (IMPORTANT_TOOL_NAMES.has(tool)) return;
+  const path = getFirstString(input, ["file_path", "filePath", "path"]);
+  const fileKey = path ? toDisplayPath(path, context.projectPath) : undefined;
+
+  if (tool === "apply_patch") {
+    const rows =
+      typeof input.raw === "string" ? parsePatchSummaryRows(input.raw) : [];
+    if (rows.length === 0) add("edit");
+    for (const row of rows)
+      add(
+        row.operation === "add"
+          ? "create"
+          : row.operation === "delete"
+            ? "delete"
+            : "edit",
+        toDisplayPath(row.movePath ?? row.path, context.projectPath),
+      );
+    return;
+  }
+
+  if (
+    tool === "exec_command" ||
+    tool === "bash" ||
+    tool === "shell" ||
+    tool === "write_stdin"
+  ) {
+    // The text-mode line already tells a file read from a command.
+    const line = summarizeCommandToolUse(tool, input, context);
+    const segments = line?.segments ?? [];
+    const label = segments[0]?.kind === "label" ? segments[0].text : null;
+    const linePath = segments.find((segment) => segment.kind === "path")?.text;
+    switch (label) {
+      case "Read":
+        return add("read", linePath);
+      case "Write":
+      case "Append":
+        return add("edit", linePath);
+      case "List":
+        return add("list", linePath);
+      case "Search":
+        return add("search");
+      case "Waiting for":
+        return add("wait");
+      default:
+        return add("command");
+    }
+  }
+
+  if (tool === "wait") return add("wait");
+  // Codex's web tool (`web__run`) searches and opens pages alike.
+  if (
+    tool.includes("web_search") ||
+    tool === "websearch" ||
+    tool.startsWith("web__")
+  )
+    return add("web");
+  if (tool === "web_fetch" || tool === "webfetch" || tool === "fetch")
+    return add("fetch");
+  if (tool === "read" || tool === "read_file" || tool === "view")
+    return add("read", fileKey);
+  if (tool === "view_image") return add("image", fileKey);
+  if (
+    tool === "grep" ||
+    tool === "glob" ||
+    tool === "search" ||
+    tool === "find"
+  )
+    return add("search");
+  if (
+    tool === "edit" ||
+    tool === "multiedit" ||
+    tool === "write" ||
+    tool === "str_replace_based_edit_tool"
+  )
+    return add("edit", fileKey);
+  if (tool === "spawn_agent" || tool === "task") return add("agent");
+  add("tool");
+}
+
+/** Parts the line shows before "+N" (as the Claude app does). */
+const DEFAULT_RUN_SHOWN_PARTS = 4;
+
+export interface DefaultRunSummary {
+  /** The line: the first parts, then "+N" for the rest. */
+  text: string;
+  /** Every part, for the line's tooltip. */
+  fullText: string;
+}
+
+/**
+ * One line for a run of default messages: what its tool calls did, in the
+ * order they first happened. Files count once however often they were read
+ * or edited; reasoning shows only when the run did nothing else.
+ */
+export function getDefaultRunSummary(
+  messages: readonly ConversationMessage[],
+  context: CollapsedViewportContext = {},
+): DefaultRunSummary {
+  const order: DefaultRunAction[] = [];
+  const keys = new Map<DefaultRunAction, Set<string>>();
+  const unkeyed = new Map<DefaultRunAction, number>();
+  let thought = false;
+  const add: AddDefaultRunAction = (action, key) => {
+    if (!keys.has(action)) {
+      keys.set(action, new Set());
+      order.push(action);
+    }
+    if (key) keys.get(action)!.add(key);
+    else unkeyed.set(action, (unkeyed.get(action) ?? 0) + 1);
+  };
+
+  for (const message of messages) {
+    if (message.type === "reasoning" || message.type === "agent_reasoning") {
+      thought = true;
+      continue;
+    }
+    if (message.type === "thread_goal") {
+      add("goal");
+      continue;
+    }
+    const content = message.message?.content;
+    if (message.type !== "assistant" || !Array.isArray(content)) continue;
+    for (const block of content) {
+      if (block.type !== "tool_use" || typeof block.name !== "string") continue;
+      const normalized = normalizeToolUse(
+        block.name,
+        isRecord(block.input) ? block.input : {},
+      );
+      // A script `normalizeToolUse` keeps whole still counts by its calls.
+      const scriptCalls =
+        !normalized.calls &&
+        normalized.name.toLowerCase() === "exec" &&
+        typeof normalized.input.raw === "string"
+          ? listScriptToolCalls(normalized.input.raw)
+          : null;
+      const calls =
+        normalized.calls ??
+        (scriptCalls && scriptCalls.length > 0 ? scriptCalls : [normalized]);
+      for (const call of calls)
+        classifyDefaultRunToolCall(call.name, call.input, context, add);
+    }
+  }
+
+  const parts = order.map((action) => {
+    const count = (keys.get(action)?.size ?? 0) + (unkeyed.get(action) ?? 0);
+    const [one, many] = DEFAULT_RUN_PHRASES[action];
+    return count === 1 ? one : many(count);
+  });
+  if (parts.length === 0) {
+    const text = thought
+      ? "Thought"
+      : messages.length === 1
+        ? "1 step"
+        : `${messages.length} steps`;
+    return { text, fullText: text };
+  }
+  const sentence = (list: string[]) => {
+    const joined = list.join(", ");
+    return joined.charAt(0).toUpperCase() + joined.slice(1);
+  };
+  const hidden = parts.length - DEFAULT_RUN_SHOWN_PARTS;
+  return {
+    text:
+      hidden > 0
+        ? `${sentence(parts.slice(0, DEFAULT_RUN_SHOWN_PARTS))} +${hidden}`
+        : sentence(parts),
+    fullText: sentence(parts),
+  };
+}
+
+// The text-mode line's past-tense labels as what a running step is doing.
+const PRESENT_TENSE_LABELS: Record<string, string> = {
+  Read: "Reading",
+  Write: "Writing",
+  Append: "Appending to",
+  List: "Listing",
+  Search: "Searching for",
+  Diff: "Comparing",
+  Edited: "Editing",
+  Added: "Creating",
+  Deleted: "Deleting",
+  Called: "Calling",
+  "Wrote to": "Writing to",
+};
+
+/**
+ * What the newest message of a running run is doing, for its line while the
+ * turn runs ("Reading web/app.tsx", "Running pnpm test", "Thinking"): the
+ * message's text-mode line with its verb in the present tense.
+ */
+export function getDefaultRunActivity(
+  message: ConversationMessage,
+  context: CollapsedViewportContext = {},
+): CollapsedViewportLine {
+  if (message.type === "reasoning" || message.type === "agent_reasoning")
+    return plainLine("tool", "Thinking", [plainSegment("label", "Thinking")]);
+  const line = getCollapsedViewportLine(message, context);
+  if (!line?.segments?.length)
+    return plainLine("tool", "Working", [plainSegment("label", "Working")]);
+  const segments = line.segments.map((segment) =>
+    segment.kind === "label"
+      ? { ...segment, text: PRESENT_TENSE_LABELS[segment.text] ?? segment.text }
+      : segment,
+  );
+  // A plain command line names only the command.
+  if (segments[0].kind === "command")
+    segments.unshift(plainSegment("label", "Running"));
+  return {
+    ...line,
+    text: segments.map((segment) => segment.text).join(" "),
+    segments,
+  };
 }

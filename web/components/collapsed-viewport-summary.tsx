@@ -64,12 +64,16 @@ function ShellHighlightedInlineCommand(props: {
 
 export function CollapsedViewportSummary(props: {
   line: CollapsedViewportLine;
+  /** Replaces the outer span's layout classes. */
+  className?: string;
 }): JSX.Element {
   const { line } = props;
+  const className =
+    props.className ?? "block min-w-0 flex-1 truncate whitespace-nowrap";
 
   if (Array.isArray(line.segments) && line.segments.length > 0) {
     return (
-      <span className="block min-w-0 flex-1 truncate whitespace-nowrap">
+      <span className={className}>
         {line.segments.map((segment, index) => {
           const className = getCollapsedSegmentClassName(segment);
           const spacingClassName = getCollapsedSegmentSpacingClassName(
@@ -100,5 +104,9 @@ export function CollapsedViewportSummary(props: {
     );
   }
 
-  return <span className="min-w-0 flex-1 truncate">{line.text}</span>;
+  return (
+    <span className={props.className ?? "min-w-0 flex-1 truncate"}>
+      {line.text}
+    </span>
+  );
 }
