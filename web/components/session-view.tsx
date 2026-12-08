@@ -8,6 +8,7 @@ import {
   useLayoutEffect,
   useImperativeHandle,
   forwardRef,
+  Fragment,
 } from "react";
 import type { MouseEvent, ReactNode, UIEvent } from "react";
 import {
@@ -2391,6 +2392,63 @@ const SessionView = memo(
       const liveRunStartedAt = liveRun
         ? (liveRun.startedAt ?? liveRunSeenAtRef.current?.at ?? Date.now())
         : null;
+      // When the turn's newest message is an important one, a "Working" line
+      // (the running line's style, nothing to fold) follows it instead. It
+      // counts from the turn's request, the newest message of yours.
+      const working = useMemo(() => {
+        if (!turnActive || liveRun) return null;
+        if (pendingUserInputRequests.length > 0) return null;
+        let anchor: PagedMessageEntry | undefined;
+        let startedAt: number | null = null;
+        for (
+          let index = visibleMessageEntries.length - 1;
+          index >= 0;
+          index--
+        ) {
+          const entry = visibleMessageEntries[index];
+          if (entry.pendingUserMessage) continue;
+          anchor ??= entry;
+          if (entry.message.type === "user") {
+            const time = Date.parse(entry.message.timestamp ?? "");
+            startedAt = Number.isFinite(time) ? time : null;
+            break;
+          }
+        }
+        // Before the request is recorded, only queued messages show.
+        anchor ??= visibleMessageEntries[visibleMessageEntries.length - 1];
+        return anchor ? { entryKey: anchor.entryKey, startedAt } : null;
+      }, [
+        turnActive,
+        liveRun,
+        pendingUserInputRequests.length,
+        visibleMessageEntries,
+      ]);
+      const workingSeenAtRef = useRef<{ entryKey: string; at: number } | null>(
+        null,
+      );
+      if (working && workingSeenAtRef.current?.entryKey !== working.entryKey)
+        workingSeenAtRef.current = {
+          entryKey: working.entryKey,
+          at: Date.now(),
+        };
+      const workingLine = working ? (
+        <div
+          role="status"
+          className="flex min-w-0 items-center gap-1.5 self-start text-[13px] leading-relaxed text-zinc-400"
+        >
+          <span aria-hidden="true" className="run-activity-dots shrink-0">
+            <span />
+            <span />
+            <span />
+          </span>
+          <span className="font-medium text-zinc-200">Working</span>
+          <RunElapsed
+            startedAt={
+              working.startedAt ?? workingSeenAtRef.current?.at ?? Date.now()
+            }
+          />
+        </div>
+      ) : null;
       const runSummaries = useMemo(() => {
         const summaries = new Map<string, DefaultRunSummary>();
         for (const chunk of pagedMessageChunks) {
@@ -3735,7 +3793,16 @@ const SessionView = memo(
                     {(chunksByPage.get(virtualPage.index + 1) ?? []).map(
                       (chunk) => {
                         if (chunk.kind === "important") {
-                          return renderMessageEntry(chunk.entry);
+                          // A fragment always, so the message does not remount
+                          // when the "Working" line comes and goes.
+                          return (
+                            <Fragment key={chunk.entry.entryKey}>
+                              {renderMessageEntry(chunk.entry)}
+                              {working?.entryKey === chunk.entry.entryKey
+                                ? workingLine
+                                : null}
+                            </Fragment>
+                          );
                         }
 
                         // The run this segment belongs to: its line sits

@@ -15233,42 +15233,41 @@ export default function CodexDeckApp() {
                   onTurnAction={handleTurnAction}
                   renderTurnEnd={renderTurnEnd}
                 />
-                {isGeneratingForSelectedSession && (
-                  <div
-                    data-conversation-chrome
-                    className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex items-end justify-between gap-3 px-3"
-                  >
-                    {selectedSessionConnectionFailureNotice?.willRetry ? (
-                      <div className="inline-flex max-w-[min(20rem,calc(100%-7rem))] items-center gap-2 rounded border border-amber-500/45 bg-amber-950/82 px-2.5 py-1.5 text-sm text-amber-100 shadow-lg">
-                        <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-300" />
-                        <span className="truncate">
-                          {selectedSessionConnectionFailureNotice.message}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="inline-flex items-center gap-2 rounded border border-zinc-700/55 bg-zinc-900/72 px-2.5 py-1.5 text-sm text-zinc-200 shadow-lg">
-                        <span className="thinking-dot" />
-                        <span className="thinking-label truncate">
-                          Working...
-                        </span>
-                      </div>
-                    )}
-                    {showFixDangling && (
-                      <div className="pointer-events-auto flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleFixDangling();
-                          }}
-                          disabled={fixingDangling}
-                          className="rounded border border-amber-600/50 bg-amber-700/12 px-2.5 py-1 text-[11px] text-amber-200 shadow-lg transition-colors hover:bg-amber-700/24 disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                          {fixingDangling ? "Fixing..." : "Fix dangling"}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+                {/* The conversation shows the turn working; this corner
+                    keeps only a retry notice and Fix dangling. */}
+                {isGeneratingForSelectedSession &&
+                  (selectedSessionConnectionFailureNotice?.willRetry ||
+                    showFixDangling) && (
+                    <div
+                      data-conversation-chrome
+                      className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex items-end justify-between gap-3 px-3"
+                    >
+                      {selectedSessionConnectionFailureNotice?.willRetry ? (
+                        <div className="inline-flex max-w-[min(20rem,calc(100%-7rem))] items-center gap-2 rounded border border-amber-500/45 bg-amber-950/82 px-2.5 py-1.5 text-sm text-amber-100 shadow-lg">
+                          <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-300" />
+                          <span className="truncate">
+                            {selectedSessionConnectionFailureNotice.message}
+                          </span>
+                        </div>
+                      ) : (
+                        <span />
+                      )}
+                      {showFixDangling && (
+                        <div className="pointer-events-auto flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleFixDangling();
+                            }}
+                            disabled={fixingDangling}
+                            className="rounded border border-amber-600/50 bg-amber-700/12 px-2.5 py-1 text-[11px] text-amber-200 shadow-lg transition-colors hover:bg-amber-700/24 disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {fixingDangling ? "Fixing..." : "Fix dangling"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
               </ConversationCanvas>
 
               {renderComposerFooter({
