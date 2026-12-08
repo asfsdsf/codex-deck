@@ -160,3 +160,18 @@ export function getEffortControlLabel(
 ): string {
   return effectiveEffort ? `${effectiveEffort}(Default)` : "Default";
 }
+
+/** What a closed model picker shows while no model is chosen. */
+export function getModelValueLabel(
+  models: CodexModelOption[],
+  effectiveModelId: string | null,
+): string {
+  return getModelDisplayName(models, effectiveModelId) ?? "Default";
+}
+
+/** What a closed reasoning-effort picker shows while none is chosen. */
+export function getEffortValueLabel(
+  effectiveEffort: CodexReasoningEffort | null,
+): string {
+  return effectiveEffort || "Default";
+}

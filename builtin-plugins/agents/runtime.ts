@@ -146,6 +146,22 @@ function choices(
   }));
 }
 
+const isModeOption = (option: AcpConfigOption) =>
+  option.category === "mode" || option.id === "mode";
+
+/** The options with `match`'s current value set to `value`. */
+function withOptionValue(
+  options: AcpConfigOption[],
+  match: (option: AcpConfigOption) => boolean,
+  value: string | boolean,
+): AcpConfigOption[] {
+  return options.map((option) =>
+    match(option)
+      ? ({ ...option, currentValue: value } as AcpConfigOption)
+      : option,
+  );
+}
+
 function configOptionsOf(options: AcpConfigOption[]): AgentConfigOption[] {
   return options.map((option) => {
     if (option.type === "boolean")
@@ -188,6 +204,8 @@ class LiveSession {
   updatedAt: string | null = null;
   historyNote: string | null = null;
   modes: AcpModeState | null = null;
+  /** Codex Deck answers every permission request of the session itself. */
+  autoApprove = false;
   /**
    * Messages waiting for the running turn to end; each then starts a turn,
    * in order. `held` marks a steer the agent refused, which goes first.
@@ -212,6 +230,8 @@ class LiveSession {
     {
       request: AgentPermissionRequest;
       optionIds: Set<string>;
+      /** The option that allows the action, for auto-approval. */
+      allowId: string | null;
       resolve: (outcome: AcpPermissionOutcome) => void;
     }
   >();
@@ -294,11 +314,9 @@ class LiveSession {
         touched = true;
         break;
       case "current_mode_update":
-        if (this.modes)
-          this.modes = {
-            ...this.modes,
-            currentModeId: (update as { currentModeId: string }).currentModeId,
-          };
+        this.setCurrentMode(
+          (update as { currentModeId: string }).currentModeId,
+        );
         touched = true;
         break;
       case "config_option_update":
@@ -325,6 +343,28 @@ class LiveSession {
       }
     }
     if (touched) this.changed();
+  }
+
+  /**
+   * Record the agent's current mode in both places it may report modes: its
+   * `modes` and a mode config option. An agent with both may announce a
+   * change with only one of `current_mode_update` and `config_option_update`.
+   */
+  setCurrentMode(modeId: string): void {
+    if (this.modes) this.modes = { ...this.modes, currentModeId: modeId };
+    this.configOptions = withOptionValue(
+      this.configOptions,
+      isModeOption,
+      modeId,
+    );
+  }
+
+  /** Whether the agent is in its plan mode, where nothing is auto-approved. */
+  inPlanMode(): boolean {
+    const current =
+      this.configOptions.find(isModeOption)?.currentValue ??
+      this.modes?.currentModeId;
+    return typeof current === "string" && /\bplan\b/i.test(current);
   }
 
   /** Answer every open permission request with `cancelled`. */
@@ -354,6 +394,7 @@ class LiveSession {
         : this.transcript.changedSince(after),
       reset,
       permissions: [...this.permissions.values()].map((item) => item.request),
+      autoApprove: this.autoApprove,
       modes: {
         current: this.modes?.currentModeId ?? null,
         available: choices(this.modes?.availableModes ?? []),
@@ -1285,8 +1326,7 @@ export class AgentsRuntime {
       { sessionId: session.sessionId, modeId },
       QUICK_TIMEOUT_MS,
     );
-    if (session.modes)
-      session.modes = { ...session.modes, currentModeId: modeId };
+    session.setCurrentMode(modeId);
     session.changed();
     return session.view(-1, session.process.images);
   }
@@ -1322,7 +1362,36 @@ export class AgentsRuntime {
       },
       QUICK_TIMEOUT_MS,
     );
+    // The answer should carry every option; an agent that leaves them out
+    // has still taken the value.
     if (response?.configOptions) session.configOptions = response.configOptions;
+    else
+      session.configOptions = withOptionValue(
+        session.configOptions,
+        (option) => option.id === configId,
+        value,
+      );
+    const mode = session.configOptions.find(isModeOption);
+    if (mode?.id === configId && typeof mode.currentValue === "string")
+      session.setCurrentMode(mode.currentValue);
+    session.changed();
+    return session.view(-1, session.process.images);
+  }
+
+  /**
+   * Let Codex Deck approve every permission request of the session (or stop
+   * doing so). Requests already waiting are approved at once.
+   */
+  setAutoApprove(key: string, on: boolean): AgentSessionView {
+    const session = this.session(key);
+    session.autoApprove = on;
+    if (on && !session.inPlanMode())
+      for (const [requestId, pending] of [...session.permissions]) {
+        const optionId = pending.allowId;
+        if (!optionId) continue;
+        session.permissions.delete(requestId);
+        pending.resolve({ outcome: "selected", optionId });
+      }
     session.changed();
     return session.view(-1, session.process.images);
   }
@@ -1401,6 +1470,16 @@ export class AgentsRuntime {
     const asked = request.toolCall ?? { toolCallId: "" };
     if (asked.toolCallId)
       session.applyUpdate({ sessionUpdate: "tool_call_update", ...asked });
+    // Allow this time rather than from now on: an approval Codex Deck gives
+    // must not become one of the agent's saved rules.
+    const allowId =
+      request.options.find((option) => option.kind === "allow_once")
+        ?.optionId ??
+      request.options.find((option) => option.kind === "allow_always")
+        ?.optionId ??
+      null;
+    if (session.autoApprove && allowId && !session.inPlanMode())
+      return { outcome: { outcome: "selected", optionId: allowId } };
     // The request may name only the call; its earlier updates carry the rest.
     const tool =
       (asked.toolCallId && session.transcript.tool(asked.toolCallId)) || asked;
@@ -1444,6 +1523,7 @@ export class AgentsRuntime {
       session.permissions.set(requestId, {
         request: approval,
         optionIds: new Set(request.options.map((option) => option.optionId)),
+        allowId,
         resolve,
       });
       session.changed();

@@ -522,6 +522,7 @@ export function LlmWorkspace({
                 refreshing={fetchingModels}
                 error={modelsError}
                 disabled={sending}
+                tone="strong"
               />
               <CodexValuePicker
                 value={effort}
@@ -538,6 +539,7 @@ export function LlmWorkspace({
                 inputPlaceholder="Search or enter a reasoning mode"
                 onChange={setEffort}
                 disabled={sending}
+                tone="muted"
               />
             </div>
           </div>

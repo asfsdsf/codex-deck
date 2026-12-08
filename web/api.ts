@@ -2592,11 +2592,18 @@ export function changeCodexWorkingDirectory(
   );
 }
 
+/**
+ * `resume: false` reads without loading the thread on the app server: the
+ * last settings seen, or those of its last turn.
+ */
 export function getCodexPermissions(
   threadId: string,
+  options: { resume?: boolean } = {},
 ): Promise<import("@codex-deck/api").CodexPermissionSnapshot> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/permissions`,
+    `/api/codex/threads/${encodeURIComponent(threadId)}/permissions${
+      options.resume === false ? "?resume=0" : ""
+    }`,
   );
 }
 export function setCodexPermissions(

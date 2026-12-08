@@ -8,7 +8,10 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import type { CodexValuePickerHandle } from "../../web/components/codex-value-picker";
+import {
+  CODEX_VALUE_PICKER_MEASURE_CLASS,
+  type CodexValuePickerHandle,
+} from "../../web/components/codex-value-picker";
 import { Circle, CircleDot } from "lucide-react";
 import {
   ContextUsageMeter,
@@ -24,8 +27,6 @@ export interface ToolbarControl {
   key: string;
   /** What the picker shows, to measure whether the row fits. */
   label: string;
-  /** The width Codex's toolbar measures for this kind of picker. */
-  minWidth: number;
   /** `ref` lets `/model` and the like open the picker. */
   render: (ref: (handle: CodexValuePickerHandle | null) => void) => ReactNode;
 }
@@ -223,7 +224,7 @@ export const ComposerCard = forwardRef<
           <div
             ref={measureRef}
             aria-hidden="true"
-            className="pointer-events-none invisible absolute left-0 top-0 flex items-center gap-2 whitespace-nowrap"
+            className="pointer-events-none invisible absolute left-0 top-0 flex items-center gap-1 whitespace-nowrap"
           >
             <button
               type="button"
@@ -234,19 +235,18 @@ export const ComposerCard = forwardRef<
               {planLabel}
             </button>
             {controls.map((control) => (
-              <div
+              <span
                 key={control.key}
-                style={{ minWidth: control.minWidth }}
-                className="h-8 rounded border border-zinc-800 bg-zinc-900/70 px-2.5 text-xs leading-8 text-zinc-300"
+                className={CODEX_VALUE_PICKER_MEASURE_CLASS}
               >
-                <span className="block truncate">{control.label}</span>
-              </div>
+                {control.label}
+              </span>
             ))}
             {meter && <ContextUsageMeter {...meter} measureOnly />}
           </div>
 
           {toolbarCompact ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setExpanded((current) => !current)}
@@ -273,7 +273,7 @@ export const ComposerCard = forwardRef<
               {meterSlot}
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1">
               {planButton}
               {controls.map((control) => (
                 <div key={control.key} className="contents">
@@ -290,7 +290,7 @@ export const ComposerCard = forwardRef<
           // target below and keep their state.
           <div
             className={
-              expanded ? "mt-1 flex flex-wrap items-center gap-2" : "hidden"
+              expanded ? "mt-1 flex flex-wrap items-center gap-1" : "hidden"
             }
           >
             {expanded &&

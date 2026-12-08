@@ -205,6 +205,11 @@ export interface AgentSessionView {
   messages: ConversationMessage[];
   reset: boolean;
   permissions: AgentPermissionRequest[];
+  /**
+   * Codex Deck approves every permission request of the session itself (the
+   * Full Access or Turbo choice for agents without such a mode).
+   */
+  autoApprove: boolean;
   modes: { current: string | null; available: AgentChoice[] };
   models: { current: string | null; available: AgentChoice[] };
   configOptions: AgentConfigOption[];

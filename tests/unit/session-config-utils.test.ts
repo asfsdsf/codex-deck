@@ -11,8 +11,10 @@ import {
   getEffectiveModelId,
   getEffectiveReasoningEffort,
   getEffortControlLabel,
+  getEffortValueLabel,
   getModelControlLabel,
   getModelDisplayName,
+  getModelValueLabel,
   mergeCodexModels,
 } from "../../web/session-config-utils";
 
@@ -141,6 +143,14 @@ test("session config utils format labels from effective values", () => {
   assert.equal(getEffortControlLabel("high"), "high(Default)");
   assert.equal(getModelControlLabel(MODELS, null), "Default");
   assert.equal(getEffortControlLabel(null), "Default");
+});
+
+test("closed pickers name the effective value without (Default)", () => {
+  assert.equal(getModelValueLabel(MODELS, "gpt-4"), "GPT-4");
+  assert.equal(getModelValueLabel(MODELS, "custom-model"), "custom-model");
+  assert.equal(getModelValueLabel(MODELS, null), "Default");
+  assert.equal(getEffortValueLabel("high"), "high");
+  assert.equal(getEffortValueLabel(null), "Default");
 });
 
 test("mergeCodexModels preserves defaults and appends new provider models", () => {

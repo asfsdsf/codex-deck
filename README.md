@@ -33,7 +33,7 @@ Codex capabilities:
 - **Session controls** - Stop generation, rename thread, fork thread, compact context, switch agent threads, and delete sessions.
 - **In-browser messaging** - View and send messages across codex-deck instances with real-time updates.
 - **Image attachments** - Attach images by drag/drop, paste, file picker, or mobile camera/gallery.
-- **Model and reasoning controls** - Pick a model and reasoning effort per session and before sending.
+- **Model, reasoning and permission controls** - Pick a model and reasoning effort per session and before sending, from the list or as a custom value, and the conversation's permissions (Ask for approval, Approve for me, Full Access, Read Only or a configured profile) from the composer toolbar or `/permissions`. The toolbar reads a conversation's permissions without loading it into Codex, so a Codex CLI that has it open keeps it.
 - **Plan actions** - Use Plan mode and apply plan proposals.
 - **Async questions** - Answer multiple pending questions while Codex keeps working, with choice and free-text replies.
 - **`/`, `@`, and `$` support** - Use slash commands, file mentions, and skill mentions in the composer (similar to Codex CLI).

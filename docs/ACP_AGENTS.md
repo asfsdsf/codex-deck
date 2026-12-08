@@ -59,8 +59,8 @@ for an agent; settings that try are refused.
   and queued messages show where Codex shows them), the "Working..."
   indicator while a turn runs, and the composer with its message history
   (Up/Down) and Codex's toolbar (`composer-toolbar.tsx`: Plan, model,
-  reasoning effort, context meter, compact "Show controls" layout on narrow
-  screens). Hover settings come from `/api/codex-deck/hover-settings/stream`.
+  reasoning effort, the agent's modes in the permissions slot, context meter,
+  compact "Show controls" layout on narrow screens). Hover settings come from `/api/codex-deck/hover-settings/stream`.
   The tab title, the settle chime and Escape on dialogs work as in Codex.
 - **Main home services.** A chat provider or an agent has no Codex home of
   its own, so the page's API calls from such an origin carry no
@@ -120,7 +120,7 @@ itself (an app-server thread, Codex settings) or a call ACP does not have.
 | Conversation                                       | Message blocks, tool cards, plans, approvals in place, queued and steered messages, translate, copy, hover details, navigator, pager, file links to Files | Same                                                                                                                                                                                                                       |
 | Working indicator, tab title, settle chime         | Yes                                                                                                                                                       | Same                                                                                                                                                                                                                       |
 | Composer                                           | History (Up/Down), slash palette, `@` files, images, translate, Steer / Queue / Interrupt & send, Stop                                                    | Same; images only for agents that take them; `$skill` picker left out (agents list skills as commands); voice input not offered (Codex audio)                                                                              |
-| Toolbar                                            | Plan, model, reasoning effort, context meter, compact layout                                                                                              | Same, from the agent's modes and options; meter once the agent reports usage                                                                                                                                               |
+| Toolbar                                            | Plan, model, reasoning effort, permissions (custom values allowed), context meter, compact layout                                                         | Same, with the agent's permission option or modes (plus Full Access approved by Codex Deck when it has none) in the permissions slot, choices only; meter once the agent reports usage                                     |
 | Page slash commands                                | `/model`, `/plan`, `/collab`, `/status`, `/new`, `/pwd`, `/copy`, `/diff` and Codex-only ones                                                             | The listed ones, unless the agent has a command of that name                                                                                                                                                               |
 | Right pane                                         | Files, Git (with Session tab), Hooks, Skills, Process, Tasks, Changes                                                                                     | Files and Git (with Session tab); the others read Codex's threads or settings                                                                                                                                              |
 | Settings                                           | Codex homes, chat providers                                                                                                                               | Agent homes (type, folder, environment)                                                                                                                                                                                    |
@@ -186,13 +186,36 @@ no turn runs.
   turn and runs it next).
 - **Modes, models and options** come from `session/new`/`session/load`
   (`modes`, the older `models`, `configOptions` with their ACP `category`).
-  The toolbar maps them to Codex's controls: the Plan pill switches between
-  the agent's plan mode (a mode named "plan") and its default mode, and is
-  amber in any other mode; `/collab` opens Codex's mode dialog with all of
-  the agent's modes and `/plan [prompt]` switches to plan mode (both only
-  when the agent has no command of that name). The `model` option (or
-  `models`) uses Codex's model picker, a `thought_level` option the
-  reasoning-effort picker, and other options extra pickers after them.
+  The toolbar maps them to Codex's controls. The `model` option (or
+  `models`) uses Codex's model picker and a `thought_level` option the
+  reasoning-effort picker. Choice names lose their option's name in front
+  (Kimi's "Thinking Max" reads "Max"), and a closed picker shows a
+  "provider default" choice with no value (DeepSeek's) as "Auto".
+- **Permissions.** Where a Codex home has its permissions picker, an agent
+  session has, in this order of preference: the agent's own option of the
+  `permissions` category (Copilot's Manual / Assisted / Allow All, with its
+  modes as a plain picker after it); else its modes, where a mode named
+  "Default" reads "Ask for approval"; else (DeepSeek harness, which reports
+  no modes) "Ask for approval". Unless one of its modes or permission
+  choices already runs without asking (YOLO, Bypass, Allow All and the
+  like), the picker also offers Full Access ("Turbo" for Antigravity, whose
+  always-proceed mode ACP does not offer): after a confirmation, Codex Deck
+  answers every `session/request_permission` of the session itself with the
+  allow-once choice (never allow-always, so nothing becomes one of the
+  agent's saved rules), and approves any request already waiting. It
+  approves nothing while the agent is in plan mode. The setting lives with
+  the running session (`setAutoApprove`), so every page sees it.
+- **Plan mode.** The Plan pill and `/plan [prompt]` switch to the agent's
+  plan mode (a mode named "plan"); leaving it goes back to the mode the
+  session was in before (Auto, Accept edits, Turbo...), or the agent's
+  default mode when that is unknown. `/collab` opens the permissions picker;
+  both commands apply only when the agent has no command of that name. The
+  other options become extra pickers after the permissions picker. These
+  pickers offer only the agent's own values: an agent answers
+  `session/set_mode` and `session/set_config_option` only for the ids it
+  listed. A mode change the agent announces with either
+  `current_mode_update` or `config_option_update` updates both places it
+  may report modes.
 - **Context meter.** The agent's `usage_update` (tokens used of the
   window) feeds Codex's context meter; it is hidden until an agent reports
   usage.

@@ -11,6 +11,9 @@ import { agentsServer } from "../../builtin-plugins/agents/server";
 import { mergeMessages } from "../../builtin-plugins/agents/store";
 import {
   agentSlashCommands,
+  choiceLabel,
+  closedChoiceLabel,
+  modeLabel,
   sessionControls,
 } from "../../builtin-plugins/agents/controls";
 import {
@@ -490,6 +493,47 @@ describe("Agents runtime with a mock ACP agent", () => {
           block.type === "tool_result" && block.tool_use_id === "call-rm",
       );
     assert.equal(result?.content, "Removed.");
+  });
+
+  test("Full Access approves requests for the agent, except in plan mode", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    const on = runtime.setAutoApprove(created.key, true);
+    assert.equal(on.autoApprove, true);
+    await runtime.prompt(created.key, { text: "permission" });
+    const removed = (view: AgentSessionView) =>
+      view.messages
+        .flatMap(blocks)
+        .find(
+          (block) =>
+            block.type === "tool_result" && block.tool_use_id === "call-rm",
+        );
+    const done = await until(
+      runtime,
+      created,
+      (view) => view.status === "idle" && !!removed(view),
+    );
+    assert.equal(done.permissions.length, 0);
+    assert.equal(removed(done)?.content, "Removed.");
+
+    // While the agent plans, its requests are asked as usual.
+    await runtime.setMode(created.key, "plan");
+    await runtime.prompt(created.key, { text: "permission again" });
+    const asking = await until(
+      runtime,
+      done,
+      (view) => view.permissions.length === 1,
+    );
+    // Leaving plan mode with Full Access on approves what is waiting.
+    await runtime.setMode(created.key, "default");
+    runtime.setAutoApprove(created.key, true);
+    const idle = await until(
+      runtime,
+      asking,
+      (view) => view.status === "idle" && view.permissions.length === 0,
+    );
+    assert.equal(idle.autoApprove, true);
+    assert.equal(runtime.setAutoApprove(created.key, false).autoApprove, false);
   });
 
   test("a running turn can be stopped", async () => {
@@ -1008,6 +1052,99 @@ describe("composer controls", () => {
     assert.equal(controls.planMode?.id, "plan");
     assert.equal(controls.defaultMode?.id, "build");
     assert.equal(controls.others.length, 0);
+  });
+
+  test("choice labels drop the option's name and closed defaults", () => {
+    assert.equal(choiceLabel("Thinking", "Thinking Max"), "Max");
+    assert.equal(choiceLabel("Thinking Level", "Thinking Off"), "Off");
+    assert.equal(choiceLabel("Thinking", "Thinking"), "Thinking");
+    assert.equal(choiceLabel("Reasoning effort", "High"), "High");
+    assert.equal(
+      closedChoiceLabel("Reasoning effort", choice("", "Provider default")),
+      "Auto",
+    );
+    assert.equal(
+      closedChoiceLabel("Thinking", choice("max", "Thinking Max")),
+      "Max",
+    );
+    assert.equal(modeLabel(choice("default", "Default")), "Ask for approval");
+    assert.equal(
+      modeLabel(choice("accept-edits", "Accept edits")),
+      "Accept edits",
+    );
+  });
+
+  test("the permission slot: the agent's permission option, its modes, or Codex Deck", () => {
+    const copilot = sessionControls(
+      viewWith({
+        configOptions: [
+          {
+            id: "mode",
+            name: "Mode",
+            description: null,
+            category: "mode",
+            type: "select",
+            value:
+              "https://agentclientprotocol.com/protocol/session-modes#agent",
+            options: [
+              choice(
+                "https://agentclientprotocol.com/protocol/session-modes#agent",
+                "Agent",
+              ),
+              choice(
+                "https://agentclientprotocol.com/protocol/session-modes#plan",
+                "Plan",
+              ),
+            ],
+          },
+          {
+            id: "allow_all",
+            name: "Permissions",
+            description: null,
+            category: "permissions",
+            type: "select",
+            value: "off",
+            options: [choice("off", "Manual"), choice("on", "Allow All")],
+          },
+        ],
+      }),
+    );
+    assert.equal(copilot.permissionOption?.id, "allow_all");
+    assert.equal(copilot.others.length, 0);
+    assert.equal(copilot.canAutoApprove, false);
+    assert.equal(copilot.defaultMode?.name, "Agent");
+    assert.equal(copilot.planMode?.name, "Plan");
+
+    const kimi = sessionControls(
+      viewWith({
+        modes: {
+          current: "auto",
+          available: [
+            choice("default"),
+            choice("plan"),
+            choice("yolo", "YOLO"),
+          ],
+        },
+      }),
+    );
+    assert.equal(kimi.canAutoApprove, false);
+    const agy = sessionControls(
+      viewWith({
+        modes: {
+          current: "default",
+          available: [
+            choice("default", "Default"),
+            choice("accept-edits", "Accept edits"),
+            choice("auto", "Auto"),
+            choice("plan", "Plan"),
+          ],
+        },
+      }),
+    );
+    assert.equal(agy.canAutoApprove, true);
+    const dsh = sessionControls(viewWith({}));
+    assert.equal(dsh.modes.length, 0);
+    assert.equal(dsh.canAutoApprove, true);
   });
 
   test("an agent without a plan mode has no Plan pill", () => {

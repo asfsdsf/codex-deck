@@ -46,7 +46,10 @@ import type { PlanProposalAction } from "../components/message-block";
 import PermissionsPanel from "../components/permissions-panel";
 import WorktreePanel from "../components/worktree-panel";
 import { AutoReviewDenials } from "../components/auto-review";
-import { parsePermissionArgs } from "../permission-args";
+import {
+  FULL_ACCESS_CONFIRMATION,
+  parsePermissionArgs,
+} from "../permission-args";
 import VoiceSessionBar from "../components/voice-session-bar";
 import { ContextUsageMeter } from "../components/context-usage-meter";
 import { copyTextToClipboard } from "../clipboard";
@@ -108,6 +111,7 @@ import type {
   CodexConfigDefaultsResponse,
   CodexHomeDescriptor,
   CodexModelOption,
+  CodexPermissionSelection,
   CodexReasoningEffort,
   CodexThreadStatusDetails,
   CodexThreadSummary,
@@ -183,6 +187,7 @@ import { REASONING_EFFORTS } from "../reasoning-efforts";
 import { useEventSource } from "../hooks/use-event-source";
 import { createPollingSubscription } from "../transport/shared";
 import CodexValuePicker, {
+  CODEX_VALUE_PICKER_MEASURE_CLASS,
   ModelPicker,
   type CodexValuePickerHandle,
   type CodexValuePickerOption,
@@ -340,6 +345,7 @@ import {
   setCodexThreadName,
   forkCodexThread,
   changeCodexWorkingDirectory,
+  getCodexPermissions,
   setCodexPermissions,
   forkCodexThreadAtTurn,
   startDiffGuide,
@@ -373,8 +379,10 @@ import {
   getEffectiveModelId,
   getEffectiveReasoningEffort,
   getEffortControlLabel,
+  getEffortValueLabel,
   getModelControlLabel,
   getModelDisplayName,
+  getModelValueLabel,
   mergeCodexModels,
 } from "../session-config-utils";
 import {
@@ -3647,6 +3655,32 @@ export default function CodexDeckApp() {
       : centerView === "terminal"
         ? terminalComposerSessionId
         : selectedSession;
+  // The toolbar's permissions picker. It reads without loading the thread on
+  // the app server, which would take the thread's writer from a Codex CLI.
+  const composerPermissionThreadId = apiReady ? activeComposerSessionId : null;
+  const loadComposerPermissions = useCallback(
+    () =>
+      composerPermissionThreadId
+        ? getCodexPermissions(composerPermissionThreadId, { resume: false })
+        : Promise.resolve(null),
+    [composerPermissionThreadId],
+  );
+  const {
+    data: composerPermissionData,
+    refresh: refreshComposerPermissions,
+    setData: setComposerPermissionData,
+  } = useNativeSnapshot(
+    "permissions",
+    composerPermissionThreadId,
+    loadComposerPermissions,
+  );
+  const composerPermissions =
+    composerPermissionThreadId &&
+    composerPermissionData?.settings.threadId === composerPermissionThreadId
+      ? composerPermissionData
+      : null;
+  const [applyingComposerPermissions, setApplyingComposerPermissions] =
+    useState(false);
   const activeComposerSessionData = useMemo(() => {
     if (!activeComposerSessionId) {
       return null;
@@ -6070,6 +6104,11 @@ export default function CodexDeckApp() {
     () => getEffortControlLabel(effectiveReasoningEffort),
     [effectiveReasoningEffort],
   );
+  const modelValueLabel = useMemo(
+    () => getModelValueLabel(models, effectiveModelId),
+    [effectiveModelId, models],
+  );
+  const effortValueLabel = getEffortValueLabel(effectiveReasoningEffort);
   const statusFastModeLabel = useMemo(() => {
     if (!threadStatusDetails) {
       return "Unavailable";
@@ -9724,6 +9763,100 @@ export default function CodexDeckApp() {
     [activeComposerSessionId, normalizeModeKey, setSessionMode],
   );
 
+  const currentPermissionOption =
+    composerPermissions?.options.find((option) => option.isCurrent) ?? null;
+  const permissionValueLabel =
+    currentPermissionOption?.label ??
+    composerPermissions?.settings.activePermissionProfile?.id ??
+    (composerPermissions?.settings.approvalPolicy ||
+    composerPermissions?.settings.sandboxPolicy
+      ? "Custom permissions"
+      : "Permissions");
+  const permissionPickerOptions = useMemo<CodexValuePickerOption[]>(
+    () =>
+      (composerPermissions?.options ?? []).map((option) => ({
+        value: option.key,
+        label: option.label,
+        description: option.disabledReason
+          ? `${option.description} (${option.disabledReason})`
+          : option.description,
+        disabled: !!option.disabledReason,
+      })),
+    [composerPermissions],
+  );
+  const handleSelectComposerPermission = useCallback(
+    async (value: string): Promise<void> => {
+      const threadId = composerPermissionThreadId;
+      if (!threadId || !value) {
+        return;
+      }
+      const option = composerPermissions?.options.find(
+        (entry) => entry.key === value,
+      );
+      let selection: CodexPermissionSelection;
+      if (option) {
+        if (option.isCurrent || option.disabledReason) {
+          return;
+        }
+        selection = {
+          profileId: option.profileId,
+          approvalPolicy: option.approvalPolicy,
+          approvalsReviewer: option.approvalsReviewer,
+        };
+      } else {
+        // A custom value takes `/permissions` arguments.
+        try {
+          selection = parsePermissionArgs(value);
+        } catch (error) {
+          setInteractionError(
+            error instanceof Error ? error.message : String(error),
+          );
+          return;
+        }
+      }
+      if (
+        (option?.requiresConfirmation ||
+          selection.profileId === ":danger-full-access") &&
+        !window.confirm(FULL_ACCESS_CONFIRMATION)
+      ) {
+        return;
+      }
+      setApplyingComposerPermissions(true);
+      try {
+        setComposerPermissionData(
+          await setCodexPermissions(threadId, selection),
+        );
+      } catch (error) {
+        setInteractionError(
+          error instanceof Error ? error.message : String(error),
+        );
+        refreshComposerPermissions();
+      } finally {
+        setApplyingComposerPermissions(false);
+      }
+    },
+    [
+      composerPermissionThreadId,
+      composerPermissions,
+      refreshComposerPermissions,
+      setComposerPermissionData,
+    ],
+  );
+  const permissionPicker =
+    permissionPickerOptions.length > 0 ? (
+      <CodexValuePicker
+        value={currentPermissionOption?.key ?? ""}
+        defaultLabel={permissionValueLabel}
+        options={permissionPickerOptions}
+        onChange={(value) => void handleSelectComposerPermission(value)}
+        noDefaultOption
+        tone="strong"
+        disabled={applyingComposerPermissions}
+        inputAriaLabel="Permissions"
+        inputPlaceholder="Search or enter a permission profile"
+      />
+    ) : null;
+
   const handleTogglePlanMode = useCallback(() => {
     if (!hasPlanMode) {
       return;
@@ -10298,9 +10431,7 @@ export default function CodexDeckApp() {
           const selection = parsePermissionArgs(normalizedArgs);
           if (
             selection.profileId === ":danger-full-access" &&
-            !window.confirm(
-              "Enable full access? When Codex runs with full access, it can edit any file on your computer and run commands with network, without your approval.",
-            )
+            !window.confirm(FULL_ACCESS_CONFIRMATION)
           )
             return false;
           await setCodexPermissions(commandSessionId, selection);
@@ -12595,7 +12726,7 @@ export default function CodexDeckApp() {
             <div
               ref={toolbarMeasureRef}
               aria-hidden="true"
-              className="pointer-events-none invisible absolute left-0 top-0 flex items-center gap-2 whitespace-nowrap"
+              className="pointer-events-none invisible absolute left-0 top-0 flex items-center gap-1 whitespace-nowrap"
             >
               <button
                 type="button"
@@ -12612,20 +12743,21 @@ export default function CodexDeckApp() {
                   Plan
                 </span>
               </button>
-              <div className="h-8 min-w-[160px] rounded border border-zinc-800 bg-zinc-900/70 px-2.5 text-xs leading-8 text-zinc-300">
-                <span className="block truncate">
-                  {selectedModelId
-                    ? (filteredModels.find(
-                        (model) => model.id === selectedModelId,
-                      )?.displayName ?? selectedModelId)
-                    : modelControlLabel}
+              <span className={CODEX_VALUE_PICKER_MEASURE_CLASS}>
+                {selectedModelId
+                  ? (filteredModels.find(
+                      (model) => model.id === selectedModelId,
+                    )?.displayName ?? selectedModelId)
+                  : modelValueLabel}
+              </span>
+              <span className={CODEX_VALUE_PICKER_MEASURE_CLASS}>
+                {selectedEffort || effortValueLabel}
+              </span>
+              {permissionPicker && (
+                <span className={CODEX_VALUE_PICKER_MEASURE_CLASS}>
+                  {currentPermissionOption?.label ?? permissionValueLabel}
                 </span>
-              </div>
-              <div className="h-8 min-w-[140px] rounded border border-zinc-800 bg-zinc-900/70 px-2.5 text-xs leading-8 text-zinc-300">
-                <span className="block truncate">
-                  {selectedEffort || effortControlLabel}
-                </span>
-              </div>
+              )}
               <ContextUsageMeter
                 contextLeftPercent={contextLeftPercent}
                 usedTokens={contextUsedTokens}
@@ -12636,7 +12768,7 @@ export default function CodexDeckApp() {
             </div>
 
             {isToolbarCompact ? (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() =>
@@ -12692,7 +12824,7 @@ export default function CodexDeckApp() {
                 </div>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
                   onPointerDown={handleToolbarTogglePointerDown}
@@ -12714,19 +12846,24 @@ export default function CodexDeckApp() {
                   ref={modelSelectRef}
                   value={selectedModelId}
                   defaultLabel={modelControlLabel}
+                  defaultValueLabel={modelValueLabel}
                   models={filteredModels}
                   onChange={setSelectedModelId}
                   onRefresh={handleFetchModels}
                   refreshing={fetchingModels}
+                  tone="strong"
                 />
                 <CodexValuePicker
                   value={selectedEffort}
                   defaultLabel={effortControlLabel}
+                  defaultValueLabel={effortValueLabel}
                   options={effortPickerOptions}
                   onChange={setSelectedEffort}
                   inputAriaLabel="Reasoning effort"
                   inputPlaceholder="Search or enter a reasoning mode"
+                  tone="muted"
                 />
+                {permissionPicker}
                 {tierControl}
                 <div className="ml-auto">
                   <ContextUsageMeter
@@ -12746,7 +12883,7 @@ export default function CodexDeckApp() {
             <div
               className={
                 isToolbarControlsExpanded
-                  ? "mt-1 flex flex-wrap items-center gap-2"
+                  ? "mt-1 flex flex-wrap items-center gap-1"
                   : "hidden"
               }
             >
@@ -12756,19 +12893,24 @@ export default function CodexDeckApp() {
                     ref={compactModelSelectRef}
                     value={selectedModelId}
                     defaultLabel={modelControlLabel}
+                    defaultValueLabel={modelValueLabel}
                     models={filteredModels}
                     onChange={setSelectedModelId}
                     onRefresh={handleFetchModels}
                     refreshing={fetchingModels}
+                    tone="strong"
                   />
                   <CodexValuePicker
                     value={selectedEffort}
                     defaultLabel={effortControlLabel}
+                    defaultValueLabel={effortValueLabel}
                     options={effortPickerOptions}
                     onChange={setSelectedEffort}
                     inputAriaLabel="Reasoning effort"
                     inputPlaceholder="Search or enter a reasoning mode"
+                    tone="muted"
                   />
+                  {permissionPicker}
                   {tierControl}
                 </>
               )}

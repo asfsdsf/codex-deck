@@ -92,7 +92,10 @@ export function registerWorkspaceRoutes(
       if (!threadId) return c.json({ error: "Thread ID is required." }, 400);
       if (!client.readPermissions)
         throw new Error("Permission settings are unavailable on this server.");
-      return client.readPermissions(threadId);
+      // `resume=0`: read without loading the thread (the composer toolbar).
+      return client.readPermissions(threadId, {
+        resume: c.req.query("resume") !== "0",
+      });
     }),
   );
 

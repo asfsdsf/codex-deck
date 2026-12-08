@@ -4,19 +4,38 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
 } from "react";
-import { Check, ChevronDown, RefreshCw } from "lucide-react";
+import { Check, RefreshCw } from "lucide-react";
 import type { CodexModelOption } from "@codex-deck/api";
 
 export interface CodexValuePickerOption {
   value: string;
   label: string;
   description?: string;
+  /** Listed but not choosable (a permission the requirements forbid). */
+  disabled?: boolean;
 }
+
+/**
+ * How prominent the closed picker is: the toolbar's model and permissions are
+ * `strong`, its reasoning effort `muted`.
+ */
+export type CodexValuePickerTone = "default" | "strong" | "muted";
+
+const TONE_CLASSES: Record<CodexValuePickerTone, string> = {
+  default: "text-zinc-400",
+  strong: "text-zinc-100",
+  muted: "text-zinc-500",
+};
+
+/** A closed picker's box, for toolbars that measure whether they fit. */
+export const CODEX_VALUE_PICKER_MEASURE_CLASS =
+  "block h-7 max-w-[16rem] truncate px-1.5 text-xs leading-7";
 
 export interface CodexValuePickerHandle {
   focus: () => void;
@@ -25,7 +44,13 @@ export interface CodexValuePickerHandle {
 
 interface CodexValuePickerProps {
   value: string;
+  /** The list's row for no value, such as "gpt-5.5(Default)". */
   defaultLabel: string;
+  /**
+   * What the closed picker shows while no value is chosen, such as
+   * "gpt-5.5"; `defaultLabel` when unset.
+   */
+  defaultValueLabel?: string;
   options: CodexValuePickerOption[];
   onChange: (value: string) => void;
   inputAriaLabel: string;
@@ -42,6 +67,9 @@ interface CodexValuePickerProps {
    * value; Enter picks the first match.
    */
   choicesOnly?: boolean;
+  /** No "default" row, while a custom value stays possible. */
+  noDefaultOption?: boolean;
+  tone?: CodexValuePickerTone;
 }
 
 const CodexValuePicker = forwardRef<
@@ -51,6 +79,7 @@ const CodexValuePicker = forwardRef<
   const {
     value,
     defaultLabel,
+    defaultValueLabel = defaultLabel,
     options,
     onChange,
     inputAriaLabel,
@@ -63,12 +92,18 @@ const CodexValuePicker = forwardRef<
     refreshing = false,
     refreshAriaLabel = "Refresh options",
     choicesOnly = false,
+    noDefaultOption = false,
+    tone = "default",
   } = props;
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listboxRef = useRef<HTMLDivElement | null>(null);
+  // How far left the open list moves to stay on screen (a picker near the
+  // right edge of a narrow composer).
+  const [listShift, setListShift] = useState(0);
   const listboxId = useId();
 
   const openPicker = useCallback(() => {
@@ -115,6 +150,19 @@ const CodexValuePicker = forwardRef<
     };
   }, [isOpen]);
 
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    const list = listboxRef.current;
+    if (!isOpen || !trigger || !list) {
+      setListShift(0);
+      return;
+    }
+    const margin = 8;
+    const left = trigger.getBoundingClientRect().left;
+    const overflow = left + list.offsetWidth - (window.innerWidth - margin);
+    setListShift(overflow > 0 ? -Math.min(overflow, left - margin) : 0);
+  }, [isOpen]);
+
   const filteredOptions = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     if (!normalizedQuery) {
@@ -148,7 +196,7 @@ const CodexValuePicker = forwardRef<
     }
     event.preventDefault();
     if (choicesOnly) {
-      const first = filteredOptions[0];
+      const first = filteredOptions.find((option) => !option.disabled);
       if (first) selectValue(first.value);
       return;
     }
@@ -156,7 +204,9 @@ const CodexValuePicker = forwardRef<
   };
 
   const selectedOption = options.find((option) => option.value === value);
-  const triggerLabel = value ? (selectedOption?.label ?? value) : defaultLabel;
+  const triggerLabel = value
+    ? (selectedOption?.label ?? value)
+    : defaultValueLabel;
 
   return (
     <div ref={rootRef} className="relative min-w-0">
@@ -169,23 +219,21 @@ const CodexValuePicker = forwardRef<
         aria-haspopup="listbox"
         aria-controls={listboxId}
         onClick={openPicker}
-        className={`inline-flex h-7 max-w-[min(16rem,100%)] items-center justify-between gap-1 rounded-full px-2.5 text-left text-xs text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
-        title={value || defaultLabel}
+        className={`inline-flex h-7 max-w-[min(16rem,100%)] items-center rounded-full px-1.5 text-left text-xs ${TONE_CLASSES[tone]} transition-colors hover:bg-zinc-800 hover:text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50 disabled:cursor-not-allowed disabled:opacity-50 ${
+          isOpen ? "bg-zinc-800" : ""
+        } ${className}`}
+        title={value || defaultValueLabel}
       >
-        <span className="min-w-0 flex-1 truncate">{triggerLabel}</span>
-        <ChevronDown
-          aria-hidden="true"
-          className={`h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
+        <span className="min-w-0 truncate">{triggerLabel}</span>
       </button>
 
       {isOpen && (
         <div
+          ref={listboxRef}
           id={listboxId}
           role="listbox"
           aria-label={inputAriaLabel}
+          style={listShift ? { left: listShift } : undefined}
           className="absolute bottom-full left-0 z-50 mb-2 w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-zinc-700/70 bg-zinc-900 shadow-2xl"
         >
           <div className="flex items-center gap-2 border-b border-zinc-800 p-2">
@@ -221,7 +269,7 @@ const CodexValuePicker = forwardRef<
             </p>
           )}
           <div className="max-h-64 overflow-y-auto py-1">
-            {!choicesOnly && (
+            {!choicesOnly && !noDefaultOption && (
               <button
                 type="button"
                 role="option"
@@ -247,10 +295,14 @@ const CodexValuePicker = forwardRef<
                   type="button"
                   role="option"
                   aria-selected={isSelected}
+                  aria-disabled={option.disabled || undefined}
+                  disabled={option.disabled}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => selectValue(option.value)}
-                  className={`flex w-full items-start gap-2 px-3 py-2 text-left transition-colors ${
-                    isSelected ? "bg-zinc-800" : "hover:bg-zinc-800/60"
+                  className={`flex w-full items-start gap-2 px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isSelected
+                      ? "bg-zinc-800"
+                      : "hover:bg-zinc-800/60 disabled:hover:bg-transparent"
                   }`}
                 >
                   <span className="min-w-0 flex-1">

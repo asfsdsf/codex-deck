@@ -66,6 +66,7 @@ import {
   PermissionManager,
   type CodexPermissionSelection,
   type CodexPermissionSnapshot,
+  type PermissionReadOptions,
 } from "./codex-permissions";
 import {
   nativePages,
@@ -1257,9 +1258,34 @@ export class CodexAppServerClient {
     (method, params, threadId) =>
       this.requestNativeThread(method, params, threadId),
     (id) => this.notifyNativeState("permissions", id),
+    (id) => this.inspectThreadForPermissions(id),
   );
-  public readPermissions(threadId: string): Promise<CodexPermissionSnapshot> {
-    return this.permissions.read(threadId);
+  public readPermissions(
+    threadId: string,
+    options?: PermissionReadOptions,
+  ): Promise<CodexPermissionSnapshot> {
+    return this.permissions.read(threadId, options);
+  }
+  // A metadata-only `thread/read`, never resuming: loading a thread here
+  // would take its writer from a Codex CLI that has it open.
+  private async inspectThreadForPermissions(
+    threadId: string,
+  ): Promise<{ loaded: boolean; path: string | null }> {
+    if (
+      this.newlyStartedThreadIds.has(threadId) ||
+      this.sharedThreadSubscriptions.has(threadId)
+    )
+      return { loaded: true, path: null };
+    const thread = asRecord(
+      asRecord(
+        await this.request("thread/read", { threadId, includeTurns: false }),
+      )?.thread,
+    );
+    const status = toThreadRuntimeStatus(thread?.status);
+    return {
+      loaded: status !== "notLoaded" && status !== "unknown",
+      path: asTrimmedString(thread?.path) ?? null,
+    };
   }
   public applyPermissions(
     threadId: string,
@@ -4723,6 +4749,19 @@ export class CodexAppServerClient {
       const threadId = asTrimmedString(asRecord(params)?.threadId);
       if (threadId) this.sharedThreadSubscriptions.add(threadId);
     }
+    if (
+      method === "thread/start" ||
+      method === "thread/resume" ||
+      method === "thread/fork"
+    ) {
+      // These responses carry the thread's permission settings.
+      const threadId =
+        asTrimmedString(asRecord(asRecord(result)?.thread)?.id) ??
+        (method === "thread/resume"
+          ? asTrimmedString(asRecord(params)?.threadId)
+          : null);
+      if (threadId) this.permissions.observe(threadId, result);
+    }
     return result;
   }
 
@@ -7661,7 +7700,10 @@ export interface CodexAppServerClientFacade {
     threadId: string,
     reviewId: string,
   ) => Promise<CodexGuardianSnapshot>;
-  readPermissions?: (threadId: string) => Promise<CodexPermissionSnapshot>;
+  readPermissions?: (
+    threadId: string,
+    options?: PermissionReadOptions,
+  ) => Promise<CodexPermissionSnapshot>;
   applyPermissions?: (
     threadId: string,
     selection: CodexPermissionSelection,
@@ -7935,7 +7977,7 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
     readGuardianReviews: (id) => client!.readGuardianReviews(id),
     approveGuardianDenial: (id, reviewId) =>
       client!.approveGuardianDenial(id, reviewId),
-    readPermissions: (id) => client!.readPermissions(id),
+    readPermissions: (id, options) => client!.readPermissions(id, options),
     applyPermissions: (id, selection) =>
       client!.applyPermissions(id, selection),
     listMcpServers: (id) => client!.listMcpServers(id),

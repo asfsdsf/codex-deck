@@ -8,15 +8,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import {
-  Circle,
-  CircleDot,
-  FolderOpen,
-  KeyRound,
-  LogIn,
-  Plus,
-  RotateCcw,
-} from "lucide-react";
+import { FolderOpen, KeyRound, LogIn, Plus, RotateCcw } from "lucide-react";
 import type {
   CodexApprovalRequest,
   CodexApprovalResponsePayload,
@@ -42,6 +34,8 @@ import MessageComposer, {
 } from "../../web/components/message-composer";
 import CodexValuePicker, {
   ModelPicker,
+  type CodexValuePickerOption,
+  type CodexValuePickerTone,
 } from "../../web/components/codex-value-picker";
 import type { PendingUserMessage } from "../../web/pending-user-messages";
 import { copyTextToClipboard } from "../../web/clipboard";
@@ -59,9 +53,15 @@ import {
 } from "./composer-toolbar";
 import {
   agentSlashCommands,
+  ASK_CHOICE,
+  AUTO_APPROVE_CHOICE,
+  choiceLabel,
+  closedChoiceLabel,
+  modeLabel,
   sessionControls,
   type AgentSlashCommand,
 } from "./controls";
+import { catalogEntry } from "./catalog";
 import { usePinnedListIds } from "../../web/hooks/use-pinned-list-ids";
 import { playSessionSettleChime } from "../../web/session-settle-chime";
 import type { SessionPendingRequests } from "../../web/session-list-model";
@@ -355,7 +355,6 @@ export function AgentWorkspace({
   const [stopping, setStopping] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [showModes, setShowModes] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<SessionSearchStatus>({
@@ -411,18 +410,17 @@ export function AgentWorkspace({
   );
   const toolbarCard = useRef<ComposerCardHandle>(null);
   const [showStatus, setShowStatus] = useState(false);
-  // Escape closes the Status and mode dialogs, as in Codex.
+  // Escape closes the Status dialog, as in Codex.
   useEffect(() => {
-    if (!showStatus && !showModes) return;
+    if (!showStatus) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       setShowStatus(false);
-      setShowModes(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showStatus, showModes]);
+  }, [showStatus]);
   const copyText = (text: string, description: string) => {
     void copyTextToClipboard(text)
       .then(() => setNotice(`Copied ${description}.`))
@@ -462,6 +460,12 @@ export function AgentWorkspace({
   }, [openKey, openCwd, openTitle, running]);
   useEffect(() => () => reportOpen.current?.(null), []);
   const controls = useMemo(() => sessionControls(view), [view]);
+  // The mode each session was in before Plan mode, to go back to.
+  const prePlanModes = useRef(new Map<string, string | null>());
+  // What the permission choice Codex Deck adds is called for this agent
+  // (Antigravity's own name for approving everything is Turbo).
+  const autoApproveLabel =
+    (view && catalogEntry(view.agentId)?.autoApproveLabel) || "Full Access";
   const queue = view?.queue;
   const pendingUserMessages = useMemo<PendingUserMessage[]>(
     () =>
@@ -491,7 +495,6 @@ export function AgentWorkspace({
     if (leftPane.isMobilePhone) leftPane.onCollapse();
     setSearchOpen(false);
     setQuery("");
-    setShowModes(false);
     onViewModeChange(false);
   }
 
@@ -552,6 +555,59 @@ export function AgentWorkspace({
     else void store.setMode(modeId);
   }
 
+  // Plan mode (the pill, `/plan`, the permission picker) remembers the mode
+  // it was entered from, and leaving it goes back there rather than to the
+  // agent's default mode.
+  function enterPlan() {
+    const { planMode } = controls;
+    if (!planMode || !view) return;
+    if (controls.currentMode !== planMode.id)
+      prePlanModes.current.set(view.key, controls.currentMode);
+    setMode(planMode.id);
+  }
+
+  function leavePlan() {
+    if (!view) return;
+    const saved = prePlanModes.current.get(view.key);
+    prePlanModes.current.delete(view.key);
+    const back =
+      saved &&
+      saved !== controls.planMode?.id &&
+      controls.modes.some((mode) => mode.id === saved)
+        ? saved
+        : controls.defaultMode?.id;
+    if (back) setMode(back);
+  }
+
+  /** A choice of the permission picker (see the toolbar below). */
+  function choosePermission(next: string, current: string) {
+    if (!next || next === current || !view) return;
+    if (next === AUTO_APPROVE_CHOICE) {
+      if (
+        !window.confirm(
+          `${autoApproveLabel}: Codex Deck will approve every action the agent asks about in this session, so it can edit files and run commands without asking you. Continue?`,
+        )
+      )
+        return;
+      // Nothing is approved for the agent while it plans.
+      if (inPlan) leavePlan();
+      void store.setAutoApprove(true);
+      return;
+    }
+    if (next === ASK_CHOICE) {
+      void store.setAutoApprove(false);
+      return;
+    }
+    if (!controls.modes.some((mode) => mode.id === next)) return;
+    if (controls.planMode && next === controls.planMode.id) {
+      enterPlan();
+      return;
+    }
+    prePlanModes.current.delete(view.key);
+    if (controls.autoApprove) void store.setAutoApprove(false);
+    setMode(next);
+  }
+
   // Codex's own page commands that fit an agent session; the agent's
   // commands of the same name win.
   const pageCommands: AgentSlashCommand[] = [
@@ -607,11 +663,10 @@ export function AgentWorkspace({
       case "/model":
         return toolbarCard.current?.openControl("model") ?? false;
       case "/collab":
-        setShowModes(true);
-        return true;
+        return toolbarCard.current?.openControl("mode") ?? false;
       case "/plan":
         if (!controls.planMode) return false;
-        setMode(controls.planMode.id);
+        enterPlan();
         return args ? send({ text: args, images: [] }) : true;
       case "/status":
         setShowStatus(true);
@@ -635,14 +690,13 @@ export function AgentWorkspace({
     return false;
   }
 
+  const inPlan =
+    !!controls.planMode && controls.currentMode === controls.planMode.id;
   const plan = {
     available: !!controls.planMode && !!controls.defaultMode,
-    plan: !!controls.planMode && controls.currentMode === controls.planMode.id,
-    custom:
-      !!controls.currentMode &&
-      controls.currentMode !== controls.planMode?.id &&
-      !!controls.defaultMode &&
-      controls.currentMode !== controls.defaultMode.id,
+    plan: inPlan,
+    // The permission picker shows the agent's other modes.
+    custom: false,
   };
   const currentModeName =
     controls.modes.find((mode) => mode.id === controls.currentMode)?.name ??
@@ -655,15 +709,15 @@ export function AgentWorkspace({
   if (modelChoices.length > 0) {
     const label =
       modelChoices.find((model) => model.id === currentModel)?.name ??
-      (currentModel || "Default");
+      (currentModel || "Model");
     toolbarControls.push({
       key: "model",
       label,
-      minWidth: 160,
       render: (ref) => (
         <ModelPicker
           ref={ref}
           choicesOnly
+          tone="strong"
           value={currentModel}
           defaultLabel={label}
           models={asModels(modelChoices)}
@@ -682,7 +736,7 @@ export function AgentWorkspace({
     key: string,
     option: AgentConfigOption,
     labels: { aria: string; placeholder: string; prefix: boolean },
-    minWidth: number,
+    tone: CodexValuePickerTone,
   ): ToolbarControl => {
     const choices =
       option.type === "boolean"
@@ -695,26 +749,28 @@ export function AgentWorkspace({
     const current = choices.find((choice) => choice.id === value);
     const named = (choiceName: string) =>
       labels.prefix ? `${option.name}: ${choiceName}` : choiceName;
-    const label = named(current?.name ?? value);
+    const label = named(
+      current ? closedChoiceLabel(option.name, current) : value || option.name,
+    );
     return {
       key,
       label,
-      minWidth,
       render: (ref) => (
         <CodexValuePicker
           ref={ref}
           choicesOnly
+          tone={tone}
           value={value}
           defaultLabel={label}
           options={choices.map((choice) => ({
             value: choice.id,
-            label: named(choice.name),
+            label: named(choiceLabel(option.name, choice.name)),
             ...(choice.description ? { description: choice.description } : {}),
           }))}
           inputAriaLabel={labels.aria}
           inputPlaceholder={labels.placeholder}
           onChange={(next) => {
-            if (!next || next === value) return;
+            if (next === value) return;
             if (!choices.some((choice) => choice.id === next)) return;
             void store.setConfigOption(
               option.id,
@@ -735,9 +791,84 @@ export function AgentWorkspace({
           placeholder: "Search or enter a reasoning mode",
           prefix: false,
         },
-        140,
+        "muted",
       ),
     );
+  // Codex's permissions picker after reasoning effort: the agent's own
+  // permission option, else its modes, else Codex Deck asking or approving.
+  if (controls.permissionOption)
+    toolbarControls.push(
+      choiceControl(
+        "permissions",
+        controls.permissionOption,
+        {
+          aria: "Permissions",
+          placeholder: "Search permissions",
+          prefix: false,
+        },
+        "strong",
+      ),
+    );
+  {
+    const modeChoices: CodexValuePickerOption[] = controls.modes.map((mode) => {
+      const label = modeLabel(mode);
+      return {
+        value: mode.id,
+        label,
+        ...(mode.description
+          ? { description: mode.description }
+          : label !== mode.name
+            ? { description: `The agent's ${mode.name} mode` }
+            : {}),
+      };
+    });
+    const choices: CodexValuePickerOption[] = [...modeChoices];
+    if (controls.modes.length === 0 && !controls.permissionOption)
+      choices.push({
+        value: ASK_CHOICE,
+        label: "Ask for approval",
+        description: "Ask you about each action the agent wants approved",
+      });
+    if (controls.canAutoApprove && choices.length > 0)
+      choices.push({
+        value: AUTO_APPROVE_CHOICE,
+        label: autoApproveLabel,
+        description:
+          "Codex Deck approves every action the agent asks about. Use with caution.",
+      });
+    const value =
+      controls.autoApprove && !inPlan
+        ? AUTO_APPROVE_CHOICE
+        : controls.modes.length > 0
+          ? (controls.currentMode ?? "")
+          : ASK_CHOICE;
+    const label =
+      choices.find((choice) => choice.value === value)?.label ??
+      (currentModeName || "Mode");
+    // Next to the agent's own permission option, its modes stay a plain
+    // picker of their own.
+    const permissionSlot = !controls.permissionOption;
+    if (choices.length > 0)
+      toolbarControls.push({
+        key: "mode",
+        label,
+        render: (ref) => (
+          <CodexValuePicker
+            ref={ref}
+            choicesOnly
+            tone={permissionSlot ? "strong" : "default"}
+            value={value}
+            defaultLabel={label}
+            options={choices}
+            inputAriaLabel={permissionSlot ? "Permissions" : "Mode"}
+            inputPlaceholder={
+              permissionSlot ? "Search permissions" : "Search modes"
+            }
+            onChange={(next) => choosePermission(next, value)}
+          />
+        ),
+      });
+  }
   for (const option of controls.others)
     toolbarControls.push(
       choiceControl(
@@ -748,7 +879,7 @@ export function AgentWorkspace({
           placeholder: `Search ${option.name.toLowerCase()}`,
           prefix: true,
         },
-        140,
+        "default",
       ),
     );
 
@@ -1102,58 +1233,6 @@ export function AgentWorkspace({
           </div>
         )}
 
-        {showModes && (
-          <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center">
-            <div className="w-full max-w-md rounded-xl border border-zinc-700 bg-zinc-900/95 shadow-2xl backdrop-blur">
-              <div className="border-b border-zinc-800 px-4 py-3">
-                <div className="text-sm font-semibold text-zinc-100">
-                  Collaboration Mode
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Choose the mode used for the next message.
-                </div>
-              </div>
-              <div className="max-h-72 space-y-2 overflow-y-auto p-4">
-                {controls.modes.map((mode) => {
-                  const selected = controls.currentMode === mode.id;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      title={mode.description ?? undefined}
-                      onClick={() => {
-                        setShowModes(false);
-                        if (!selected) setMode(mode.id);
-                      }}
-                      className={`flex w-full items-center justify-between rounded border px-3 py-2 text-left text-sm transition-colors ${
-                        selected
-                          ? "border-blue-500/50 bg-blue-500/20 text-blue-100"
-                          : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:bg-zinc-800/80"
-                      }`}
-                    >
-                      <span>{mode.name}</span>
-                      {selected ? (
-                        <CircleDot className="h-4 w-4" />
-                      ) : (
-                        <Circle className="h-4 w-4 text-zinc-600" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex justify-end border-t border-zinc-800 px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => setShowModes(false)}
-                  className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {showStatus && open && (
           <div
             className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center"
@@ -1256,13 +1335,11 @@ export function AgentWorkspace({
                       ...plan,
                       title: !plan.available
                         ? "Plan mode is unavailable for this session"
-                        : plan.custom
-                          ? `Current mode: ${currentModeName}`
-                          : "Toggle Plan mode",
+                        : "Toggle Plan mode",
                       onToggle: () => {
-                        const { planMode, defaultMode } = controls;
-                        if (!planMode || !defaultMode) return;
-                        setMode(plan.plan ? defaultMode.id : planMode.id);
+                        if (!plan.available) return;
+                        if (plan.plan) leavePlan();
+                        else enterPlan();
                       },
                     }}
                     controls={toolbarControls}

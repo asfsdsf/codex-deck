@@ -621,6 +621,11 @@ export class AgentsStore {
     return this.act("setConfigOption", { configId, value });
   }
 
+  /** Let Codex Deck approve every permission request of this session. */
+  setAutoApprove(on: boolean): Promise<unknown> {
+    return this.act("setAutoApprove", { on });
+  }
+
   /** Stop following the open session (the workspace closed). */
   stop(): void {
     this.active = false;

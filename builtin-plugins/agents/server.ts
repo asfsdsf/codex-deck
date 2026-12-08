@@ -41,6 +41,7 @@ const EXPOSED = [
   "setMode",
   "setModel",
   "setConfigOption",
+  "setAutoApprove",
   "closeSession",
   "cancelQueued",
   "editQueued",
@@ -340,6 +341,9 @@ export function agentsServer(
             text(params, "configId"),
             value,
           );
+        },
+        setAutoApprove(params: Params): AgentSessionView {
+          return runtime.setAutoApprove(key(params), params?.on === true);
         },
         async closeSession(params: Params): Promise<{ ok: true }> {
           await runtime.closeSession(key(params));

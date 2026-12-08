@@ -4,6 +4,9 @@ import type {
   CodexPermissionSelection,
 } from "@codex-deck/api";
 
+export const FULL_ACCESS_CONFIRMATION =
+  "Enable full access? When Codex runs with full access, it can edit any file on your computer and run commands with network, without your approval.";
+
 export const PERMISSIONS_USAGE =
   "Usage: /permissions <profile-id> [--approval-policy=<policy>] [--reviewer=user|auto_review]";
 

@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { Hono } from "hono";
 import {
   buildPermissionOptions,
   PermissionManager,
   parsePermissionSettings,
+  parseTurnContextPermissions,
+  readLastTurnContext,
 } from "../../api/codex-permissions";
 import { registerWorkspaceRoutes } from "../../api/server/workspace-routes";
 import { parsePermissionArgs } from "../../web/permission-args";
@@ -196,4 +201,203 @@ test("/permissions inline args and route validation", async () => {
       },
     ],
   ]);
+});
+
+function turnContext(payload: Record<string, unknown>): string {
+  return JSON.stringify({ type: "turn_context", payload });
+}
+
+test("a rollout's last turn context gives the thread's saved permissions", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-deck-permissions-"));
+  try {
+    const path = join(dir, "rollout.jsonl");
+    const filler = JSON.stringify({
+      type: "response_item",
+      payload: { text: "x".repeat(300 * 1024) },
+    });
+    await writeFile(
+      path,
+      [
+        turnContext({ approval_policy: "on-request" }),
+        filler,
+        turnContext({
+          cwd: "/repo",
+          approval_policy: "never",
+          approvals_reviewer: "user",
+          sandbox_policy: { type: "danger-full-access" },
+        }),
+        filler,
+        filler,
+        "",
+      ].join("\n"),
+    );
+    const payload = await readLastTurnContext(path);
+    const settings = parseTurnContextPermissions("t", payload);
+    assert.deepEqual(settings, {
+      threadId: "t",
+      cwd: "/repo",
+      approvalPolicy: "never",
+      approvalsReviewer: "user",
+      sandboxPolicy: { type: "dangerFullAccess" },
+      activePermissionProfile: null,
+    });
+    assert.equal(
+      buildPermissionOptions(settings!, builtins, null, false).find(
+        (option) => option.isCurrent,
+      )?.label,
+      "Full Access",
+    );
+    assert.equal(await readLastTurnContext(path, 64 * 1024), null);
+
+    const empty = join(dir, "empty.jsonl");
+    await writeFile(empty, "");
+    assert.equal(await readLastTurnContext(empty), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  assert.deepEqual(
+    parseTurnContextPermissions("t", {
+      approval_policy: "on-request",
+      sandbox_policy: {
+        type: "workspace-write",
+        network_access: true,
+        writable_roots: ["/tmp"],
+      },
+    })?.sandboxPolicy,
+    { type: "workspaceWrite", networkAccess: true, writableRoots: ["/tmp"] },
+  );
+  assert.equal(parseTurnContextPermissions("t", { model: "m" }), null);
+});
+
+test("reads without resume never load a thread the app server does not have", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-deck-permissions-"));
+  try {
+    const path = join(dir, "rollout.jsonl");
+    await writeFile(
+      path,
+      turnContext({
+        approval_policy: "on-request",
+        sandbox_policy: { type: "read-only" },
+      }) + "\n",
+    );
+    const methods: string[] = [];
+    const notified: string[] = [];
+    let loaded = false;
+    const manager = new PermissionManager(
+      async (method) => {
+        methods.push(method);
+        if (method === "thread/resume") return resume();
+        if (method === "configRequirements/read") return { requirements: null };
+        if (method === "config/read") return { config: { features: {} } };
+        if (method === "permissionProfile/list")
+          return { data: builtins, nextCursor: null };
+        throw new Error(`unexpected ${method}`);
+      },
+      (id) => notified.push(id),
+      async () => ({ loaded, path }),
+    );
+    const current = async (threadId: string) =>
+      (await manager.read(threadId, { resume: false })).options.find(
+        (option) => option.isCurrent,
+      )?.label;
+
+    assert.equal(await current("cold"), "Read Only");
+    assert.equal(methods.includes("thread/resume"), false);
+
+    // A loaded thread resumes cheaply for its live settings.
+    loaded = true;
+    assert.equal(await current("live"), "Ask for approval");
+    assert.equal(methods.includes("thread/resume"), true);
+
+    // Settings a start, resume or fork response carries are used as they are.
+    methods.length = 0;
+    loaded = false;
+    manager.observe(
+      "started",
+      resume({
+        approvalPolicy: "never",
+        sandbox: { type: "dangerFullAccess" },
+        activePermissionProfile: { id: ":danger-full-access", extends: null },
+      }),
+    );
+    assert.deepEqual(notified, ["started"]);
+    assert.equal(await current("started"), "Full Access");
+    assert.equal(methods.includes("thread/resume"), false);
+    manager.observe("ignored", { thread: { id: "ignored" } });
+    assert.deepEqual(notified, ["started"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the permissions route reads without resume on request", async () => {
+  const reads: unknown[] = [];
+  const app = new Hono();
+  registerWorkspaceRoutes(app, {
+    getClient: () => ({
+      readPermissions: async (id, options) => {
+        reads.push([id, options]);
+        return {} as never;
+      },
+    }),
+  });
+  await app.request("/api/codex/threads/t/permissions?resume=0");
+  await app.request("/api/codex/threads/t/permissions");
+  assert.deepEqual(reads, [
+    ["t", { resume: false }],
+    ["t", { resume: true }],
+  ]);
+});
+
+test("a thread with no rollout yet takes a permission change", async () => {
+  const updates: Record<string, unknown>[] = [];
+  const manager = new PermissionManager(
+    async (method, params) => {
+      if (method === "thread/resume")
+        throw new Error("no rollout found for thread id fresh");
+      if (method === "configRequirements/read") return { requirements: null };
+      if (method === "config/read") return { config: { features: {} } };
+      if (method === "permissionProfile/list")
+        return { data: builtins, nextCursor: null };
+      if (method === "thread/settings/update") {
+        updates.push(params);
+        manager.handleNotification("thread/settings/updated", {
+          threadId: "fresh",
+          threadSettings: resume({
+            approvalPolicy: "never",
+            sandbox: { type: "dangerFullAccess" },
+            activePermissionProfile: {
+              id: ":danger-full-access",
+              extends: null,
+            },
+          }),
+        });
+        return {};
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    () => {},
+  );
+  // Without settings from its start there is nothing to fall back on.
+  await assert.rejects(manager.read("fresh"), /no rollout found/);
+  manager.observe(
+    "fresh",
+    resume({
+      sandbox: { type: "readOnly" },
+      activePermissionProfile: { id: ":read-only", extends: null },
+    }),
+  );
+  assert.equal(
+    (await manager.read("fresh")).options.find((option) => option.isCurrent)
+      ?.label,
+    "Read Only",
+  );
+  const snapshot = await manager.apply("fresh", {
+    profileId: ":danger-full-access",
+  });
+  assert.equal(updates.length, 1);
+  assert.equal(
+    snapshot.options.find((option) => option.isCurrent)?.label,
+    "Full Access",
+  );
 });

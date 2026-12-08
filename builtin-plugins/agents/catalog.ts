@@ -23,6 +23,12 @@ export interface AgentCatalogEntry {
   defaultHome?: string;
   /** How to get the command, shown when it is not installed. */
   install?: string;
+  /**
+   * What the permission choice is called when Codex Deck approves every
+   * request for the agent (it has no such mode over ACP); "Full Access" when
+   * unset.
+   */
+  autoApproveLabel?: string;
 }
 
 export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
@@ -58,6 +64,8 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
     homeEnv: "GEMINI_HOME",
     defaultHome: "~/.gemini",
     install: "Install the Antigravity CLI from antigravity.google.",
+    // Its terminal's always-proceed mode, which ACP does not offer.
+    autoApproveLabel: "Turbo",
   },
   {
     id: "opencode",

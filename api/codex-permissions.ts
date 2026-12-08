@@ -1,5 +1,6 @@
 import { nativeRecord } from "./codex-native";
 import { CodexWorkspaceError } from "./codex-working-directory";
+import { openRollout } from "./rollout-files";
 
 /** Mirrors upstream `AskForApproval`; granular policies stay opaque objects. */
 export type CodexApprovalPolicy =
@@ -66,6 +67,20 @@ export type ThreadRpc = (
   params: Record<string, unknown>,
   threadId?: string | null,
 ) => Promise<unknown>;
+
+export interface PermissionReadOptions {
+  /**
+   * False reads the settings without loading the thread on the app server,
+   * which would take its writer from a Codex CLI: the last settings seen, or
+   * the ones its rollout's last turn ran with. True by default.
+   */
+  resume?: boolean;
+}
+
+/** Whether the app server has the thread loaded, and its rollout. */
+export type ThreadInspector = (
+  threadId: string,
+) => Promise<{ loaded: boolean; path: string | null }>;
 
 // Upstream TUI wording (chatwidget.rs, permissions_menu.rs, approval presets).
 export const ASK_FOR_APPROVAL_LABEL = "Ask for approval";
@@ -180,6 +195,117 @@ export function parsePermissionSettings(
               typeof profile.extends === "string" ? profile.extends : null,
           }
         : null,
+  };
+}
+
+// Rollouts store sandbox policies with kebab-case types and snake_case keys.
+const ROLLOUT_SANDBOX_TYPES: Record<string, string> = {
+  "read-only": "readOnly",
+  "workspace-write": "workspaceWrite",
+  "danger-full-access": "dangerFullAccess",
+  "external-sandbox": "externalSandbox",
+};
+
+/** The settings a rollout `turn_context` payload ran with; null if none. */
+export function parseTurnContextPermissions(
+  threadId: string,
+  payload: unknown,
+): CodexPermissionSettings | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload))
+    return null;
+  const record = payload as Record<string, unknown>;
+  const sandbox =
+    record.sandbox_policy &&
+    typeof record.sandbox_policy === "object" &&
+    !Array.isArray(record.sandbox_policy)
+      ? (record.sandbox_policy as Record<string, unknown>)
+      : null;
+  const type =
+    typeof sandbox?.type === "string"
+      ? (ROLLOUT_SANDBOX_TYPES[sandbox.type] ?? sandbox.type)
+      : null;
+  const approvalPolicy = parseApprovalPolicy(record.approval_policy);
+  if (!type && !approvalPolicy) return null;
+  return {
+    threadId,
+    cwd: typeof record.cwd === "string" ? record.cwd : null,
+    approvalPolicy,
+    approvalsReviewer: parseApprovalsReviewer(record.approvals_reviewer),
+    sandboxPolicy:
+      sandbox && type
+        ? {
+            ...Object.fromEntries(
+              Object.entries(sandbox).map(([key, value]) => [
+                key.replace(/_([a-z])/g, (_, letter: string) =>
+                  letter.toUpperCase(),
+                ),
+                value,
+              ]),
+            ),
+            type,
+          }
+        : null,
+    activePermissionProfile: null,
+  };
+}
+
+/**
+ * The payload of a rollout's last `turn_context`, read backwards from its end
+ * (at most `maxBytes`); null when there is none.
+ */
+export async function readLastTurnContext(
+  path: string,
+  maxBytes = 8 * 1024 * 1024,
+): Promise<unknown> {
+  const handle = await openRollout(path);
+  try {
+    const { size } = await handle.stat();
+    const chunkSize = 256 * 1024;
+    let end = size;
+    // The start of a line that began before the bytes read so far.
+    let rest: Buffer = Buffer.alloc(0);
+    while (end > 0 && size - end < maxBytes) {
+      const start = Math.max(0, end - chunkSize);
+      const chunk = Buffer.alloc(end - start);
+      await handle.read(chunk, 0, chunk.length, start);
+      const data = Buffer.concat([chunk, rest]);
+      const cut = start === 0 ? 0 : data.indexOf(10) + 1;
+      if (cut === 0 && start > 0) {
+        rest = data;
+        end = start;
+        continue;
+      }
+      rest = data.subarray(0, Math.max(0, cut - 1));
+      const lines = data.subarray(cut).toString("utf8").split("\n");
+      for (let index = lines.length - 1; index >= 0; index--) {
+        const line = lines[index]!;
+        if (!line.includes('"turn_context"')) continue;
+        try {
+          const record = JSON.parse(line) as {
+            type?: unknown;
+            payload?: unknown;
+          };
+          if (record?.type === "turn_context") return record.payload ?? null;
+        } catch {
+          // A torn or foreign line; keep looking.
+        }
+      }
+      end = start;
+    }
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
+function unknownSettings(threadId: string): CodexPermissionSettings {
+  return {
+    threadId,
+    cwd: null,
+    approvalPolicy: null,
+    approvalsReviewer: null,
+    sandboxPolicy: null,
+    activePermissionProfile: null,
   };
 }
 
@@ -386,7 +512,46 @@ export class PermissionManager {
   public constructor(
     private readonly rpc: ThreadRpc,
     private readonly notify: (threadId: string) => void,
+    private readonly inspectThread?: ThreadInspector,
   ) {}
+
+  /**
+   * Records the settings a `thread/start`, `thread/resume` or `thread/fork`
+   * response carries, so reads need not load the thread again.
+   */
+  public observe(threadId: string, response: unknown): void {
+    const record =
+      response && typeof response === "object" && !Array.isArray(response)
+        ? (response as Record<string, unknown>)
+        : null;
+    if (
+      !record ||
+      !("approvalPolicy" in record) ||
+      !("sandbox" in record || "sandboxPolicy" in record)
+    )
+      return;
+    const next = parsePermissionSettings(threadId, record);
+    const previous = this.settings.get(threadId);
+    this.settings.set(threadId, next);
+    if (JSON.stringify(previous) !== JSON.stringify(next))
+      this.notify(threadId);
+  }
+
+  private async peekSettings(
+    threadId: string,
+  ): Promise<CodexPermissionSettings> {
+    const known = this.settings.get(threadId);
+    if (known) return known;
+    const thread = await this.inspectThread?.(threadId).catch(() => null);
+    if (thread?.loaded) return this.readSettings(threadId);
+    const payload = thread?.path
+      ? await readLastTurnContext(thread.path).catch(() => null)
+      : null;
+    return (
+      parseTurnContextPermissions(threadId, payload) ??
+      unknownSettings(threadId)
+    );
+  }
 
   /** Observes `thread/settings/updated`; never consumes the notification. */
   public handleNotification(method: string, params: unknown): void {
@@ -413,18 +578,38 @@ export class PermissionManager {
   private async readSettings(
     threadId: string,
   ): Promise<CodexPermissionSettings> {
-    const result = await this.rpc("thread/resume", {
-      threadId,
-      excludeTurns: true,
-      persistExtendedHistory: true,
-    });
+    let result: unknown;
+    try {
+      result = await this.rpc("thread/resume", {
+        threadId,
+        excludeTurns: true,
+        persistExtendedHistory: true,
+      });
+    } catch (error) {
+      // A thread started here has no rollout to resume until its first
+      // turn: its settings are those its start and later updates reported.
+      const known = this.settings.get(threadId);
+      if (
+        known &&
+        error instanceof Error &&
+        /no rollout found/i.test(error.message)
+      )
+        return known;
+      throw error;
+    }
     const settings = parsePermissionSettings(threadId, result);
     this.settings.set(threadId, settings);
     return settings;
   }
 
-  public async read(threadId: string): Promise<CodexPermissionSnapshot> {
-    const settings = await this.readSettings(threadId);
+  public async read(
+    threadId: string,
+    options: PermissionReadOptions = {},
+  ): Promise<CodexPermissionSnapshot> {
+    const settings =
+      options.resume === false
+        ? await this.peekSettings(threadId)
+        : await this.readSettings(threadId);
     let profiles: CodexPermissionProfileSummary[] = [];
     let requirements: CodexPermissionRequirements | null = null;
     let guardianEnabled = true;
