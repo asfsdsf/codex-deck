@@ -943,7 +943,14 @@ export function AgentWorkspace({
                 );
                 if (!target) return;
                 reset();
-                if (open?.key !== target.key) void store.openSession(target);
+                // The open session again: only to retry one that failed.
+                if (
+                  open?.key !== target.key ||
+                  open.error ||
+                  !open.view ||
+                  open.view.status === "closed"
+                )
+                  void store.openSession(target);
               }}
               enableViewOptions
               pinnedSessionIds={pinnedIds}

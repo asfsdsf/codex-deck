@@ -192,8 +192,14 @@ class LiveSession {
    * Messages waiting for the running turn to end; each then starts a turn,
    * in order. `held` marks a steer the agent refused, which goes first.
    */
-  queue: { id: string; text: string; images: AcpImage[]; held?: boolean }[] =
-    [];
+  queue: {
+    id: string;
+    text: string;
+    images: AcpImage[];
+    held?: boolean;
+    /** Already in the conversation (a steer refused after it showed). */
+    shown?: boolean;
+  }[] = [];
   /** Steers sent to the agent mid-turn and not yet in the conversation. */
   steering: { id: string; text: string; images: AcpImage[] }[] = [];
   /** The agent's last `usage_update`: context tokens used of its size. */
@@ -719,7 +725,12 @@ export class AgentsRuntime {
 
   /** An open session changed: wake session-list watches if its row did. */
   private sessionChanged(session: LiveSession): void {
-    if (session.title) this.knownTitles.set(session.key, session.title);
+    if (session.title) {
+      this.knownTitles.delete(session.key);
+      this.knownTitles.set(session.key, session.title);
+      while (this.knownTitles.size > MAX_LISTED_CWDS)
+        this.knownTitles.delete(this.knownTitles.keys().next().value!);
+    }
     const watch = this.sessionWatch(session.process.launch.agentId);
     const live = this.sessions.get(session.key) === session;
     const shown = live
@@ -1101,8 +1112,13 @@ export class AgentsRuntime {
     return { queued: null, steered: item.id };
   }
 
-  private startTurn(session: LiveSession, text: string, images: AcpImage[]) {
-    this.sendPrompt(session, { id: randomUUID(), text, images }, false);
+  private startTurn(
+    session: LiveSession,
+    text: string,
+    images: AcpImage[],
+    shown = false,
+  ) {
+    this.sendPrompt(session, { id: randomUUID(), text, images }, false, shown);
   }
 
   /**
@@ -1115,6 +1131,7 @@ export class AgentsRuntime {
     session: LiveSession,
     item: { id: string; text: string; images: AcpImage[] },
     steer: boolean,
+    shown = false,
   ) {
     const { text, images } = item;
     session.outstanding += 1;
@@ -1130,7 +1147,7 @@ export class AgentsRuntime {
       session.changed();
       return true;
     };
-    if (!steer) session.transcript.addUserPrompt(text, images);
+    if (!steer && !shown) session.transcript.addUserPrompt(text, images);
     session.changed();
     const acceptTimer = steer ? setTimeout(accept, STEER_ACCEPT_MS) : null;
     acceptTimer?.unref?.();
@@ -1155,13 +1172,15 @@ export class AgentsRuntime {
         },
         (error: unknown) => {
           const index = steer ? session.steering.indexOf(item) : -1;
-          if (index >= 0) {
-            // Refused before it took it (busy): run it right after the turn.
-            session.steering.splice(index, 1);
+          // Refused while another prompt runs (busy): run it right after
+          // the turn, also when it was already shown as taken.
+          if (index >= 0 || (steer && session.outstanding > 1)) {
+            if (index >= 0) session.steering.splice(index, 1);
             const first = session.queue.findIndex((queued) => !queued.held);
             session.queue.splice(first < 0 ? session.queue.length : first, 0, {
               ...item,
               held: true,
+              ...(index < 0 ? { shown: true } : {}),
             });
             return;
           }
@@ -1189,7 +1208,7 @@ export class AgentsRuntime {
         }
         const next =
           session.status === "idle" ? session.queue.shift() : undefined;
-        if (next) this.startTurn(session, next.text, next.images);
+        if (next) this.startTurn(session, next.text, next.images, next.shown);
       });
   }
 
@@ -1234,6 +1253,8 @@ export class AgentsRuntime {
 
   /** Send a queued message now: it goes first and the running turn stops. */
   sendQueuedNow(key: string, id: string): void {
+    // Already sent (the turn ended meanwhile): nothing left to do.
+    if (!this.session(key).queue.some((item) => item.id === id)) return;
     const { session, index } = this.queued(key, id);
     const [item] = session.queue.splice(index, 1);
     session.queue.unshift(item!);
@@ -1241,7 +1262,7 @@ export class AgentsRuntime {
     if (session.status === "running") this.cancel(key);
     else if (session.status === "idle") {
       session.queue.shift();
-      this.startTurn(session, item!.text, item!.images);
+      this.startTurn(session, item!.text, item!.images, item!.shown);
     }
   }
 

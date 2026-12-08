@@ -554,6 +554,14 @@ describe("Agents runtime with a mock ACP agent", () => {
     runtime.cancel(created.key);
   });
 
+  test("sending a queued message that already went is not an error", async () => {
+    const runtime = runtimeFor();
+    const created = await runtime.newSession("mock-a", project);
+    await runtime.prompt(created.key, { text: "first" });
+    await until(runtime, created, (view) => view.status === "idle");
+    assert.doesNotThrow(() => runtime.sendQueuedNow(created.key, "gone"));
+  });
+
   test("Steer sends into the running turn, as in Codex", async () => {
     const runtime = runtimeFor();
     const created = await runtime.newSession("mock-a", project);
@@ -1036,4 +1044,11 @@ describe("composer controls", () => {
     assert.equal(list[1]?.supportsInlineArgs, true);
     assert.ok(agent.has("/status") && !agent.has("/copy"));
   });
+});
+
+test("an untitled session is not named by injected context", () => {
+  const transcript = new AcpTranscript("t");
+  transcript.addUserPrompt("<system-reminder>be careful</system-reminder>");
+  transcript.addUserPrompt("fix the login page");
+  assert.equal(transcript.firstUserText(), "fix the login page");
 });

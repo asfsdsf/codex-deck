@@ -281,7 +281,9 @@ export class AcpTranscript {
               )
               .join(" ");
       const line = text.replace(/\s+/g, " ").trim();
-      if (line) return line;
+      // Context an agent or client put first (instructions, reminders in
+      // XML-style tags) is not what the user asked.
+      if (line && !line.startsWith("<")) return line;
     }
     return null;
   }
