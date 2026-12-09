@@ -272,6 +272,65 @@ test("follows new messages and asynchronous block growth only while at the botto
   await expectNavigationAtBottom(page, 202);
 });
 
+test("draws a folded run's line only on the page where the run starts", async ({
+  page,
+  app,
+}) => {
+  await appendFile(
+    join(app.rootDir, "sessions", `${app.sessions.alpha}.jsonl`),
+    [
+      ...Array.from({ length: 93 }, (_, index) =>
+        responseItemMessageLine("assistant", `Before the run ${index + 4}`),
+      ),
+      ...Array.from({ length: 8 }, (_, index) =>
+        [
+          responseItemRawLine({
+            type: "function_call",
+            call_id: `boundary-${index}`,
+            name: "exec_command",
+            arguments: JSON.stringify({ cmd: "true" }),
+          }),
+          responseItemRawLine({
+            type: "function_call_output",
+            call_id: `boundary-${index}`,
+            output: "ok",
+          }),
+        ].join("\n"),
+      ),
+      responseItemMessageLine("assistant", "After the run"),
+    ].join("\n") + "\n",
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  const after = page.getByText("After the run", { exact: true });
+  await expect(after).toBeVisible();
+  await expect(page.locator('[data-conversation-page="1"]')).toBeAttached();
+
+  // The run starts on page 1 and ends on page 2. A copy of its line on
+  // page 2 would make that page's height depend on whether page 1 is
+  // mounted, and the pages measured while following the bottom never settle.
+  const line = page.getByRole("button", { name: /^Ran 8 commands/ });
+  await expect(line).toHaveCount(1);
+  const lineNumber = Number(
+    await line.getAttribute("data-conversation-message"),
+  );
+  const afterNumber = Number(
+    await page
+      .locator("[data-conversation-message]")
+      .filter({ has: after })
+      .last()
+      .getAttribute("data-conversation-message"),
+  );
+  expect(lineNumber).toBeLessThanOrEqual(100);
+  expect(afterNumber).toBeGreaterThan(101);
+  await expect(
+    page.locator('[data-conversation-page="1"]').getByRole("button", {
+      name: /^Ran 8 commands/,
+    }),
+  ).toHaveCount(1);
+});
+
 for (const kind of ["assistant", "tool"] as const) {
   test(`keeps the latest ${kind} blocks visible while a long history backfills`, async ({
     page,

@@ -3816,13 +3816,18 @@ const SessionView = memo(
 
                         // The run this segment belongs to: its line sits
                         // above the run's first segment and folds all of it.
+                        // Only that segment draws it, so a page's height does
+                        // not depend on whether the page before it is mounted.
                         const runKey =
                           defaultRuns.runKeyByEntry.get(
                             chunk.entries[0].entryKey,
                           ) ?? chunk.segmentKey;
                         const runEntries =
                           defaultRuns.entriesByRun.get(runKey) ?? chunk.entries;
-                        const runSummary = runSummaries.get(runKey);
+                        const runSummary =
+                          runEntries[0].entryKey === chunk.entries[0].entryKey
+                            ? runSummaries.get(runKey)
+                            : undefined;
                         const runFolded = foldedRunKeys.has(runKey);
                         if (runFolded && runSummary === undefined) {
                           // Folded under a line on an earlier page.
