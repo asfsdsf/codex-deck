@@ -15,6 +15,8 @@ import {
   Copy,
   Ellipsis,
   FolderOpen,
+  Maximize,
+  Minimize,
   Moon,
   Search,
   Sun,
@@ -26,6 +28,10 @@ import type { SessionSearchStatus } from "./session-view";
 import type { ResolvedTheme } from "../theme";
 import { getPathBaseName } from "../path-utils";
 import { formatTime } from "../utils";
+import {
+  usePageFullscreen,
+  type PageFullscreen,
+} from "../hooks/use-page-fullscreen";
 
 export interface SessionHeaderProps {
   session: Session;
@@ -85,6 +91,33 @@ export function ThemeToggleButton(props: ThemeToggleButtonProps) {
       </span>
     </button>
   );
+}
+
+function FullscreenButton({ fullscreen }: { fullscreen: PageFullscreen }) {
+  const label = fullscreen.active ? "Exit full screen" : "Enter full screen";
+  return (
+    <button
+      type="button"
+      onClick={fullscreen.toggle}
+      className="h-8 w-8 shrink-0 rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100"
+      title={label}
+      aria-label={label}
+    >
+      {fullscreen.active ? (
+        <Minimize className="mx-auto h-4 w-4" />
+      ) : (
+        <Maximize className="mx-auto h-4 w-4" />
+      )}
+    </button>
+  );
+}
+
+/** Puts the whole page in full screen; hidden where the browser can't. */
+export function FullscreenToggleButton() {
+  const fullscreen = usePageFullscreen();
+  return fullscreen.supported ? (
+    <FullscreenButton fullscreen={fullscreen} />
+  ) : null;
 }
 
 export function SessionSearchBar(props: SessionSearchBarProps) {
@@ -417,6 +450,7 @@ export function SessionHeader(props: SessionHeaderProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
   const crowded = useHeaderCrowded(rootRef, measureRef);
+  const fullscreen = usePageFullscreen();
 
   const projectLabel = session.project
     ? session.projectName || getPathBaseName(session.project)
@@ -508,6 +542,15 @@ export function SessionHeader(props: SessionHeaderProps) {
       onSelect: () => onCopyProjectPath(session.project),
     });
   }
+  if (fullscreen.supported) {
+    menuItems.push({
+      key: "full-screen",
+      label: "Full screen",
+      icon: <Maximize className="h-3.5 w-3.5" />,
+      checked: fullscreen.active,
+      onSelect: fullscreen.toggle,
+    });
+  }
 
   return (
     <div
@@ -546,6 +589,7 @@ export function SessionHeader(props: SessionHeaderProps) {
           {session.id ? (
             <span className={copyIdButtonClassName}>{copyIdContent}</span>
           ) : null}
+          {fullscreen.supported ? <span className="h-8 w-8 shrink-0" /> : null}
         </div>
       </div>
 
@@ -617,6 +661,9 @@ export function SessionHeader(props: SessionHeaderProps) {
               >
                 {copyIdContent}
               </button>
+            )}
+            {fullscreen.supported && (
+              <FullscreenButton fullscreen={fullscreen} />
             )}
           </div>
         </>

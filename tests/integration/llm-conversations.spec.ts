@@ -1,6 +1,24 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
+import type { Page } from "@playwright/test";
 import { test, expect } from "./helpers/codex-deck-fixture";
+
+// Leave text mode. A narrow header folds the Text Mode button into its More
+// menu, and it can only tell once the conversation ID is in the header.
+async function leaveTextMode(page: Page): Promise<void> {
+  await expect(page.getByTitle("Conversation ID")).toBeVisible();
+  const button = page.getByRole("button", { name: "Text Mode", exact: true });
+  const more = page.getByRole("button", { name: "More conversation actions" });
+  await expect(button.or(more).first()).toBeVisible();
+  if (await button.isVisible()) {
+    await button.click();
+    return;
+  }
+  await more.click();
+  const item = page.getByRole("menuitemcheckbox", { name: /^Text mode/ });
+  if ((await item.getAttribute("aria-checked")) === "true") await item.click();
+  else await page.keyboard.press("Escape");
+}
 
 test("add a provider, continue chat from another tab, and switch back to Codex", async ({
   page,
@@ -199,11 +217,7 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
     await input.fill("First question");
     await input.press("Enter");
     // Block mode exposes individual reasoning blocks when compact rails are enabled.
-    const textMode = page.getByRole("button", {
-      name: "Text Mode",
-      exact: true,
-    });
-    if (await textMode.isVisible()) await textMode.click();
+    await leaveTextMode(page);
     const thinking = page.getByRole("button", { name: /^thinking/i });
     await thinking.click();
     await expect(
@@ -239,11 +253,7 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
       .getByRole("button", { name: "First question" })
       .click();
     await expect(second.getByTitle("Conversation ID")).toHaveText(id!);
-    const secondTextMode = second.getByRole("button", {
-      name: "Text Mode",
-      exact: true,
-    });
-    if (await secondTextMode.isVisible()) await secondTextMode.click();
+    await leaveTextMode(second);
     await second.getByRole("button", { name: /^thinking/i }).click();
     await expect(
       second.getByText("Checking the route.", { exact: true }),

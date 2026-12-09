@@ -23,6 +23,7 @@ import SessionView, {
   type SessionViewHandle,
 } from "../../web/components/session-view";
 import {
+  FullscreenToggleButton,
   SessionHeader,
   SessionSearchBar,
   ThemeToggleButton,
@@ -1182,6 +1183,7 @@ export function AgentWorkspace({
                   resolvedTheme={header.resolvedTheme}
                   onToggleTheme={header.onToggleTheme}
                 />
+                <FullscreenToggleButton />
               </>
             )}
             {expandRightPane}

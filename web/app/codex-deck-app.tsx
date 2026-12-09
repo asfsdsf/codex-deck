@@ -179,6 +179,7 @@ import CodexHomeSelector from "../components/codex-home-selector";
 import { LlmWorkspace } from "../components/llm-workspace";
 import { AgentWorkspace } from "../../builtin-plugins/agents/workspace";
 import {
+  FullscreenToggleButton,
   SessionHeader,
   SessionSearchBar,
   ThemeToggleButton,
@@ -13479,6 +13480,7 @@ export default function CodexDeckApp() {
                       resolvedTheme={resolvedTheme}
                       onToggleTheme={handleToggleTheme}
                     />
+                    <FullscreenToggleButton />
                     {expandRightPane}
                   </>
                 }
@@ -13519,6 +13521,7 @@ export default function CodexDeckApp() {
                   resolvedTheme={resolvedTheme}
                   onToggleTheme={handleToggleTheme}
                 />
+                <FullscreenToggleButton />
               </>
             ) : centerView === "workflow" ? (
               <>
@@ -13558,6 +13561,7 @@ export default function CodexDeckApp() {
                   resolvedTheme={resolvedTheme}
                   onToggleTheme={handleToggleTheme}
                 />
+                <FullscreenToggleButton />
               </>
             ) : selectedSessionData ? (
               <SessionHeader
@@ -13582,6 +13586,7 @@ export default function CodexDeckApp() {
                   resolvedTheme={resolvedTheme}
                   onToggleTheme={handleToggleTheme}
                 />
+                <FullscreenToggleButton />
               </>
             )}
             {!leftLayout && (
