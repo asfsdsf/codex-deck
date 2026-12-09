@@ -143,7 +143,16 @@ writes (`<main home>/codex-deck/global/plugin-data/codex-deck.agents/`).
   stream into one message each; a tool call is one message holding its
   `tool_use` and `tool_result`, named for Codex's renderers (`bash`, `read`,
   `grep`, `apply_patch` from ACP diffs, `update_plan` from plans). Messages
-  carry `sequence` and `revision`, so browsers fetch only what changed.
+  carry `sequence`, `messageNumber` and `revision`, so browsers fetch only
+  what changed.
+- A page loads a session as it loads a Codex session: opening it (or any
+  view that starts over) sends only the newest messages, from the start of
+  the last conversation page and at most 128 KB, with `historyStart` (the
+  first one's `sequence`) and `totalMessages` for the pager. The page then
+  asks `history` for earlier windows (at most 500 messages or 512 KB each)
+  in the background until it reaches the first message. The agent itself
+  still replays the whole session to Codex Deck on `session/load`; ACP has
+  no partial load.
 
 ## Runtime
 
@@ -157,8 +166,11 @@ no turn runs.
 
 - **Live updates** are long polls (`watch`, at most 20 s, coalesced to one
   answer per 60 ms of streaming), the same locally and through the remote
-  relay. A session that is no longer open answers `{ missing: true }` and
-  the page opens it again.
+  relay. An answer holds at most 128 KB of changed messages; its `revision`
+  is the last change sent, and a page still behind gets the rest at once.
+  An action's answer (a mode, a model) also starts over with the newest
+  messages; pages merge it and keep their place. A session that is no
+  longer open answers `{ missing: true }` and the page opens it again.
 - **Permissions** (`session/request_permission`) show as Codex approval
   cards, one button per offered option; the first answer from any page
   wins. Stopping a turn (`session/cancel`) answers open requests with

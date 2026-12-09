@@ -262,8 +262,14 @@ function getCollapsedLineToneClasses(tone: ViewportTextTone): string {
 
 interface SessionViewProps {
   sessionId: string;
-  /** A full transcript supplied by a chat provider's own subscription. */
+  /**
+   * A transcript supplied by a chat provider's or agent's own subscription.
+   * It may begin past the first message while earlier ones load, when its
+   * messages carry `messageNumber` and `suppliedTotalMessages` is given.
+   */
   suppliedMessages?: ConversationMessage[];
+  /** How many messages the supplied transcript shows in all (its pager). */
+  suppliedTotalMessages?: number;
   suppliedHoverSettings?: ReturnType<typeof useConversationHoverSettings>;
   projectPath?: string | null;
   pendingUserMessages?: PendingUserMessage[];
@@ -808,9 +814,12 @@ const SessionView = memo(
       const offsetRef = useRef(0);
       const historyStartSequenceRef = useRef<number | undefined>(undefined);
       const conversationFileIdRef = useRef<string | undefined>(undefined);
-      const [serverMessageCount, setServerMessageCount] = useState<
+      const [streamMessageCount, setServerMessageCount] = useState<
         number | undefined
       >(undefined);
+      const serverMessageCount = isCodexSession
+        ? streamMessageCount
+        : props.suppliedTotalMessages;
       const serverMessageCountRef = useRef<number | undefined>(undefined);
       const isScrollingProgrammaticallyRef = useRef(false);
       const readingAnchorRef = useRef<ConversationScrollAnchor | null>(null);

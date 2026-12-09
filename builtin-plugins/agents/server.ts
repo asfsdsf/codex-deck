@@ -13,6 +13,7 @@ import {
   parseAgentsSettings,
   parseSessionKey,
   type AgentConnectionInfo,
+  type AgentHistoryResult,
   type AgentSessionList,
   type AgentSessionView,
   type AgentSessionResult,
@@ -33,6 +34,7 @@ const EXPOSED = [
   "newSession",
   "openSession",
   "watch",
+  "history",
   "watchSessions",
   "prompt",
   "steer",
@@ -246,6 +248,16 @@ export function agentsServer(
               },
               call?.signal,
             );
+          } catch (error) {
+            if (error instanceof PluginError && error.code === "not-found")
+              return { missing: true };
+            throw error;
+          }
+        },
+        /** Earlier messages of an open session, before `before`. */
+        history(params: Params): AgentHistoryResult {
+          try {
+            return runtime.history(key(params), number(params, "before", 0));
           } catch (error) {
             if (error instanceof PluginError && error.code === "not-found")
               return { missing: true };

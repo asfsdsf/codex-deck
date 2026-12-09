@@ -1284,6 +1284,7 @@ export function AgentWorkspace({
                     ref={sessionView}
                     sessionId={open.key}
                     suppliedMessages={view.messages}
+                    suppliedTotalMessages={view.totalMessages}
                     suppliedHoverSettings={remote ? undefined : hoverSettings}
                     suppliedApprovalRequests={view.permissions}
                     onRespondSuppliedApproval={respondApproval}

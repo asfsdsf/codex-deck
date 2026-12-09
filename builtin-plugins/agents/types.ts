@@ -143,6 +143,21 @@ export interface AgentSessionList {
  */
 export type AgentWatchResult = AgentSessionView | { missing: true };
 
+/**
+ * What `history` answers: the messages just before `before`, oldest first.
+ * A browser whose `epoch` differs drops it (its next `watch` starts over).
+ */
+export interface AgentHistoryWindow {
+  epoch: string;
+  messages: ConversationMessage[];
+  /** The first message's `sequence`; 0 once the transcript's start came. */
+  historyStart: number;
+  totalMessages: number;
+}
+
+/** What `history` answers: a window, or a session no longer open. */
+export type AgentHistoryResult = AgentHistoryWindow | { missing: true };
+
 /** A session that could not start or open until the user signs in. */
 export interface AgentSignInNeeded {
   needsSignIn: true;
@@ -197,13 +212,28 @@ export interface AgentSessionView {
   error: string | null;
   /** Changes when the transcript is rebuilt; a browser then starts over. */
   epoch: string;
-  /** The transcript's revision: messages changed after it are sent. */
+  /**
+   * The last message change sent: the next `watch` sends those after it.
+   * Behind the transcript's own when an update was cut to size; the next
+   * `watch` then answers at once.
+   */
   revision: number;
   /** Raised on any change (messages, status, requests, options). */
   version: number;
-  /** Every message when `reset`, otherwise those changed after `after`. */
+  /**
+   * When `reset`, the newest messages (from the last conversation page's
+   * start, as a Codex session opens; `historyStart` says where they begin);
+   * otherwise those changed after the `revision` asked for, by `sequence`.
+   */
   messages: ConversationMessage[];
   reset: boolean;
+  /**
+   * When `reset`: the first message's `sequence`, the earlier ones to load
+   * with `history`; 0 when every message came. Otherwise 0.
+   */
+  historyStart: number;
+  /** Messages the conversation shows, for its pager (`messageNumber`s). */
+  totalMessages: number;
   permissions: AgentPermissionRequest[];
   /**
    * Codex Deck approves every permission request of the session itself (the

@@ -6,10 +6,13 @@
  * so Codex's renderers pick it up (`bash`, `read`, `grep`, `apply_patch`,
  * `update_plan`, ...).
  *
- * Every message carries `sequence` (its position, from 1) and `revision`
- * (raised on every change), so a browser fetches only what changed.
+ * Every message carries `sequence` (its position, from 1), `messageNumber`
+ * (its place among shown messages, as Codex numbers them) and `revision`
+ * (raised on every change), so a browser fetches only what changed, and the
+ * newest messages first, as a Codex session loads.
  */
 import { structuredPatch } from "diff";
+import { isVisibleConversationMessage } from "../../api/conversation-pagination";
 import type { ContentBlock, ConversationMessage } from "../../api/storage";
 import type {
   AcpContentBlock,
@@ -21,6 +24,28 @@ import type {
 } from "./acp-types";
 
 type TextKind = "user" | "assistant" | "reasoning";
+
+/** Messages on a conversation page; the first window starts at one. */
+const MESSAGES_PER_PAGE = 100;
+/** The first window's size (the newest messages), as a Codex session's. */
+const FIRST_WINDOW_BYTES = 128 * 1024;
+/** Each earlier window's size, as a Codex session's. */
+const HISTORY_WINDOW_BYTES = 512 * 1024;
+const HISTORY_WINDOW_MESSAGES = 500;
+/** One watch update's size; what is left follows at once. */
+const UPDATE_BYTES = 128 * 1024;
+
+/** Messages in a row of the transcript, as a browser loads them. */
+export interface TranscriptWindow {
+  messages: ConversationMessage[];
+  /** The first message's `sequence`; 0 when the window starts the transcript. */
+  historyStart: number;
+}
+
+/** A message's size as it travels (JSON text; images count as their data). */
+function sizeOf(message: ConversationMessage): number {
+  return JSON.stringify(message).length;
+}
 
 interface ToolState extends AcpToolCallFields {
   index: number;
@@ -246,6 +271,8 @@ function imageBlock(block: { data: string; mimeType: string }): ContentBlock {
 export class AcpTranscript {
   readonly messages: ConversationMessage[] = [];
   revision = 0;
+  /** Messages a conversation shows (each one's `messageNumber`). */
+  visibleCount = 0;
   private open: {
     kind: TextKind;
     index: number;
@@ -293,6 +320,87 @@ export class AcpTranscript {
     return this.messages.filter(
       (message) => (message.revision ?? 0) > revision,
     );
+  }
+
+  /**
+   * Messages that changed after `revision`, the earliest changes first, up to
+   * one update's size (at least one message), in order. `revision` is the
+   * last change sent: the transcript's own once nothing is left.
+   */
+  changesSince(revision: number): {
+    messages: ConversationMessage[];
+    revision: number;
+  } {
+    const changed = this.changedSince(revision).sort(
+      (a, b) => (a.revision ?? 0) - (b.revision ?? 0),
+    );
+    let bytes = 0;
+    let end = 0;
+    while (end < changed.length) {
+      const size = sizeOf(changed[end]!);
+      if (end > 0 && bytes + size > UPDATE_BYTES) break;
+      bytes += size;
+      end += 1;
+    }
+    const sent = changed.slice(0, end);
+    return {
+      messages: sent.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0)),
+      revision:
+        end === changed.length
+          ? this.revision
+          : (changed[end - 1]!.revision ?? this.revision),
+    };
+  }
+
+  /**
+   * The newest messages, as a Codex session opens: from the start of the
+   * last conversation page, up to the first window's size (at least one).
+   */
+  latestWindow(): TranscriptWindow {
+    const firstNumber =
+      Math.floor(Math.max(0, this.visibleCount - 1) / MESSAGES_PER_PAGE) *
+        MESSAGES_PER_PAGE +
+      1;
+    let start = this.messages.findIndex(
+      (message) => (message?.messageNumber ?? 0) >= firstNumber,
+    );
+    if (start < 0) start = 0;
+    while (start > 0 && this.messages[start - 1]?.messageNumber === undefined)
+      start -= 1;
+    return this.windowOf(start, this.messages.length, FIRST_WINDOW_BYTES);
+  }
+
+  /** The messages just before `sequence`: one earlier window. */
+  windowBefore(sequence: number): TranscriptWindow {
+    const end = Math.max(
+      0,
+      Math.min(this.messages.length, Math.floor(sequence) - 1),
+    );
+    return this.windowOf(
+      Math.max(0, end - HISTORY_WINDOW_MESSAGES),
+      end,
+      HISTORY_WINDOW_BYTES,
+    );
+  }
+
+  /** `start`..`end`, cut from the front to `budget` (at least one message). */
+  private windowOf(
+    start: number,
+    end: number,
+    budget: number,
+  ): TranscriptWindow {
+    let bytes = 0;
+    let first = end;
+    while (first > start) {
+      const size = sizeOf(this.messages[first - 1]!);
+      if (first < end && bytes + size > budget) break;
+      bytes += size;
+      first -= 1;
+    }
+    return {
+      messages: this.messages.slice(first, end),
+      historyStart: first === 0 ? 0 : first + 1,
+    };
   }
 
   /** Apply one `session/update`; false when it carries no message content. */
@@ -387,12 +495,16 @@ export class AcpTranscript {
   private put(index: number | null, message: ConversationMessage): number {
     const position = index ?? this.messages.length;
     this.revision += 1;
+    const messageNumber =
+      this.messages[position]?.messageNumber ??
+      (isVisibleConversationMessage(message) ? ++this.visibleCount : undefined);
     this.messages[position] = {
       ...message,
       sessionId: this.sessionId,
       uuid: `acp:${position + 1}`,
       sequence: position + 1,
       revision: this.revision,
+      messageNumber,
     };
     return position;
   }

@@ -6,6 +6,7 @@ import {
   sessionKey,
   type AgentConnectionInfo,
   type AgentDescriptor,
+  type AgentHistoryResult,
   type AgentSessionList,
   type AgentSessionResult,
   type AgentSessionSummary,
@@ -21,6 +22,8 @@ const WATCH_WAIT_MS = 15_000;
 // every session as Codex's does (100 sessions a page for most agents).
 const MAX_LIST_PAGES = 20;
 const RETRY_MS = 2_000;
+/** Between earlier windows, so the page paints the newest messages first. */
+const HISTORY_PAUSE_MS = 16;
 const UNREVIEWED_KEY = "codex-deck.agents.unreviewed:";
 
 function readUnreviewed(agentId: string): ReadonlySet<string> {
@@ -74,7 +77,11 @@ export interface OpenSession {
   key: string;
   sessionId: string;
   cwd: string;
-  /** The session with every message so far (merged from watch updates). */
+  /**
+   * The session with the messages loaded so far, merged from watch updates.
+   * They begin at `view.historyStart` (0: the first message); earlier ones
+   * load in the background, as a Codex session's do.
+   */
   view: AgentSessionView | null;
   loading: boolean;
   error: string | null;
@@ -105,19 +112,69 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Merge a watch update into the full message list, by `sequence`. */
+/** The index of the message with `sequence` in a list in order, or -1. */
+function indexOfSequence(
+  messages: readonly ConversationMessage[],
+  sequence: number,
+): number {
+  let low = 0;
+  let high = messages.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const found = messages[middle]!.sequence ?? 0;
+    if (found === sequence) return middle;
+    if (found < sequence) low = middle + 1;
+    else high = middle - 1;
+  }
+  return -1;
+}
+
+/**
+ * Merge messages into a list in `sequence` order. A list may start past the
+ * first message or miss some (earlier windows still loading); each message
+ * keeps its latest `revision`.
+ */
 export function mergeMessages(
   current: readonly ConversationMessage[],
-  update: AgentSessionView,
+  incoming: readonly ConversationMessage[],
 ): ConversationMessage[] {
-  if (update.reset) return [...update.messages];
-  if (update.messages.length === 0) return current as ConversationMessage[];
+  if (incoming.length === 0) return current as ConversationMessage[];
   const next = [...current];
-  for (const item of update.messages) {
-    const index = (item.sequence ?? 0) - 1;
+  const added = new Map<number, ConversationMessage>();
+  for (const item of incoming) {
+    const sequence = item.sequence ?? 0;
+    if (sequence <= 0) continue;
+    const index = indexOfSequence(next, sequence);
+    const known = index >= 0 ? next[index] : added.get(sequence);
+    if (known && (known.revision ?? 0) > (item.revision ?? 0)) continue;
     if (index >= 0) next[index] = item;
+    else added.set(sequence, item);
   }
-  return next.filter(Boolean);
+  if (added.size === 0) return next;
+  return [...next, ...added.values()].sort(
+    (a, b) => (a.sequence ?? 0) - (b.sequence ?? 0),
+  );
+}
+
+/**
+ * A view from `watch` or an action, applied to the one a page holds. A new
+ * transcript (`epoch`) starts over from its newest messages. Otherwise the
+ * messages merge, and the page keeps where its messages begin: an action's
+ * view (`reset` in the same epoch) carries only the newest messages, so
+ * the page also keeps its place among message changes (`revision`).
+ */
+export function mergeView(
+  current: AgentSessionView | null,
+  update: AgentSessionView,
+): AgentSessionView {
+  if (!current || current.epoch !== update.epoch) return update;
+  return {
+    ...update,
+    messages: mergeMessages(current.messages, update.messages),
+    revision: update.reset ? current.revision : update.revision,
+    historyStart: current.historyStart,
+    totalMessages: Math.max(current.totalMessages, update.totalMessages),
+  };
 }
 
 /**
@@ -144,6 +201,7 @@ export class AgentsStore {
   private readonly listeners = new Set<() => void>();
   private watchToken = 0;
   private watchAbort: AbortController | null = null;
+  private historyToken = 0;
   private listWatchToken = 0;
   private listToken = 0;
   private listWatchAbort: AbortController | null = null;
@@ -204,6 +262,7 @@ export class AgentsStore {
     this.active = true;
     this.startWatch();
     this.startListWatch();
+    this.startHistory();
     try {
       const state = await loadAgentsState();
       const agent =
@@ -327,6 +386,71 @@ export class AgentsStore {
     });
     this.syncListEntry(view);
     this.startWatch();
+    this.startHistory();
+  }
+
+  /**
+   * Apply a view of the open session (`mergeView`); a new transcript loads
+   * its earlier messages again.
+   */
+  private applyView(
+    key: string,
+    update: AgentSessionView,
+    patch: Partial<OpenSession> = {},
+  ): void {
+    const open = this.snapshot.open;
+    if (open?.key !== key) return;
+    const view = mergeView(open.view, update);
+    this.set({ open: { ...open, ...patch, view } });
+    if (view.epoch !== open.view?.epoch) this.startHistory();
+  }
+
+  /** Load the open session's earlier messages, a window at a time. */
+  private startHistory(): void {
+    const token = ++this.historyToken;
+    void this.historyLoop(token);
+  }
+
+  private async historyLoop(token: number): Promise<void> {
+    while (token === this.historyToken && this.active) {
+      const open = this.snapshot.open;
+      const view = open?.view;
+      if (!open || !view || view.historyStart <= 0) return;
+      try {
+        const window = await callAgents<AgentHistoryResult>("history", {
+          key: open.key,
+          before: view.historyStart,
+        });
+        if (token !== this.historyToken) return;
+        const latest = this.snapshot.open;
+        // Not open any more, or a new transcript: `watch` starts over.
+        if (
+          "missing" in window ||
+          latest?.key !== open.key ||
+          !latest.view ||
+          latest.view.epoch !== window.epoch
+        )
+          return;
+        const before = latest.view.historyStart;
+        if (window.historyStart !== 0 && window.historyStart >= before) return;
+        this.patchOpen(open.key, {
+          view: {
+            ...latest.view,
+            messages: mergeMessages(latest.view.messages, window.messages),
+            historyStart: window.historyStart,
+            totalMessages: Math.max(
+              latest.view.totalMessages,
+              window.totalMessages,
+            ),
+          },
+        });
+      } catch {
+        if (token !== this.historyToken) return;
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, HISTORY_PAUSE_MS));
+    }
   }
 
   /**
@@ -401,6 +525,7 @@ export class AgentsStore {
   /** Back to the empty workspace (a new session's form). */
   closeView(): void {
     this.stopWatch();
+    this.historyToken += 1;
     this.set({ open: null, actionError: null });
   }
 
@@ -463,18 +588,12 @@ export class AgentsStore {
             await this.askSignIn(result.error);
             return;
           }
-          this.patchOpen(key, { view: result, error: null });
+          this.applyView(key, result, { error: null });
           continue;
         }
         const latest = this.snapshot.open;
         if (!latest || latest.key !== key || !latest.view) return;
-        this.patchOpen(key, {
-          view: {
-            ...update,
-            messages: mergeMessages(latest.view.messages, update),
-          },
-          error: null,
-        });
+        this.applyView(key, update, { error: null });
         this.syncListEntry(update);
         reopened = false;
       } catch (error) {
@@ -539,15 +658,9 @@ export class AgentsStore {
       const result = await callAgents<T>(method, { key: open.key, ...params });
       this.set({ actionError: null });
       if (result && typeof result === "object" && "epoch" in result) {
-        const view = result as unknown as AgentSessionView;
         const latest = this.snapshot.open;
         if (latest?.key === open.key && latest.view)
-          this.patchOpen(open.key, {
-            view: {
-              ...view,
-              messages: mergeMessages(latest.view.messages, view),
-            },
-          });
+          this.applyView(open.key, result as unknown as AgentSessionView);
       }
       return result;
     } catch (error) {
@@ -639,6 +752,7 @@ export class AgentsStore {
   stop(): void {
     this.active = false;
     this.stopWatch();
+    this.historyToken += 1;
     this.stopListWatch();
   }
 

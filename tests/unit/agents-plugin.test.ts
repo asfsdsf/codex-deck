@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -8,7 +14,7 @@ import type { ContentBlock, ConversationMessage } from "../../api/storage";
 import { AGENT_CATALOG } from "../../builtin-plugins/agents/catalog";
 import { AgentsRuntime } from "../../builtin-plugins/agents/runtime";
 import { agentsServer } from "../../builtin-plugins/agents/server";
-import { mergeMessages } from "../../builtin-plugins/agents/store";
+import { mergeMessages, mergeView } from "../../builtin-plugins/agents/store";
 import {
   agentSlashCommands,
   choiceLabel,
@@ -299,6 +305,68 @@ describe("ACP transcript", () => {
     assert.equal(result?.type, "tool_result");
     assert.equal(result?.is_error, true);
     assert.equal(result?.content, "boom");
+  });
+
+  test("messages are numbered and the newest window starts a page", () => {
+    const transcript = new AcpTranscript("s");
+    for (let i = 1; i <= 250; i++) transcript.addUserPrompt(`m${i}`);
+    assert.equal(transcript.visibleCount, 250);
+    assert.equal(transcript.messages[249]?.messageNumber, 250);
+    const latest = transcript.latestWindow();
+    assert.equal(latest.historyStart, 201);
+    assert.deepEqual(
+      [latest.messages[0]?.sequence, latest.messages.at(-1)?.sequence],
+      [201, 250],
+    );
+    const earlier = transcript.windowBefore(latest.historyStart);
+    assert.equal(earlier.historyStart, 0);
+    assert.equal(earlier.messages.length, 200);
+    assert.equal(earlier.messages[0]?.sequence, 1);
+    // A message keeps its number when it changes.
+    transcript.endTurn("cancelled");
+    assert.equal(transcript.messages[250]?.messageNumber, 251);
+    assert.deepEqual(transcript.windowBefore(1), {
+      messages: [],
+      historyStart: 0,
+    });
+  });
+
+  test("windows and updates stay within their size", () => {
+    const transcript = new AcpTranscript("s");
+    const big = "x".repeat(60 * 1024);
+    for (let i = 0; i < 5; i++) transcript.addUserPrompt(big);
+    // 128 KB holds two 60 KB messages; the newest one always comes.
+    const latest = transcript.latestWindow();
+    assert.deepEqual(
+      latest.messages.map((message) => message.sequence),
+      [4, 5],
+    );
+    assert.equal(latest.historyStart, 4);
+    const first = transcript.changesSince(0);
+    assert.deepEqual(
+      first.messages.map((message) => message.sequence),
+      [1, 2],
+    );
+    assert.equal(first.revision, transcript.messages[1]?.revision);
+    const rest = transcript.changesSince(first.revision);
+    assert.deepEqual(
+      rest.messages.map((message) => message.sequence),
+      [3, 4],
+    );
+    const last = transcript.changesSince(rest.revision);
+    assert.deepEqual(
+      last.messages.map((message) => message.sequence),
+      [5],
+    );
+    assert.equal(last.revision, transcript.revision);
+    // Changes come in the order they happened, then shown by sequence.
+    const mark = transcript.revision;
+    transcript.addUserPrompt("small");
+    transcript.endTurn("cancelled");
+    assert.deepEqual(
+      transcript.changesSince(mark).messages.map((message) => message.sequence),
+      [6, 7],
+    );
   });
 
   test("plans update the last plan card and a stop leaves a card", () => {
@@ -778,6 +846,61 @@ describe("Agents runtime with a mock ACP agent", () => {
     assert.ok(reopened.messages.every((message) => !message.streaming));
   });
 
+  test("a long session opens with its newest messages, then earlier ones", async () => {
+    const first = runtimeFor();
+    const created = await first.newSession("mock-b", project);
+    first.dispose();
+    // 250 messages of 2 KB each in the agent's own store.
+    const store = join(homeB, "sessions.json");
+    const records = JSON.parse(readFileSync(store, "utf8")) as {
+      sessionId: string;
+      history: unknown[];
+    }[];
+    const record = records.find(
+      (item) => item.sessionId === created.sessionId,
+    )!;
+    record.history = Array.from({ length: 250 }, (_, index) => ({
+      sessionUpdate:
+        index % 2 === 0 ? "user_message_chunk" : "agent_message_chunk",
+      content: {
+        type: "text",
+        text: `#${index + 1} ${"y".repeat(2048)}`,
+      },
+    }));
+    writeFileSync(store, JSON.stringify(records));
+
+    const second = runtimeFor();
+    const opened = await second.openSession(
+      "mock-b",
+      created.sessionId,
+      project,
+    );
+    assert.equal(opened.reset, true);
+    assert.equal(opened.totalMessages, 250);
+    assert.equal(opened.historyStart, 201);
+    assert.equal(opened.messages.length, 50);
+    assert.match(textOf(opened.messages[0]), /^#201 /);
+
+    const earlier = second.history(opened.key, opened.historyStart);
+    assert.equal(earlier.epoch, opened.epoch);
+    assert.equal(earlier.historyStart, 0);
+    assert.equal(earlier.messages.length, 200);
+    assert.match(textOf(earlier.messages[0]), /^#1 /);
+
+    // A page behind on messages gets them in pieces, without waiting.
+    const started = Date.now();
+    const update = await second.watch(opened.key, {
+      epoch: opened.epoch,
+      revision: 0,
+      version: opened.version,
+      waitMs: 5000,
+    });
+    assert.ok(Date.now() - started < 2000);
+    assert.equal(update.reset, false);
+    assert.ok(update.messages.length > 0 && update.messages.length < 250);
+    assert.ok(update.revision < opened.revision);
+  });
+
   test("an agent that can only resume says why history is missing", async () => {
     const first = runtimeFor();
     const created = await first.newSession("resume-only", project);
@@ -932,25 +1055,27 @@ describe("Agents service", () => {
       key: sessionKey("mock-work", "nope"),
     })) as AgentWatchResult;
     assert.deepEqual(missing, { missing: true });
+    assert.deepEqual(
+      await harness.callExposed(AGENTS_PLUGIN_ID, "history", {
+        key: sessionKey("mock-work", "nope"),
+        before: 10,
+      }),
+      { missing: true },
+    );
   });
 
-  test("watch updates merge into the full list by sequence", () => {
-    const base = { reset: false } as AgentSessionView;
-    const first = mergeMessages([], {
-      ...base,
-      reset: true,
-      messages: [
+  test("watch updates merge into the list by sequence", () => {
+    const first = mergeMessages(
+      [],
+      [
         { type: "user", sequence: 1, revision: 1 },
         { type: "assistant", sequence: 2, revision: 2, streaming: true },
       ],
-    });
-    const next = mergeMessages(first, {
-      ...base,
-      messages: [
-        { type: "assistant", sequence: 2, revision: 3, streaming: false },
-        { type: "assistant", sequence: 3, revision: 4 },
-      ],
-    });
+    );
+    const next = mergeMessages(first, [
+      { type: "assistant", sequence: 2, revision: 3, streaming: false },
+      { type: "assistant", sequence: 3, revision: 4 },
+    ]);
     assert.deepEqual(
       next.map((message) => [message.sequence, message.revision]),
       [
@@ -958,6 +1083,100 @@ describe("Agents service", () => {
         [2, 3],
         [3, 4],
       ],
+    );
+  });
+
+  test("a list that starts past the first message merges in place", () => {
+    // The newest window (sequences 201, 202), then a change to an earlier
+    // message, then the earlier window with an older copy of it.
+    const latest = mergeMessages(
+      [],
+      [
+        { type: "user", sequence: 201, revision: 201 },
+        { type: "assistant", sequence: 202, revision: 202 },
+      ],
+    );
+    const changed = mergeMessages(latest, [
+      { type: "assistant", sequence: 202, revision: 204 },
+      { type: "assistant", sequence: 10, revision: 203 },
+    ]);
+    const full = mergeMessages(changed, [
+      { type: "user", sequence: 9, revision: 9 },
+      { type: "assistant", sequence: 10, revision: 10 },
+    ]);
+    assert.deepEqual(
+      full.map((message) => [message.sequence, message.revision]),
+      [
+        [9, 9],
+        [10, 203],
+        [201, 201],
+        [202, 204],
+      ],
+    );
+  });
+
+  test("an action's view keeps the page's place; a new transcript starts over", () => {
+    const view = (patch: Partial<AgentSessionView>) =>
+      ({
+        epoch: "e1",
+        revision: 0,
+        version: 0,
+        reset: false,
+        historyStart: 0,
+        totalMessages: 0,
+        messages: [],
+        ...patch,
+      }) as AgentSessionView;
+    const shown = mergeView(
+      view({
+        reset: true,
+        revision: 50,
+        historyStart: 101,
+        totalMessages: 150,
+        messages: [{ type: "user", sequence: 101, revision: 40 }],
+      }),
+      view({
+        revision: 60,
+        totalMessages: 150,
+        messages: [{ type: "user", sequence: 1, revision: 1 }],
+      }),
+    );
+    // Backfilled to the start, then an action answers with its own window.
+    const backfilled = { ...shown, historyStart: 0 };
+    const acted = mergeView(
+      backfilled,
+      view({
+        reset: true,
+        revision: 70,
+        version: 9,
+        historyStart: 101,
+        totalMessages: 151,
+        messages: [{ type: "assistant", sequence: 151, revision: 70 }],
+      }),
+    );
+    assert.equal(acted.revision, 60);
+    assert.equal(acted.version, 9);
+    assert.equal(acted.historyStart, 0);
+    assert.equal(acted.totalMessages, 151);
+    assert.deepEqual(
+      acted.messages.map((message) => message.sequence),
+      [1, 101, 151],
+    );
+    const reloaded = mergeView(
+      acted,
+      view({
+        epoch: "e2",
+        reset: true,
+        revision: 5,
+        historyStart: 3,
+        totalMessages: 4,
+        messages: [{ type: "user", sequence: 3, revision: 5 }],
+      }),
+    );
+    assert.equal(reloaded.historyStart, 3);
+    assert.deepEqual(
+      reloaded.messages.map((message) => message.sequence),
+      [3],
     );
   });
 });

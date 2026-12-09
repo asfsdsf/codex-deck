@@ -48,6 +48,7 @@ import {
   type AgentConfigOption,
   type AgentConnectionInfo,
   type AgentDescriptor,
+  type AgentHistoryWindow,
   type AgentPermissionRequest,
   type AgentSessionList,
   type AgentSessionStatus,
@@ -376,8 +377,15 @@ class LiveSession {
     this.changed();
   }
 
+  /**
+   * The session for a browser that has the message changes up to `after`;
+   * a negative `after` starts over with the newest messages, as a Codex
+   * session opens (earlier ones come from `history`).
+   */
   view(after: number, images: boolean): AgentSessionView {
     const reset = after < 0;
+    const window = reset ? this.transcript.latestWindow() : null;
+    const changes = reset ? null : this.transcript.changesSince(after);
     return {
       key: this.key,
       agentId: this.process.launch.agentId,
@@ -387,12 +395,12 @@ class LiveSession {
       status: this.status,
       error: this.error,
       epoch: this.epoch,
-      revision: this.transcript.revision,
+      revision: changes?.revision ?? this.transcript.revision,
       version: this.version,
-      messages: reset
-        ? [...this.transcript.messages]
-        : this.transcript.changedSince(after),
+      messages: window?.messages ?? changes?.messages ?? [],
       reset,
+      historyStart: window?.historyStart ?? 0,
+      totalMessages: this.transcript.visibleCount,
       permissions: [...this.permissions.values()].map((item) => item.request),
       autoApprove: this.autoApprove,
       modes: {
@@ -1086,15 +1094,32 @@ export class AgentsRuntime {
     const session = this.session(key);
     const sameEpoch = options.epoch === session.epoch;
     const version = sameEpoch ? (options.version ?? -1) : -1;
+    // A browser still behind on messages (its last update was cut to size)
+    // gets the rest at once.
+    const behind =
+      sameEpoch && (options.revision ?? -1) < session.transcript.revision;
     await session.waitForChange(
       version,
-      Math.min(Math.max(options.waitMs ?? 0, 0), MAX_WAIT_MS),
+      behind ? 0 : Math.min(Math.max(options.waitMs ?? 0, 0), MAX_WAIT_MS),
       signal,
     );
     const current = this.sessions.get(key) ?? session;
     const after =
       current === session && sameEpoch ? (options.revision ?? -1) : -1;
     return current.view(after, current.process.images);
+  }
+
+  /**
+   * The messages of an open session just before `before` (a `sequence`):
+   * the earlier windows a browser loads after the newest ones.
+   */
+  history(key: string, before: number): AgentHistoryWindow {
+    const session = this.session(key);
+    return {
+      epoch: session.epoch,
+      ...session.transcript.windowBefore(before),
+      totalMessages: session.transcript.visibleCount,
+    };
   }
 
   /**
