@@ -166,6 +166,7 @@ export function LlmWorkspace({
   const [sendError, setSendError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [retry, setRetry] = useState(0);
+  const autoOpened = useRef(false);
   const visible = usePageVisibility();
   const wake = useRef<() => void>(() => {});
   const request = useRef<{
@@ -194,6 +195,15 @@ export function LlmWorkspace({
             setList(items);
             setConversation(detail);
             setLoadError("");
+            // Choosing this provider shows its newest conversation, as a
+            // Codex home shows its first session: once, on the first list.
+            if (!autoOpened.current) {
+              autoOpened.current = true;
+              if (isDraft && items[0]) {
+                setId(items[0].id);
+                setIsDraft(false);
+              }
+            }
           }
         } catch (e) {
           if (active) setLoadError(e instanceof Error ? e.message : String(e));
@@ -270,6 +280,7 @@ export function LlmWorkspace({
 
   function select(nextId: string, draft: boolean) {
     if (sending || nextId === id) return;
+    autoOpened.current = true;
     if (leftPane.isMobilePhone) leftPane.onCollapse();
     setId(nextId);
     setIsDraft(draft);
@@ -301,6 +312,7 @@ export function LlmWorkspace({
         requestId: newIdempotencyKey(),
       };
     }
+    autoOpened.current = true;
     setSending(true);
     setSendError("");
     const turn = {

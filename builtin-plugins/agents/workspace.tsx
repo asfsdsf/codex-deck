@@ -65,7 +65,10 @@ import {
 import { catalogEntry } from "./catalog";
 import { usePinnedListIds } from "../../web/hooks/use-pinned-list-ids";
 import { playSessionSettleChime } from "../../web/session-settle-chime";
-import type { SessionPendingRequests } from "../../web/session-list-model";
+import {
+  sortSessionsForList,
+  type SessionPendingRequests,
+} from "../../web/session-list-model";
 import type {
   AgentChoice,
   AgentConfigOption,
@@ -409,6 +412,17 @@ export function AgentWorkspace({
         : items,
     [items, projectFilter],
   );
+  // Choosing this home shows its newest session, as a Codex home does:
+  // once, when the list first loads and nothing was opened meanwhile.
+  const listLoaded = !!list;
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (autoOpened.current || !listLoaded) return;
+    autoOpened.current = true;
+    const first = sortSessionsForList(items, "activity")[0];
+    const target = first && sessions.find((s) => s.sessionId === first.id);
+    if (target && !open && !creating && !byId) void store.openSession(target);
+  }, [listLoaded, items, sessions, open, creating, byId, store]);
   const toolbarCard = useRef<ComposerCardHandle>(null);
   const [showStatus, setShowStatus] = useState(false);
   // Escape closes the Status dialog, as in Codex.
