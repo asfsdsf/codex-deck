@@ -105,6 +105,7 @@ import { ApprovalRequestRenderer } from "./approval-request";
 import { McpAppWidget } from "./mcp-app-widget";
 import { MessageTurnActions } from "./message-turn-actions";
 import { BrowserPageTag } from "./browser-page-chip";
+import { ConversationAudio, ConversationImage } from "../conversation-media";
 import { splitPageContext } from "../../browser-extension/src/page-context";
 import type {
   ConversationTurnAction,
@@ -2142,6 +2143,7 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
       (b) =>
         b.type === "text" ||
         b.type === "image" ||
+        b.type === "audio" ||
         b.type === "image_generation",
     );
   };
@@ -4701,7 +4703,7 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
   ) {
     return wrapSearchableBlock(
       <div className="overflow-hidden rounded-lg border border-zinc-700/45 bg-zinc-950/70">
-        <img
+        <ConversationImage
           src={block.image_url}
           alt="User image"
           className="max-h-[360px] w-auto max-w-full"
@@ -4714,7 +4716,7 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
   if (block.type === "audio" && block.audio_url?.trim()) {
     return wrapSearchableBlock(
       <div className="w-full max-w-md rounded-lg border border-zinc-700/45 bg-zinc-950/70 p-2">
-        <audio
+        <ConversationAudio
           controls
           preload="metadata"
           src={block.audio_url}

@@ -193,7 +193,8 @@ export async function readRemoteConversationSnapshot(
   let fileId: string | undefined;
   do {
     const batch = await remoteClient.requestJson<ConversationMessageWindow>(
-      `/api/conversation/${encodeURIComponent(sessionId)}/messages${beforeSequence ? `?beforeSequence=${beforeSequence}` : ""}`,
+      // A snapshot (export, copy) keeps images and audio inline.
+      `/api/conversation/${encodeURIComponent(sessionId)}/messages?inlineMedia=1${beforeSequence ? `&beforeSequence=${beforeSequence}` : ""}`,
     );
     if (fileId && batch.fileId !== fileId) {
       messages.clear();

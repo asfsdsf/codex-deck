@@ -116,6 +116,7 @@ import {
   readConversationMessageWindow,
   readConversationMessageUpdates,
   readConversationMessageSnapshot,
+  readConversationMedia,
 } from "../conversation-index";
 import {
   ConversationParserState,
@@ -6416,9 +6417,18 @@ export async function ingestConversationLiveEvent(
     await applyConversationLiveEvent(filePath, event, findHistoryRollout);
 }
 
+/**
+ * How messages go to a reader: `mediaByAddress` sends large inline images
+ * and audio as addresses (`getConversationMedia`), for the conversation view.
+ */
+export interface ConversationReadOptions {
+  mediaByAddress?: boolean;
+}
+
 export async function getConversationMessageWindow(
   sessionId: string,
   beforeSequence?: number,
+  options: ConversationReadOptions = {},
 ): Promise<ConversationMessageWindow> {
   const filePath = await findSessionFile(sessionId);
   return filePath
@@ -6426,6 +6436,7 @@ export async function getConversationMessageWindow(
         filePath,
         beforeSequence,
         findHistoryRollout,
+        options.mediaByAddress ? sessionId : undefined,
       )
     : {
         messages: [],
@@ -6440,6 +6451,7 @@ export async function getConversationMessageUpdates(
   sessionId: string,
   fromOffset = 0,
   maxPayloadBytes?: number,
+  options: ConversationReadOptions = {},
 ): Promise<StreamResult> {
   const filePath = await findSessionFile(sessionId);
   return filePath
@@ -6448,8 +6460,27 @@ export async function getConversationMessageUpdates(
         fromOffset,
         maxPayloadBytes,
         findHistoryRollout,
+        options.mediaByAddress ? sessionId : undefined,
       )
     : { messages: [], nextOffset: 0, done: true, totalMessages: 0 };
+}
+
+/** The data URL behind a media address of a session's message, or null. */
+export async function getConversationMedia(
+  sessionId: string,
+  sequence: number,
+  hash: string,
+): Promise<string | null> {
+  const filePath = await findSessionFile(sessionId);
+  return filePath
+    ? readConversationMedia(
+        filePath,
+        sessionId,
+        sequence,
+        hash,
+        findHistoryRollout,
+      )
+    : null;
 }
 
 export async function getConversationRawChunk(

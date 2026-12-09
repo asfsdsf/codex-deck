@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import type { ContentBlock } from "@codex-deck/api";
+import { isConversationMediaRef } from "../../api/conversation-media-refs";
 import { generatedImageDataUrl } from "../../api/generated-images";
 import { getGeneratedImage } from "../api";
+import { useConversationMediaSrc } from "../conversation-media";
 
 export function GeneratedImage({
   block,
@@ -11,13 +13,16 @@ export function GeneratedImage({
   sessionId?: string;
 }) {
   const image = block.generatedImage!;
-  const inline = generatedImageDataUrl(image.result);
+  // A large result comes by address and loads while the card shows.
+  const ref = isConversationMediaRef(image.result) ? image.result : null;
+  const loaded = useConversationMediaSrc(ref ?? "");
+  const inline = ref ? loaded.src : generatedImageDataUrl(image.result);
   const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setPreview(null);
     setError(null);
-    if (inline || !sessionId || !block.id || !image.savedPath) return;
+    if (inline || ref || !sessionId || !block.id || !image.savedPath) return;
     let cancelled = false;
     getGeneratedImage(sessionId, block.id).then(
       (result) => {
@@ -33,7 +38,7 @@ export function GeneratedImage({
     return () => {
       cancelled = true;
     };
-  }, [inline, sessionId, block.id, image.savedPath]);
+  }, [inline, ref, sessionId, block.id, image.savedPath]);
   const source = inline ?? preview;
   const [imageLink, setImageLink] = useState<{
     source: string;
@@ -92,7 +97,8 @@ export function GeneratedImage({
         </a>
       ) : (
         <p className="px-3 pb-3 text-xs text-zinc-400">
-          {error ??
+          {(ref ? (loaded.error ?? "Loading image…") : null) ??
+            error ??
             (image.savedPath && sessionId
               ? "Loading image…"
               : image.fileId

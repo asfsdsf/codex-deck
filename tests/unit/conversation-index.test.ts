@@ -4,6 +4,7 @@ import { appendFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   applyConversationLiveEvent,
+  readConversationMedia,
   readConversationMessageWindow,
   readConversationMessageUpdates,
   readConversationMessageSnapshot,
@@ -13,6 +14,7 @@ import {
   ConversationParserState,
   parseConversationTextChunk,
 } from "../../api/conversation-parser";
+import { isConversationMediaRef } from "../../api/conversation-media-refs";
 import {
   createTempCodexDir,
   eventMsgLine,
@@ -369,6 +371,160 @@ test("replacement and truncation reset the numbered generation", async () => {
       (await readConversationMessageWindow(path)).messages[0].sequence,
       1,
     );
+  } finally {
+    clearConversationIndexes(path);
+    await cleanup();
+  }
+});
+
+/** A PNG data URL of about `size` characters (content is never decoded). */
+function pngDataUrl(size: number, fill = "A"): string {
+  return `data:image/png;base64,${fill.repeat(size)}`;
+}
+
+function toolWithImages(callId: string, parts: unknown[]): string[] {
+  return [
+    line(
+      responseItemRawLine({
+        type: "function_call",
+        call_id: callId,
+        name: "exec_command",
+        arguments: "{}",
+      }),
+    ),
+    line(
+      responseItemRawLine({
+        type: "function_call_output",
+        call_id: callId,
+        output: parts,
+      }),
+    ),
+  ];
+}
+
+test("large inline media goes to the conversation view by address", async () => {
+  const { rootDir, cleanup } = await createTempCodexDir("media-by-address");
+  const path = join(rootDir, "session.jsonl");
+  const screenshot = pngDataUrl(200_000);
+  const icon = pngDataUrl(100);
+  const svg = `data:image/svg+xml;base64,${"B".repeat(10_000)}`;
+  const pasted = pngDataUrl(50_000, "C");
+  const generated = "D".repeat(30_000);
+  try {
+    await writeFile(
+      path,
+      [
+        line(
+          responseItemRawLine({
+            type: "message",
+            role: "user",
+            content: [
+              { type: "input_text", text: "look" },
+              { type: "input_image", image_url: pasted },
+            ],
+          }),
+        ),
+        ...toolWithImages("call-1", [
+          { type: "input_text", text: "shot" },
+          { type: "input_image", image_url: screenshot },
+          { type: "input_image", image_url: icon },
+          { type: "input_image", image_url: svg },
+        ]),
+        line(
+          responseItemRawLine({
+            type: "image_generation_call",
+            id: "ig-1",
+            status: "completed",
+            result: generated,
+          }),
+        ),
+      ].join(""),
+    );
+    const window = await readConversationMessageWindow(
+      path,
+      undefined,
+      undefined,
+      "session-1",
+    );
+    const text = JSON.stringify(window.messages);
+    assert.ok(!text.includes(screenshot) && !text.includes(pasted));
+    assert.ok(!text.includes(generated));
+    // Small images and SVG stay inline.
+    assert.ok(text.includes(icon) && text.includes(svg));
+    const refs = [
+      ...text.matchAll(/\/api\/conversation\/[^"]+\/media\/[^"]+/g),
+    ].map((match) => match[0]);
+    assert.equal(refs.length, 3);
+    assert.ok(refs.every(isConversationMediaRef));
+    assert.ok(
+      refs.every((ref) => ref.startsWith("/api/conversation/session-1/")),
+    );
+
+    // Each address finds its data again, even from another sequence.
+    const lookup = async (ref: string, sequence?: number) => {
+      const [, hash, at] = ref.match(/\/media\/([0-9a-f]+)\?sequence=(\d+)/)!;
+      return readConversationMedia(
+        path,
+        "session-1",
+        sequence ?? Number(at),
+        hash,
+      );
+    };
+    const found = await Promise.all(refs.map((ref) => lookup(ref)));
+    assert.deepEqual(
+      new Set(found),
+      new Set([pasted, screenshot, `data:image/png;base64,${generated}`]),
+    );
+    assert.equal(await lookup(refs[1], 1), found[1]);
+    assert.equal(
+      await readConversationMedia(path, "session-1", 1, "0".repeat(32)),
+      null,
+    );
+
+    // Updates carry addresses too; other readers keep the data inline.
+    const updates = await readConversationMessageUpdates(
+      path,
+      0,
+      undefined,
+      undefined,
+      "session-1",
+    );
+    assert.ok(!JSON.stringify(updates.messages).includes(screenshot));
+    const inline = await readConversationMessageUpdates(path, 0);
+    assert.ok(JSON.stringify(inline.messages).includes(pasted));
+    assert.ok(
+      JSON.stringify(await readConversationMessageSnapshot(path)).includes(
+        screenshot,
+      ),
+    );
+  } finally {
+    clearConversationIndexes(path);
+    await cleanup();
+  }
+});
+
+test("windows are sized by what is sent, so media by address fits more messages", async () => {
+  const { rootDir, cleanup } = await createTempCodexDir("media-window-size");
+  const path = join(rootDir, "session.jsonl");
+  try {
+    await writeFile(
+      path,
+      Array.from({ length: 6 }, (_, i) =>
+        toolWithImages(`call-${i}`, [
+          { type: "input_image", image_url: pngDataUrl(100_000, String(i)) },
+        ]).join(""),
+      ).join(""),
+    );
+    const inline = await readConversationMessageWindow(path);
+    assert.equal(inline.messages.length, 1);
+    const byAddress = await readConversationMessageWindow(
+      path,
+      undefined,
+      undefined,
+      "session-1",
+    );
+    assert.equal(byAddress.messages.length, 6);
+    assert.equal(byAddress.historyStartSequence, 0);
   } finally {
     clearConversationIndexes(path);
     await cleanup();

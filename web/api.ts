@@ -2224,6 +2224,19 @@ export async function uploadWorkspaceFile(
   );
 }
 
+/**
+ * An image or audio item a message sent by address, as a data URL: how the
+ * remote relay carries it (locally the page loads the address itself).
+ */
+export async function getConversationMediaDataUrl(
+  ref: string,
+): Promise<string> {
+  const { dataUrl } = await requestJson<{ dataUrl: string }>(
+    `${ref}&format=json`,
+  );
+  return dataUrl;
+}
+
 export async function getGeneratedImage(
   sessionId: string,
   itemId: string,

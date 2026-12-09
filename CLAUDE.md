@@ -133,6 +133,7 @@ For remote-server work tracked in `docs/SERVER_IMPLEMENTATION.md`, preserve the 
 - Interactive mode requires the `codex` binary on PATH (or set `CODEX_CLI_PATH` env var).
 - SSE is used for real-time updates: session list changes and live conversation streaming.
 - The Vite dev server proxies API requests to the backend, so both servers must run during development.
+- **Conversation media go by address**: In what the conversation view loads (`/api/conversation/:id/messages` windows, `/updates`, the numbered stream), large inline images and audio are replaced by `/api/conversation/:id/media/<hash>?sequence=N` (`api/conversation-media-refs.ts`), so a page holds no session's media until a card showing them is open. Render message media through `ConversationImage`/`ConversationAudio` (`web/conversation-media.tsx`), which load the address directly locally and through the relay (a refcounted blob URL) remotely. Full snapshots (`/api/conversation/:id`, and `?inlineMedia=1` on `/messages`) stay inline for export and copy.
 - **Fix dangling is manual-only**: The "Fix dangling" feature (`fixDanglingTurns`) appends synthetic completions to session files and must only be triggered by the user clicking the "Fix dangling" button. It must never be called automatically by server-side polling, thread-state fallback, or any background logic.
 - Use these terms consistently in remote-server work:
   - `cli`: the codex-deck daemon/process running next to Codex on the local machine

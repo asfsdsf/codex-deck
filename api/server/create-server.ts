@@ -75,6 +75,7 @@ import {
   getConversationRawWindow,
   getConversationMessageWindow,
   getConversationMessageUpdates,
+  getConversationMedia,
   ingestConversationLiveEvent,
   getConversationStream,
   editConversationMessage,
@@ -4697,6 +4698,8 @@ export function createServer(options: ServerOptions) {
     }
   });
 
+  // The conversation view gets large inline images and audio by address
+  // and loads each when shown; `inlineMedia=1` keeps them (snapshots).
   app.get("/api/conversation/:id/messages", async (c) => {
     ensureAppServerEventSourceSubscribed();
     const before = Number(c.req.query("beforeSequence"));
@@ -4704,6 +4707,7 @@ export function createServer(options: ServerOptions) {
       await getConversationMessageWindow(
         c.req.param("id"),
         Number.isFinite(before) && before > 0 ? before : undefined,
+        { mediaByAddress: c.req.query("inlineMedia") !== "1" },
       ),
     );
   });
@@ -4715,8 +4719,37 @@ export function createServer(options: ServerOptions) {
       await getConversationMessageUpdates(
         c.req.param("id"),
         Number.isFinite(offset) && offset > 0 ? offset : 0,
+        undefined,
+        { mediaByAddress: true },
       ),
     );
+  });
+
+  /**
+   * One image or audio item a message sent by address. The bytes, cached
+   * for good (the address names its content); `format=json` answers
+   * `{ dataUrl }` for the remote relay, which carries JSON only.
+   */
+  app.get("/api/conversation/:id/media/:hash", async (c) => {
+    const hash = c.req.param("hash");
+    const sequence = Number(c.req.query("sequence"));
+    if (!/^[0-9a-f]{32}$/.test(hash) || !Number.isInteger(sequence))
+      return c.json({ error: "Invalid media address" }, 400);
+    const dataUrl = await getConversationMedia(
+      c.req.param("id"),
+      sequence,
+      hash,
+    );
+    if (!dataUrl) return c.json({ error: "Media not found" }, 404);
+    if (c.req.query("format") === "json") return c.json({ dataUrl });
+    const comma = dataUrl.indexOf(",");
+    const mimeType = dataUrl.slice(5, dataUrl.indexOf(";"));
+    return c.body(Buffer.from(dataUrl.slice(comma + 1), "base64"), 200, {
+      "Content-Type": mimeType,
+      "Cache-Control": "private, max-age=31536000, immutable",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+    });
   });
 
   app.get("/api/conversation/:id/window", async (c) => {
@@ -4786,6 +4819,7 @@ export function createServer(options: ServerOptions) {
                 sessionId,
                 offset,
                 DEFAULT_CONVERSATION_STREAM_BATCH_MAX_BYTES,
+                { mediaByAddress: true },
               )
             : getConversationStream(sessionId, offset, {
                 maxPayloadBytes: DEFAULT_CONVERSATION_STREAM_BATCH_MAX_BYTES,

@@ -78,6 +78,30 @@ function renderMessageBlock(
   );
 }
 
+test("MessageBlock shows a user message's image and audio, by address too", () => {
+  const ref = (n: string) =>
+    `/api/conversation/s1/media/${n.repeat(32)}?sequence=1`;
+  const html = renderMessageBlock({
+    type: "user",
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text: "listen" },
+        { type: "image", image_url: ref("a") },
+        { type: "audio", audio_url: ref("b") },
+      ],
+    },
+  });
+  assert.match(
+    html,
+    /<img[^>]*src="\/api\/conversation\/s1\/media\/a{32}\?sequence=1"/,
+  );
+  assert.match(
+    html,
+    /<audio[^>]*src="\/api\/conversation\/s1\/media\/b{32}\?sequence=1"/,
+  );
+});
+
 test("MessageBlock renders <skill> payloads with skill card header and preview", () => {
   const message: ConversationMessage = {
     type: "user",

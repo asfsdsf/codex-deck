@@ -24,6 +24,7 @@ import xmlLanguage from "highlight.js/lib/languages/xml";
 import yamlLanguage from "highlight.js/lib/languages/yaml";
 import { getPathBaseName } from "../../path-utils";
 import { parseRgOutputLine } from "./rg-parser";
+import { ConversationImage } from "../../conversation-media";
 
 interface FunctionToolResultRendererProps {
   toolName: string;
@@ -985,10 +986,11 @@ function RichContentRenderer(props: {
                 <span className="text-xs font-medium text-zinc-300">Image</span>
               </div>
               <div className="flex items-center justify-center bg-zinc-950 p-3">
-                <img
+                <ConversationImage
                   src={part.image_url}
                   alt={`Tool result ${index + 1}`}
                   className="max-h-[420px] w-auto max-w-full rounded-md"
+                  loading="lazy"
                 />
               </div>
             </div>

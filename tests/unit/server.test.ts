@@ -8438,3 +8438,72 @@ test("terminal routes report a missing working directory as a bad request", asyn
     await cleanup();
   }
 });
+
+test("conversation media goes by address and loads on its own route", async () => {
+  const { rootDir, sessionsDir, cleanup } =
+    await createTempCodexDir("server-media");
+  const server = createServer({ port: 13191, codexDir: rootDir, open: false });
+  const bytes = Buffer.alloc(30_000, 7);
+  const dataUrl = `data:image/png;base64,${bytes.toString("base64")}`;
+  try {
+    await writeSessionFile(sessionsDir, `${SESSION_ID}.jsonl`, [
+      responseItemRawLine({
+        type: "function_call",
+        call_id: "call-1",
+        name: "exec_command",
+        arguments: "{}",
+      }),
+      responseItemRawLine({
+        type: "function_call_output",
+        call_id: "call-1",
+        output: [{ type: "input_image", image_url: dataUrl }],
+      }),
+    ]);
+    await loadStorage();
+    const window = await requestJson(
+      server,
+      `/api/conversation/${SESSION_ID}/messages`,
+    );
+    const text = JSON.stringify(window.body);
+    assert.ok(!text.includes(dataUrl));
+    const ref = text.match(/\/api\/conversation\/[^"]+\/media\/[^"]+/)?.[0];
+    assert.ok(ref, "the window should carry a media address");
+
+    const image = await requestApp(server, ref);
+    assert.equal(image.status, 200);
+    assert.equal(image.headers.get("content-type"), "image/png");
+    assert.match(image.headers.get("cache-control") ?? "", /immutable/);
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
+
+    const json = await requestJson(server, `${ref}&format=json`);
+    assert.deepEqual(json.body, { dataUrl });
+
+    const inline = await requestJson(
+      server,
+      `/api/conversation/${SESSION_ID}/messages?inlineMedia=1`,
+    );
+    assert.ok(JSON.stringify(inline.body).includes(dataUrl));
+
+    assert.equal(
+      (
+        await requestApp(
+          server,
+          `/api/conversation/${SESSION_ID}/media/${"0".repeat(32)}?sequence=1`,
+        )
+      ).status,
+      404,
+    );
+    assert.equal(
+      (
+        await requestApp(
+          server,
+          `/api/conversation/${SESSION_ID}/media/not-a-hash?sequence=1`,
+        )
+      ).status,
+      400,
+    );
+  } finally {
+    await server.stop();
+    await cleanup();
+  }
+});
