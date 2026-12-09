@@ -15155,6 +15155,10 @@ export default function CodexDeckApp() {
                 onViewModeChange={setConversationViewMode}
               >
                 <SessionView
+                  // A new instance per session: memoized callbacks keep the
+                  // render that made them, so a reused instance would keep
+                  // every earlier session's messages alive.
+                  key={selectedSession}
                   ref={sessionViewRef}
                   sessionId={selectedSession}
                   projectPath={selectedSessionData?.project ?? null}

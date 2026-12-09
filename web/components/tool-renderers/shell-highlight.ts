@@ -31,6 +31,9 @@ const SHIKI_THEME_BY_RESOLVED_THEME: Record<
 
 let highlighterPromise: ReturnType<typeof getSingletonHighlighter> | null =
   null;
+// The most recently used highlights, so a page left open for days does not
+// keep every command and JSON block it ever showed.
+const MAX_CACHED_HIGHLIGHTS = 300;
 const highlightedCodeCache = new Map<string, Promise<string>>();
 
 function extractCodeInnerHtml(html: string): string {
@@ -49,7 +52,10 @@ async function highlightCodeHtml(
 
   const cacheKey = `${theme}\u0000${language}\u0000${code}`;
   let cached = highlightedCodeCache.get(cacheKey);
-  if (!cached) {
+  if (cached) {
+    highlightedCodeCache.delete(cacheKey);
+    highlightedCodeCache.set(cacheKey, cached);
+  } else {
     cached = (async () => {
       try {
         if (!highlighterPromise) {
@@ -69,6 +75,11 @@ async function highlightCodeHtml(
       }
     })();
     highlightedCodeCache.set(cacheKey, cached);
+    while (highlightedCodeCache.size > MAX_CACHED_HIGHLIGHTS) {
+      const oldest = highlightedCodeCache.keys().next().value;
+      if (oldest === undefined) break;
+      highlightedCodeCache.delete(oldest);
+    }
   }
 
   return cached;
