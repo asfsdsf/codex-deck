@@ -366,6 +366,8 @@ import {
 } from "../api";
 import {
   MAIN_CODEX_HOME_ID,
+  codexHomeIdFromHash,
+  hrefWithCodexHome,
   isNonCodexOriginId,
   setActiveCodexHomeId,
 } from "../codex-home-scope";
@@ -1375,8 +1377,16 @@ export default function CodexDeckApp() {
   const [codexHomes, setCodexHomes] = useState<CodexHomeDescriptor[]>([]);
   // The Agents built-in runs in the main home (its agents are in the list).
   const [agentsEnabled, setAgentsEnabled] = useState(false);
+  // The address names the home (`/#work`), so a reload stays in it. An
+  // unknown or unavailable one falls back to the main home once the list of
+  // homes has loaded.
+  const [initialCodexHomeId] = useState(() => {
+    const homeId = codexHomeIdFromHash(window.location.hash);
+    setActiveCodexHomeId(homeId);
+    return homeId;
+  });
   const [selectedCodexHomeId, setSelectedCodexHomeId] =
-    useState(MAIN_CODEX_HOME_ID);
+    useState(initialCodexHomeId);
   const [codexHomesLoading, setCodexHomesLoading] = useState(true);
   const [codexHomesError, setCodexHomesError] = useState<string | null>(null);
   const [remoteLatencyLoggingEnabled, setRemoteLatencyLoggingEnabledState] =
@@ -1624,7 +1634,7 @@ export default function CodexDeckApp() {
   >([]);
   const [sessionModeById, setSessionModeById] = useState<
     Record<string, CollaborationModeKey>
-  >(() => loadSessionModeMap(MAIN_CODEX_HOME_ID));
+  >(() => loadSessionModeMap(initialCodexHomeId));
   const [selectedModeKey, setSelectedModeKey] =
     useState<CollaborationModeKey>(DEFAULT_MODE_KEY);
   const [selectedModelId, setSelectedModelId] = useState("");
@@ -1634,7 +1644,7 @@ export default function CodexDeckApp() {
   >("");
   const [messageHistoryBySession, setMessageHistoryBySession] = useState<
     Record<string, string[]>
-  >(() => loadMessageHistoryMap(MAIN_CODEX_HOME_ID));
+  >(() => loadMessageHistoryMap(initialCodexHomeId));
   const [pendingUserMessagesBySession, setPendingUserMessagesBySession] =
     useState<Record<string, PendingUserMessage[]>>({});
   const [newSessionCwdState, setNewSessionCwdState] =
@@ -1646,7 +1656,7 @@ export default function CodexDeckApp() {
   const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
   const [trackedSessionStatuses, setTrackedSessionStatuses] =
     useState<TrackedSessionStatusMap>(() =>
-      readTrackedSessionStatuses(undefined, MAIN_CODEX_HOME_ID),
+      readTrackedSessionStatuses(undefined, initialCodexHomeId),
     );
   const [pinnedSessionIds, handleToggleSessionPin] = usePinnedListIds(
     "session",
@@ -2542,6 +2552,33 @@ export default function CodexDeckApp() {
     [codexHomes, resetHomeBrowsingState, selectedCodexHomeId],
   );
 
+  // Keep the address naming the selected home. It replaces the history entry,
+  // so switching homes does not fill the back button.
+  useEffect(() => {
+    const href = hrefWithCodexHome(window.location.href, selectedCodexHomeId);
+    if (href !== window.location.href)
+      window.history.replaceState(window.history.state, "", href);
+  }, [selectedCodexHomeId]);
+  // An address edited by hand (or a followed `#home` link) switches the home;
+  // one that names no available home is put back.
+  useEffect(() => {
+    const handleHashChange = () => {
+      const homeId = codexHomeIdFromHash(window.location.hash);
+      if (homeId === selectedCodexHomeId) return;
+      if (codexHomes.some((home) => home.id === homeId && home.available)) {
+        resetHomeBrowsingState(homeId);
+        return;
+      }
+      window.history.replaceState(
+        window.history.state,
+        "",
+        hrefWithCodexHome(window.location.href, selectedCodexHomeId),
+      );
+    };
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, [codexHomes, resetHomeBrowsingState, selectedCodexHomeId]);
+
   useEffect(() => {
     if (
       connectionMode !== "remote" ||
@@ -2567,7 +2604,9 @@ export default function CodexDeckApp() {
         }
         setRemoteMachines(machines);
         setSelectedRemoteMachine(getSelectedRemoteMachineId());
-        resetRemoteBrowsingState();
+        // A restored login comes back to the machine it had, so the home the
+        // address names is still the one to show.
+        resetHomeBrowsingState(codexHomeIdFromHash(window.location.hash));
       })
       .catch((error) => {
         if (cancelled) {
@@ -2593,7 +2632,7 @@ export default function CodexDeckApp() {
     remoteAutoRestoreServerUrl,
     resolvedRemoteServerUrl,
     remoteTrustPins,
-    resetRemoteBrowsingState,
+    resetHomeBrowsingState,
   ]);
 
   const showCommandNoticeForDuration = useCallback(

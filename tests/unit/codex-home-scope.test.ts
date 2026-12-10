@@ -13,6 +13,8 @@ import {
 import { requestJson } from "../../web/transport";
 import {
   addCodexHomeToApiUrl,
+  codexHomeIdFromHash,
+  hrefWithCodexHome,
   setActiveCodexHomeId,
 } from "../../web/codex-home-scope";
 import { RemoteClient } from "../../web/remote-client";
@@ -160,4 +162,28 @@ test("remote requests preserve the selected Codex home in the relay path", async
     path: "/api/projects?archived=false&codexHome=work",
     body: undefined,
   });
+});
+
+test("codexHomeIdFromHash reads the home a page address names", () => {
+  assert.equal(codexHomeIdFromHash(""), "main");
+  assert.equal(codexHomeIdFromHash("#"), "main");
+  assert.equal(codexHomeIdFromHash("#work"), "work");
+  assert.equal(codexHomeIdFromHash("#llm:openai"), "llm:openai");
+  assert.equal(codexHomeIdFromHash("#llm%3Aopen%20ai"), "llm:open ai");
+  assert.equal(codexHomeIdFromHash("#50%"), "50%");
+});
+
+test("hrefWithCodexHome names the home in the fragment and keeps the rest", () => {
+  const base = "http://localhost:12001/?embed=1";
+  assert.equal(hrefWithCodexHome(base, "work"), `${base}#work`);
+  assert.equal(hrefWithCodexHome(`${base}#work`, "main"), base);
+  assert.equal(hrefWithCodexHome(`${base}#work`, ""), base);
+  assert.equal(
+    hrefWithCodexHome(`${base}#work`, "llm:open ai"),
+    `${base}#llm:open%20ai`,
+  );
+  assert.equal(
+    codexHomeIdFromHash(new URL(hrefWithCodexHome(base, "a#b/c?d")).hash),
+    "a#b/c?d",
+  );
 });

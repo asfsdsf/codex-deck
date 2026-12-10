@@ -39,3 +39,28 @@ export function addCodexHomeToApiUrl(
     parsed.searchParams.set("codexHome", normalizedHomeId);
   return `${parsed.pathname}${parsed.search}`;
 }
+
+/**
+ * The home, chat provider or agent a page address names in its fragment
+ * (`/#work`, `/#llm:openai`); the main home when it names none.
+ */
+export function codexHomeIdFromHash(hash: string): string {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    // A fragment that is not valid percent-encoding is read as written.
+  }
+  return decoded.trim() || MAIN_CODEX_HOME_ID;
+}
+
+/** `href` with its fragment naming `homeId`; the main home leaves none. */
+export function hrefWithCodexHome(href: string, homeId: string): string {
+  const hashStart = href.indexOf("#");
+  const base = hashStart === -1 ? href : href.slice(0, hashStart);
+  const normalized = homeId.trim();
+  if (!normalized || normalized === MAIN_CODEX_HOME_ID) return base;
+  // A colon is legal in a fragment and keeps `llm:` and `agent:` ids readable.
+  return `${base}#${encodeURIComponent(normalized).replace(/%3A/gi, ":")}`;
+}
