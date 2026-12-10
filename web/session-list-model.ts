@@ -10,8 +10,12 @@ export type SessionListShow =
   | "draft"
   | "failed";
 export type SessionListDensity = "compact" | "comfortable";
-/** Which left-pane list: Codex sessions, terminals or workflows. */
-export type SessionListKind = "session" | "terminal" | "workflow";
+/** Which left-pane list: Codex sessions, chat conversations, terminals or workflows. */
+export type SessionListKind =
+  | "session"
+  | "conversation"
+  | "terminal"
+  | "workflow";
 
 export interface SessionListViewOptions {
   groupBy: SessionListGroupBy;
@@ -40,6 +44,7 @@ export interface SessionListKindSpec {
   viewStorageKey: string;
   collapsedStorageKey: string;
   pinsStorageKey: string;
+  defaultGroupBy?: SessionListGroupBy;
   /** Sort choices, the default first; with one the choice is not offered. */
   sortBy: readonly SessionListSortBy[];
   /** Show filters, "all" first; with only "all" the filter is not offered. */
@@ -57,6 +62,15 @@ export const SESSION_LIST_KINDS: Record<SessionListKind, SessionListKindSpec> =
       sortBy: ["activity", "created"],
       show: ["all", "unread", "running", "waiting"],
       sideChats: true,
+    },
+    conversation: {
+      viewStorageKey: "codex-deck:conversation-list-view:v1",
+      collapsedStorageKey: "codex-deck:conversation-list-collapsed:v1",
+      pinsStorageKey: "codex-deck:conversation-pins:v1",
+      defaultGroupBy: "none",
+      sortBy: ["activity"],
+      show: ["all"],
+      sideChats: false,
     },
     // A terminal only knows when it started.
     terminal: {
@@ -92,6 +106,7 @@ export function getDefaultSessionListViewOptions(
 ): SessionListViewOptions {
   return {
     ...DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+    groupBy: SESSION_LIST_KINDS[kind].defaultGroupBy ?? "project",
     sortBy: SESSION_LIST_KINDS[kind].sortBy[0],
   };
 }

@@ -126,6 +126,26 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
     await settings.getByRole("button", { name: "Close settings" }).click();
     await selector.click();
     await page.getByRole("menuitemradio", { name: /Test provider/ }).click();
+    const history = page.getByRole("navigation", {
+      name: "Conversation history",
+    });
+    await expect(history.locator(".session-list-surface")).toBeVisible();
+    await expect(
+      history.getByRole("textbox", { name: "Search conversations" }),
+    ).toBeVisible();
+    const newConversation = history.getByRole("button", {
+      name: "New conversation",
+      exact: true,
+    });
+    await expect(newConversation).toHaveClass(/bg-zinc-100/);
+    await expect(
+      history.getByRole("button", { name: "View options" }),
+    ).toBeVisible();
+    await history.getByRole("button", { name: "View options" }).click();
+    await expect(
+      page.getByRole("dialog", { name: "Conversation list view options" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
     const right = page.getByRole("complementary", { name: "Right pane" });
     const expandRight = page.getByRole("button", {
       name: "Expand right pane",

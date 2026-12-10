@@ -60,6 +60,7 @@ const SORT_LABELS: Record<SessionListSortBy, string> = {
 
 const KIND_NOUNS: Record<SessionListKind, string> = {
   session: "Session",
+  conversation: "Conversation",
   terminal: "Terminal",
   workflow: "Workflow",
 };

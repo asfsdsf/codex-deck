@@ -9,6 +9,7 @@ import {
   buildSessionListGroups,
   countPendingRequests,
   formatCompactRelativeTime,
+  getDefaultSessionListViewOptions,
   getGroupVisibleCount,
   getProjectGroupLabels,
   getSessionDateBucket,
@@ -322,6 +323,22 @@ test("terminal and workflow lists keep their own view options, groups and pins",
   );
   assert.equal(getSessionPinsStorageKey("main"), getSessionPinsStorageKey());
   assert.match(getSessionPinsStorageKey("work", "workflow"), /:work$/);
+});
+
+test("chat conversation lists have independent settings and default to no grouping", () => {
+  assert.deepEqual(getDefaultSessionListViewOptions("conversation"), {
+    ...DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+    groupBy: "none",
+    sortBy: "activity",
+  });
+  assert.notEqual(
+    SESSION_LIST_KINDS.conversation.viewStorageKey,
+    SESSION_LIST_KINDS.session.viewStorageKey,
+  );
+  assert.notEqual(
+    getSessionPinsStorageKey("llm:provider", "conversation"),
+    getSessionPinsStorageKey("llm:provider", "session"),
+  );
 });
 
 test("draft and failed rows match their show filters", () => {

@@ -7,8 +7,11 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { MessageSquarePlus } from "lucide-react";
+import { Plus } from "lucide-react";
 import LeftPane from "../../builtin-plugins/left-pane/left-pane";
+import SessionList, {
+  type SessionListItem,
+} from "../../builtin-plugins/sessions/session-list";
 import type {
   CodexHomeDescriptor,
   CodexModelOption,
@@ -38,6 +41,7 @@ import {
   resolveConversationHoverSettings,
 } from "../../api/conversation-hover-settings";
 import { newIdempotencyKey } from "../codex-projects-view";
+import { usePinnedListIds } from "../hooks/use-pinned-list-ids";
 
 function newConversationId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -105,6 +109,11 @@ export function LlmWorkspace({
     "/api/codex-homes/providers/" +
     encodeURIComponent(provider.id.slice("llm:".length));
   const [list, setList] = useState<LlmConversationSummary[]>([]);
+  const [pinnedIds, togglePinnedId] = usePinnedListIds(
+    "conversation",
+    provider.id,
+  );
+  const [listLoaded, setListLoaded] = useState(false);
   const [id, setId] = useState(newConversationId);
   const [isDraft, setIsDraft] = useState(true);
   const [conversation, setConversation] = useState<LlmConversation | null>(
@@ -193,6 +202,7 @@ export function LlmWorkspace({
           ]);
           if (active) {
             setList(items);
+            setListLoaded(true);
             setConversation(detail);
             setLoadError("");
             // Choosing this provider shows its newest conversation, as a
@@ -206,7 +216,10 @@ export function LlmWorkspace({
             }
           }
         } catch (e) {
-          if (active) setLoadError(e instanceof Error ? e.message : String(e));
+          if (active) {
+            setListLoaded(true);
+            setLoadError(e instanceof Error ? e.message : String(e));
+          }
         }
       },
       remote ? 3000 : 60_000,
@@ -277,6 +290,16 @@ export function LlmWorkspace({
     }
     return result;
   }, [conversation, id]);
+  const listItems = useMemo<SessionListItem[]>(
+    () =>
+      list.map((item) => ({
+        id: item.id,
+        display: item.title,
+        projectName: "",
+        timestamp: item.updatedAt,
+      })),
+    [list],
+  );
 
   function select(nextId: string, draft: boolean) {
     if (sending || nextId === id) return;
@@ -352,7 +375,6 @@ export function LlmWorkspace({
       setSending(false);
     }
   }
-  const { collapsed } = leftPane;
   const newConversation = (
     <button
       type="button"
@@ -360,38 +382,42 @@ export function LlmWorkspace({
       title="New conversation"
       onClick={() => select(newConversationId(), true)}
       disabled={sending}
-      className={
-        collapsed
-          ? "flex h-9 w-full items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-800"
-          : "flex w-full items-center gap-2 rounded-lg border border-zinc-700 px-3 py-2 text-sm hover:bg-zinc-800"
-      }
+      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-zinc-100 px-2 text-[12px] font-medium text-zinc-950 transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 disabled:cursor-wait disabled:opacity-60 pointer-coarse:h-9"
     >
-      <MessageSquarePlus size={16} />
-      {!collapsed && "New conversation"}
+      <Plus className="h-3.5 w-3.5" strokeWidth={2.25} aria-hidden="true" />
+      <span className="@max-[15rem]:hidden">New</span>
+    </button>
+  );
+  const newConversationRail = (
+    <button
+      type="button"
+      aria-label="New conversation"
+      title="New conversation"
+      onClick={() => select(newConversationId(), true)}
+      disabled={sending}
+      className="flex h-9 w-full items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <Plus className="h-4 w-4" strokeWidth={2.25} aria-hidden="true" />
     </button>
   );
   return (
     <>
-      <LeftPane
-        {...leftPane}
-        controls={newConversation}
-        railActions={newConversation}
-      >
-        <nav
-          aria-label="Conversation history"
-          className="h-full space-y-1 overflow-y-auto px-2"
-        >
-          {list.map((item) => (
-            <button
-              key={item.id}
-              aria-current={item.id === id}
-              disabled={sending}
-              onClick={() => select(item.id, false)}
-              className="block w-full truncate rounded px-3 py-2 text-left text-sm text-zinc-300 hover:bg-zinc-800 aria-[current=true]:bg-zinc-800"
-            >
-              {item.title}
-            </button>
-          ))}
+      <LeftPane {...leftPane} railActions={newConversationRail}>
+        <nav aria-label="Conversation history" className="h-full min-h-0">
+          <SessionList
+            kind="conversation"
+            sessions={listItems}
+            selectedSession={isDraft ? null : id}
+            onSelectSession={(nextId) => select(nextId, false)}
+            enableViewOptions
+            pinnedSessionIds={pinnedIds}
+            onTogglePin={togglePinnedId}
+            loading={!listLoaded}
+            emptyLabel="No conversations yet"
+            countLabel="conversation"
+            searchPlaceholder="Search conversations..."
+            toolbarActions={newConversation}
+          />
         </nav>
       </LeftPane>
       <main className="pane-main flex min-h-0 min-w-0 flex-1 flex-col">
