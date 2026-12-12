@@ -20,6 +20,8 @@
  * - MOCK_ACP_STEER=reject: a prompt sent while one runs is refused ("another
  *   turn is already in progress"); otherwise it ends the running work, which
  *   answers end_turn, and runs next (as Antigravity does)
+ * - MOCK_ACP_NEW_FAIL_FILE: while this file exists, session/new takes 300 ms
+ *   and fails with "Internal error", the file's text as `data.details`
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -310,8 +312,15 @@ const handlers = {
     authed = true;
     return {};
   },
-  "session/new": ({ cwd }) => {
+  "session/new": async ({ cwd }) => {
     needAuth();
+    const failFile = process.env.MOCK_ACP_NEW_FAIL_FILE;
+    if (failFile && existsSync(failFile)) {
+      await sleep(300);
+      throw Object.assign(new Error("Internal error"), {
+        data: { details: readFileSync(failFile, "utf8") },
+      });
+    }
     const sessionId = `mock-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const session = {
       sessionId,
@@ -444,7 +453,11 @@ process.stdin.on("data", (chunk) => {
         (error) =>
           send({
             id: message.id,
-            error: { code: error.code ?? -32603, message: error.message },
+            error: {
+              code: error.code ?? -32603,
+              message: error.message,
+              ...(error.data ? { data: error.data } : {}),
+            },
           }),
       );
   }

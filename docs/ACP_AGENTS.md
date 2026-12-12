@@ -164,6 +164,26 @@ agents use their own tools), serves every session of that home, and stops
 after ten idle minutes. Settings that change how it starts restart it once
 no turn runs.
 
+- **Run status.** A button left of the home picker shows whether the selected
+  agent home can be used. Green: its process runs and the last session it was
+  asked for opened. Red: the process does not run (never started, stopped
+  after sitting idle, exited, or failed to start), or it runs but the last
+  session did not open; the tooltip gives the reason. A spinning amber ring:
+  the process is starting, or it is creating or loading a session. Some
+  agents start a program of their own for each session (the Claude adapter
+  starts Claude Code), so a running process does not mean sessions open.
+  Clicking a red button of a process that does not run starts it (`connect`).
+  The page asks the read-only `status` method (`runStatus` in `runtime.ts`,
+  which never starts the agent or counts as use) every 3 s, every 0.8 s
+  while starting or opening, and right after its own requests, only while
+  the page is visible, so every page and remote browser shows the same state
+  (`useAgentRunStatus`, `builtin-plugins/agents/run-status.ts`). Only the
+  agent's own failures turn it red, not a sign-in it wants or a session that
+  is gone. A chat provider and an available Codex home are always green:
+  neither has a process the user starts.
+- **Error details.** An agent's error is shown with its `data.details` when
+  it has them ("Internal error: <the failed program's output>").
+
 - **Live updates** are long polls (`watch`, at most 20 s, coalesced to one
   answer per 60 ms of streaming), the same locally and through the remote
   relay. An answer holds at most 128 KB of changed messages; its `revision`

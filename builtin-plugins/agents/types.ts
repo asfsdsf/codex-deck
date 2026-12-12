@@ -88,6 +88,26 @@ export interface AgentsState {
   agents: AgentDescriptor[];
 }
 
+/**
+ * Whether an agent home can be used in this Codex Deck. Its process is
+ * `starting` until the agent answers `initialize`, and `down` when it does
+ * not run (never started, stopped after sitting idle, exited, or failed to
+ * start). A running process is `opening` while it creates or loads a session
+ * (some agents start a program of their own for each one, which can take
+ * long or fail), `failing` when the last session it was asked for did not
+ * open, and `up` otherwise.
+ */
+export interface AgentRunStatus {
+  /** The agent home. */
+  agentId: string;
+  state: "up" | "starting" | "opening" | "failing" | "down";
+  /**
+   * `down`: why the last start failed. `failing`: why the last session did
+   * not open. Null otherwise.
+   */
+  error: string | null;
+}
+
 /** What a connected agent told Codex Deck in `initialize`. */
 export interface AgentConnectionInfo {
   /** The agent home. */

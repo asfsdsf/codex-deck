@@ -468,6 +468,9 @@ describe("Agents runtime with a mock ACP agent", () => {
         mock("locked", "", { MOCK_ACP_AUTH: "1" }),
         mock("missing", join(root, "missing")),
         mock("busy", "", { MOCK_ACP_STEER: "reject" }),
+        mock("flaky", "", {
+          MOCK_ACP_NEW_FAIL_FILE: join(root, "fail-new"),
+        }),
       ],
     };
   });
@@ -492,12 +495,74 @@ describe("Agents runtime with a mock ACP agent", () => {
         ["locked", true, false],
         ["missing", false, true],
         ["busy", true, false],
+        ["flaky", true, false],
       ],
     );
     assert.match(
       agents.find((agent) => agent.id === "missing")?.unavailableReason ?? "",
       /does not exist/,
     );
+  });
+
+  test("run status follows an agent home's process without starting it", async () => {
+    const runtime = runtimeFor();
+    const down = { agentId: "mock-a", state: "down", error: null };
+    assert.deepEqual(runtime.runStatus("mock-a"), down);
+    const connecting = runtime.connect("mock-a");
+    // The launch is worked out first; the process starts right after.
+    for (
+      let i = 0;
+      i < 200 && runtime.runStatus("mock-a").state === "down";
+      i++
+    )
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(runtime.runStatus("mock-a").state, "starting");
+    await connecting;
+    assert.equal(runtime.runStatus("mock-a").state, "up");
+    assert.deepEqual(runtime.runStatus("mock-b"), {
+      ...down,
+      agentId: "mock-b",
+    });
+
+    await assert.rejects(runtime.connect("missing"), /does not exist/);
+    const failed = runtime.runStatus("missing");
+    assert.equal(failed.state, "down");
+    assert.match(failed.error ?? "", /does not exist/);
+
+    runtime.dispose();
+    assert.equal(runtime.runStatus("mock-a").state, "down");
+  });
+
+  test("run status tells an agent that is up from one that opens sessions", async () => {
+    const runtime = runtimeFor();
+    const failFile = join(root, "fail-new");
+    writeFileSync(failFile, "The account check failed.");
+    await runtime.connect("flaky");
+    assert.equal(runtime.runStatus("flaky").state, "up");
+
+    const failing = runtime.newSession("flaky", project);
+    const rejected = assert.rejects(
+      failing,
+      /Internal error: The account check failed\./,
+    );
+    for (let i = 0; i < 200 && runtime.runStatus("flaky").state === "up"; i++)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(runtime.runStatus("flaky").state, "opening");
+    await rejected;
+    const status = runtime.runStatus("flaky");
+    assert.equal(status.state, "failing");
+    assert.match(status.error ?? "", /The account check failed\./);
+
+    // A session that is gone says nothing about the agent.
+    rmSync(failFile);
+    await assert.rejects(runtime.openSession("flaky", "nope", project));
+    assert.equal(runtime.runStatus("flaky").state, "failing");
+    await runtime.newSession("flaky", project);
+    assert.deepEqual(runtime.runStatus("flaky"), {
+      agentId: "flaky",
+      state: "up",
+      error: null,
+    });
   });
 
   test("a prompt streams text, tools, a plan and an edit as Codex blocks", async () => {
@@ -1019,6 +1084,12 @@ describe("Agents service", () => {
         ["agent:locked", "Locked", "agent", "locked", true],
         ["agent:gone", "Gone", "agent", "gone", false],
       ],
+    );
+    assert.deepEqual(
+      await harness.callExposed(AGENTS_PLUGIN_ID, "status", {
+        agentId: "gone",
+      }),
+      { agentId: "gone", state: "down", error: null },
     );
     // `origins` is for Codex Deck's catalog, not for browsers.
     await assert.rejects(

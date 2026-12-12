@@ -14,6 +14,7 @@ import {
   parseSessionKey,
   type AgentConnectionInfo,
   type AgentHistoryResult,
+  type AgentRunStatus,
   type AgentSessionList,
   type AgentSessionView,
   type AgentSessionResult,
@@ -29,6 +30,7 @@ const EXPOSED = [
   "state",
   "saveSettings",
   "connect",
+  "status",
   "authenticate",
   "listSessions",
   "newSession",
@@ -192,6 +194,10 @@ export function agentsServer(
         },
         connect(params: Params): Promise<AgentConnectionInfo> {
           return runtime.connect(text(params, "agentId"));
+        },
+        // Read-only: asking never starts the agent (`connect` does).
+        async status(params: Params): Promise<AgentRunStatus> {
+          return runtime.runStatus(text(params, "agentId"));
         },
         authenticate(params: Params): Promise<AgentConnectionInfo> {
           return runtime.authenticate(

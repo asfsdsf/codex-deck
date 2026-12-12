@@ -175,9 +175,12 @@ import type {
 } from "../../builtin-plugins/right-pane/types";
 import type TerminalViewComponent from "../../builtin-plugins/terminal/terminal-view";
 import type WorkflowViewComponent from "../../builtin-plugins/workflow/workflow-view";
-import CodexHomeSelector from "../components/codex-home-selector";
+import CodexHomeSelector, {
+  type HomeRunStatus,
+} from "../components/codex-home-selector";
 import { LlmWorkspace } from "../components/llm-workspace";
 import { AgentWorkspace } from "../../builtin-plugins/agents/workspace";
+import { useAgentRunStatus } from "../../builtin-plugins/agents/run-status";
 import {
   FullscreenToggleButton,
   SessionHeader,
@@ -1763,6 +1766,10 @@ export default function CodexDeckApp() {
   );
   // A chat provider or an agent: a workspace of its own, without Codex.
   const nonCodexOrigin = selectedProvider ?? selectedAgentOrigin;
+  const agentRunStatus = useAgentRunStatus(
+    selectedAgentOrigin?.agentId ?? null,
+    connectionReady && isPageVisible,
+  );
   // The agent session open in the agent workspace: the right pane's Files
   // and Git panes show its project folder.
   const [agentPaneSession, setAgentPaneSession] =
@@ -12985,8 +12992,55 @@ export default function CodexDeckApp() {
     </div>
   );
 
+  // Left of the picker: whether what the selected entry runs is up. An
+  // agent home's process is asked for; a chat provider has nothing to start,
+  // and a Codex home's Codex starts by itself when a session needs it.
+  const selectedOrigin = codexHomes.find(
+    (home) => home.id === selectedCodexHomeId,
+  );
+  let originRunStatus: HomeRunStatus | null = null;
+  if (selectedAgentOrigin) {
+    const name = selectedAgentOrigin.label;
+    if (!selectedAgentOrigin.available)
+      originRunStatus = {
+        state: "down",
+        title: `${name} cannot start: ${selectedAgentOrigin.unavailableReason || "it is unavailable"}`,
+      };
+    else if (agentRunStatus.state === "up")
+      originRunStatus = { state: "up", title: `${name} is running` };
+    else if (agentRunStatus.state === "starting")
+      originRunStatus = { state: "starting", title: `Starting ${name}…` };
+    // Up, yet not ready: some agents start a program of their own for each
+    // session, which takes a while and can fail.
+    else if (agentRunStatus.state === "opening")
+      originRunStatus = {
+        state: "starting",
+        title: `${name} is opening a session…`,
+      };
+    else if (agentRunStatus.state === "failing")
+      originRunStatus = {
+        state: "down",
+        title: `${name} is running, but the last session did not open: ${agentRunStatus.error ?? "unknown reason"}`,
+      };
+    else if (agentRunStatus.state === "down")
+      originRunStatus = {
+        state: "down",
+        title: agentRunStatus.error
+          ? `${name} is not running: ${agentRunStatus.error} Click to start it.`
+          : `${name} is not running. Click to start it.`,
+        onStart: agentRunStatus.start,
+      };
+  } else if (selectedOrigin) {
+    originRunStatus = selectedOrigin.available
+      ? { state: "up", title: `${selectedOrigin.label} is ready` }
+      : {
+          state: "down",
+          title: `${selectedOrigin.label} is unavailable: ${selectedOrigin.unavailableReason || "unknown reason"}`,
+        };
+  }
   const originSelector = (
     <CodexHomeSelector
+      status={originRunStatus}
       homes={codexHomes}
       selectedHomeId={selectedCodexHomeId}
       loading={codexHomesLoading}

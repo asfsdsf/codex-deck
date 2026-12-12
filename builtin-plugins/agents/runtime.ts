@@ -50,6 +50,7 @@ import {
   type AgentDescriptor,
   type AgentHistoryWindow,
   type AgentPermissionRequest,
+  type AgentRunStatus,
   type AgentSessionList,
   type AgentSessionStatus,
   type AgentSessionSummary,
@@ -106,7 +107,18 @@ function invalid(message: string): PluginError {
 }
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (!(error instanceof Error)) return String(error);
+  // An agent's reason is often only in the error's details ("Internal
+  // error" with the failed program's output beside it).
+  const details =
+    error instanceof AcpError
+      ? (error.data as { details?: unknown } | null | undefined)?.details
+      : null;
+  return typeof details === "string" &&
+    details.trim() &&
+    !error.message.includes(details.trim())
+    ? `${error.message}: ${details.trim()}`
+    : error.message;
 }
 
 function isAuthError(error: unknown): boolean {
@@ -457,6 +469,10 @@ class AgentProcess {
     return !!this.connection?.alive && !!this.info;
   }
 
+  get isStarting(): boolean {
+    return this.starting !== null;
+  }
+
   get canList(): boolean {
     return !!this.info?.agentCapabilities?.sessionCapabilities?.list;
   }
@@ -597,6 +613,12 @@ export class AgentsRuntime {
   private readonly processes = new Map<string, AgentProcess>();
   private readonly sessions = new Map<string, LiveSession>();
   private readonly opening = new Map<string, Promise<LiveSession>>();
+  /** Why each agent home's last start failed, until one works. */
+  private readonly startErrors = new Map<string, string>();
+  /** Sessions each agent home is creating or loading right now. */
+  private readonly sessionOpens = new Map<string, number>();
+  /** Why each agent home's last session did not open, until one does. */
+  private readonly sessionErrors = new Map<string, string>();
   /**
    * What the agent's list said of its sessions (memory only): the folder
    * for `sessionCwd`, the title and time for a session opened from the list.
@@ -712,10 +734,13 @@ export class AgentsRuntime {
     const id = agentId;
     // Settings live in files other Codex Deck processes may change, so the
     // launch is worked out every time and a changed one starts a new process.
-    const launch = await this.resolveLaunch(agentId);
+    const launch = await this.resolveLaunch(agentId).catch((error: unknown) => {
+      this.startErrors.set(id, describeError(error));
+      throw error;
+    });
     const current = this.processes.get(id);
     if (current && current.launch.fingerprint === launch.fingerprint) {
-      await current.ensure();
+      await this.ensureStarted(current);
       return current;
     }
     if (current) {
@@ -729,8 +754,74 @@ export class AgentsRuntime {
     }
     const created = new AgentProcess(launch, this);
     this.processes.set(id, created);
-    await created.ensure();
+    await this.ensureStarted(created);
     return created;
+  }
+
+  private async ensureStarted(agent: AgentProcess): Promise<void> {
+    const id = agent.launch.agentId;
+    try {
+      await agent.ensure();
+      this.startErrors.delete(id);
+    } catch (error) {
+      this.startErrors.set(id, describeError(error));
+      throw error;
+    }
+  }
+
+  /** Whether an agent home's process is up, without starting it. */
+  runStatus(agentId: string): AgentRunStatus {
+    const agent = this.processes.get(agentId);
+    const sessionError = this.sessionErrors.get(agentId);
+    const state = agent?.running
+      ? this.sessionOpens.get(agentId)
+        ? "opening"
+        : sessionError
+          ? "failing"
+          : "up"
+      : agent?.isStarting
+        ? "starting"
+        : "down";
+    return {
+      agentId,
+      state,
+      error:
+        state === "down"
+          ? (this.startErrors.get(agentId) ?? null)
+          : state === "failing"
+            ? (sessionError ?? null)
+            : null,
+    };
+  }
+
+  /**
+   * Ask a running agent for a session (new or loaded), kept for the run
+   * status: the agent may be up and still unable to open sessions. Only the
+   * agent's own failures count, not a sign-in it wants or a session that is
+   * gone.
+   */
+  private async openingSession<T>(
+    agent: AgentProcess,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const id = agent.launch.agentId;
+    this.sessionOpens.set(id, (this.sessionOpens.get(id) ?? 0) + 1);
+    try {
+      const result = await run();
+      this.sessionErrors.delete(id);
+      return result;
+    } catch (error) {
+      if (
+        error instanceof PluginError &&
+        (error.code === "upstream" || error.code === "timeout")
+      )
+        this.sessionErrors.set(id, error.message);
+      throw error;
+    } finally {
+      const left = (this.sessionOpens.get(id) ?? 1) - 1;
+      if (left > 0) this.sessionOpens.set(id, left);
+      else this.sessionOpens.delete(id);
+    }
   }
 
   async connect(agentId: string): Promise<AgentConnectionInfo> {
@@ -981,10 +1072,12 @@ export class AgentsRuntime {
   async newSession(agentId: string, cwd: string): Promise<AgentSessionView> {
     const folder = this.checkCwd(cwd);
     const agent = await this.process(agentId);
-    const response = await agent.request<AcpNewSessionResponse>(
-      "session/new",
-      { cwd: folder, mcpServers: [] },
-      this.openTimeoutMs,
+    const response = await this.openingSession(agent, () =>
+      agent.request<AcpNewSessionResponse>(
+        "session/new",
+        { cwd: folder, mcpServers: [] },
+        this.openTimeoutMs,
+      ),
     );
     if (!response?.sessionId)
       throw new PluginError(
@@ -1043,18 +1136,22 @@ export class AgentsRuntime {
       const params = { sessionId, cwd: folder, mcpServers: [] };
       if (agent.canLoad) {
         session.applySetup(
-          await agent.request<AcpSessionSetup>(
-            "session/load",
-            params,
-            this.openTimeoutMs,
+          await this.openingSession(agent, () =>
+            agent.request<AcpSessionSetup>(
+              "session/load",
+              params,
+              this.openTimeoutMs,
+            ),
           ),
         );
       } else {
         session.applySetup(
-          await agent.request<AcpSessionSetup>(
-            "session/resume",
-            params,
-            this.openTimeoutMs,
+          await this.openingSession(agent, () =>
+            agent.request<AcpSessionSetup>(
+              "session/resume",
+              params,
+              this.openTimeoutMs,
+            ),
           ),
         );
         session.historyNote = `${agent.launch.name} continues this session without sending its earlier messages, so only new ones appear here.`;
@@ -1558,7 +1655,10 @@ export class AgentsRuntime {
 
   processExited(agent: AgentProcess, reason: string): void {
     const id = agent.launch.agentId;
-    if (this.processes.get(id) === agent) this.processes.delete(id);
+    if (this.processes.get(id) === agent) {
+      this.processes.delete(id);
+      this.sessionErrors.delete(id);
+    }
     agent.buffered.clear();
     for (const session of [...this.sessions.values()]) {
       if (session.process !== agent) continue;
@@ -1591,7 +1691,10 @@ export class AgentsRuntime {
 
   private stopProcess(agent: AgentProcess, reason: string): void {
     const id = agent.launch.agentId;
-    if (this.processes.get(id) === agent) this.processes.delete(id);
+    if (this.processes.get(id) === agent) {
+      this.processes.delete(id);
+      this.sessionErrors.delete(id);
+    }
     for (const session of [...this.sessions.values()])
       if (session.process === agent) {
         session.error = reason;

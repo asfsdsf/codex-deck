@@ -7,6 +7,7 @@ import {
   type AgentConnectionInfo,
   type AgentDescriptor,
   type AgentHistoryResult,
+  type AgentRunStatus,
   type AgentSessionList,
   type AgentSessionResult,
   type AgentSessionSummary,
@@ -71,6 +72,64 @@ export function saveAgentsSettings(
   settings: AgentsSettings,
 ): Promise<AgentsState> {
   return callAgents<AgentsState>("saveSettings", { settings });
+}
+
+/** Whether an agent home's process is up; asking never starts it. */
+export function loadAgentRunStatus(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<AgentRunStatus> {
+  return callAgents<AgentRunStatus>("status", { agentId }, signal);
+}
+
+const agentStartedListeners = new Set<(agentId: string) => void>();
+const agentActivityListeners = new Set<(agentId: string) => void>();
+
+/**
+ * Hear when this page asks an agent home to start or to open a session: its
+ * run status is about to change.
+ */
+export function onAgentActivity(
+  listener: (agentId: string) => void,
+): () => void {
+  agentActivityListeners.add(listener);
+  return () => agentActivityListeners.delete(listener);
+}
+
+/** `connect`: start the agent home's process if it is not up. */
+function connectAgent(agentId: string): Promise<AgentConnectionInfo> {
+  const connecting = callAgents<AgentConnectionInfo>("connect", { agentId });
+  noteAgentActivity(agentId);
+  return connecting;
+}
+
+function noteAgentActivity(agentId: string): void {
+  for (const listener of [...agentActivityListeners]) listener(agentId);
+}
+
+/** `newSession` or `openSession`, told to the run status as it leaves. */
+function askForSession(
+  method: "newSession" | "openSession",
+  params: { agentId: string } & Record<string, unknown>,
+): Promise<AgentSessionResult> {
+  const asking = callAgents<AgentSessionResult>(method, params);
+  noteAgentActivity(params.agentId);
+  // The status also changes when the answer is in.
+  void asking.then(
+    () => noteAgentActivity(params.agentId),
+    () => noteAgentActivity(params.agentId),
+  );
+  return asking;
+}
+
+/**
+ * Start an agent home's process by hand (the home picker's status button).
+ * An open workspace of that home hears of it and loads what a failed start
+ * left empty.
+ */
+export async function startAgentHome(agentId: string): Promise<void> {
+  await connectAgent(agentId);
+  for (const listener of [...agentStartedListeners]) listener(agentId);
 }
 
 export interface OpenSession {
@@ -211,6 +270,11 @@ export class AgentsStore {
   private visible = true;
   /** Between `start` and `stop`; a stopped store keeps its state. */
   private active = false;
+  private readonly startedByHand = (agentId: string): void => {
+    if (agentId !== this.agentId) return;
+    const { connection, listError, listLoading } = this.snapshot;
+    if (!listLoading && (!connection || listError)) void this.refreshList();
+  };
 
   /** `agentId` is the agent home. */
   constructor(readonly agentId: string) {
@@ -260,6 +324,7 @@ export class AgentsStore {
    */
   async start(): Promise<void> {
     this.active = true;
+    agentStartedListeners.add(this.startedByHand);
     this.startWatch();
     this.startListWatch();
     this.startHistory();
@@ -312,9 +377,7 @@ export class AgentsStore {
     try {
       if (!this.snapshot.connection) {
         this.set({ connecting: true });
-        const connection = await callAgents<AgentConnectionInfo>("connect", {
-          agentId: this.agentId,
-        });
+        const connection = await connectAgent(this.agentId);
         this.set({ connection, connecting: false });
       }
       const page = await callAgents<AgentSessionList>("listSessions", {
@@ -461,9 +524,7 @@ export class AgentsStore {
     this.set({ needsSignIn: true, listError: error, actionError: null });
     if (this.snapshot.connection?.authMethods.length) return;
     try {
-      const connection = await callAgents<AgentConnectionInfo>("connect", {
-        agentId: this.agentId,
-      });
+      const connection = await connectAgent(this.agentId);
       this.set({ connection });
     } catch {
       // The sign-in note already says what is wrong.
@@ -473,7 +534,7 @@ export class AgentsStore {
   /** Start a session in a project folder; false with `actionError` set. */
   async newSession(cwd: string): Promise<boolean> {
     try {
-      const result = await callAgents<AgentSessionResult>("newSession", {
+      const result = await askForSession("newSession", {
         agentId: this.agentId,
         cwd,
       });
@@ -506,7 +567,7 @@ export class AgentsStore {
       actionError: null,
     });
     try {
-      const result = await callAgents<AgentSessionResult>("openSession", {
+      const result = await askForSession("openSession", {
         agentId: this.agentId,
         sessionId: target.sessionId,
         cwd: target.cwd,
@@ -577,7 +638,7 @@ export class AgentsStore {
             return;
           }
           reopened = true;
-          const result = await callAgents<AgentSessionResult>("openSession", {
+          const result = await askForSession("openSession", {
             agentId: this.agentId,
             sessionId: current.sessionId,
             cwd: current.cwd,
@@ -751,6 +812,7 @@ export class AgentsStore {
   /** Stop following the open session (the workspace closed). */
   stop(): void {
     this.active = false;
+    agentStartedListeners.delete(this.startedByHand);
     this.stopWatch();
     this.historyToken += 1;
     this.stopListWatch();

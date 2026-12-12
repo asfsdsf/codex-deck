@@ -1,6 +1,22 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { CodexHomeDescriptor } from "@codex-deck/api";
-import { Check, ChevronDown, House, Plus, type LucideIcon } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  House,
+  LoaderCircle,
+  Plus,
+  type LucideIcon,
+} from "lucide-react";
+
+/** Whether what the selected entry runs is up, shown left of the picker. */
+export interface HomeRunStatus {
+  state: "up" | "starting" | "down";
+  /** The button's tooltip and accessible name. */
+  title: string;
+  /** Offered while down: start it by hand. */
+  onStart?: () => void;
+}
 
 /** The picker's wording, so other home lists (agents' homes) can reuse it. */
 export interface HomeSelectorLabels {
@@ -49,6 +65,8 @@ interface CodexHomeSelectorProps {
   disabled?: boolean;
   /** The trigger's tooltip. */
   title?: string;
+  /** The selected entry's run status; no button without it. */
+  status?: HomeRunStatus | null;
 }
 
 export default function CodexHomeSelector({
@@ -65,6 +83,7 @@ export default function CodexHomeSelector({
   detail,
   disabled = false,
   title,
+  status,
 }: CodexHomeSelectorProps) {
   const labels = { ...CODEX_LABELS, ...labelOverrides };
   const [isOpen, setIsOpen] = useState(false);
@@ -148,35 +167,63 @@ export default function CodexHomeSelector({
         }
       }}
     >
-      <button
-        ref={triggerRef}
-        type="button"
-        disabled={loading || disabled}
-        title={title}
-        aria-label={`${labels.subject}: ${label}`}
-        aria-haspopup="menu"
-        aria-expanded={isOpen}
-        aria-controls={isOpen ? menuId : undefined}
-        onClick={() => {
-          if (!isOpen) onOpen?.();
-          setIsOpen((current) => !current);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            onOpen?.();
-            setIsOpen(true);
-          }
-        }}
-        className={`flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] text-zinc-300 transition-colors hover:bg-zinc-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/50 disabled:cursor-wait disabled:opacity-60 ${isOpen ? "bg-zinc-800/60" : ""}`}
-      >
-        <Icon className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        <ChevronDown
-          aria-hidden="true"
-          className={`h-4 w-4 shrink-0 text-zinc-500 transition-transform ${isOpen ? "rotate-180" : ""}`}
-        />
-      </button>
+      <div className="flex items-center gap-0.5">
+        {status && !loading && (
+          <button
+            type="button"
+            data-run-state={status.state}
+            aria-label={status.title}
+            title={status.title}
+            aria-busy={status.state === "starting"}
+            disabled={status.state !== "down" || !status.onStart}
+            onClick={status.onStart}
+            className="flex h-8 w-6 shrink-0 items-center justify-center rounded-lg transition-colors enabled:hover:bg-zinc-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/50 disabled:cursor-default"
+          >
+            {status.state === "starting" ? (
+              <span className="relative flex h-4 w-4 items-center justify-center">
+                <LoaderCircle
+                  className="absolute h-4 w-4 animate-spin text-amber-500"
+                  aria-hidden="true"
+                />
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+              </span>
+            ) : (
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${status.state === "up" ? "bg-emerald-500" : "bg-red-500"}`}
+              />
+            )}
+          </button>
+        )}
+        <button
+          ref={triggerRef}
+          type="button"
+          disabled={loading || disabled}
+          title={title}
+          aria-label={`${labels.subject}: ${label}`}
+          aria-haspopup="menu"
+          aria-expanded={isOpen}
+          aria-controls={isOpen ? menuId : undefined}
+          onClick={() => {
+            if (!isOpen) onOpen?.();
+            setIsOpen((current) => !current);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              onOpen?.();
+              setIsOpen(true);
+            }
+          }}
+          className={`flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-[13px] text-zinc-300 transition-colors hover:bg-zinc-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/50 disabled:cursor-wait disabled:opacity-60 ${isOpen ? "bg-zinc-800/60" : ""}`}
+        >
+          <Icon className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <ChevronDown
+            aria-hidden="true"
+            className={`h-4 w-4 shrink-0 text-zinc-500 transition-transform ${isOpen ? "rotate-180" : ""}`}
+          />
+        </button>
+      </div>
 
       {isOpen && (
         <div
