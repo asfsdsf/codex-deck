@@ -333,6 +333,16 @@ export interface SendCodexMessageResponse {
   replacedThreadId?: string;
 }
 
+/**
+ * Whether another app (Codex CLI, the Codex app) has the session open, as
+ * found when a send or Start was refused. Codex Deck never asks Codex just
+ * to find out: opening the session here would take it.
+ */
+export interface CodexThreadWriterResponse {
+  threadId: string;
+  heldElsewhere: boolean;
+}
+
 export type CodexTurnStatus =
   | "inProgress"
   | "completed"

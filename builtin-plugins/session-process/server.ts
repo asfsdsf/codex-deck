@@ -88,10 +88,12 @@ export function sessionProcessServer(
         try {
           await action(sessionId);
         } catch (error) {
-          // Codex refusing (another program has the session) is a conflict.
+          // Codex refusing (another app has the session open) is a conflict.
           throw toPluginError(
             error,
-            error instanceof Error && error.name === "CodexInputError"
+            error instanceof Error &&
+              (error.name === "CodexInputError" ||
+                error.name === "CodexThreadHeldElsewhereError")
               ? "conflict"
               : "upstream",
           );

@@ -78,6 +78,8 @@ import ConversationCanvas from "../components/conversation-canvas";
 import SideChatTabs from "../components/side-chat-tabs";
 import { publishCodexRuntimeEvent } from "../codex-runtime-events";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
+import { useThreadWriter } from "../hooks/use-thread-writer";
+import { HeldElsewhereNotice } from "../components/held-elsewhere-notice";
 import {
   mergeSharedQueueIntoPending,
   sharedQueueItemIdFromPendingId,
@@ -312,6 +314,7 @@ import {
   refreshRemoteMachines,
   restoreSavedRemoteAccount,
   sendCodexMessage,
+  getCodexThreadWriter,
   sendTerminalChatAction as sendTerminalChatActionRequest,
   setSelectedRemoteMachineId,
   setRemoteLatencyLoggingEnabled,
@@ -1767,6 +1770,14 @@ export default function CodexDeckApp() {
   );
   // A chat provider or an agent: a workspace of its own, without Codex.
   const nonCodexOrigin = selectedProvider ?? selectedAgentOrigin;
+  // Another app has the shown Codex session open (a send or Start here was
+  // refused): its composer takes no input until a retry opens it here.
+  const selectedThreadWriter = useThreadWriter(
+    selectedSession,
+    !nonCodexOrigin && centerView === "session",
+  );
+  const refreshThreadWriterRef = useRef(selectedThreadWriter.refresh);
+  refreshThreadWriterRef.current = selectedThreadWriter.refresh;
   const agentRunStatus = useAgentRunStatus(
     selectedAgentOrigin?.agentId ?? null,
     connectionReady && isPageVisible,
@@ -8815,6 +8826,13 @@ export default function CodexDeckApp() {
           notifySessionUnavailable();
           return false;
         }
+        // Another app has the session open: the composer shows Codex CLI's
+        // notice (and keeps the draft) instead of an error.
+        const writer = await getCodexThreadWriter(sessionId).catch(() => null);
+        if (writer?.heldElsewhere) {
+          void refreshThreadWriterRef.current();
+          return false;
+        }
 
         setInteractionError(message);
         return false;
@@ -12718,6 +12736,12 @@ export default function CodexDeckApp() {
       | ((payload: MessageComposerSubmitPayload) => Promise<boolean>)
       | null;
     composerDisabledReason?: string | null;
+    /** Another app has the session open: Codex CLI's notice, no input. */
+    heldElsewhere?: {
+      retrying: boolean;
+      retryError: string | null;
+      onRetry: () => void;
+    } | null;
     audioInput?: { unavailableReason: string | null };
   }) => (
     <div className="composer-shell shrink-0 bg-zinc-950 px-3 pb-3 pt-1 md:px-5">
@@ -12735,6 +12759,9 @@ export default function CodexDeckApp() {
         onOpenThread={handleSelectSession}
       />
       <div className="composer-card relative mx-auto w-full max-w-4xl">
+        {input.heldElsewhere && !input.composerDisabledReason ? (
+          <HeldElsewhereNotice {...input.heldElsewhere} />
+        ) : null}
         {(() => {
           const hookWait = getPluginHookWaitForSession(input.sessionId);
           return hookWait && !input.composerDisabledReason ? (
@@ -12760,7 +12787,8 @@ export default function CodexDeckApp() {
             history={input.history}
             slashCommands={input.slashCommands}
             isGeneratingForSelectedSession={input.isGeneratingForSession}
-            isSendingLocked={input.isSendingLocked}
+            isSendingLocked={input.isSendingLocked || !!input.heldElsewhere}
+            inputDisabled={!!input.heldElsewhere}
             sendingMessage={input.sendingMessage}
             stoppingTurn={input.stoppingTurn}
             idlePrimaryActionLabel={input.idlePrimaryActionLabel}
@@ -15405,6 +15433,13 @@ export default function CodexDeckApp() {
                   selectedThreadSummary?.canAcceptDirectInput === false
                     ? "This sub-agent is controlled by its parent. Direct input is disabled."
                     : null,
+                heldElsewhere: selectedThreadWriter.heldElsewhere
+                  ? {
+                      retrying: selectedThreadWriter.retrying,
+                      retryError: selectedThreadWriter.retryError,
+                      onRetry: () => void selectedThreadWriter.retry(),
+                    }
+                  : null,
               })}
             </div>
           ) : (

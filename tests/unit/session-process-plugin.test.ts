@@ -113,7 +113,7 @@ test("Start reports another program's hold as a conflict", async () => {
   try {
     await assert.rejects(client.holdThread("t1"), (error: unknown) => {
       assert.ok(error instanceof CodexInputError);
-      assert.match(error.message, /Another program has this session open/);
+      assert.match(error.message, /open in another app/);
       return true;
     });
     assert.deepEqual(client.heldThreadSnapshot(), []);

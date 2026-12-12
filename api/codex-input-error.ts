@@ -5,3 +5,18 @@ export class CodexInputError extends Error {
     this.name = "CodexInputError";
   }
 }
+
+/**
+ * Codex refused to open a session in this process: another program (Codex
+ * CLI, the Codex app) has it open and holds its writer lock.
+ */
+export class CodexThreadHeldElsewhereError extends CodexInputError {
+  readonly threadId: string | null;
+  constructor(threadId: string | null) {
+    super(
+      "This conversation is open in another app. Close it there to continue here.",
+    );
+    this.name = "CodexThreadHeldElsewhereError";
+    this.threadId = threadId;
+  }
+}

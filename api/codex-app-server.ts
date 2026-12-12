@@ -1,5 +1,8 @@
 import type { CoreSessionSnapshot } from "./plugins/core/types";
-import { CodexInputError } from "./codex-input-error";
+import {
+  CodexInputError,
+  CodexThreadHeldElsewhereError,
+} from "./codex-input-error";
 import {
   getAnswerRestriction,
   readConversationItemMetadata,
@@ -1072,6 +1075,11 @@ export class CodexAppServerClient {
   private readonly heldThreads = new Map<string, "idle" | "active" | "error">();
   /** Held sessions asked to stop that have not unloaded yet. */
   private readonly releasingThreadIds = new Set<string>();
+  /**
+   * Sessions whose send or Start was refused because another program has
+   * them open; cleared once one opens here.
+   */
+  private readonly heldElsewhereThreadIds = new Set<string>();
   private readonly heldThreadListeners = new Set<() => void>();
   private authFileFingerprint: string | null = null;
   private authReloadInFlight: Promise<void> | null = null;
@@ -2975,16 +2983,32 @@ export class CodexAppServerClient {
     try {
       await this.resumeThread(id);
     } catch (error) {
-      if (
-        error instanceof CodexAppServerRpcError &&
-        /already has an active writer/i.test(error.message)
-      ) {
-        throw new CodexInputError(
-          "Another program has this session open. Close it there to start it here.",
-        );
-      }
+      this.noteHeldElsewhere(id, error);
       throw error;
     }
+  }
+
+  /**
+   * Whether the last send or Start of the session was refused because
+   * another program has it open (Codex CLI's "open in another app").
+   */
+  public isThreadHeldElsewhere(threadId: string): boolean {
+    return this.heldElsewhereThreadIds.has(threadId.trim());
+  }
+
+  private noteHeldElsewhere(threadId: string, error: unknown): void {
+    if (
+      !(error instanceof CodexThreadHeldElsewhereError) ||
+      this.heldElsewhereThreadIds.has(threadId)
+    )
+      return;
+    this.heldElsewhereThreadIds.add(threadId);
+    this.notifyNativeState("writer", threadId);
+  }
+
+  private clearHeldElsewhere(threadId: string): void {
+    if (this.heldElsewhereThreadIds.delete(threadId))
+      this.notifyNativeState("writer", threadId);
   }
 
   /**
@@ -3192,6 +3216,17 @@ export class CodexAppServerClient {
   }
 
   public async sendMessage(
+    input: SendCodexMessageInput,
+  ): Promise<SendCodexMessageResult> {
+    try {
+      return await this.deliverMessage(input);
+    } catch (error) {
+      this.noteHeldElsewhere(input.threadId.trim(), error);
+      throw error;
+    }
+  }
+
+  private async deliverMessage(
     input: SendCodexMessageInput,
   ): Promise<SendCodexMessageResult> {
     const threadId = input.threadId.trim();
@@ -4991,7 +5026,20 @@ export class CodexAppServerClient {
       await this.ensureInitialized();
     }
 
-    const result = await this.requestRaw(method, params, this.requestTimeoutMs);
+    let result: unknown;
+    try {
+      result = await this.requestRaw(method, params, this.requestTimeoutMs);
+    } catch (error) {
+      if (
+        method === "thread/resume" &&
+        error instanceof CodexAppServerRpcError &&
+        /already has an active writer/i.test(error.message)
+      )
+        throw new CodexThreadHeldElsewhereError(
+          asTrimmedString(asRecord(params)?.threadId) ?? null,
+        );
+      throw error;
+    }
     if (this.sharedSocket && method === "thread/resume") {
       const threadId = asTrimmedString(asRecord(params)?.threadId);
       if (threadId) this.sharedThreadSubscriptions.add(threadId);
@@ -5009,6 +5057,7 @@ export class CodexAppServerClient {
           : null);
       if (threadId) {
         this.permissions.observe(threadId, result);
+        this.clearHeldElsewhere(threadId);
         this.noteHeldThread(
           threadId,
           toThreadRuntimeStatus(asRecord(asRecord(result)?.thread)?.status),
@@ -8208,6 +8257,8 @@ export interface CodexAppServerClientFacade {
   heldThreadSnapshot?: () => CodexHeldThread[];
   /** Open a session in the app-server (Start). */
   holdThread?: (threadId: string) => Promise<void>;
+  /** Whether the session's last send or Start found it open in another app. */
+  isThreadHeldElsewhere?: (threadId: string) => boolean;
   /** Unload a session from the app-server (Stop). */
   releaseThread?: (threadId: string) => Promise<void>;
   /** Held sessions changed, across client replacements. */
@@ -8237,6 +8288,8 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
     listHeldThreads: () => client!.listHeldThreads(),
     heldThreadSnapshot: () => client!.heldThreadSnapshot(),
     holdThread: (threadId: string) => client!.holdThread(threadId),
+    isThreadHeldElsewhere: (threadId: string) =>
+      client!.isThreadHeldElsewhere(threadId),
     releaseThread: (threadId: string) => client!.releaseThread(threadId),
     onHeldThreadsChanged: (listener: () => void) => {
       heldThreadListeners.add(listener);

@@ -123,6 +123,7 @@ import {
   type SendCodexMessageInputItem,
   type SendCodexMessageRequest,
   type SendCodexMessageResponse,
+  type CodexThreadWriterResponse,
   type ConversationMessage,
   type EditConversationMessageRequest,
   type ConversationRawChunkResponse,
@@ -5936,6 +5937,46 @@ export function createServer(options: ServerOptions) {
         {
           error: toErrorMessage(error),
         },
+        responseStatusForError(error),
+      );
+    }
+  });
+
+  // Whether another app has the session open: known once a send or Start
+  // was refused. Reading it never opens the session here.
+  app.get("/api/codex/threads/:id/writer", (c) => {
+    const threadId = c.req.param("id")?.trim();
+    if (!threadId) {
+      return c.json({ error: "thread id is required" }, 400);
+    }
+    const response: CodexThreadWriterResponse = {
+      threadId,
+      heldElsewhere:
+        getCodexAppServerClient().isThreadHeldElsewhere?.(threadId) ?? false,
+    };
+    return c.json(response);
+  });
+
+  // Codex CLI's "R to retry": open the session here again.
+  app.post("/api/codex/threads/:id/writer/retry", async (c) => {
+    const threadId = c.req.param("id")?.trim();
+    if (!threadId) {
+      return c.json({ error: "thread id is required" }, 400);
+    }
+    const client = getCodexAppServerClient();
+    if (!client.holdThread) {
+      return c.json({ error: "This server cannot open sessions." }, 501);
+    }
+    try {
+      await client.holdThread(threadId);
+      const response: CodexThreadWriterResponse = {
+        threadId,
+        heldElsewhere: client.isThreadHeldElsewhere?.(threadId) ?? false,
+      };
+      return c.json(response);
+    } catch (error) {
+      return c.json(
+        { error: toErrorMessage(error) },
         responseStatusForError(error),
       );
     }

@@ -190,7 +190,7 @@ function toTerminalTextInput(
   return [{ type: "text", text: normalizedText }];
 }
 
-function terminalErrorStatus(error: unknown): 400 | 500 | 503 {
+function terminalErrorStatus(error: unknown): 400 | 409 | 500 | 503 {
   return error instanceof TerminalWorkingDirectoryError
     ? 400
     : responseStatusForError(error);

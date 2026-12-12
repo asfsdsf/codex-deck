@@ -2,6 +2,7 @@ import {
   CodexAppServerRpcError,
   CodexAppServerTransportError,
 } from "../codex-app-server";
+import { CodexThreadHeldElsewhereError } from "../codex-input-error";
 import { homedir } from "os";
 import { join } from "path";
 
@@ -69,7 +70,11 @@ export function parseNonNegativeInteger(value: unknown): number | null {
 /** JSON-RPC code the Codex app-server returns when its request queue is full. */
 export const APP_SERVER_OVERLOADED_ERROR_CODE = -32001;
 
-export function responseStatusForError(error: unknown): 400 | 500 | 503 {
+export function responseStatusForError(error: unknown): 400 | 409 | 500 | 503 {
+  // Another app has the session open: a conflict the user resolves there.
+  if (error instanceof CodexThreadHeldElsewhereError) {
+    return 409;
+  }
   if (error instanceof CodexAppServerTransportError) {
     return 503;
   }

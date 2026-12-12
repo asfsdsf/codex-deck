@@ -20,7 +20,9 @@ export type NativeScope =
   | "side-chats"
   | import("./codex-organization").OrganizationScope
   | "history"
-  | "attachments";
+  | "attachments"
+  /** Whether another app has a session open (a send or Start was refused). */
+  | "writer";
 export type NativeRpc = (
   method: string,
   params: Record<string, unknown>,

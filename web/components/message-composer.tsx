@@ -86,6 +86,7 @@ interface MessageComposerProps {
   imageInput?: boolean;
   /** False to leave out Codex's `$skill` picker (agents list skills as commands). */
   skillSelector?: boolean;
+  /** No typing and no sending; the draft stays (Codex CLI's blocked view). */
   inputDisabled?: boolean;
   sessionId: string | null;
   draftResetKey?: string;
@@ -1858,6 +1859,7 @@ const MessageComposer = memo(function MessageComposer(
             }}
             disabled={
               composerBusy ||
+              inputDisabled ||
               (textOnly && isSendingLocked) ||
               (primaryActionState.disabled &&
                 !parseSlashCommandInvocation(draft, slashCommands))

@@ -125,6 +125,7 @@ import type {
   SendCodexMessageInputItem,
   SendCodexMessageRequest,
   SendCodexMessageResponse,
+  CodexThreadWriterResponse,
 } from "@codex-deck/api";
 import { getRemoteAuthHint } from "@zuoyehaoduoa/wire";
 import type {
@@ -1157,6 +1158,30 @@ export async function getCodexThreadState(
     requestCodexSnapshot<CodexThreadStateResponse>(
       `/api/codex/threads/${encodeURIComponent(normalizedThreadId)}/state${query ? `?${query}` : ""}`,
     ),
+  );
+}
+
+/**
+ * Whether another app has the session open, as found when a send or Start
+ * was refused. Never opens the session.
+ */
+export function getCodexThreadWriter(
+  threadId: string,
+): Promise<CodexThreadWriterResponse> {
+  return requestJson<CodexThreadWriterResponse>(
+    `/api/codex/threads/${encodeURIComponent(threadId.trim())}/writer`,
+  );
+}
+
+/** Try to open the session here again (Codex CLI's R); rejects if still open elsewhere. */
+export function retryCodexThreadWriter(
+  threadId: string,
+): Promise<CodexThreadWriterResponse> {
+  const normalizedThreadId = threadId.trim();
+  return requestJsonAndNotifyConversation<CodexThreadWriterResponse>(
+    normalizedThreadId,
+    `/api/codex/threads/${encodeURIComponent(normalizedThreadId)}/writer/retry`,
+    { method: "POST" },
   );
 }
 
