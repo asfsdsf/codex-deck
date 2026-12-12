@@ -54,6 +54,84 @@ export function isLongTurnErrorDetail(detail: string): boolean {
   );
 }
 
+/** Finds the transcript anchor for a transient turn error. */
+export function findTurnErrorAnchorIndex(
+  messages: readonly ConversationMessage[],
+  turnId: string | null | undefined,
+  receivedAt: number | null | undefined,
+): number | null {
+  const normalizedTurnId = turnId?.trim() ?? "";
+  const errorTime =
+    typeof receivedAt === "number" && Number.isFinite(receivedAt)
+      ? receivedAt
+      : null;
+  let lastTurnMatch: number | null = null;
+  let hasFutureTurnMessage = false;
+  let turnTimestampAnchor: number | null = null;
+  let turnTimestampAnchorAt = Number.NEGATIVE_INFINITY;
+
+  if (normalizedTurnId) {
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index];
+      if (message.turnId?.trim() !== normalizedTurnId) continue;
+      lastTurnMatch = index;
+      if (errorTime === null) continue;
+
+      const timestamp = Date.parse(message.timestamp ?? "");
+      if (!Number.isFinite(timestamp)) continue;
+      if (timestamp <= errorTime) {
+        if (timestamp >= turnTimestampAnchorAt) {
+          turnTimestampAnchor = index;
+          turnTimestampAnchorAt = timestamp;
+        }
+      } else {
+        hasFutureTurnMessage = true;
+      }
+    }
+    if (turnTimestampAnchor !== null) return turnTimestampAnchor;
+  }
+
+  if (errorTime !== null && hasFutureTurnMessage) {
+    let previousMessage: number | null = null;
+    let previousTimestamp = Number.NEGATIVE_INFINITY;
+    for (let index = 0; index < messages.length; index += 1) {
+      const timestamp = Date.parse(messages[index].timestamp ?? "");
+      if (
+        Number.isFinite(timestamp) &&
+        timestamp <= errorTime &&
+        timestamp >= previousTimestamp
+      ) {
+        previousMessage = index;
+        previousTimestamp = timestamp;
+      }
+    }
+    if (previousMessage !== null) return previousMessage;
+  }
+
+  if (lastTurnMatch !== null) return lastTurnMatch;
+
+  if (errorTime !== null) {
+    let timestampAnchor: number | null = null;
+    let timestampAnchorAt = Number.NEGATIVE_INFINITY;
+    for (let index = 0; index < messages.length; index += 1) {
+      const timestamp = Date.parse(messages[index].timestamp ?? "");
+      if (
+        Number.isFinite(timestamp) &&
+        timestamp <= errorTime &&
+        timestamp >= timestampAnchorAt
+      ) {
+        timestampAnchor = index;
+        timestampAnchorAt = timestamp;
+      }
+    }
+    if (timestampAnchor !== null) {
+      return timestampAnchor;
+    }
+  }
+
+  return messages.length > 0 ? messages.length - 1 : null;
+}
+
 export function getTurnErrorCopyText(
   message: string,
   detail: string | null | undefined,

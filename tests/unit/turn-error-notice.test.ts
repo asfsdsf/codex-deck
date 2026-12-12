@@ -4,6 +4,7 @@ import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ConversationMessage } from "@codex-deck/api";
 import {
+  findTurnErrorAnchorIndex,
   formatTurnErrorDetail,
   getTurnErrorCopyText,
   isLongTurnErrorDetail,
@@ -75,6 +76,72 @@ test("isTurnErrorInTranscript only matches the latest turn's persisted error", (
     false,
   );
   assert.equal(isTurnErrorInTranscript([systemError(message)], ""), false);
+});
+
+test("findTurnErrorAnchorIndex keeps a transient error with its turn", () => {
+  const messages: ConversationMessage[] = [
+    {
+      ...user("first"),
+      turnId: "first-turn",
+      timestamp: "2026-12-10T10:00:00.000Z",
+    },
+    {
+      type: "assistant",
+      turnId: "first-turn",
+      timestamp: "2026-12-10T10:00:01.000Z",
+      message: { role: "assistant", content: "partial response" },
+    },
+    {
+      type: "assistant",
+      turnId: "first-turn",
+      timestamp: "2026-12-10T10:00:03.000Z",
+      message: { role: "assistant", content: "retried response" },
+    },
+    {
+      ...user("later"),
+      turnId: "later-turn",
+      timestamp: "2026-12-10T10:00:04.000Z",
+    },
+  ];
+
+  assert.equal(
+    findTurnErrorAnchorIndex(
+      messages,
+      "first-turn",
+      Date.parse("2026-12-10T10:00:02.000Z"),
+    ),
+    1,
+  );
+});
+
+test("findTurnErrorAnchorIndex uses the latest message before the error when needed", () => {
+  const messages: ConversationMessage[] = [
+    {
+      type: "assistant",
+      timestamp: "2026-12-10T10:00:01.000Z",
+      message: { role: "assistant", content: "earlier" },
+    },
+    {
+      type: "user",
+      timestamp: "2026-12-10T10:00:02.000Z",
+      message: { role: "user", content: "current" },
+    },
+    {
+      type: "assistant",
+      timestamp: "2026-12-10T10:00:04.000Z",
+      message: { role: "assistant", content: "later" },
+    },
+  ];
+
+  assert.equal(
+    findTurnErrorAnchorIndex(
+      messages,
+      "missing-turn",
+      Date.parse("2026-12-10T10:00:03.000Z"),
+    ),
+    1,
+  );
+  assert.equal(findTurnErrorAnchorIndex([], "missing-turn", Date.now()), null);
 });
 
 test("TurnErrorCard shows the whole message, open details, and actions", () => {

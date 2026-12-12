@@ -44,7 +44,10 @@ import {
 } from "../user-input";
 import ScrollToBottomButton from "./scroll-to-bottom-button";
 import TurnErrorCard, { type TurnErrorCardProps } from "./turn-error-card";
-import { isTurnErrorInTranscript } from "../turn-error-notice";
+import {
+  findTurnErrorAnchorIndex,
+  isTurnErrorInTranscript,
+} from "../turn-error-notice";
 import ConversationPager from "./conversation-pager";
 import ConversationNavigator from "./conversation-navigator";
 import ConversationMessageHover from "./conversation-message-hover";
@@ -176,6 +179,10 @@ type MessageViewportChunk =
       entry: PagedMessageEntry;
     }
   | {
+      kind: "turn-error";
+      entry: PagedMessageEntry;
+    }
+  | {
       kind: "default-segment";
       segmentKey: string;
       entries: PagedMessageEntry[];
@@ -283,8 +290,12 @@ interface SessionViewProps {
     response: CodexApprovalResponsePayload,
   ) => Promise<void>;
   pluginHookWait?: Omit<PluginHookWaitBannerProps, "variant"> | null;
-  /** The latest Codex turn error, shown after the transcript. */
-  turnError?: Omit<TurnErrorCardProps, "messageInTranscript"> | null;
+  /** The latest Codex turn error, placed after its turn in the transcript. */
+  turnError?:
+    | (Omit<TurnErrorCardProps, "messageInTranscript"> & {
+        turnId?: string | null;
+      })
+    | null;
   onForceSendPendingUserMessage?: (
     sessionId: string,
     pendingId: string,
@@ -2084,6 +2095,17 @@ const SessionView = memo(
         serverMessageCount,
         completedTaskAnswers,
       ]);
+      const turnErrorAnchorEntryKey = useMemo(() => {
+        if (!turnError) return null;
+        const index = findTurnErrorAnchorIndex(
+          visibleMessageEntries.map((entry) => entry.message),
+          turnError.turnId,
+          turnError.receivedAt,
+        );
+        return index === null
+          ? null
+          : (visibleMessageEntries[index]?.entryKey ?? null);
+      }, [visibleMessageEntries, turnError]);
       const committedDefaultRunsRef = useRef<{
         sessionId: string;
         runKeyByEntry: Map<string, string>;
@@ -2305,19 +2327,23 @@ const SessionView = memo(
           }
           if (entry.group === "default") {
             defaultRun.push(entry);
-            continue;
+          } else {
+            flushDefaultRun();
+            chunks.push({
+              kind: "important",
+              entry,
+            });
           }
 
-          flushDefaultRun();
-          chunks.push({
-            kind: "important",
-            entry,
-          });
+          if (entry.entryKey === turnErrorAnchorEntryKey) {
+            flushDefaultRun();
+            chunks.push({ kind: "turn-error", entry });
+          }
         }
 
         flushDefaultRun();
         return chunks;
-      }, [pagedMessageEntries, sessionId]);
+      }, [pagedMessageEntries, sessionId, turnErrorAnchorEntryKey]);
       useLayoutEffect(() => {
         committedMessageChunksRef.current = {
           sessionId,
@@ -2328,7 +2354,7 @@ const SessionView = memo(
         const pages = new Map<number, MessageViewportChunk[]>();
         for (const chunk of pagedMessageChunks) {
           const page =
-            chunk.kind === "important"
+            chunk.kind === "important" || chunk.kind === "turn-error"
               ? chunk.entry.page
               : chunk.entries[0].page;
           const chunks = pages.get(page) ?? [];
@@ -3801,6 +3827,21 @@ const SessionView = memo(
                   >
                     {(chunksByPage.get(virtualPage.index + 1) ?? []).map(
                       (chunk) => {
+                        if (chunk.kind === "turn-error") {
+                          return (
+                            <div
+                              key={`${chunk.entry.entryKey}:turn-error`}
+                              className="min-w-0"
+                            >
+                              {turnError ? (
+                                <TurnErrorCard
+                                  {...turnError}
+                                  messageInTranscript={turnErrorInTranscript}
+                                />
+                              ) : null}
+                            </div>
+                          );
+                        }
                         if (chunk.kind === "important") {
                           // A fragment always, so the message does not remount
                           // when the "Working" line comes and goes.
@@ -4114,7 +4155,7 @@ const SessionView = memo(
                 ))}
               </div>
               <div ref={pendingUserInputRef}>
-                {turnError ? (
+                {turnError && turnErrorAnchorEntryKey === null ? (
                   <TurnErrorCard
                     {...turnError}
                     messageInTranscript={turnErrorInTranscript}

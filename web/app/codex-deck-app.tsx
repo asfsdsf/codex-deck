@@ -11458,6 +11458,7 @@ export default function CodexDeckApp() {
             message: selectedSessionConnectionFailureNotice.message,
             detail: selectedSessionConnectionFailureNotice.detail,
             retrying: selectedSessionConnectionFailureNotice.willRetry,
+            turnId: selectedSessionConnectionFailureNotice.turnId,
             receivedAt: selectedSessionConnectionFailureNotice.receivedAt,
             onDismiss: selectedSessionConnectionFailureNotice.willRetry
               ? undefined
