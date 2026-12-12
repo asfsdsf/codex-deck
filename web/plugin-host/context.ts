@@ -9,6 +9,8 @@ import type {
   CommandRegistration,
   DeckContext,
   Dispose,
+  FileViewerProps,
+  FileViewerRegistration,
   LayoutProps,
   LayoutRegistration,
   PaneRegistration,
@@ -130,6 +132,23 @@ function mainPiece(side: PaneSide, value: unknown): UiPiece<ViewProps> | null {
   if (side !== "left")
     throw new TypeError("only a left pane can have a main view.");
   return requirePiece<ViewProps>(value, "pane main view");
+}
+
+/** File name endings such as ".html", lowercased and deduplicated. */
+function extensionsOf(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length === 0)
+    throw new TypeError("file viewer extensions must be a non-empty array.");
+  return [
+    ...new Set(
+      value.map((extension: unknown) => {
+        if (typeof extension !== "string" || !/^\.[^\s/\\]+$/.test(extension))
+          throw new TypeError(
+            'file viewer extensions must be file name endings like ".html".',
+          );
+        return extension.toLowerCase();
+      }),
+    ),
+  ];
 }
 
 function isolationOf(value: unknown): UiIsolation {
@@ -396,6 +415,29 @@ export function createClientContext(
             run: guard(`command /${id}`, (input) =>
               registration.run.call(registration, input),
             ),
+          });
+        });
+      },
+    },
+
+    fileViewers: {
+      register(registration: FileViewerRegistration) {
+        return register(() => {
+          const id = requireText(registration.id, "file viewer id");
+          return host.stores.fileViewers.add({
+            ...base(),
+            key: `${pluginId}/${id}`,
+            id,
+            title:
+              optionalText(registration.title, "file viewer title")?.trim() ||
+              "Preview",
+            extensions: extensionsOf(registration.extensions),
+            order: order(registration.order, "file viewer order"),
+            component: requirePiece<FileViewerProps>(
+              registration.component,
+              "file viewer component",
+            ),
+            isolation: isolationOf(registration.isolation),
           });
         });
       },

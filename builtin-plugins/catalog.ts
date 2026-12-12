@@ -4,6 +4,7 @@ import { daybreakPlugin } from "./daybreak/manifest";
 import { diagnosticsPlugin } from "./diagnostics/manifest";
 import { experimentalPlugin } from "./experimental/manifest";
 import { exportPlugin } from "./export/manifest";
+import { htmlPreviewPlugin } from "./html-preview/manifest";
 import { managerPlugin } from "./manager/manifest";
 import { browserUsePlugin, computerUsePlugin } from "./own/manifests";
 import { memoryPlugin } from "./memory/manifest";
@@ -25,6 +26,7 @@ export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   exportPlugin,
   recapPlugin,
   turnChangesPlugin,
+  htmlPreviewPlugin,
   usagePlugin,
   translationPlugin,
   memoryPlugin,

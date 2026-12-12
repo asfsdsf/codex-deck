@@ -14,6 +14,7 @@ import {
 import type { ClientContext, DeckContext, PaneSide } from "../../plugin-sdk";
 import type {
   PluginCommandEntry,
+  PluginFileViewerEntry,
   PluginLayoutEntry,
   PluginPaneEntry,
   PluginSettingsEntry,
@@ -126,6 +127,16 @@ export function useCommands(
   const registry = useRegistry(override);
   return useReadable<readonly PluginCommandEntry[]>(
     registry ? registry.stores.uniqueCommands : NONE,
+  );
+}
+
+/** File viewers in `order`; pick one with `fileViewerFor`. */
+export function useFileViewers(
+  override?: RegistryOverride,
+): readonly PluginFileViewerEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginFileViewerEntry[]>(
+    registry ? registry.stores.sortedFileViewers : NONE,
   );
 }
 

@@ -233,6 +233,38 @@ export interface SlotRegistration<
   title?: string;
 }
 
+/** Props of a file viewer, shown in the Files pane's Preview mode. */
+export interface FileViewerProps {
+  context: DeckContext;
+  /** The file, as the Files pane names it (relative to the workspace). */
+  path: string;
+  /** The whole text of the file. */
+  content: string;
+  /**
+   * Text of a file this file refers to. `href` is resolved against the
+   * file's folder (or the workspace root when it starts with "/"). Null for
+   * URLs, and for missing, binary or very large files.
+   */
+  readText(href: string): Promise<string | null>;
+  /** A `data:` URL of an image or PDF this file refers to, or null. */
+  readDataUrl(href: string): Promise<string | null>;
+  /** Show a file this file refers to in the Files pane; false for URLs. */
+  openFile(href: string): boolean;
+}
+
+/** Renders files with the given extensions in the Files pane. */
+export interface FileViewerRegistration extends PieceOptions {
+  /** Unique within the plugin. */
+  id: string;
+  /** File name endings it renders, with the dot, for example `[".html"]`. */
+  extensions: string[];
+  /** Label of the Files pane's mode button; defaults to "Preview". */
+  title?: string;
+  /** Lower wins when several viewers match a file; defaults to 0. */
+  order?: number;
+  component: UiPiece<FileViewerProps>;
+}
+
 /** A dialog opened with `ctx.navigate.view(id, args)`. */
 export interface ViewRegistration extends PieceOptions {
   id: string;
@@ -451,6 +483,9 @@ export interface ClientContext {
   };
   readonly settings: { register(registration: SettingsRegistration): Dispose };
   readonly commands: { register(registration: CommandRegistration): Dispose };
+  readonly fileViewers: {
+    register(registration: FileViewerRegistration): Dispose;
+  };
   readonly session: {
     toggle(registration: SessionToggleRegistration): Dispose;
     tip(registration?: SessionTipRegistration): Dispose;

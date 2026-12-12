@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import type {
   SessionFileContentResponse,
   SessionGitStatusResponse,
@@ -26,6 +26,18 @@ import { RightPaneIcon } from "../../web/components/deepseek/right-pane-icons";
 import EmptyState from "../right-pane/empty-state";
 import { useDismissMenu } from "../right-pane/use-dismiss-menu";
 import type { RightPaneToolProps } from "../right-pane/types";
+import {
+  fileViewerFor,
+  type PluginFileViewerEntry,
+} from "../../web/plugin-host/contributions";
+import { useFileViewers } from "../../web/plugin-host/react";
+import { readWholeText, resolveWorkspaceHref } from "./file-text";
+import { FileViewerHost, type FileViewerHostProps } from "./file-viewer-host";
+
+/** A plugin viewer for the selected file, with what it needs to read files. */
+type FileViewerChoice = Omit<FileViewerHostProps, "path" | "fileContent"> & {
+  viewer: PluginFileViewerEntry;
+};
 
 function renderFileContent(
   selectedFilePath: string | null,
@@ -38,6 +50,7 @@ function renderFileContent(
   showSource = false,
   onOpenPath?: (href: string) => boolean,
   resolveImage?: (href: string) => Promise<string | null>,
+  fileViewer?: FileViewerChoice | null,
 ) {
   if (!selectedFilePath) {
     return <EmptyState text="Select a file to preview its content." />;
@@ -129,6 +142,16 @@ function renderFileContent(
 
   if (fileContent.isBinary) {
     return <EmptyState text="Binary files are not previewed." />;
+  }
+
+  if (fileViewer && !showSource) {
+    return (
+      <FileViewerHost
+        {...fileViewer}
+        path={selectedFilePath}
+        fileContent={fileContent}
+      />
+    );
   }
 
   if (isMarkdownPath(selectedFilePath) && !showSource) {
@@ -336,6 +359,8 @@ export default function FilesView(props: RightPaneToolProps) {
     {},
   );
   const [savingFile, setSavingFile] = useState<string | null>(null);
+  // Refresh also re-reads what a file viewer loaded (a page's stylesheets).
+  const [viewerRevision, setViewerRevision] = useState(0);
   const sortMenuRef = useRef<HTMLDivElement>(null);
   const fileTreeCache = useRef<FileTreeCache | null>(null);
   const uploadFilesRef = useRef<HTMLInputElement>(null);
@@ -509,34 +534,77 @@ export default function FilesView(props: RightPaneToolProps) {
     }
   }
 
-  const resolveWorkspacePath = (href: string) => {
-    if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href)) return null;
-    let path: string;
-    try {
-      path = decodeURIComponent(href.split(/[?#]/)[0]);
-    } catch {
-      return null;
-    }
-    const parts = path.startsWith("/")
-      ? []
-      : (selectedFilePath ?? "").split("/").slice(0, -1);
-    for (const part of path.split("/")) {
-      if (!part || part === ".") continue;
-      if (part === "..") {
-        if (!parts.length) return null;
-        parts.pop();
-      } else parts.push(part);
-    }
-    return parts.join("/") || null;
-  };
-  const openLinkedFile = (href: string) => {
-    const path = resolveWorkspacePath(href);
+  const openLinkedFileRef = useRef<(href: string) => boolean>(() => false);
+  openLinkedFileRef.current = (href: string) => {
+    const path = resolveWorkspaceHref(selectedFilePath, href);
     if (!path) return false;
     onSelectFilePath(path);
     setIsSelectedFilePreviewOpen(true);
     setIsFileListVisible(false);
     return true;
   };
+  const openLinkedFile = useCallback(
+    (href: string) => openLinkedFileRef.current(href),
+    [],
+  );
+  const readFilePage = useCallback(
+    (path: string, page: number) =>
+      props.threadId
+        ? getSessionFileContent(props.threadId, path, page)
+        : props.workflowKey
+          ? getWorkflowProjectFileContent(props.workflowKey, path, page)
+          : Promise.resolve(null),
+    [props.threadId, props.workflowKey],
+  );
+  // viewerRevision renews the readers, so a viewer reloads what it read.
+  const readLinkedText = useCallback(
+    async (href: string) => {
+      const path = resolveWorkspaceHref(selectedFilePath, href);
+      if (!path) return null;
+      try {
+        const first = await readFilePage(path, 1);
+        return first
+          ? await readWholeText(first, (page) => readFilePage(path, page))
+          : null;
+      } catch {
+        return null;
+      }
+    },
+    [readFilePage, selectedFilePath, viewerRevision],
+  );
+  const readLinkedDataUrl = useCallback(
+    async (href: string) => {
+      const path = resolveWorkspaceHref(selectedFilePath, href);
+      if (!path) return null;
+      try {
+        return (await readFilePage(path, 1))?.previewDataUrl ?? null;
+      } catch {
+        return null;
+      }
+    },
+    [readFilePage, selectedFilePath, viewerRevision],
+  );
+  const fileViewers = useFileViewers();
+  const selectedViewer = fileViewerFor(fileViewers, selectedFilePath);
+  const fileViewer = useMemo<FileViewerChoice | null>(
+    () =>
+      selectedViewer
+        ? {
+            viewer: selectedViewer,
+            readPage: readFilePage,
+            readText: readLinkedText,
+            readDataUrl: readLinkedDataUrl,
+            openFile: openLinkedFile,
+          }
+        : null,
+    [
+      selectedViewer,
+      readFilePage,
+      readLinkedText,
+      readLinkedDataUrl,
+      openLinkedFile,
+    ],
+  );
   const fileTree = (
     <WorkspaceFileTree
       data={fileTreeNodesData}
@@ -625,11 +693,29 @@ export default function FilesView(props: RightPaneToolProps) {
                 aria-pressed={!showFileSource}
                 onClick={() => setShowFileSource(false)}
               >
-                {isMarkdownPath(selectedFilePath) ? "Preview" : "Code"}
+                {fileViewer
+                  ? fileViewer.viewer.title
+                  : isMarkdownPath(selectedFilePath)
+                    ? "Preview"
+                    : "Code"}
               </button>
+              {fileViewer ? (
+                <button
+                  type="button"
+                  aria-pressed={showFileSource && !editingFile}
+                  onClick={() => {
+                    setShowFileSource(true);
+                    setEditingFile(false);
+                  }}
+                >
+                  Code
+                </button>
+              ) : null}
               <button
                 type="button"
-                aria-pressed={showFileSource}
+                aria-pressed={
+                  fileViewer ? showFileSource && editingFile : showFileSource
+                }
                 onClick={() => {
                   setShowFileSource(true);
                   setEditingFile(true);
@@ -689,6 +775,7 @@ export default function FilesView(props: RightPaneToolProps) {
                   [selectedFilePath]: "",
                 }));
               }
+              setViewerRevision((value) => value + 1);
               onRefreshFiles();
             }}
           >
@@ -854,19 +941,8 @@ export default function FilesView(props: RightPaneToolProps) {
                 onChangeFileContentPage,
                 showFileSource,
                 openLinkedFile,
-                async (href) => {
-                  const path = resolveWorkspacePath(href);
-                  if (!path) return null;
-                  const result = props.threadId
-                    ? await getSessionFileContent(props.threadId, path)
-                    : props.workflowKey
-                      ? await getWorkflowProjectFileContent(
-                          props.workflowKey,
-                          path,
-                        )
-                      : null;
-                  return result?.previewDataUrl ?? null;
-                },
+                readLinkedDataUrl,
+                fileViewer,
               )
             )}
           </div>

@@ -305,6 +305,7 @@ The plugin manager shows every plugin's UUID in its details.
 | Transcript export     | `codex-deck.export`       | `ee77258c-d057-4eb3-ab60-b86329193acf` |
 | Conversation recap    | `codex-deck.recap`        | `755ffd07-10f3-4f64-8081-aa4a2b0921bb` |
 | Turn changes          | `codex-deck.turn-changes` | `15d9bdfa-0b1b-45a6-8c65-63eb319bbca7` |
+| HTML preview          | `codex-deck.html-preview` | `e465e44b-686a-49bb-b281-1d761be4ade3` |
 | Usage dashboard       | `codex-deck.usage`        | `6cc7c971-80df-417d-9a38-a5760fc6a96d` |
 | Translation           | `codex-deck.translation`  | `47d21d10-3a79-43ec-ab36-409a004822c7` |
 | Memory insights       | `codex-deck.memory`       | `658cb993-65bc-4550-9c76-dfe14cf998d6` |
@@ -905,7 +906,7 @@ export default {
 | Member                                                                                             | Purpose                                                                                                         |
 | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `plugin`, `signal`, `effect(setup)`                                                                | As on the server; everything registered is released when the instance is disposed.                              |
-| `slots`, `views`, `panes`, `layouts`, `settings`, `commands`, `session`                            | [Registrations](#registrations); each `register` returns a disposer.                                            |
+| `slots`, `views`, `panes`, `layouts`, `settings`, `commands`, `fileViewers`, `session`             | [Registrations](#registrations); each `register` returns a disposer.                                            |
 | `server.call(method, params?, { signal? })`                                                        | Call an exposed method of this plugin's own service (`<id>`).                                                   |
 | `services.call(service, method, params?, { signal? })`                                             | Call any exposed service method, typed for the built-in services.                                               |
 | `events.on(type, listener)`                                                                        | Client events (`type`: a name, `"prefix/*"` or `"*"`); `listener(payload, event)`.                              |
@@ -930,6 +931,7 @@ turned into jobs reject with a `PluginServiceError` that also has `code`).
 | Layout   | `layouts.register(side, { component, priority? })`                                                              | Replaces a whole side of the app; the highest priority wins (ties: packages, then the newest). Receives `{ context, side, active, close }`.                                                                                                                                                                                                                     |
 | Settings | `settings.register({ id?, title, description?, icon?, order?, component })`                                     | A section of **Settings**, listed with `icon` (default: a package); `navigate.settings()` opens it. Receives `ViewProps`. A package plugin's page is listed under **Current home settings** when an additional Codex home is selected, since the plugin is installed in that home; for the main home, and for a built-in, it is listed under **Main settings**. |
 | Command  | `commands.register({ id, title, description, run, supportsInlineArgs?, requiresSession? })`                     | `/<id>` in the composer; `run({ args, context })`. The app's own commands keep their names; among plugins the first registration wins.                                                                                                                                                                                                                          |
+| Viewer   | `fileViewers.register({ id, extensions, component, title?, order? })`                                           | Renders text files whose names end with one of `extensions` (for example `[".html"]`) in the Files pane, as its first mode (`title`, default "Preview"); **Code** and **Edit** stay available. Among matching viewers the lowest `order` wins. See below.                                                                                                       |
 | Toggle   | `session.toggle({ label, icon?, indicator? })`                                                                  | A per-session switch; see below.                                                                                                                                                                                                                                                                                                                                |
 | Tip      | `session.tip({ component? })`                                                                                   | This plugin's status for the selected session; see below.                                                                                                                                                                                                                                                                                                       |
 
@@ -953,6 +955,29 @@ Icons (`IconSpec`) are lucide names: `activity`, `bar-chart-3`, `bell`,
 `redo`, `refresh`, `rocket`, `search`, `settings`, `shield`, `sparkles`,
 `star`, `tag`, `terminal`, `timer`, `workflow`, `wrench` and `zap`. Unknown
 names show the puzzle icon.
+
+### File viewers
+
+A file viewer receives `FileViewerProps`: `{ context, path, content,
+readText(href), readDataUrl(href), openFile(href) }`. `content` is the whole
+text of the file; the Files pane reads every page first and shows a notice
+instead for files of more than 64 pages. The three functions take links as
+the file writes them, relative to its folder (or the workspace root when they
+start with `/`): `readText` returns another file's text, `readDataUrl` a
+`data:` URL of an image or PDF, and `openFile` shows the file in the Files
+pane. They return `null` (or `false`) for URLs and for files they cannot read.
+They work the same in remote mode. Images, PDFs and binary files keep the
+Files pane's own previews; Markdown keeps its built-in preview unless a viewer
+claims `.md`.
+
+The HTML preview built-in registers the viewer for `.html` and `.htm`. It
+renders the page in an `<iframe sandbox="allow-scripts">` whose document
+starts with a Content Security Policy: scripts run in an opaque origin and may
+load scripts, styles and images from anywhere, but cannot make requests
+(`connect-src 'none'`) or submit forms, so a page cannot call Codex Deck's API.
+Relative stylesheets, scripts and images (also `url()` in CSS) are inlined as
+`data:` URLs. A click on a workspace link opens that file in the Files pane,
+a URL opens in a new tab, and `#` links scroll the page.
 
 ### Session toggle and status tip
 

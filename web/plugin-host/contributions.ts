@@ -5,6 +5,7 @@
 import type {
   CommandRunInput,
   DeckContext,
+  FileViewerProps,
   IconSpec,
   LayoutProps,
   PaneSide,
@@ -91,6 +92,17 @@ export interface PluginCommandEntry extends PluginEntryBase {
   run(input: CommandRunInput): Promise<void>;
 }
 
+export interface PluginFileViewerEntry extends PluginEntryBase {
+  id: string;
+  /** Mode button label. */
+  title: string;
+  /** Lowercase file name endings, each starting with a dot. */
+  extensions: readonly string[];
+  order: number;
+  component: UiPiece<FileViewerProps>;
+  isolation: UiIsolation;
+}
+
 export interface PluginSessionToggleEntry extends PluginEntryBase {
   label: string;
   icon: IconSpec | null;
@@ -145,6 +157,23 @@ function pickLayout(
   return best;
 }
 
+/** The first viewer (in `order`) whose extension ends the file name. */
+export function fileViewerFor(
+  viewers: readonly PluginFileViewerEntry[],
+  path: string | null | undefined,
+): PluginFileViewerEntry | null {
+  const name = (path ?? "").split(/[\\/]/).at(-1)?.toLowerCase() ?? "";
+  if (!name) return null;
+  return (
+    viewers.find((viewer) =>
+      viewer.extensions.some(
+        (extension) =>
+          name.length > extension.length && name.endsWith(extension),
+      ),
+    ) ?? null
+  );
+}
+
 /** The first registration of a command name wins. */
 function uniqueCommands(
   entries: readonly PluginCommandEntry[],
@@ -172,6 +201,7 @@ export class ContributionStores {
   };
   readonly settings = new EntryStore<PluginSettingsEntry>();
   readonly commands = new EntryStore<PluginCommandEntry>();
+  readonly fileViewers = new EntryStore<PluginFileViewerEntry>();
   readonly toggles = new EntryStore<PluginSessionToggleEntry>();
   readonly tips = new EntryStore<PluginSessionTipEntry>();
 
@@ -190,6 +220,7 @@ export class ContributionStores {
     ),
   );
   readonly uniqueCommands = derived([this.commands], uniqueCommands);
+  readonly sortedFileViewers = derived([this.fileViewers], byOrder);
 
   private readonly slotViews = new Map<
     string,

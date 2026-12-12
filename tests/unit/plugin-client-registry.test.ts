@@ -15,6 +15,7 @@ import {
   PluginClientRegistry,
   type PluginRegistryApi,
 } from "../../web/plugin-host/registry";
+import { fileViewerFor } from "../../web/plugin-host/contributions";
 import {
   createPluginModuleCache,
   PluginModuleLoader,
@@ -210,6 +211,63 @@ test("a registration's own Dispose removes it early and only once", async () => 
   );
   await registry.dispose();
   assert.deepEqual(registry.stores.slot("session.toolbar").getSnapshot(), []);
+});
+
+test("file viewers match by file name ending in order and validate their extensions", async (t) => {
+  const errors: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) =>
+    errors.push(args.map(String).join(" ")),
+  );
+  const registry = new PluginClientRegistry({ homeId: "main", api: fakeApi() });
+  const failures: string[] = [];
+  await registry.reconcile(
+    { plugins: [snapshot("codex-deck.viewers")] },
+    builtinsOf({
+      "codex-deck.viewers": {
+        apply(ctx) {
+          ctx.fileViewers.register({
+            id: "web",
+            extensions: [".HTML", ".htm", ".html"],
+            component: Piece,
+          });
+          ctx.fileViewers.register({
+            id: "first",
+            title: "Render",
+            order: -1,
+            extensions: [".html"],
+            component: Piece,
+          });
+          for (const extensions of [[], ["html"], [".a b"], "html"])
+            try {
+              ctx.fileViewers.register({
+                id: `bad-${failures.length}`,
+                extensions: extensions as string[],
+                component: Piece,
+              });
+            } catch (error) {
+              failures.push((error as Error).message);
+            }
+        },
+      },
+    }),
+  );
+  const viewers = registry.stores.sortedFileViewers.getSnapshot();
+  assert.deepEqual(
+    viewers.map(({ id, title, extensions }) => ({ id, title, extensions })),
+    [
+      { id: "first", title: "Render", extensions: [".html"] },
+      { id: "web", title: "Preview", extensions: [".html", ".htm"] },
+    ],
+  );
+  assert.equal(failures.length, 4);
+  assert.equal(fileViewerFor(viewers, "site/Index.HTML")?.id, "first");
+  assert.equal(fileViewerFor(viewers, "a.htm")?.id, "web");
+  assert.equal(fileViewerFor(viewers, ".htm"), null);
+  assert.equal(fileViewerFor(viewers, "notes.txt"), null);
+  assert.equal(fileViewerFor(viewers, null), null);
+  await registry.dispose();
+  assert.deepEqual(registry.stores.sortedFileViewers.getSnapshot(), []);
+  assert.deepEqual(errors, []);
 });
 
 test("a throwing apply marks only that plugin errored and drops its partial registrations", async (t) => {
