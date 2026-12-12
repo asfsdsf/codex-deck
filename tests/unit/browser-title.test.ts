@@ -35,6 +35,19 @@ test("buildBrowserTitle formats selected mode with fallbacks", () => {
   assert.equal(buildBrowserTitle({ mode: "app" }), "Codex Deck");
   assert.equal(
     buildBrowserTitle({
+      mode: "app",
+      homeLabel: " DeepSeek ",
+      sessionDisplay: "Fix tests",
+      projectPath: "/repo/app",
+    }),
+    "DeepSeek",
+  );
+  assert.equal(
+    buildBrowserTitle({ mode: "session", homeLabel: "DeepSeek" }),
+    "DeepSeek",
+  );
+  assert.equal(
+    buildBrowserTitle({
       mode: "session",
       sessionDisplay: "Fix tests",
       projectPath: "/repo/app",

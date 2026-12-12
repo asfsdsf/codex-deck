@@ -33,13 +33,18 @@ export function persistBrowserTitleMode(
 
 export function buildBrowserTitle(input: {
   mode: BrowserTitleMode;
+  /** The selected home, chat provider or agent, as its picker names it. */
+  homeLabel?: string | null;
   sessionDisplay?: string | null;
   projectPath?: string | null;
   projectName?: string | null;
 }): string {
   const appName = "Codex Deck";
+  // Tabs on different homes are told apart by the home's name alone; the app
+  // name stands in until the list of homes has loaded.
+  const homeTitle = input.homeLabel?.trim() || appName;
   if (input.mode === "app") {
-    return appName;
+    return homeTitle;
   }
 
   const sessionDisplay = input.sessionDisplay?.trim();
@@ -53,7 +58,7 @@ export function buildBrowserTitle(input: {
     return `${projectName} - ${appName}`;
   }
 
-  return appName;
+  return homeTitle;
 }
 
 function basename(path: string): string {

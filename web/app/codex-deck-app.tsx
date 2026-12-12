@@ -3785,12 +3785,15 @@ export default function CodexDeckApp() {
       selectedTerminalData?.display ||
       null;
 
+  const selectedHomeLabel =
+    codexHomes.find((home) => home.id === selectedCodexHomeId)?.label ?? null;
   useEffect(() => {
     if (typeof document === "undefined") {
       return;
     }
     document.title = buildBrowserTitle({
       mode: browserTitleMode,
+      homeLabel: selectedHomeLabel,
       sessionDisplay: activeBrowserTitleSessionDisplay,
       projectPath: activeBrowserTitleProjectPath,
       projectName: activeBrowserTitleProjectName,
@@ -3800,6 +3803,7 @@ export default function CodexDeckApp() {
     activeBrowserTitleProjectPath,
     activeBrowserTitleSessionDisplay,
     browserTitleMode,
+    selectedHomeLabel,
   ]);
   const workflowComposerProjectRoot =
     workflowDetail?.summary.projectRoot ??
@@ -10524,7 +10528,7 @@ export default function CodexDeckApp() {
                 : "app";
           const label =
             next === "app"
-              ? "App"
+              ? "Current home"
               : next === "session"
                 ? "Current session"
                 : "Current project";
