@@ -70,7 +70,8 @@ export function HeldElsewhereNotice({
           </span>
           <span className="hidden pointer-coarse:inline">
             Close it there and tap Retry to continue here.
-          </span>
+          </span>{" "}
+          (The Codex server may take about a minute to release it.)
         </div>
         {retryError ? (
           <div className="mt-1 text-xs text-amber-300">{retryError}</div>
