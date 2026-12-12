@@ -34,6 +34,7 @@ import {
   parseSessionKey,
   sessionKey,
   type AgentSessionList,
+  type AgentSessionsWatch,
   type AgentSessionView,
   type AgentWatchResult,
   type AgentsServerService,
@@ -1133,6 +1134,72 @@ describe("Agents service", () => {
       }),
       { missing: true },
     );
+  });
+
+  test("a stopped session stays closed and says so until it is opened again", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codex-deck-agents-stop-"));
+    const home = join(root, "home");
+    mkdirSync(home);
+    const harness = await createTestHarness(agentsServer({ version: "test" }), {
+      id: AGENTS_PLUGIN_ID,
+      builtin: true,
+    });
+    t.after(async () => {
+      await harness.dispose();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const call = (method: string, params?: unknown) =>
+      harness.callExposed(AGENTS_PLUGIN_ID, method, params);
+    await call("saveSettings", {
+      settings: {
+        homes: [
+          {
+            id: "mock-work",
+            label: "Mock work",
+            type: "custom",
+            command: process.execPath,
+            args: [MOCK_AGENT],
+            homeEnv: "MOCK_ACP_HOME",
+            path: home,
+          },
+        ],
+      },
+    });
+    const created = (await call("newSession", {
+      agentId: "mock-work",
+      cwd: root,
+    })) as AgentSessionView;
+    const openFlag = async () =>
+      (
+        (await call("listSessions", {
+          agentId: "mock-work",
+        })) as AgentSessionList
+      ).sessions.find((item) => item.sessionId === created.sessionId)?.open;
+    assert.equal(await openFlag(), true);
+
+    await call("closeSession", { key: created.key });
+    assert.deepEqual(await call("watch", { key: created.key }), {
+      missing: true,
+      stopped: true,
+    });
+    assert.notEqual(await openFlag(), true);
+    const live = (await call("watchSessions", {
+      agentId: "mock-work",
+      waitMs: 0,
+    })) as AgentSessionsWatch;
+    assert.deepEqual(live.sessions, []);
+
+    await call("openSession", {
+      agentId: "mock-work",
+      sessionId: created.sessionId,
+      cwd: root,
+    });
+    const watched = (await call("watch", {
+      key: created.key,
+      waitMs: 0,
+    })) as AgentWatchResult;
+    assert.ok(!("missing" in watched));
+    assert.equal(await openFlag(), true);
   });
 
   test("watch updates merge into the list by sequence", () => {

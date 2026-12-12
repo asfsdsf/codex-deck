@@ -256,7 +256,10 @@ export function agentsServer(
             );
           } catch (error) {
             if (error instanceof PluginError && error.code === "not-found")
-              return { missing: true };
+              // Stopped on request: the page leaves it closed.
+              return runtime.wasStopped(key(params))
+                ? { missing: true, stopped: true }
+                : { missing: true };
             throw error;
           }
         },

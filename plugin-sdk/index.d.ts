@@ -200,6 +200,28 @@ export interface DeckSlotPropsMap {
   };
   "app.sidebar": Record<never, never>;
   "memory.settings": Record<never, never>;
+  /** Left of each row of the Codex and agent session lists, one piece per row. */
+  "session-list.status": SessionListStatusProps;
+}
+
+/** Props of the `session-list.status` slot. */
+export interface SessionListStatusProps {
+  /** Whose list: a Codex home's, or an agent home's (an agent over ACP). */
+  origin:
+    | { kind: "codex"; homeId: string }
+    | { kind: "agent"; homeId: string; agentId: string };
+  sessionId: string;
+  /** The session's folder. */
+  cwd: string;
+  /**
+   * The row's state: a turn running that this page knows of, approvals or
+   * answers waiting, a finished turn not yet read, or none of these.
+   */
+  state: "running" | "waiting" | "unread" | "idle";
+  /** The row's words for `state` ("Waiting for approval"), if any. */
+  stateLabel: string | null;
+  /** Whether Codex Deck holds the session, where the list knows (agent homes). */
+  held?: boolean;
 }
 
 export type DeckSlotName = keyof DeckSlotPropsMap | (string & {});

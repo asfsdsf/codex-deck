@@ -891,7 +891,7 @@ test("Windows spawn spec uses the shell for .cmd wrappers only", () => {
   );
   assert.deepEqual(cmdSpec, {
     command:
-      '"C:\\Users\\example\\AppData\\Roaming\\npm\\codex.cmd" app-server',
+      '"C:\\Users\\example\\AppData\\Roaming\\npm\\codex.cmd" app-server -c thread_unload_delay_secs=0',
     args: [],
     shell: true,
   });
@@ -902,7 +902,7 @@ test("Windows spawn spec uses the shell for .cmd wrappers only", () => {
   );
   assert.deepEqual(exeSpec, {
     command: "C:\\Program Files\\Codex\\codex.exe",
-    args: ["app-server"],
+    args: ["app-server", "-c", "thread_unload_delay_secs=0"],
   });
 });
 

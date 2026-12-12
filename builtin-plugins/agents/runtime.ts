@@ -102,6 +102,11 @@ interface Launch {
   fingerprint: string;
 }
 
+/** Open here: loading, idle or running, not closed (Stop, or its agent stopped). */
+function isHeld(session: LiveSession): boolean {
+  return session.status !== "closed" && session.status !== "error";
+}
+
 function invalid(message: string): PluginError {
   return new PluginError("invalid-input", message);
 }
@@ -629,6 +634,11 @@ export class AgentsRuntime {
   >();
   /** Titles of sessions named here (their first message), memory only. */
   private readonly knownTitles = new Map<string, string>();
+  /**
+   * Sessions closed on request (Stop) and not opened since: a page showing
+   * one leaves it closed instead of opening it again by itself.
+   */
+  private readonly stoppedKeys = new Set<string>();
   /** Per agent home: what its session list shows of its open sessions. */
   private readonly sessionWatches = new Map<
     string,
@@ -872,7 +882,7 @@ export class AgentsRuntime {
         this.knownTitles.delete(this.knownTitles.keys().next().value!);
     }
     const watch = this.sessionWatch(session.process.launch.agentId);
-    const live = this.sessions.get(session.key) === session;
+    const live = this.sessions.get(session.key) === session && isHeld(session);
     const shown = live
       ? JSON.stringify([
           session.status === "running",
@@ -917,7 +927,10 @@ export class AgentsRuntime {
     return {
       revision: watch.revision,
       sessions: [...this.sessions.values()]
-        .filter((session) => session.process.launch.agentId === agentId)
+        .filter(
+          (session) =>
+            session.process.launch.agentId === agentId && isHeld(session),
+        )
         .map((session) => this.summaryOf(session)),
     };
   }
@@ -1007,9 +1020,9 @@ export class AgentsRuntime {
           cwd: info.cwd,
           title: live?.title || info.title || this.knownTitles.get(key) || null,
           updatedAt: info.updatedAt ?? live?.updatedAt ?? null,
-          open: !!live,
+          open: !!live && isHeld(live),
           running: live?.status === "running",
-          ...(live ? { waiting: live.permissions.size } : {}),
+          ...(live && isHeld(live) ? { waiting: live.permissions.size } : {}),
         };
       },
     );
@@ -1097,6 +1110,7 @@ export class AgentsRuntime {
     cwd: string,
   ): Promise<AgentSessionView> {
     const key = sessionKey(agentId, sessionId);
+    this.stoppedKeys.delete(key);
     const existing = this.sessions.get(key);
     if (
       existing &&
@@ -1522,6 +1536,10 @@ export class AgentsRuntime {
   async closeSession(key: string): Promise<void> {
     const session = this.sessions.get(key);
     if (!session) return;
+    this.stoppedKeys.delete(key);
+    this.stoppedKeys.add(key);
+    while (this.stoppedKeys.size > MAX_LISTED_CWDS)
+      this.stoppedKeys.delete(this.stoppedKeys.values().next().value!);
     if (session.status === "running") this.cancel(key);
     const agent = session.process;
     this.forget(session);
@@ -1533,6 +1551,11 @@ export class AgentsRuntime {
           QUICK_TIMEOUT_MS,
         )
         .catch(() => {});
+  }
+
+  /** Whether a session was closed on request (Stop) and not opened since. */
+  wasStopped(key: string): boolean {
+    return this.stoppedKeys.has(key) && !this.sessions.has(key);
   }
 
   /** Settings changed: agents that would start differently restart. */

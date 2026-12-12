@@ -66,7 +66,12 @@ import {
 import { SessionHoverCard } from "./session-hover-card";
 import { SessionListViewOptionsButton } from "./view-options";
 import { copyTextToClipboard } from "../../web/clipboard";
-import type { SessionListItem, SessionRowExtension } from "./types";
+import { useSlotEntries } from "../../web/plugin-host/react";
+import type {
+  SessionListItem,
+  SessionRowExtension,
+  SessionStatusOrigin,
+} from "./types";
 
 export type { SessionListItem, SessionRowExtension } from "./types";
 export { NewSessionPopover } from "./new-session-popover";
@@ -118,6 +123,11 @@ interface SessionListProps {
   onCreateSessionInProject?: (project: string) => void;
   pendingRequests?: Readonly<Record<string, SessionPendingRequests>>;
   getRowExtensions?: (sessionId: string) => SessionRowExtension[];
+  /**
+   * Whose sessions these are. While a plugin fills the `session-list.status`
+   * slot, it draws each row's status mark (Session process: who holds it).
+   */
+  statusOrigin?: SessionStatusOrigin;
   projectOptions?: readonly string[];
   projectFilter?: string | null;
   onProjectFilterChange?: (project: string | null) => void;
@@ -198,6 +208,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     onCreateSessionInProject,
     pendingRequests,
     getRowExtensions,
+    statusOrigin,
     projectOptions,
     projectFilter,
     onProjectFilterChange,
@@ -635,6 +646,10 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     () => new Map(sessions.map((session) => [session.id, session])),
     [sessions],
   );
+  const statusPieces = useSlotEntries("session-list.status");
+  const rowStatusOrigin =
+    statusOrigin && statusPieces.length > 0 ? statusOrigin : undefined;
+
   const extensionsFor = useCallback(
     (sessionId: string) => getRowExtensions?.(sessionId) ?? NO_EXTENSIONS,
     [getRowExtensions],
@@ -1051,6 +1066,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                       }
                       hasMenu={hasRowMenu}
                       noun={countLabel}
+                      statusOrigin={rowStatusOrigin}
                       onSelect={onSelectSession}
                       onOpenMenu={openSessionMenu}
                       onRequestRename={

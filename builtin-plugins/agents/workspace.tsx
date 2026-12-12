@@ -17,6 +17,7 @@ import type {
 } from "@codex-deck/api";
 import LeftPane from "../left-pane/left-pane";
 import SessionList, { type SessionListItem } from "../sessions/session-list";
+import type { SessionStatusOrigin } from "../sessions/types";
 import { NewSessionPopover } from "../sessions/new-session-popover";
 import SessionView, {
   type SessionSearchStatus,
@@ -215,6 +216,8 @@ function listItem(
     timestamp: Number.isFinite(time) ? time : 0,
     ...(Number.isFinite(time) ? { lastUserMessageAt: time } : {}),
     readReceipt: unread ? "unread" : "read",
+    // Open in this Codex Deck's agent process (the Session process mark).
+    held: session.open,
     ...(session.running
       ? { status: "running" as const }
       : unread
@@ -391,6 +394,10 @@ export function AgentWorkspace({
     return counts;
   }, [sessions]);
   const [pinnedIds, togglePin] = usePinnedListIds("session", origin.id);
+  const statusOrigin = useMemo<SessionStatusOrigin>(
+    () => ({ kind: "agent", homeId: origin.id, agentId }),
+    [origin.id, agentId],
+  );
   // Chime when a turn this page saw running ends, as Codex does.
   const seenRunning = useRef(new Set<string>());
   useEffect(() => {
@@ -452,7 +459,9 @@ export function AgentWorkspace({
   const placeholder = newCwd || projects[0] || "Project path";
 
   const running = view?.status === "running";
-  const live = running || view?.status === "idle";
+  // A stopped session takes a message too: sending opens it again first.
+  const live =
+    running || view?.status === "idle" || (!!open?.stopped && !!view);
   const openKey = open?.key ?? null;
   const openCwd = open?.cwd ?? null;
   const openTitle =
@@ -1050,7 +1059,13 @@ export function AgentWorkspace({
     ["Project path", open?.cwd || "Unavailable"],
     ["Session ID", open?.sessionId || "Unavailable"],
   ];
-  const noticeText = notice ?? view?.historyNote ?? null;
+  const noticeText =
+    notice ??
+    (open?.stopped
+      ? "Stopped in Codex Deck. Send a message, or start it from its mark in the list, to open it again."
+      : null) ??
+    view?.historyNote ??
+    null;
 
   return (
     <>
@@ -1102,6 +1117,7 @@ export function AgentWorkspace({
               pinnedSessionIds={pinnedIds}
               onTogglePin={togglePin}
               pendingRequests={pendingRequests}
+              statusOrigin={statusOrigin}
               projectOptions={projects}
               projectFilter={projectFilter}
               onProjectFilterChange={setProjectFilter}

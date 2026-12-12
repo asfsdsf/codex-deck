@@ -2379,6 +2379,34 @@ export function createServer(options: ServerOptions) {
         pluginIngest.manualAction(threadId, kind),
       subscribe: () => ensureAppServerEventSourceSubscribed(),
     },
+    // Which sessions this home's app-server holds, for the Session process
+    // built-in; Start and Stop act on one session at a time.
+    sessionProcesses: {
+      list: async () =>
+        (await getCodexAppServerClient().listHeldThreads?.()) ?? [],
+      snapshot: () => getCodexAppServerClient().heldThreadSnapshot?.() ?? [],
+      start: async (threadId) => {
+        const client = getCodexAppServerClient();
+        if (!client.holdThread)
+          throw new PluginError(
+            "service-unavailable",
+            "This Codex Deck cannot start sessions.",
+          );
+        await client.holdThread(threadId);
+      },
+      stop: async (threadId) => {
+        const client = getCodexAppServerClient();
+        if (!client.releaseThread)
+          throw new PluginError(
+            "service-unavailable",
+            "This Codex Deck cannot stop sessions.",
+          );
+        await client.releaseThread(threadId);
+      },
+      onChange: (listener) =>
+        getCodexAppServerClient().onHeldThreadsChanged?.(listener) ??
+        (() => {}),
+    },
     panes: {
       resolveSessionProjectPath,
       resolveWorkflowProjectPath,

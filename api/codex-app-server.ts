@@ -142,6 +142,14 @@ const PROVIDER_MODELS_REQUEST_TIMEOUT_MS = 10_000;
 const COLLABORATION_MODES_CACHE_TTL_MS = 30_000;
 const THREAD_STATE_CACHE_TTL_MS = 250;
 const MAX_APP_SERVER_MESSAGE_BYTES = 16 * 1024 * 1024;
+/** How long Stop waits for Codex to unload a session before answering. */
+const THREAD_RELEASE_WAIT_MS = 5_000;
+/**
+ * Codex keeps a session nobody is subscribed to loaded for 60 s by default.
+ * Codex Deck unsubscribes only to stop a session, so it unloads at once and
+ * frees the session for other programs; held sessions are unaffected.
+ */
+const APP_SERVER_ARGS = ["app-server", "-c", "thread_unload_delay_secs=0"];
 
 function findSharedAppServerSocket(codexHome: string): string | null {
   if (process.platform === "win32") return null;
@@ -420,6 +428,17 @@ export interface CodexThreadState {
   isGenerating: boolean;
   requestedTurnId: string | null;
   requestedTurnStatus: CodexTurnStatus | null;
+}
+
+/**
+ * A session Codex Deck's app-server holds: loaded there, so it has Codex's
+ * writer lock for the session and no other program can open it. On Codex's
+ * shared daemon only the sessions this connection opened count.
+ */
+export interface CodexHeldThread {
+  threadId: string;
+  /** "active": a turn runs; "stopping": stopped here, not unloaded yet. */
+  status: "idle" | "active" | "error" | "stopping";
 }
 
 export interface CodexStatusProviderInfo {
@@ -985,6 +1004,8 @@ interface CodexAppServerClientOptions {
   /** null disables discovery; a path overrides the selected home's socket. */
   sharedSocketPath?: string | null;
   readOnly?: boolean;
+  /** Called whenever the sessions this app-server holds change. */
+  onHeldThreadsChanged?: () => void;
 }
 
 export class CodexAppServerClient {
@@ -1047,6 +1068,11 @@ export class CodexAppServerClient {
   private readonly readCoalescer = createReadCoalescer();
   private readonly liveActiveTurnIdsByThread = new Map<string, string>();
   private readonly newlyStartedThreadIds = new Set<string>();
+  /** Sessions this app-server holds (see `CodexHeldThread`). */
+  private readonly heldThreads = new Map<string, "idle" | "active" | "error">();
+  /** Held sessions asked to stop that have not unloaded yet. */
+  private readonly releasingThreadIds = new Set<string>();
+  private readonly heldThreadListeners = new Set<() => void>();
   private authFileFingerprint: string | null = null;
   private authReloadInFlight: Promise<void> | null = null;
   private lastKnownProviderId: string | null = null;
@@ -1070,6 +1096,8 @@ export class CodexAppServerClient {
       options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.userAgent = options.userAgent ?? "codex-deck/0.2.4";
     this.sharedSocketPath = options.sharedSocketPath;
+    if (options.onHeldThreadsChanged)
+      this.heldThreadListeners.add(options.onHeldThreadsChanged);
   }
 
   public listRetainedWarnings(
@@ -2894,6 +2922,222 @@ export class CodexAppServerClient {
     return ids;
   }
 
+  /** Called whenever the sessions this app-server holds change. */
+  public onHeldThreadsChanged(listener: () => void): () => void {
+    this.heldThreadListeners.add(listener);
+    return () => {
+      this.heldThreadListeners.delete(listener);
+    };
+  }
+
+  /** The held sessions as last reported, without asking the app-server. */
+  public heldThreadSnapshot(): CodexHeldThread[] {
+    return [...this.heldThreads].map(([threadId, status]) => ({
+      threadId,
+      status: this.releasingThreadIds.has(threadId) ? "stopping" : status,
+    }));
+  }
+
+  /**
+   * The sessions this app-server holds. A standalone app-server is asked
+   * (`thread/loaded/list`): every session loaded there is Codex Deck's. It
+   * is never started for this; one that is not running holds nothing.
+   */
+  public async listHeldThreads(): Promise<CodexHeldThread[]> {
+    if (this.process && !this.sharedSocket) {
+      const loaded = new Set(await this.listLoadedThreadIds());
+      let changed = false;
+      for (const threadId of [...this.heldThreads.keys()]) {
+        if (loaded.has(threadId)) continue;
+        this.heldThreads.delete(threadId);
+        this.releasingThreadIds.delete(threadId);
+        changed = true;
+      }
+      for (const threadId of loaded) {
+        if (this.heldThreads.has(threadId)) continue;
+        this.heldThreads.set(threadId, "idle");
+        changed = true;
+      }
+      if (changed) this.notifyHeldThreadsChanged();
+    }
+    return this.heldThreadSnapshot();
+  }
+
+  /**
+   * Start: open a session in this app-server, taking Codex's writer lock for
+   * it. Codex refuses while another program has the session open.
+   */
+  public async holdThread(threadId: string): Promise<void> {
+    const id = threadId.trim();
+    if (!id) {
+      throw new Error("threadId is required");
+    }
+    try {
+      await this.resumeThread(id);
+    } catch (error) {
+      if (
+        error instanceof CodexAppServerRpcError &&
+        /already has an active writer/i.test(error.message)
+      ) {
+        throw new CodexInputError(
+          "Another program has this session open. Close it there to start it here.",
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Stop: end the session's running turn, then unsubscribe. Codex unloads
+   * the session once it is idle, at once with `thread_unload_delay_secs=0`,
+   * which frees its writer lock for other programs. The app-server and its
+   * other sessions keep running.
+   */
+  public async releaseThread(threadId: string): Promise<void> {
+    const id = threadId.trim();
+    if (!id) {
+      throw new Error("threadId is required");
+    }
+    if (!this.process && !this.sharedSocket) {
+      return;
+    }
+    const alreadyStopping = this.releasingThreadIds.has(id);
+    this.releasingThreadIds.add(id);
+    this.notifyHeldThreadsChanged();
+    let stopping = false;
+    try {
+      const liveTurnId = this.liveActiveTurnIdsByThread.get(id);
+      const turnId =
+        liveTurnId ??
+        (this.heldThreads.get(id) === "active"
+          ? (await this.getThreadState(id)).activeTurnId
+          : null);
+      if (turnId && turnId !== "unknown") {
+        await this.request("turn/interrupt", { threadId: id, turnId }).catch(
+          (error: unknown) => {
+            if (!shouldRetryAfterResume(error)) throw error;
+          },
+        );
+      }
+      const status = asString(
+        asRecord(await this.request("thread/unsubscribe", { threadId: id }))
+          ?.status,
+      );
+      this.newlyStartedThreadIds.delete(id);
+      this.sharedThreadSubscriptions.delete(id);
+      this.clearThreadStateCache(id);
+      if (status === "notSubscribed" && !this.sharedSocket) {
+        // Still unloading from an earlier Stop; otherwise Codex keeps it open
+        // for another session (a sub-agent's parent), not for this one.
+        if (alreadyStopping) {
+          stopping = true;
+          return;
+        }
+        throw new CodexInputError(
+          "Codex keeps this session open for another session, so it cannot be stopped on its own.",
+        );
+      }
+      stopping = true;
+      if (status !== "unsubscribed" || this.sharedSocket) {
+        // Not loaded at all, or on Codex's shared daemon, where only this
+        // connection's hold ends: Codex Deck no longer holds it.
+        this.dropHeldThread(id);
+        return;
+      }
+      await this.waitForThreadRelease(id, THREAD_RELEASE_WAIT_MS);
+    } finally {
+      if (!stopping) {
+        this.releasingThreadIds.delete(id);
+        this.notifyHeldThreadsChanged();
+      }
+    }
+  }
+
+  private waitForThreadRelease(
+    threadId: string,
+    timeoutMs: number,
+  ): Promise<void> {
+    if (!this.heldThreads.has(threadId)) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.heldThreadListeners.delete(check);
+        resolve();
+      };
+      const check = () => {
+        if (!this.heldThreads.has(threadId)) done();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      this.heldThreadListeners.add(check);
+    });
+  }
+
+  /** Track a session's reported status; `opened`: this client opened it. */
+  private noteHeldThread(
+    threadId: string,
+    status: CodexThreadRuntimeStatus,
+    opened = false,
+  ): void {
+    if (status === "notLoaded") {
+      this.dropHeldThread(threadId);
+      return;
+    }
+    // On Codex's shared daemon, sessions other clients opened are not ours.
+    if (!opened && this.sharedSocket && !this.heldThreads.has(threadId)) {
+      return;
+    }
+    const current = this.heldThreads.get(threadId);
+    const next =
+      status === "active"
+        ? "active"
+        : status === "idle"
+          ? "idle"
+          : status === "systemError"
+            ? "error"
+            : opened
+              ? (current ?? "idle")
+              : null;
+    if (!next) {
+      return;
+    }
+    const reopened = opened && this.releasingThreadIds.delete(threadId);
+    if (current === next && !reopened) {
+      return;
+    }
+    this.heldThreads.set(threadId, next);
+    this.notifyHeldThreadsChanged();
+  }
+
+  private dropHeldThread(threadId: string): void {
+    const released = this.releasingThreadIds.delete(threadId);
+    if (!this.heldThreads.delete(threadId) && !released) {
+      return;
+    }
+    this.notifyHeldThreadsChanged();
+  }
+
+  /** The app-server or the connection to it is gone: nothing is held. */
+  private clearHeldThreads(): void {
+    if (this.heldThreads.size === 0 && this.releasingThreadIds.size === 0) {
+      return;
+    }
+    this.heldThreads.clear();
+    this.releasingThreadIds.clear();
+    this.notifyHeldThreadsChanged();
+  }
+
+  private notifyHeldThreadsChanged(): void {
+    for (const listener of [...this.heldThreadListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        console.error("[codex-deck] held session listener failed", error);
+      }
+    }
+  }
+
   public async listAgentThreads(
     ancestorThreadId: string,
   ): Promise<CodexThreadSummary[]> {
@@ -3461,8 +3705,10 @@ export class CodexAppServerClient {
       return await list();
     } catch (error) {
       if (!shouldRetryAfterResume(error)) throw error;
-      await this.resumeThread(id);
-      return list();
+      // Not loaded, so no live terminals. Loading the session just to list
+      // them would hold it here (Codex's writer lock) and keep it from the
+      // program the user handed it to.
+      return [];
     }
   }
 
@@ -4332,6 +4578,7 @@ export class CodexAppServerClient {
     this.process = null;
     this.initialized = false;
     this.initializeInFlight = null;
+    this.clearHeldThreads();
   }
 
   public async restartAppServer(): Promise<boolean> {
@@ -4760,7 +5007,14 @@ export class CodexAppServerClient {
         (method === "thread/resume"
           ? asTrimmedString(asRecord(params)?.threadId)
           : null);
-      if (threadId) this.permissions.observe(threadId, result);
+      if (threadId) {
+        this.permissions.observe(threadId, result);
+        this.noteHeldThread(
+          threadId,
+          toThreadRuntimeStatus(asRecord(asRecord(result)?.thread)?.status),
+          true,
+        );
+      }
     }
     return result;
   }
@@ -4991,6 +5245,19 @@ export class CodexAppServerClient {
       return;
     }
 
+    if (method === "thread/closed") {
+      // Unloaded (stopped here, or by Codex): its writer lock is free.
+      const threadId = asTrimmedString(asRecord(params)?.threadId);
+      if (threadId) {
+        this.newlyStartedThreadIds.delete(threadId);
+        this.sharedThreadSubscriptions.delete(threadId);
+        this.liveActiveTurnIdsByThread.delete(threadId);
+        this.clearThreadStateCache(threadId);
+        this.dropHeldThread(threadId);
+      }
+      return;
+    }
+
     if (method === "thread/queue/changed") {
       const threadId = asTrimmedString(asRecord(params)?.threadId);
       if (threadId) this.notifyNativeState("queue", threadId);
@@ -5187,6 +5454,9 @@ export class CodexAppServerClient {
   }
 
   private emitAppServerEvent(event: CodexAppServerEvent): void {
+    if (event.type === "thread_status") {
+      this.noteHeldThread(event.threadId, event.status);
+    }
     for (const listener of this.appServerEventListeners) {
       listener(event);
     }
@@ -5838,6 +6108,7 @@ export class CodexAppServerClient {
     this.stderrReader = null;
 
     this.process = null;
+    this.clearHeldThreads();
     this.initialized = false;
     this.initializeInFlight = null;
     this.recaps.cancelAll();
@@ -7535,7 +7806,10 @@ function createCodexAppServerSpawnSpec(
     const extension = extname(executablePath).toLowerCase();
     if (extension === ".cmd" || extension === ".bat") {
       return {
-        command: `${quoteWindowsShellArgument(executablePath)} app-server`,
+        command: [
+          quoteWindowsShellArgument(executablePath),
+          ...APP_SERVER_ARGS,
+        ].join(" "),
         args: [],
         shell: true,
       };
@@ -7544,7 +7818,7 @@ function createCodexAppServerSpawnSpec(
 
   return {
     command: executablePath,
-    args: ["app-server"],
+    args: [...APP_SERVER_ARGS],
   };
 }
 
@@ -7928,6 +8202,23 @@ export interface CodexAppServerClientFacade {
   subscribeAppServerEvents?: (
     listener: (event: CodexAppServerEvent) => void,
   ) => () => void;
+  /** Sessions the app-server holds (asks it; never starts it). */
+  listHeldThreads?: () => Promise<CodexHeldThread[]>;
+  /** Sessions the app-server holds, as last reported. */
+  heldThreadSnapshot?: () => CodexHeldThread[];
+  /** Open a session in the app-server (Start). */
+  holdThread?: (threadId: string) => Promise<void>;
+  /** Unload a session from the app-server (Stop). */
+  releaseThread?: (threadId: string) => Promise<void>;
+  /** Held sessions changed, across client replacements. */
+  onHeldThreadsChanged?: (listener: () => void) => () => void;
+}
+
+/** Listeners of the held sessions of whichever client is current. */
+const heldThreadListeners = new Set<() => void>();
+
+function notifyHeldThreadListeners(): void {
+  for (const listener of [...heldThreadListeners]) listener();
 }
 
 export function getCodexAppServerClient(): CodexAppServerClientFacade {
@@ -7936,10 +8227,23 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
   }
 
   if (!client) {
-    client = new CodexAppServerClient({ env: configuredAppServerEnv });
+    client = new CodexAppServerClient({
+      env: configuredAppServerEnv,
+      onHeldThreadsChanged: notifyHeldThreadListeners,
+    });
   }
 
   return {
+    listHeldThreads: () => client!.listHeldThreads(),
+    heldThreadSnapshot: () => client!.heldThreadSnapshot(),
+    holdThread: (threadId: string) => client!.holdThread(threadId),
+    releaseThread: (threadId: string) => client!.releaseThread(threadId),
+    onHeldThreadsChanged: (listener: () => void) => {
+      heldThreadListeners.add(listener);
+      return () => {
+        heldThreadListeners.delete(listener);
+      };
+    },
     restartAppServer: () => client!.restartAppServer(),
     listModels: (limit?: number) => client!.listModels(limit),
     fetchProviderModels: (cwd?: string | null) =>

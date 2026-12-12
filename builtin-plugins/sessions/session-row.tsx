@@ -1,4 +1,11 @@
-import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import {
   CalendarDays,
   ChevronRight,
@@ -15,8 +22,14 @@ import type {
   SessionListGroup,
   SessionRowState,
 } from "../../web/session-list-model";
+import { useDeckContext } from "../../web/plugin-host/react";
+import { DeckSlot } from "../../web/plugin-host/slot";
 import { anchorBelow, type PopoverAnchor } from "./popover";
-import type { SessionListItem, SessionRowExtension } from "./types";
+import type {
+  SessionListItem,
+  SessionRowExtension,
+  SessionStatusOrigin,
+} from "./types";
 
 export function Spinner({ className = "h-3 w-3" }: { className?: string }) {
   return (
@@ -92,15 +105,22 @@ export function StateDot({ state }: { state: SessionRowState }) {
   }
 }
 
-/** Status mark for active sessions; idle sessions show nothing or a plugin mark. */
+/**
+ * Status mark for active rows; idle rows show nothing or a plugin mark. A
+ * running session shows nothing here: its spinner belongs to the plugin of
+ * the `session-list.status` slot (Session process). Workflows keep theirs.
+ */
 function StatusSlot({
   state,
   leading,
+  showRunning,
 }: {
   state: SessionRowState;
   leading?: SessionRowExtension;
+  showRunning: boolean;
 }) {
-  const label = getRowStateLabel(state);
+  const label =
+    state.kind === "running" && !showRunning ? null : getRowStateLabel(state);
   return (
     <span
       className="inline-flex h-4 w-4 shrink-0 items-center justify-center"
@@ -109,7 +129,9 @@ function StatusSlot({
       title={label ?? undefined}
     >
       {state.kind === "running" ? (
-        <Spinner className="h-3 w-3 text-cyan-400" />
+        showRunning ? (
+          <Spinner className="h-3 w-3 text-cyan-400" />
+        ) : null
       ) : state.kind === "waiting" ? (
         <span className="relative flex h-2.5 w-2.5" aria-hidden="true">
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400/60 motion-reduce:animate-none" />
@@ -129,6 +151,60 @@ function StatusSlot({
     </span>
   );
 }
+
+/**
+ * Where the `session-list.status` pieces sit: over the row's status position
+ * but outside its button, so they can be buttons themselves. The box is
+ * centred on that position and wider on touch screens.
+ */
+const ROW_STATUS_BOX = {
+  compact:
+    "absolute top-0 left-1.5 flex h-8 w-5 items-center justify-center pointer-coarse:left-0.5 pointer-coarse:h-10 pointer-coarse:w-7",
+  comfortable:
+    "absolute top-1.5 left-1.5 flex h-[18px] w-5 items-center justify-center pointer-coarse:top-0 pointer-coarse:left-0.5 pointer-coarse:h-[30px] pointer-coarse:w-7",
+} satisfies Record<SessionListDensity, string>;
+
+const RowStatusSlot = memo(function RowStatusSlot({
+  origin,
+  sessionId,
+  cwd,
+  held,
+  state,
+  density,
+}: {
+  origin: SessionStatusOrigin;
+  sessionId: string;
+  cwd: string;
+  held: boolean | undefined;
+  state: SessionRowState;
+  density: SessionListDensity;
+}) {
+  const context = useDeckContext();
+  const kind =
+    state.kind === "running" ||
+    state.kind === "waiting" ||
+    state.kind === "unread"
+      ? state.kind
+      : "idle";
+  const stateLabel = getRowStateLabel(state);
+  const props = useMemo(
+    () => ({
+      origin,
+      sessionId,
+      cwd,
+      state: kind,
+      stateLabel,
+      ...(held === undefined ? {} : { held }),
+    }),
+    [origin, sessionId, cwd, kind, stateLabel, held],
+  );
+  if (!context) return null;
+  return (
+    <span className={ROW_STATUS_BOX[density]}>
+      <DeckSlot name="session-list.status" context={context} props={props} />
+    </span>
+  );
+});
 
 const SESSION_TYPE_META = {
   "diff-guide": { icon: FileDiff, title: "Diff guide session" },
@@ -166,19 +242,43 @@ function RoleChip({ label, title }: { label: string; title?: string }) {
   );
 }
 
+/** Plugin switches shown beside the time ("leading" ones too when a plugin draws the status). */
+function trailingExtensions(
+  extensions: SessionRowExtension[],
+  includeLeading: boolean,
+): SessionRowExtension[] {
+  return extensions.filter(
+    (extension) =>
+      extension.active &&
+      (extension.indicator === "trailing" ||
+        (includeLeading && extension.indicator === "leading")),
+  );
+}
+
 function TrailingMarks({
   pinned,
   extensions,
+  unread = false,
 }: {
   pinned: boolean;
   extensions: SessionRowExtension[];
+  /** A finished turn not yet read, when the status position is a plugin's. */
+  unread?: boolean;
 }) {
-  const trailing = extensions.filter(
-    (extension) => extension.active && extension.indicator === "trailing",
-  );
-  if (!pinned && !trailing.length) return null;
+  const trailing = extensions;
+  if (!pinned && !trailing.length && !unread) return null;
   return (
     <span className="flex shrink-0 items-center gap-1">
+      {unread ? (
+        <span
+          role="img"
+          aria-label="Unread"
+          title="Unread"
+          className="inline-flex h-3.5 w-3.5 items-center justify-center"
+        >
+          <span className="h-2 w-2 rounded-full bg-cyan-400" />
+        </span>
+      ) : null}
       {trailing.map((extension) => (
         <span
           key={extension.id}
@@ -295,6 +395,8 @@ export interface SessionRowProps {
   hasMenu: boolean;
   /** What a row is, for labels: "session", "terminal" or "workflow". */
   noun?: string;
+  /** Set when plugins of the `session-list.status` slot draw the status mark. */
+  statusOrigin?: SessionStatusOrigin;
   onSelect: (sessionId: string) => void;
   onOpenMenu: (
     sessionId: string,
@@ -322,6 +424,7 @@ export const SessionRow = memo(function SessionRow({
   menuOpen,
   hasMenu,
   noun = "session",
+  statusOrigin,
   onSelect,
   onOpenMenu,
   onRequestRename,
@@ -332,19 +435,32 @@ export const SessionRow = memo(function SessionRow({
 }: SessionRowProps) {
   const rowRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  // A plugin draws a session's status mark; workflow rows keep the list's.
+  const pluginStatus = Boolean(statusOrigin) && !session.rowState;
   const leading =
-    state.kind === "idle"
+    state.kind === "idle" && !pluginStatus
       ? extensions.find(
           (extension) => extension.active && extension.indicator === "leading",
         )
       : undefined;
+  const trailing = trailingExtensions(extensions, pluginStatus);
+  const unreadMark = pluginStatus && state.kind === "unread";
+  const statusMark = pluginStatus ? (
+    <span className="inline-flex h-4 w-4 shrink-0" aria-hidden="true" />
+  ) : (
+    <StatusSlot
+      state={state}
+      leading={leading}
+      showRunning={Boolean(session.rowState)}
+    />
+  );
   const emphasized = state.kind === "unread" || state.kind === "waiting";
   const titleClass = `${emphasized ? "font-medium text-zinc-100" : selected ? "text-zinc-100" : "text-zinc-200"}`;
   const surfaceClass = selected
     ? "bg-zinc-800"
     : menuOpen
       ? "bg-zinc-800/45"
-      : "hover:bg-zinc-800/45";
+      : "group-hover:bg-zinc-800/45";
 
   const openContextMenu = (event: MouseEvent) => {
     if (!hasMenu || renaming) return;
@@ -385,11 +501,7 @@ export const SessionRow = memo(function SessionRow({
     (showProject && session.projectName) ||
     session.organizationLabel,
   );
-  const hasTrailingMarks =
-    pinned ||
-    extensions.some(
-      (extension) => extension.active && extension.indicator === "trailing",
-    );
+  const hasTrailingMarks = pinned || trailing.length > 0 || unreadMark;
   // The actions button covers the time while the row is hovered or has
   // keyboard focus; a mouse click leaves the time in place.
   const hideOnHover = hasMenu
@@ -423,7 +535,7 @@ export const SessionRow = memo(function SessionRow({
   const content =
     density === "compact" ? (
       <>
-        <StatusSlot state={state} leading={leading} />
+        {statusMark}
         <SessionTypeIcon type={session.sessionType} />
         {session.workflowRoleLabel ? (
           <span className="@max-[13rem]:hidden">
@@ -446,7 +558,11 @@ export const SessionRow = memo(function SessionRow({
         ) : null}
         {!renaming ? (
           <span className="flex shrink-0 items-center gap-1.5 @max-[9rem]:hidden">
-            <TrailingMarks pinned={pinned} extensions={extensions} />
+            <TrailingMarks
+              pinned={pinned}
+              extensions={trailing}
+              unread={unreadMark}
+            />
             <span
               className={`flex items-center ${hideOnHover} ${menuOpen ? "invisible" : ""}`}
             >
@@ -461,9 +577,7 @@ export const SessionRow = memo(function SessionRow({
       </>
     ) : (
       <>
-        <span className="flex h-[18px] items-center">
-          <StatusSlot state={state} leading={leading} />
-        </span>
+        <span className="flex h-[18px] items-center">{statusMark}</span>
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="flex min-w-0 items-start gap-1.5">
             <SessionTypeIcon type={session.sessionType} />
@@ -484,7 +598,11 @@ export const SessionRow = memo(function SessionRow({
             <span className="flex min-w-0 items-center gap-2">
               {meta}
               <span className="ml-auto flex shrink-0 items-center">
-                <TrailingMarks pinned={pinned} extensions={extensions} />
+                <TrailingMarks
+                  pinned={pinned}
+                  extensions={trailing}
+                  unread={unreadMark}
+                />
               </span>
             </span>
           ) : null}
@@ -508,6 +626,16 @@ export const SessionRow = memo(function SessionRow({
       }}
       onPointerLeave={onHoverEnd}
     >
+      {pluginStatus && statusOrigin ? (
+        <RowStatusSlot
+          origin={statusOrigin}
+          sessionId={session.id}
+          cwd={session.project ?? ""}
+          held={session.held}
+          state={state}
+          density={density}
+        />
+      ) : null}
       {renaming ? (
         <div
           className={`${mainClass} rounded-md bg-zinc-800 px-2`}

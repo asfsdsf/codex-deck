@@ -161,7 +161,10 @@ export interface AgentSessionList {
  * (its agent stopped while idle) is `{ missing: true }`, not an error, so a
  * browser can tell it apart through any transport and open it again.
  */
-export type AgentWatchResult = AgentSessionView | { missing: true };
+export type AgentWatchResult =
+  | AgentSessionView
+  /** `stopped`: closed on request (Stop); not to be opened again by itself. */
+  | { missing: true; stopped?: boolean };
 
 /**
  * What `history` answers: the messages just before `before`, oldest first.

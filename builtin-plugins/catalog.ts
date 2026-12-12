@@ -10,6 +10,7 @@ import { browserUsePlugin, computerUsePlugin } from "./own/manifests";
 import { memoryPlugin } from "./memory/manifest";
 import { panePlugins } from "./panes/manifests";
 import { recapPlugin } from "./recap/manifest";
+import { sessionProcessPlugin } from "./session-process/manifest";
 import { spritecubbyPlugin } from "./spritecubby/manifest";
 import { translationPlugin } from "./translation/manifest";
 import { turnChangesPlugin } from "./turn-changes/manifest";
@@ -27,6 +28,7 @@ export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   recapPlugin,
   turnChangesPlugin,
   htmlPreviewPlugin,
+  sessionProcessPlugin,
   usagePlugin,
   translationPlugin,
   memoryPlugin,

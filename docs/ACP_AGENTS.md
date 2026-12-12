@@ -190,7 +190,17 @@ no turn runs.
   is the last change sent, and a page still behind gets the rest at once.
   An action's answer (a mode, a model) also starts over with the newest
   messages; pages merge it and keep their place. A session that is no
-  longer open answers `{ missing: true }` and the page opens it again.
+  longer open answers `{ missing: true }` and the page opens it again,
+  unless it was stopped (`closeSession`): then it answers
+  `{ missing: true, stopped: true }` and the page leaves it closed, with a
+  note, until a message is sent to it or it is started again.
+- **Session marks.** With the Session process built-in enabled, a mark left
+  of each row in the list tells whether Codex Deck has the session open:
+  grey no, green yes, the spinner while its turn runs (`open` from
+  `listSessions` and `watchSessions`, which list only open sessions). Its
+  menu starts the session (`openSession`) or stops it (`closeSession`, which
+  ends a running turn and sends `session/close` when the agent has it).
+  Showing a session opens it, as the agent sends its history only then.
 - **Permissions** (`session/request_permission`) show as Codex approval
   cards, one button per offered option; the first answer from any page
   wins. Stopping a turn (`session/cancel`) answers open requests with

@@ -144,6 +144,11 @@ export interface OpenSession {
   view: AgentSessionView | null;
   loading: boolean;
   error: string | null;
+  /**
+   * Stopped here (closed on request, from this page or another): the page
+   * shows it but does not open it again by itself; sending a message does.
+   */
+  stopped?: boolean;
 }
 
 export interface AgentsSnapshot {
@@ -266,6 +271,7 @@ export class AgentsStore {
   private listWatchAbort: AbortController | null = null;
   /** Sessions the last session-list watch reported open. */
   private liveKeys = new Set<string>();
+  private reopening: Promise<boolean> | null = null;
   private hiddenAt: number | null = null;
   private visible = true;
   /** Between `start` and `stop`; a stopped store keeps its state. */
@@ -583,6 +589,42 @@ export class AgentsStore {
     }
   }
 
+  /**
+   * Open the shown session again if it was stopped (sending a message to it,
+   * or it was started from elsewhere). False when it could not be opened.
+   */
+  private reopenStopped(): Promise<boolean> {
+    if (!this.snapshot.open?.stopped) return Promise.resolve(true);
+    this.reopening ??= this.reopenNow().finally(() => {
+      this.reopening = null;
+    });
+    return this.reopening;
+  }
+
+  private async reopenNow(): Promise<boolean> {
+    const open = this.snapshot.open;
+    if (!open?.stopped) return true;
+    try {
+      const result = await askForSession("openSession", {
+        agentId: this.agentId,
+        sessionId: open.sessionId,
+        cwd: open.cwd,
+      });
+      if ("needsSignIn" in result) {
+        this.patchOpen(open.key, { error: result.error });
+        await this.askSignIn(result.error);
+        return false;
+      }
+      if (this.snapshot.open?.key !== open.key) return false;
+      this.applyView(open.key, result, { stopped: false, error: null });
+      this.startWatch();
+      return true;
+    } catch (error) {
+      this.set({ actionError: message(error) });
+      return false;
+    }
+  }
+
   /** Back to the empty workspace (a new session's form). */
   closeView(): void {
     this.stopWatch();
@@ -628,6 +670,11 @@ export class AgentsStore {
           signal,
         );
         if (token !== this.watchToken) return;
+        if ("missing" in update && update.stopped) {
+          // Stopped on request: leave it closed until the user sends again.
+          this.patchOpen(key, { stopped: true, error: null });
+          return;
+        }
         if ("missing" in update) {
           // The agent stopped while idle (or Codex Deck restarted): open the
           // session again, once; the agent sends its history again.
@@ -738,6 +785,7 @@ export class AgentsStore {
     text: string,
     images: { data: string; mimeType: string }[] = [],
   ): Promise<{ queued: string | null } | null> {
+    if (!(await this.reopenStopped())) return null;
     const result = await this.act<{ ok: true; queued?: string | null }>(
       "prompt",
       { text, images },
@@ -758,6 +806,7 @@ export class AgentsStore {
     text: string,
     images: { data: string; mimeType: string }[] = [],
   ): Promise<{ queued: string | null; steered: string | null } | null> {
+    if (!(await this.reopenStopped())) return null;
     const result = await this.act<{
       ok: true;
       queued?: string | null;
@@ -885,14 +934,24 @@ export class AgentsStore {
           changed = true;
         return next;
       }
-      if (this.liveKeys.has(entry.key) && (entry.running || entry.waiting)) {
-        // Closed here (or the agent stopped): no longer working.
+      if (
+        entry.open ||
+        (this.liveKeys.has(entry.key) && (entry.running || entry.waiting))
+      ) {
+        // Closed here (Stop, or the agent stopped): no longer open or working.
         changed = true;
         if (entry.running) finished.push(entry.key);
         return { ...entry, open: false, running: false, waiting: 0 };
       }
       return entry;
     });
+    // The shown session was stopped and is open again (started elsewhere).
+    const shownOpen = this.snapshot.open;
+    if (
+      shownOpen?.stopped &&
+      sessions.some((item) => item.key === shownOpen.key)
+    )
+      void this.reopenStopped();
     const added = [...live.values()];
     this.liveKeys = new Set(sessions.map((item) => item.key));
     const shown = this.snapshot.open?.key;

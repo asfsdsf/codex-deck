@@ -152,6 +152,7 @@ import {
 } from "../session-selection";
 import { NewSessionPopover } from "../../builtin-plugins/sessions/new-session-popover";
 import type SessionListComponent from "../../builtin-plugins/sessions/session-list";
+import type { SessionStatusOrigin } from "../../builtin-plugins/sessions/types";
 import SessionDeleteDialog, {
   type SessionDeleteMode,
 } from "../components/session-delete-dialog";
@@ -3925,6 +3926,12 @@ export default function CodexDeckApp() {
       );
     },
     [showCommandNoticeForDuration],
+  );
+
+  // The Codex sessions list: the Session process built-in marks who holds each.
+  const codexStatusOrigin = useMemo<SessionStatusOrigin>(
+    () => ({ kind: "codex", homeId: selectedCodexHomeId }),
+    [selectedCodexHomeId],
   );
 
   const getSessionRowExtensions = useCallback(
@@ -13464,6 +13471,9 @@ export default function CodexDeckApp() {
                 }}
                 pendingRequests={
                   centerView === "session" ? pendingRequestCounts : undefined
+                }
+                statusOrigin={
+                  centerView === "session" ? codexStatusOrigin : undefined
                 }
                 getRowExtensions={
                   centerView === "session" && sessionToggles.length

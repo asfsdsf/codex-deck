@@ -16,7 +16,7 @@ const terminal = (id: string) => ({
   rssKb: null,
 });
 
-test("background lists paginate, resume unloaded threads, and reject repeating cursors", async () => {
+test("background lists paginate, leave unloaded threads unloaded, and reject repeating cursors", async () => {
   const client = new __TEST_ONLY__.CodexAppServerClient();
   const calls: unknown[] = [];
   let loaded = false,
@@ -41,11 +41,14 @@ test("background lists paginate, resume unloaded threads, and reject repeating c
       : { data: [terminal("1")], nextCursor: "page2" };
   };
   try {
+    // Not loaded: no live terminals, and listing does not load (hold) it.
+    assert.deepEqual(await client.listBackgroundTerminals(" thread "), []);
+    assert.equal(resumed, 0);
+    loaded = true;
     assert.deepEqual(await client.listBackgroundTerminals(" thread "), [
       terminal("1"),
       terminal("2"),
     ]);
-    assert.equal(resumed, 1);
     assert.equal(calls.length, 3);
     internal.request = async () => ({ data: [], nextCursor: "again" });
     await assert.rejects(
@@ -67,7 +70,7 @@ test("background lists paginate, resume unloaded threads, and reject repeating c
       client.listBackgroundTerminals("thread"),
       /method not found/,
     );
-    assert.equal(resumed, 1);
+    assert.equal(resumed, 0);
   } finally {
     await client.close();
   }

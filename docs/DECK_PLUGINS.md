@@ -284,35 +284,36 @@ Built-in plugins have fixed UUIDs, so a package can depend on one, for
 example `{ "uuid": "a88fa3b6-2318-40db-8aa3-c5ab35f18727", "name": "SpriteCubby", "version": ">=1.0.0" }`.
 The plugin manager shows every plugin's UUID in its details.
 
-| Built-in              | `id`                      | `uuid`                                 |
-| --------------------- | ------------------------- | -------------------------------------- |
-| Core                  | `codex-deck.core`         | `94f6a788-6aa0-48b3-9bf8-5743a4b99c8b` |
-| Plugin manager        | `codex-deck.manager`      | `7a624d7c-f73e-4bf8-bb47-4f3edd1a83b2` |
-| Left pane             | `codex-deck.left-pane`    | `a70c6e21-a2eb-416a-9933-62aa863c7268` |
-| Right pane            | `codex-deck.right-pane`   | `431df711-bd87-4862-b57e-ac9615224593` |
-| Terminal              | `codex-deck.terminal`     | `04b579f4-4db3-4107-9343-b5f81b989e07` |
-| Sessions              | `codex-deck.sessions`     | `5b82cebe-825b-4d82-b504-d498e1c439c0` |
-| Workflow              | `codex-deck.workflow`     | `cf5bcf44-81fc-447b-abb3-0b1827c1b050` |
-| Files                 | `codex-deck.files`        | `58a7bbe2-c49a-4d7e-82f2-384354101daf` |
-| Git                   | `codex-deck.git`          | `491744a0-0e74-4c74-9161-21afd5d58742` |
-| Tasks                 | `codex-deck.tasks`        | `3e03c9cf-0059-425b-8ce5-824e00c8538f` |
-| Skills                | `codex-deck.skills`       | `fc112bf4-9948-433a-bb3e-fd85612c94d6` |
-| Hooks                 | `codex-deck.hooks`        | `ccbac39b-18ed-46c8-b7f6-1404ace347f9` |
-| Process               | `codex-deck.process`      | `bafee2ce-b248-4015-9435-1e28ced493d5` |
-| Diagnostics           | `codex-deck.diagnostics`  | `42086cbe-87b2-46cd-ad5a-03520c7ac573` |
-| Daybreak              | `codex-deck.daybreak`     | `d09431e6-397d-4a0f-8f4d-36c2b67381ea` |
-| Experimental settings | `codex-deck.experimental` | `4ba322d3-09ce-4b03-bad3-41ad301ac807` |
-| Transcript export     | `codex-deck.export`       | `ee77258c-d057-4eb3-ab60-b86329193acf` |
-| Conversation recap    | `codex-deck.recap`        | `755ffd07-10f3-4f64-8081-aa4a2b0921bb` |
-| Turn changes          | `codex-deck.turn-changes` | `15d9bdfa-0b1b-45a6-8c65-63eb319bbca7` |
-| HTML preview          | `codex-deck.html-preview` | `e465e44b-686a-49bb-b281-1d761be4ade3` |
-| Usage dashboard       | `codex-deck.usage`        | `6cc7c971-80df-417d-9a38-a5760fc6a96d` |
-| Translation           | `codex-deck.translation`  | `47d21d10-3a79-43ec-ab36-409a004822c7` |
-| Memory insights       | `codex-deck.memory`       | `658cb993-65bc-4550-9c76-dfe14cf998d6` |
-| Computer use          | `codex-deck.computer-use` | `842407f2-6e5b-4dfe-8115-92d1b9f47b7e` |
-| Browser use           | `codex-deck.browser-use`  | `84eb7fad-68a2-4b8d-a9e0-310f380e3153` |
-| Agents                | `codex-deck.agents`       | `71b7a99a-117e-4446-9a2a-6454eb4b6826` |
-| SpriteCubby           | `codex-deck.spritecubby`  | `a88fa3b6-2318-40db-8aa3-c5ab35f18727` |
+| Built-in              | `id`                         | `uuid`                                 |
+| --------------------- | ---------------------------- | -------------------------------------- |
+| Core                  | `codex-deck.core`            | `94f6a788-6aa0-48b3-9bf8-5743a4b99c8b` |
+| Plugin manager        | `codex-deck.manager`         | `7a624d7c-f73e-4bf8-bb47-4f3edd1a83b2` |
+| Left pane             | `codex-deck.left-pane`       | `a70c6e21-a2eb-416a-9933-62aa863c7268` |
+| Right pane            | `codex-deck.right-pane`      | `431df711-bd87-4862-b57e-ac9615224593` |
+| Terminal              | `codex-deck.terminal`        | `04b579f4-4db3-4107-9343-b5f81b989e07` |
+| Sessions              | `codex-deck.sessions`        | `5b82cebe-825b-4d82-b504-d498e1c439c0` |
+| Workflow              | `codex-deck.workflow`        | `cf5bcf44-81fc-447b-abb3-0b1827c1b050` |
+| Files                 | `codex-deck.files`           | `58a7bbe2-c49a-4d7e-82f2-384354101daf` |
+| Git                   | `codex-deck.git`             | `491744a0-0e74-4c74-9161-21afd5d58742` |
+| Tasks                 | `codex-deck.tasks`           | `3e03c9cf-0059-425b-8ce5-824e00c8538f` |
+| Skills                | `codex-deck.skills`          | `fc112bf4-9948-433a-bb3e-fd85612c94d6` |
+| Hooks                 | `codex-deck.hooks`           | `ccbac39b-18ed-46c8-b7f6-1404ace347f9` |
+| Process               | `codex-deck.process`         | `bafee2ce-b248-4015-9435-1e28ced493d5` |
+| Diagnostics           | `codex-deck.diagnostics`     | `42086cbe-87b2-46cd-ad5a-03520c7ac573` |
+| Daybreak              | `codex-deck.daybreak`        | `d09431e6-397d-4a0f-8f4d-36c2b67381ea` |
+| Experimental settings | `codex-deck.experimental`    | `4ba322d3-09ce-4b03-bad3-41ad301ac807` |
+| Transcript export     | `codex-deck.export`          | `ee77258c-d057-4eb3-ab60-b86329193acf` |
+| Conversation recap    | `codex-deck.recap`           | `755ffd07-10f3-4f64-8081-aa4a2b0921bb` |
+| Turn changes          | `codex-deck.turn-changes`    | `15d9bdfa-0b1b-45a6-8c65-63eb319bbca7` |
+| HTML preview          | `codex-deck.html-preview`    | `e465e44b-686a-49bb-b281-1d761be4ade3` |
+| Session process       | `codex-deck.session-process` | `1f8313e9-8c53-4bd6-872d-a5fd46748325` |
+| Usage dashboard       | `codex-deck.usage`           | `6cc7c971-80df-417d-9a38-a5760fc6a96d` |
+| Translation           | `codex-deck.translation`     | `47d21d10-3a79-43ec-ab36-409a004822c7` |
+| Memory insights       | `codex-deck.memory`          | `658cb993-65bc-4550-9c76-dfe14cf998d6` |
+| Computer use          | `codex-deck.computer-use`    | `842407f2-6e5b-4dfe-8115-92d1b9f47b7e` |
+| Browser use           | `codex-deck.browser-use`     | `84eb7fad-68a2-4b8d-a9e0-310f380e3153` |
+| Agents                | `codex-deck.agents`          | `71b7a99a-117e-4446-9a2a-6454eb4b6826` |
+| SpriteCubby           | `codex-deck.spritecubby`     | `a88fa3b6-2318-40db-8aa3-c5ab35f18727` |
 
 ## Server definition
 
@@ -940,13 +941,30 @@ turned into jobs reject with a `PluginServiceError` that also has `code`).
 Every registration with a `component` also takes
 [`isolation`](#ui-pieces-react-or-mount).
 
-| Slot               | Location                                                                                                                                                                                                                  |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `app.sidebar`      | The bottom of the left sidebar                                                                                                                                                                                            |
-| `session.toolbar`  | Above the conversation header                                                                                                                                                                                             |
-| `session.footer`   | Below the conversation                                                                                                                                                                                                    |
-| `session.turn-end` | In the conversation, after the last message of each turn that ended. Pieces also receive `{ threadId, turnId, status }` (`status`: `"completed"` or `"interrupted"`). The Turn changes built-in shows its file list here. |
-| `memory.settings`  | Inside the Memories dialog                                                                                                                                                                                                |
+| Slot                  | Location                                                                                                                                                                                                                                              |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app.sidebar`         | The bottom of the left sidebar                                                                                                                                                                                                                        |
+| `session.toolbar`     | Above the conversation header                                                                                                                                                                                                                         |
+| `session.footer`      | Below the conversation                                                                                                                                                                                                                                |
+| `session.turn-end`    | In the conversation, after the last message of each turn that ended. Pieces also receive `{ threadId, turnId, status }` (`status`: `"completed"` or `"interrupted"`). The Turn changes built-in shows its file list here.                             |
+| `memory.settings`     | Inside the Memories dialog                                                                                                                                                                                                                            |
+| `session-list.status` | Left of each row of the Codex and agent session lists, in place of the list's own running and waiting marks. Pieces also receive `{ origin, sessionId, cwd, state, stateLabel, held? }`; see below. The Session process built-in draws its mark here. |
+
+`session-list.status` pieces sit in a small box over the row's status
+position, outside the row's button, so they can be buttons themselves (the
+box is wider on touch screens). The list draws its own marks instead while no
+plugin fills the slot. Props:
+
+- `origin`: whose list, `{ kind: "codex", homeId }` or
+  `{ kind: "agent", homeId, agentId }` (an [agent home](ACP_AGENTS.md)).
+- `sessionId`, `cwd`: the row's session and folder.
+- `state`: what the page knows of the row: `"running"`, `"waiting"`
+  (approvals or answers), `"unread"` (a finished turn not yet read; the list
+  then shows a dot after the title) or `"idle"`; `stateLabel` is the row's
+  words for it.
+- `held`: whether Codex Deck has the session open, where the list knows it
+  (agent homes). For Codex homes, ask the Session process built-in's
+  `codex-deck.session-process` service (`list`, and its `changed` push).
 
 Icons (`IconSpec`) are lucide names: `activity`, `bar-chart-3`, `bell`,
 `bookmark`, `bot`, `brain`, `calendar`, `clock`, `code`, `eye`, `file-text`,

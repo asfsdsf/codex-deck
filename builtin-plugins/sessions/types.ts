@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import type { SessionListStatusProps } from "../../plugin-sdk";
 import type { SessionStatus } from "../../web/session-status";
 import type {
   SessionListModelItem,
@@ -20,7 +21,15 @@ export interface SessionListItem extends SessionListModelItem {
   /** Named Codex project/section ("Project · Section"), if assigned. */
   organizationLabel?: string | null;
   origin?: { attached?: boolean };
+  /** Whether Codex Deck holds the session, where the list knows (agent homes). */
+  held?: boolean;
 }
+
+/**
+ * Whose sessions a list shows. With it, plugins of the `session-list.status`
+ * slot draw each row's status mark instead of the list.
+ */
+export type SessionStatusOrigin = SessionListStatusProps["origin"];
 
 export type SessionRowIcon = ComponentType<{
   className?: string;

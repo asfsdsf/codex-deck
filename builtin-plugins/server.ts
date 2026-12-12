@@ -16,6 +16,10 @@ import type {
   BuiltinCodexRouteOptions,
   PaneServerDeps,
 } from "./server-context";
+import {
+  sessionProcessServer,
+  type SessionProcessDeps,
+} from "./session-process/server";
 import { spritecubbyServer } from "./spritecubby/server";
 import type { BridgeHome, CodexDriveDeps } from "./spritecubby/bridge";
 import { terminalServer } from "./terminal/server";
@@ -46,6 +50,8 @@ export interface BuiltinServerOptions {
   bindHost?: () => string;
   /** This Codex Deck's available Codex homes, which office agents may run in. */
   codexHomes?: () => BridgeHome[];
+  /** The sessions this home's Codex app-server holds, with Start and Stop. */
+  sessionProcesses?: SessionProcessDeps;
 }
 
 /** The core `codex` facade of a plugin context. */
@@ -81,6 +87,9 @@ export function builtinServerDefinitions(
     "codex-deck.experimental": codexRoutes(experimental, options),
     "codex-deck.recap": codexRoutes(recap, options),
     "codex-deck.turn-changes": turnChangesServer(),
+    "codex-deck.session-process": sessionProcessServer(
+      options.sessionProcesses,
+    ),
     "codex-deck.usage": codexRoutes(usage, options),
     "codex-deck.translation": {
       apply(ctx) {
