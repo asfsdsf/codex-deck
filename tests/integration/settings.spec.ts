@@ -260,3 +260,61 @@ test("reopening settings preserves unsaved forms and blank home rows", async ({
     .click();
   await expect(settings.getByLabel("Home ID", { exact: true })).toBeVisible();
 });
+
+test("appearance settings apply at once and survive a reload", async ({
+  page,
+  app,
+}) => {
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await page
+    .getByRole("button", { name: "Codex Deck settings", exact: true })
+    .click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings
+    .getByRole("button", { name: "Appearance", exact: true })
+    .click();
+  await settings
+    .getByRole("radio", { name: "Light", exact: true })
+    .check({ force: true });
+  await settings.getByRole("slider", { name: "Text size" }).fill("120");
+  await settings
+    .getByRole("radio", { name: "Purple", exact: true })
+    .check({ force: true });
+  await settings.getByRole("radio", { name: /^Wide/ }).check({ force: true });
+
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-theme", "light");
+  await expect(root).toHaveAttribute("data-accent", "purple");
+  await expect(root).toHaveAttribute("data-conversation-width", "wide");
+  // Section titles are text-sm (14px).
+  await expect(
+    settings.getByRole("heading", { name: "Theme", exact: true }),
+  ).toHaveCSS("font-size", "16.8px");
+  // Appearance lives in the browser, not in the config file.
+  await expect(
+    settings.getByRole("button", { name: "Apply changes", exact: true }),
+  ).toBeDisabled();
+
+  await page.reload();
+  await expect(root).toHaveAttribute("data-accent", "purple");
+  await expect(root).toHaveAttribute("style", /--app-font-scale: 1\.2/);
+
+  await page
+    .getByRole("button", { name: "Codex Deck settings", exact: true })
+    .click();
+  await settings
+    .getByRole("button", { name: "Appearance", exact: true })
+    .click();
+  await expect(
+    settings.getByRole("radio", { name: "Light", exact: true }),
+  ).toBeChecked();
+  await settings
+    .getByRole("button", { name: "Reset all appearance settings" })
+    .click();
+  await expect(root).not.toHaveAttribute("data-accent", /.*/);
+  await expect(root).not.toHaveAttribute("style", /--app-font-scale/);
+  await expect(
+    settings.getByRole("radio", { name: "System", exact: true }),
+  ).toBeChecked();
+});

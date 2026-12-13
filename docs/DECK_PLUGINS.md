@@ -1098,6 +1098,12 @@ dark themes and inherit into shadow roots:
 | `--deck-danger`                           | Errors and destructive actions                      |
 | `--deck-radius`                           | Corner radius                                       |
 | `--deck-font-sans`, `--deck-font-mono`    | Fonts                                               |
+| `--deck-font-scale`                       | The Appearance text size; multiply font sizes by it |
+
+The app's own CSS (and Tailwind classes in built-in plugins) follows the
+Settings → Appearance text size on its own. CSS you ship yourself does not:
+write `font-size: calc(13px * var(--deck-font-scale))` where text should grow
+with it.
 
 Design both themes on purpose. When you need a value the tokens do not cover,
 select on the theme attribute (`[data-theme="light"] .badge { … }` inside a

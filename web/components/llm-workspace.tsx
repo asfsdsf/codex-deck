@@ -543,7 +543,7 @@ export function LlmWorkspace({
           {pending && (
             <p
               role="status"
-              className="mx-auto mb-1 max-w-4xl text-sm text-zinc-400"
+              className="mx-auto mb-1 max-w-(--app-conversation-max-width) text-sm text-zinc-400"
             >
               Waiting for reply...
             </p>
@@ -551,12 +551,12 @@ export function LlmWorkspace({
           {sendError && (
             <p
               role="alert"
-              className="mx-auto mb-1 max-w-4xl text-sm text-red-400"
+              className="mx-auto mb-1 max-w-(--app-conversation-max-width) text-sm text-red-400"
             >
               {sendError}
             </p>
           )}
-          <div className="composer-card relative mx-auto w-full max-w-4xl">
+          <div className="composer-card relative mx-auto w-full max-w-(--app-conversation-max-width)">
             <MessageComposer
               key={id}
               {...composerSize}

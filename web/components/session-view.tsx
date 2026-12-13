@@ -3694,7 +3694,7 @@ const SessionView = memo(
                   className={`flex items-start justify-between gap-2 ${
                     diffGuideShortcut || originSessionShortcut
                       ? ""
-                      : "mx-auto max-w-4xl"
+                      : "mx-auto max-w-(--app-conversation-max-width)"
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 flex-wrap items-start gap-2">
@@ -3791,7 +3791,7 @@ const SessionView = memo(
             ) : null}
             <div
               ref={contentRef}
-              className={`mx-auto max-w-4xl px-4 pb-12 md:px-6 ${
+              className={`conversation-column mx-auto max-w-(--app-conversation-max-width) px-4 pb-12 md:px-6 ${
                 hasSessionShortcut ? "pt-3" : "pt-5"
               }`}
             >

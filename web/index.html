@@ -90,6 +90,45 @@
         root.classList.toggle("dark", theme === "dark");
       })();
     </script>
+    <script>
+      // Appearance settings, before the first paint (same key, attributes
+      // and limits as web/appearance.ts, which applies them again).
+      (function () {
+        var settings;
+        try {
+          settings = JSON.parse(
+            window.localStorage.getItem("codex-deck:appearance:v1") || "null",
+          );
+        } catch {}
+        if (!settings || typeof settings !== "object") {
+          return;
+        }
+        var root = document.documentElement;
+        var scale = settings.textScale;
+        if (
+          typeof scale === "number" &&
+          scale >= 0.8 &&
+          scale <= 1.5 &&
+          scale !== 1
+        ) {
+          root.style.setProperty("--app-font-scale", String(scale));
+        }
+        var attributes = {
+          accent: ["data-accent", /^(purple|pink|orange|green|graphite)$/],
+          codeFont: ["data-code-font", /^(fira-code|hack)$/],
+          conversationWidth: ["data-conversation-width", /^(wide|full)$/],
+        };
+        for (var key in attributes) {
+          var value = settings[key];
+          if (typeof value === "string" && attributes[key][1].test(value)) {
+            root.setAttribute(attributes[key][0], value);
+          }
+        }
+        if (settings.reduceMotion === true) {
+          root.setAttribute("data-reduce-motion", "");
+        }
+      })();
+    </script>
   </head>
   <body class="bg-zinc-900 text-zinc-100">
     <div id="root"></div>

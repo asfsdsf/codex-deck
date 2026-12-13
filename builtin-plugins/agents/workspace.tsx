@@ -1361,7 +1361,7 @@ export function AgentWorkspace({
               </ConversationCanvas>
 
               <div className="composer-shell shrink-0 bg-zinc-950 px-3 pb-3 pt-1 md:px-5">
-                <div className="composer-card relative mx-auto w-full max-w-4xl">
+                <div className="composer-card relative mx-auto w-full max-w-(--app-conversation-max-width)">
                   <ComposerCard
                     ref={toolbarCard}
                     plan={{

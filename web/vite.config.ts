@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { resolve } from "path";
 import { precompressAssets } from "./build-compression";
 import { minifyWebChunks, webVendorChunk } from "./build-chunks";
+import { fontScalePostcssPlugin } from "./build-font-scale";
 
 const devApiTarget =
   process.env.CODEX_DECK_DEV_API_URL?.trim() ||
@@ -15,6 +16,10 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), minifyWebChunks(), precompressAssets()],
   root: resolve(__dirname),
   base: "/",
+  css: {
+    // The Appearance text size scales every font size in the app's CSS.
+    postcss: { plugins: [fontScalePostcssPlugin()] },
+  },
   resolve: {
     alias: {
       "@codex-deck/api": resolve(__dirname, "../api/storage.ts"),

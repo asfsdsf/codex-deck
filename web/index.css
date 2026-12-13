@@ -22,6 +22,20 @@
   }
 }
 
+/* A wide or full-width column (Appearance) that leaves no gutter keeps room
+   on its right for the rail and the floating buttons. */
+@container conversation (min-width: 960px) and (max-width: 1183.98px) {
+  :root[data-conversation-width="wide"] .conversation-column {
+    padding-right: 3.5rem;
+  }
+}
+
+@container conversation (min-width: 960px) {
+  :root[data-conversation-width="full"] .conversation-column {
+    padding-right: 3.5rem;
+  }
+}
+
 .conversation-navigator-frame {
   position: relative;
   display: flex;
@@ -286,6 +300,8 @@
   --deck-radius: var(--radius-md);
   --deck-font-sans: var(--font-sans);
   --deck-font-mono: var(--font-mono);
+  /* The Appearance text size; multiply your own font sizes by it. */
+  --deck-font-scale: var(--app-font-scale, 1);
 }
 
 :root[data-theme="light"] {
@@ -538,6 +554,185 @@
   --app-terminal-cursor: #111111;
 }
 
+/*
+ * Appearance settings (web/appearance.ts sets these attributes on the root).
+ * The app accent is the cyan scale, so an accent replaces those steps; light
+ * mode inverts the scale like the rest of its palette.
+ */
+:root[data-accent="purple"] {
+  --color-cyan-50: oklch(96.9% 0.016 293.756);
+  --color-cyan-100: oklch(94.3% 0.029 294.588);
+  --color-cyan-200: oklch(89.4% 0.057 293.283);
+  --color-cyan-300: oklch(81.1% 0.111 293.571);
+  --color-cyan-400: oklch(70.2% 0.183 293.541);
+  --color-cyan-500: oklch(60.6% 0.25 292.717);
+  --color-cyan-600: oklch(54.1% 0.281 293.009);
+  --color-cyan-700: oklch(49.1% 0.27 292.581);
+  --color-cyan-800: oklch(43.2% 0.232 292.759);
+  --color-cyan-900: oklch(38% 0.189 293.745);
+  --color-cyan-950: oklch(28.3% 0.141 291.089);
+}
+
+:root[data-theme="light"][data-accent="purple"] {
+  --color-cyan-50: oklch(28.3% 0.141 291.089);
+  --color-cyan-100: oklch(38% 0.189 293.745);
+  --color-cyan-200: oklch(43.2% 0.232 292.759);
+  --color-cyan-300: oklch(49.1% 0.27 292.581);
+  --color-cyan-400: oklch(54.1% 0.281 293.009);
+  --color-cyan-500: oklch(60.6% 0.25 292.717);
+  --color-cyan-600: oklch(70.2% 0.183 293.541);
+  --color-cyan-700: oklch(81.1% 0.111 293.571);
+  --color-cyan-800: oklch(89.4% 0.057 293.283);
+  --color-cyan-900: oklch(94.3% 0.029 294.588);
+  --color-cyan-950: oklch(96.9% 0.016 293.756);
+}
+
+:root[data-accent="pink"] {
+  --color-cyan-50: oklch(97.1% 0.014 343.198);
+  --color-cyan-100: oklch(94.8% 0.028 342.258);
+  --color-cyan-200: oklch(89.9% 0.061 343.231);
+  --color-cyan-300: oklch(82.3% 0.12 346.018);
+  --color-cyan-400: oklch(71.8% 0.202 349.761);
+  --color-cyan-500: oklch(65.6% 0.241 354.308);
+  --color-cyan-600: oklch(59.2% 0.249 0.584);
+  --color-cyan-700: oklch(52.5% 0.223 3.958);
+  --color-cyan-800: oklch(45.9% 0.187 3.815);
+  --color-cyan-900: oklch(40.8% 0.153 2.432);
+  --color-cyan-950: oklch(28.4% 0.109 3.907);
+}
+
+:root[data-theme="light"][data-accent="pink"] {
+  --color-cyan-50: oklch(28.4% 0.109 3.907);
+  --color-cyan-100: oklch(40.8% 0.153 2.432);
+  --color-cyan-200: oklch(45.9% 0.187 3.815);
+  --color-cyan-300: oklch(52.5% 0.223 3.958);
+  --color-cyan-400: oklch(59.2% 0.249 0.584);
+  --color-cyan-500: oklch(65.6% 0.241 354.308);
+  --color-cyan-600: oklch(71.8% 0.202 349.761);
+  --color-cyan-700: oklch(82.3% 0.12 346.018);
+  --color-cyan-800: oklch(89.9% 0.061 343.231);
+  --color-cyan-900: oklch(94.8% 0.028 342.258);
+  --color-cyan-950: oklch(97.1% 0.014 343.198);
+}
+
+:root[data-accent="orange"] {
+  --color-cyan-50: oklch(98% 0.016 73.684);
+  --color-cyan-100: oklch(95.4% 0.038 75.164);
+  --color-cyan-200: oklch(90.1% 0.076 70.697);
+  --color-cyan-300: oklch(83.7% 0.128 66.29);
+  --color-cyan-400: oklch(75% 0.183 55.934);
+  --color-cyan-500: oklch(70.5% 0.213 47.604);
+  --color-cyan-600: oklch(64.6% 0.222 41.116);
+  --color-cyan-700: oklch(55.3% 0.195 38.402);
+  --color-cyan-800: oklch(47% 0.157 37.304);
+  --color-cyan-900: oklch(40.8% 0.123 38.172);
+  --color-cyan-950: oklch(26.6% 0.079 36.259);
+}
+
+:root[data-theme="light"][data-accent="orange"] {
+  --color-cyan-50: oklch(26.6% 0.079 36.259);
+  --color-cyan-100: oklch(40.8% 0.123 38.172);
+  --color-cyan-200: oklch(47% 0.157 37.304);
+  --color-cyan-300: oklch(55.3% 0.195 38.402);
+  --color-cyan-400: oklch(64.6% 0.222 41.116);
+  --color-cyan-500: oklch(70.5% 0.213 47.604);
+  --color-cyan-600: oklch(75% 0.183 55.934);
+  --color-cyan-700: oklch(83.7% 0.128 66.29);
+  --color-cyan-800: oklch(90.1% 0.076 70.697);
+  --color-cyan-900: oklch(95.4% 0.038 75.164);
+  --color-cyan-950: oklch(98% 0.016 73.684);
+}
+
+:root[data-accent="green"] {
+  --color-cyan-50: oklch(97.9% 0.021 166.113);
+  --color-cyan-100: oklch(95% 0.052 163.051);
+  --color-cyan-200: oklch(90.5% 0.093 164.15);
+  --color-cyan-300: oklch(84.5% 0.143 164.978);
+  --color-cyan-400: oklch(76.5% 0.177 163.223);
+  --color-cyan-500: oklch(69.6% 0.17 162.48);
+  --color-cyan-600: oklch(59.6% 0.145 163.225);
+  --color-cyan-700: oklch(50.8% 0.118 165.612);
+  --color-cyan-800: oklch(43.2% 0.095 166.913);
+  --color-cyan-900: oklch(37.8% 0.077 168.94);
+  --color-cyan-950: oklch(26.2% 0.051 172.552);
+}
+
+:root[data-theme="light"][data-accent="green"] {
+  --color-cyan-50: oklch(26.2% 0.051 172.552);
+  --color-cyan-100: oklch(37.8% 0.077 168.94);
+  --color-cyan-200: oklch(43.2% 0.095 166.913);
+  --color-cyan-300: oklch(50.8% 0.118 165.612);
+  --color-cyan-400: oklch(59.6% 0.145 163.225);
+  --color-cyan-500: oklch(69.6% 0.17 162.48);
+  --color-cyan-600: oklch(76.5% 0.177 163.223);
+  --color-cyan-700: oklch(84.5% 0.143 164.978);
+  --color-cyan-800: oklch(90.5% 0.093 164.15);
+  --color-cyan-900: oklch(95% 0.052 163.051);
+  --color-cyan-950: oklch(97.9% 0.021 166.113);
+}
+
+:root[data-accent="graphite"] {
+  --color-cyan-50: oklch(98.5% 0 0);
+  --color-cyan-100: oklch(97% 0 0);
+  --color-cyan-200: oklch(92.2% 0 0);
+  --color-cyan-300: oklch(87% 0 0);
+  --color-cyan-400: oklch(70.8% 0 0);
+  --color-cyan-500: oklch(55.6% 0 0);
+  --color-cyan-600: oklch(43.9% 0 0);
+  --color-cyan-700: oklch(37.1% 0 0);
+  --color-cyan-800: oklch(26.9% 0 0);
+  --color-cyan-900: oklch(20.5% 0 0);
+  --color-cyan-950: oklch(14.5% 0 0);
+}
+
+:root[data-theme="light"][data-accent="graphite"] {
+  --color-cyan-50: oklch(14.5% 0 0);
+  --color-cyan-100: oklch(20.5% 0 0);
+  --color-cyan-200: oklch(26.9% 0 0);
+  --color-cyan-300: oklch(37.1% 0 0);
+  --color-cyan-400: oklch(43.9% 0 0);
+  --color-cyan-500: oklch(55.6% 0 0);
+  --color-cyan-600: oklch(70.8% 0 0);
+  --color-cyan-700: oklch(87% 0 0);
+  --color-cyan-800: oklch(92.2% 0 0);
+  --color-cyan-900: oklch(97% 0 0);
+  --color-cyan-950: oklch(98.5% 0 0);
+}
+:root[data-code-font="fira-code"] {
+  --font-mono:
+    "Fira Code", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas,
+    "Liberation Mono", monospace;
+}
+
+:root[data-code-font="hack"] {
+  --font-mono:
+    "Hack Nerd Font Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo,
+    Consolas, "Liberation Mono", monospace;
+}
+
+/* The conversation column, its composer and the cards beside it. */
+:root {
+  --app-conversation-max-width: 56rem;
+}
+
+:root[data-conversation-width="wide"] {
+  --app-conversation-max-width: 72rem;
+}
+
+:root[data-conversation-width="full"] {
+  --app-conversation-max-width: none;
+}
+
+/* Durations stay above zero so transitionend and animationend still fire. */
+:root[data-reduce-motion] *,
+:root[data-reduce-motion] *::before,
+:root[data-reduce-motion] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
 @supports (height: 100dvh) {
   :root {
     --app-viewport-height: 100dvh;
@@ -577,6 +772,8 @@
 
 body {
   font-family: var(--font-sans);
+  /* Scaled by the text size setting (web/build-font-scale.ts). */
+  font-size: 1rem;
   background: var(--app-body-background);
   color: var(--color-zinc-100);
   -webkit-font-smoothing: antialiased;

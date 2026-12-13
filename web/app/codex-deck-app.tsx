@@ -428,6 +428,8 @@ import {
   THEME_STORAGE_KEY,
   type ThemePreference,
 } from "../theme";
+import { applyAppearance } from "../appearance";
+import { useAppearanceSettings } from "../hooks/use-appearance-settings";
 import {
   BROWSER_TITLE_MODE_STORAGE_KEY,
   buildBrowserTitle,
@@ -1264,6 +1266,12 @@ export default function CodexDeckApp() {
   useEffect(() => {
     applyResolvedTheme(resolvedTheme);
   }, [resolvedTheme]);
+
+  // Text size, accent, code font, width and motion (Settings → Appearance).
+  const { settings: appearanceSettings } = useAppearanceSettings();
+  useEffect(() => {
+    applyAppearance(appearanceSettings);
+  }, [appearanceSettings]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -12814,7 +12822,7 @@ export default function CodexDeckApp() {
         }
         onOpenThread={handleSelectSession}
       />
-      <div className="composer-card relative mx-auto w-full max-w-4xl">
+      <div className="composer-card relative mx-auto w-full max-w-(--app-conversation-max-width)">
         {input.heldElsewhere && !input.composerDisabledReason ? (
           <HeldElsewhereNotice {...input.heldElsewhere} />
         ) : null}
@@ -13226,6 +13234,11 @@ export default function CodexDeckApp() {
   const settingsModal = (showConfigModal || hasOpenedConfigModal) && (
     <ConfigModal
       key={configScopeKey}
+      theme={{
+        preference: themePreference,
+        resolved: resolvedTheme,
+        onChange: setThemePreference,
+      }}
       pluginPageOnOpen={configPluginPage}
       open={showConfigModal}
       addHomeOnOpen={configModalAction === "add-home"}

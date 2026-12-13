@@ -90,7 +90,7 @@ export default function VoiceHistory({
     data.snapshotEnd !== pages.snapshotEnd;
   const spoken = entries.filter((entry) => entry.role !== "note").length;
   return (
-    <details className="group mx-auto mb-2 w-full max-w-4xl rounded-2xl border border-zinc-800 bg-zinc-900/60 text-xs text-zinc-300">
+    <details className="group mx-auto mb-2 w-full max-w-(--app-conversation-max-width) rounded-2xl border border-zinc-800 bg-zinc-900/60 text-xs text-zinc-300">
       <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-2xl px-3 py-1.5 hover:bg-zinc-800/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60 [&::-webkit-details-marker]:hidden">
         <ChevronRight
           aria-hidden="true"

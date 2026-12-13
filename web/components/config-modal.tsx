@@ -25,6 +25,9 @@ import { PluginMount } from "../plugin-host/mount";
 import { useDeckContext, useSettingsPages } from "../plugin-host/react";
 import { resolvePluginIcon } from "../plugins/plugin-icon";
 import ProcessRefreshSettings from "./process-refresh-settings";
+import AppearanceSettings, {
+  type AppearanceThemeControl,
+} from "./appearance-settings";
 import {
   useEffect,
   useMemo,
@@ -53,6 +56,7 @@ import {
   Loader2,
   Network,
   Package,
+  Palette,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -115,6 +119,8 @@ interface ConfigModalProps {
   onApplied: (
     response: Pick<CodexDeckConfigWriteResponse, "homes" | "mainHomeId">,
   ) => void;
+  /** The page's theme, shown and changed in the Appearance section. */
+  theme?: AppearanceThemeControl;
 }
 
 /** Main settings, or the selected home's (or provider's) own settings. */
@@ -122,6 +128,7 @@ type SettingsScope = "main" | "home";
 
 type ConfigSection =
   | "general"
+  | "appearance"
   | "hover"
   | "translation"
   | "proxy"
@@ -147,6 +154,7 @@ const SECTIONS: Array<{
   icon: ComponentType<{ className?: string }>;
 }> = [
   { id: "general", label: "General", icon: ServerCog },
+  { id: "appearance", label: "Appearance", icon: Palette },
   { id: "hover", label: "Floating tip", icon: Eye },
   { id: "translation", label: "Translation", icon: Languages },
   { id: "proxy", label: "Proxy", icon: Network },
@@ -907,10 +915,11 @@ export default function ConfigModal(props: ConfigModalProps) {
           </nav>
 
           <div className="min-h-0 flex-1 overflow-y-auto">
+            {/* Appearance lives in this browser, not in the config file. */}
             {(
               usesHomeEditor
                 ? homeOverrideSection && homeEditor.loading
-                : loading
+                : loading && activeSection !== "appearance"
             ) ? (
               <div className="flex h-full min-h-64 items-center justify-center text-sm text-zinc-500">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -1039,6 +1048,10 @@ export default function ConfigModal(props: ConfigModalProps) {
 
                 {activeSection === "general" ? (
                   <ProcessRefreshSettings inputClassName={INPUT_CLASS} />
+                ) : null}
+
+                {activeSection === "appearance" ? (
+                  <AppearanceSettings theme={props.theme} />
                 ) : null}
 
                 {activeSection === "hover" ? (
@@ -1809,7 +1822,9 @@ export default function ConfigModal(props: ConfigModalProps) {
                   ? `${validation.count} setting${validation.count === 1 ? "" : "s"} need attention`
                   : isDirty
                     ? "Unsaved changes"
-                    : "No changes"}
+                    : activeSection === "appearance"
+                      ? "Appearance saves automatically."
+                      : "No changes"}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button

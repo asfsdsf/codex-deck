@@ -61,7 +61,7 @@ const EMPTY_SNAPSHOT: RealtimeVoiceSnapshot = {
 const EMPTY_TRANSCRIPT: RealtimeTranscriptEntry[] = [];
 
 const panelClass =
-  "mx-auto mb-2 w-full max-w-4xl rounded-[1.25rem] border bg-[var(--app-surface-composer)] text-zinc-200 shadow-sm";
+  "mx-auto mb-2 w-full max-w-(--app-conversation-max-width) rounded-[1.25rem] border bg-[var(--app-surface-composer)] text-zinc-200 shadow-sm";
 const focusRing =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60";
 const iconButton = `inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`;

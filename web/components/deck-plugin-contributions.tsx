@@ -109,7 +109,7 @@ export function PluginHookWaitingBanner({
       role="status"
       aria-live="polite"
       data-plugin-hook-waiting="inline"
-      className="relative mx-auto my-3 w-full max-w-4xl overflow-hidden rounded-xl border border-cyan-500/35 bg-zinc-900/85 shadow-sm"
+      className="relative mx-auto my-3 w-full max-w-(--app-conversation-max-width) overflow-hidden rounded-xl border border-cyan-500/35 bg-zinc-900/85 shadow-sm"
     >
       <div className="plugin-hook-shimmer-bar" aria-hidden="true" />
       <div className="flex flex-wrap items-start gap-3 px-4 py-3.5">
