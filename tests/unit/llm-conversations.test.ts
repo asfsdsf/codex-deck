@@ -329,7 +329,7 @@ test("direct chat sends completed rounds, persists isolated history and handles 
   }
 });
 
-test("provider requests use the daemon proxy and preserve non-streaming payloads", async (t) => {
+test("provider requests go through their proxy route and preserve non-streaming payloads", async (t) => {
   let target = "";
   let body = "";
   let authorization = "";
@@ -384,4 +384,175 @@ test("provider requests reject credentials in URLs and abort without exposing se
     ),
     (error: Error) => !error.message.includes("mock-never-exposed"),
   );
+});
+
+test("provider requests stop reading a reply larger than 4 MiB", async (t) => {
+  const server = createHttpServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end("x".repeat(4 * 1024 * 1024 + 1));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  await assert.rejects(
+    providerHttpRequest({ url: `http://127.0.0.1:${address.port}/v1` }),
+    /Provider network request failed/,
+  );
+});
+
+test("each chat provider reaches its server through its own proxy setting", async (t) => {
+  const { rootDir, cleanup } = await createTempCodexDir("deck-provider-proxy");
+  const seen: string[] = [];
+  // Each server answers as the provider itself, so a proxy that forwards a
+  // request answers it too.
+  const serve = async (name: string) => {
+    const server = createHttpServer(async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      seen.push(`${name} ${req.url}`);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (req.url!.endsWith("/models")) {
+        res.end(JSON.stringify({ data: [{ id: name + "-model" }] }));
+        return;
+      }
+      const content = JSON.parse(raw).response_format
+        ? JSON.stringify({ via: name })
+        : "Reply from " + name;
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content } }],
+        }),
+      );
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    t.after(
+      () => new Promise<void>((resolve) => server.close(() => resolve())),
+    );
+    return address.port;
+  };
+  const [mainPort, customPort, upstreamPort] = await Promise.all([
+    serve("main"),
+    serve("custom"),
+    serve("upstream"),
+  ]);
+  t.after(cleanup);
+  const store = new LlmConversations(rootDir, {
+    mainProxy: { httpProxy: `http://127.0.0.1:${mainPort}` },
+  });
+  const unreachable = "http://provider.invalid/v1";
+  const base = { label: "Provider", model: "test-model", url: unreachable };
+  const viaMain = await store.addProvider(base);
+  const viaCustom = await store.addProvider({
+    ...base,
+    proxyMode: "custom",
+    proxyUrl: `127.0.0.1:${customPort}`,
+  });
+  const direct = await store.addProvider({
+    ...base,
+    url: `http://127.0.0.1:${upstreamPort}/v1`,
+    proxyMode: "off",
+  });
+
+  for (const [provider, name] of [
+    [viaMain, "main"],
+    [viaCustom, "custom"],
+    [direct, "upstream"],
+  ] as const) {
+    const id = provider.id.slice(4);
+    assert.deepEqual(
+      (await store.listModels(id)).map((model) => model.id),
+      [name + "-model"],
+    );
+    assert.equal(
+      await store.translate({
+        providerId: provider.id,
+        instructions: "",
+        text: "Hello",
+      }),
+      "Reply from " + name,
+    );
+    assert.deepEqual(
+      await store.completeForPlugin(
+        {
+          providerId: provider.id,
+          instructions: "",
+          prompt: "Hello",
+          schema: { type: "object" },
+        },
+        new AbortController().signal,
+      ),
+      { status: 200, content: JSON.stringify({ via: name }) },
+    );
+    const conversation = randomUUID();
+    await store.send(id, conversation, {
+      message: "Hello",
+      requestId: randomUUID(),
+      expectedTurns: 0,
+    });
+    let turn = (await store.read(id, conversation)).turns[0];
+    for (let attempt = 0; !turn.assistant && !turn.error && attempt < 200; ) {
+      await delay(10);
+      attempt++;
+      turn = (await store.read(id, conversation)).turns[0];
+    }
+    assert.equal(turn.assistant, "Reply from " + name);
+  }
+  // The two proxies were asked for the unreachable host; the provider set
+  // to no proxy was reached directly, not through Main settings' proxy.
+  const paths = ["/models", "/chat/completions", "/chat/completions"];
+  assert.deepEqual(
+    seen.sort(),
+    [
+      ...[...paths, "/chat/completions"].map(
+        (path) => `custom ${unreachable}${path}`,
+      ),
+      ...[...paths, "/chat/completions"].map(
+        (path) => `main ${unreachable}${path}`,
+      ),
+      ...[...paths, "/chat/completions"].map((path) => `upstream /v1${path}`),
+    ].sort(),
+  );
+
+  const customId = viaCustom.id.slice(4);
+  const custom = await store.settings(customId);
+  assert.equal(custom.proxyMode, "custom");
+  assert.equal(custom.proxyUrl, `http://127.0.0.1:${customPort}`);
+  const main = await store.settings(viaMain.id.slice(4));
+  assert.equal(main.proxyMode, "main");
+  assert.equal("proxyUrl" in main, false);
+  // A client that does not send the proxy setting keeps the saved one.
+  const kept = await store.updateProvider(customId, {
+    ...base,
+    label: "Renamed",
+    revision: custom.revision,
+  });
+  assert.equal((await store.settings(customId)).proxyMode, "custom");
+  await store.updateProvider(customId, {
+    ...base,
+    proxyMode: "main",
+    proxyUrl: "http://ignored.test:1",
+    revision: kept.providerRevision,
+  });
+  const saved = JSON.parse(
+    await readFile(
+      join(rootDir, "codex-deck", "providers", customId + ".json"),
+      "utf8",
+    ),
+  );
+  assert.equal("proxyMode" in saved || "proxyUrl" in saved, false);
+  for (const invalid of [
+    { proxyMode: "custom", proxyUrl: "" },
+    { proxyMode: "custom", proxyUrl: "ftp://127.0.0.1:21" },
+    { proxyMode: "custom", proxyUrl: "http://" },
+    { proxyMode: "sometimes" },
+  ])
+    await assert.rejects(
+      store.addProvider({ ...base, ...invalid } as never),
+      (error: { status?: number }) => error.status === 400,
+    );
 });

@@ -365,12 +365,15 @@ export function ProxySettingsSection({
   value,
   onChange,
   disabled,
+  isHome = false,
   placeholders,
   scopeWarning,
 }: {
   value: EditableProxyConfig;
   onChange: (value: EditableProxyConfig) => void;
   disabled: boolean;
+  /** Current home settings: this home's proxy, not the one chat providers use. */
+  isHome?: boolean;
   /** Per-field placeholders; the examples are used where none is given. */
   placeholders?: Partial<EditableProxyConfig>;
   scopeWarning?: SettingScopeWarning | null;
@@ -383,8 +386,10 @@ export function ProxySettingsSection({
         badge={<StatusBadge tone="restart">Restart</StatusBadge>}
       />
       <p className="py-4 text-xs leading-5 text-zinc-500">
-        These values are passed to the Codex app-server as environment
-        variables. Restart codex-deck to apply changes.
+        {isHome
+          ? "These values are passed to this home's Codex app-server as environment variables and used to fetch its models."
+          : "These values are passed to the Codex app-server as environment variables and used to fetch its models. Chat providers set to Main settings use them too."}{" "}
+        Restart codex-deck to apply changes.
       </p>
       <div className="grid gap-4 pb-5">
         {PROXY_FIELDS.map(({ label, property, placeholder }) => (

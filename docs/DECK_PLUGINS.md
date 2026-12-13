@@ -583,7 +583,9 @@ exposing their credentials.
 
 `schema` is the JSON Schema of the reply. `status` is the provider's HTTP
 status (404 for an unknown provider); `content` is present on success. Blank
-`instructions` send the prompt as the only message.
+`instructions` send the prompt as the only message. The request goes through
+the provider's proxy setting: Main settings' proxy unless the provider sets
+its own proxy or none.
 
 #### `systemPrompt`
 

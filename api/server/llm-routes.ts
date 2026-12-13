@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { streamSSE } from "hono/streaming";
 import { LlmConversations } from "../llm-conversations";
+import type { CodexDeckProxyConfig } from "../config";
 import { onLlmHistoryChange, onLlmProvidersChange } from "../watcher";
 import type { ConversationHoverSettings } from "../conversation-hover-settings";
 
@@ -46,8 +47,9 @@ export function registerLlmRoutes(
   app: Hono,
   codexHome: string,
   subscribeHoverSettings: SubscribeHoverSettings,
+  mainProxy?: CodexDeckProxyConfig,
 ) {
-  const store = new LlmConversations(codexHome);
+  const store = new LlmConversations(codexHome, { mainProxy });
   const routes = new Hono();
   routes.onError((error, c) => {
     if (error instanceof HTTPException)

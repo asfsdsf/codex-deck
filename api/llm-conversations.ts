@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   link,
@@ -15,24 +14,46 @@ import type { CodexHomeDescriptor } from "./storage";
 import type {
   LlmConversation,
   LlmProviderInput,
+  LlmProviderProxyMode,
   LlmProviderSettings,
   LlmTurn,
 } from "./llm-types";
 import { createSerializedRunner } from "./serialized-runner";
 import { readChatCompletion } from "./llm-completion";
 import { normalizeProviderModels } from "./codex-app-server";
-import { codexProxyEnvironment } from "./codex-proxy";
 import type { CodexDeckProxyConfig } from "./config";
+import { proxiedFetch, type ProxyRoute } from "./proxy-fetch";
 
 type StoredProvider = LlmProviderInput & { revision?: string };
 
+const PROVIDER_RESPONSE_LIMIT = 4 * 1024 * 1024;
+const PROVIDER_REQUEST_TIMEOUT_MS = 120_000;
+
+async function readLimitedText(response: Response, limit: number) {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel().catch(() => {});
+      throw new Error("Provider response is too large.");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 /**
- * POST JSON to a chat provider through curl, which honours the daemon's
- * proxy settings on every supported Node version, including Node 20.
+ * POST JSON to a chat provider along a proxy route and read the whole reply
+ * (at most 4 MiB, within 120 seconds). Redirects are returned, not followed.
  */
 export function providerHttpRequest(
   input: Record<string, unknown>,
-  proxy?: CodexDeckProxyConfig,
+  route?: ProxyRoute,
   signal?: AbortSignal,
 ): Promise<{ status: number; body: string }> {
   const url = new URL(String(input.url));
@@ -43,25 +64,6 @@ export function providerHttpRequest(
   )
     throw new Error("Expected an HTTP(S) URL without credentials.");
   const headers = input.headers as Record<string, string> | undefined;
-  const args = [
-    "--silent",
-    "--show-error",
-    "--max-time",
-    "120",
-    "--max-filesize",
-    "4194304",
-    "--request",
-    "POST",
-    "--url",
-    url.href,
-    "--write-out",
-    "\n%{http_code}",
-    "--config",
-    "-",
-  ];
-  const quote = (value: string) =>
-    `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r")}"`;
-  const config = [`data-binary = ${quote(JSON.stringify(input.body ?? {}))}`];
   for (const [name, value] of Object.entries(headers ?? {})) {
     if (
       !/^[a-z0-9-]+$/i.test(name) ||
@@ -69,43 +71,31 @@ export function providerHttpRequest(
       /[\r\n]/.test(value)
     )
       throw new Error("Invalid HTTP header.");
-    config.push(`header = ${quote(`${name}: ${value}`)}`);
   }
-  return new Promise((resolve, reject) => {
-    const child = spawn("curl", args, {
-      env: { ...process.env, ...codexProxyEnvironment(proxy) },
-      stdio: ["pipe", "pipe", "pipe"],
-      signal,
-    });
-    let output = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      output += chunk;
-      if (Buffer.byteLength(output) > 4 * 1024 * 1024) child.kill();
-    });
-    // Never expose stderr, headers, URLs with tokens, or request bodies in errors.
-    child.stderr.resume();
-    child.stdin.on("error", () => {});
-    // Keep bearer credentials out of process arguments and shell history.
-    child.stdin.end(`${config.join("\n")}\n`);
-    child.once("error", () =>
-      reject(new Error("Provider request could not start.")),
-    );
-    child.once("close", (code) => {
-      if (code !== 0)
-        return reject(
-          new Error(
-            code === 28
-              ? "Provider request timed out."
-              : "Provider network request failed.",
-          ),
-        );
-      const split = output.lastIndexOf("\n");
-      resolve({
-        status: Number(output.slice(split + 1)),
-        body: output.slice(0, split),
+  const timeout = AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  return (async () => {
+    try {
+      const response = await proxiedFetch(route, url, {
+        method: "POST",
+        redirect: "manual",
+        headers,
+        body: JSON.stringify(input.body ?? {}),
+        signal: combined,
       });
-    });
-  });
+      return {
+        status: response.status,
+        body: await readLimitedText(response, PROVIDER_RESPONSE_LIMIT),
+      };
+    } catch {
+      // Never expose headers, URLs with tokens, or request bodies in errors.
+      throw new Error(
+        timeout.aborted
+          ? "Provider request timed out."
+          : "Provider network request failed.",
+      );
+    }
+  })();
 }
 
 function completionRequest(
@@ -133,6 +123,7 @@ async function requestChatCompletion(
   provider: LlmProviderInput,
   messages: ChatMessage[],
   options: {
+    route: ProxyRoute | undefined;
     effort?: string;
     signal: AbortSignal;
     onThinking?: (thinking: string) => Promise<void>;
@@ -149,7 +140,7 @@ async function requestChatCompletion(
       stream,
       options.effort,
     );
-    return fetch(url, {
+    return proxiedFetch(options.route, url, {
       method: "POST",
       redirect: "error",
       signal: options.signal,
@@ -255,6 +246,35 @@ function reasoningEffort(value: unknown): string | undefined {
   return value;
 }
 
+const PROXY_MODES: readonly LlmProviderProxyMode[] = ["main", "custom", "off"];
+const PROXY_PROTOCOLS = ["http:", "https:", "socks:", "socks5:"];
+
+/** The proxy fields to save: none for "main", the default. */
+function providerProxy(
+  input: Partial<LlmProviderInput>,
+): Pick<LlmProviderInput, "proxyMode" | "proxyUrl"> {
+  const mode = input.proxyMode ?? "main";
+  if (!PROXY_MODES.includes(mode))
+    throw new HTTPException(400, { message: "Invalid proxy setting." });
+  if (mode === "main") return {};
+  if (mode === "off") return { proxyMode: "off" };
+  const raw = typeof input.proxyUrl === "string" ? input.proxyUrl.trim() : "";
+  // A proxy written without a scheme, such as 127.0.0.1:7890, is HTTP.
+  const proxyUrl = raw && !raw.includes("://") ? "http://" + raw : raw;
+  let url: URL | null = null;
+  try {
+    url = proxyUrl && !/\s/.test(proxyUrl) ? new URL(proxyUrl) : null;
+  } catch {
+    url = null;
+  }
+  if (!url || !PROXY_PROTOCOLS.includes(url.protocol) || !url.hostname)
+    throw new HTTPException(400, {
+      message:
+        "Enter a proxy URL such as http://127.0.0.1:7890 (HTTP, HTTPS or SOCKS5).",
+    });
+  return { proxyMode: "custom", proxyUrl };
+}
+
 function describe(id: string, provider: StoredProvider): CodexHomeDescriptor {
   return {
     id: "llm:" + id,
@@ -287,9 +307,26 @@ export class LlmConversations {
   private readonly changeProvider = createSerializedRunner();
   private readonly providersDir: string;
   private readonly historyDir: string;
-  constructor(codexHome: string) {
+  private readonly mainProxy: CodexDeckProxyConfig | undefined;
+  /**
+   * `mainProxy` is Main settings' proxy as this process started with it:
+   * providers left on "main" use it, in every home's runtime.
+   */
+  constructor(
+    codexHome: string,
+    options: { mainProxy?: CodexDeckProxyConfig } = {},
+  ) {
     this.providersDir = join(codexHome, "codex-deck", "providers");
     this.historyDir = join(codexHome, "codex-deck", "conversation");
+    this.mainProxy = options.mainProxy;
+  }
+
+  /** How every request to this provider leaves: chat, translation, models. */
+  private route(provider: LlmProviderInput): ProxyRoute | undefined {
+    if (provider.proxyMode === "off") return "direct";
+    if (provider.proxyMode === "custom" && provider.proxyUrl)
+      return { httpProxy: provider.proxyUrl, httpsProxy: provider.proxyUrl };
+    return this.mainProxy;
   }
 
   private async provider(id: string): Promise<StoredProvider> {
@@ -333,7 +370,7 @@ export class LlmConversations {
     const url = new URL(provider.url);
     url.pathname = url.pathname.replace(/\/chat\/completions$/, "/models");
     try {
-      const response = await fetch(url, {
+      const response = await proxiedFetch(this.route(provider), url, {
         headers: {
           Accept: "application/json",
           ...(provider.apiKey && {
@@ -353,7 +390,8 @@ export class LlmConversations {
     } catch (error) {
       if (error instanceof HTTPException) throw error;
       throw new HTTPException(502, {
-        message: "Could not load this provider's model list.",
+        message:
+          "Could not load this provider's model list. Check its API URL and proxy setting.",
       });
     }
   }
@@ -378,6 +416,7 @@ export class LlmConversations {
       model: model.trim(),
       reasoningEffort: reasoningEffort(input.reasoningEffort),
       apiKey: apiKey?.trim(),
+      ...providerProxy(input),
       revision: randomUUID(),
     };
   }
@@ -390,22 +429,34 @@ export class LlmConversations {
   }
 
   async settings(id: string): Promise<LlmProviderSettings> {
-    const { label, model, url, apiKey, revision, reasoningEffort } =
-      await this.provider(id);
+    const {
+      label,
+      model,
+      url,
+      apiKey,
+      revision,
+      reasoningEffort,
+      proxyMode,
+      proxyUrl,
+    } = await this.provider(id);
     return {
       label,
       model,
       url,
       hasApiKey: Boolean(apiKey),
       reasoningEffort,
+      proxyMode: proxyMode ?? "main",
+      ...(proxyMode === "custom" && { proxyUrl }),
       revision: revision ?? INITIAL_REVISION,
     };
   }
 
-  /** A plugin can request inference from a registered provider without reading its credentials. */
+  /**
+   * A plugin can request inference from a registered provider without
+   * reading its credentials. The request uses the provider's proxy setting.
+   */
   async completeForPlugin(
     params: Record<string, unknown>,
-    proxy: CodexDeckProxyConfig | undefined,
     signal: AbortSignal,
   ) {
     const { providerId, instructions, prompt, schema } = params;
@@ -451,7 +502,7 @@ export class LlmConversations {
           },
         },
       },
-      proxy,
+      this.route(provider),
       signal,
     );
     if (status < 200 || status >= 300) return { status };
@@ -520,14 +571,14 @@ export class LlmConversations {
             : []),
           { role: "user", content: input.text },
         ],
-        { signal, onContent: input.onProgress },
+        { route: this.route(provider), signal, onContent: input.onProgress },
       );
     } catch {
       if (input.signal?.aborted) throw new Error("Translation was stopped.");
       throw new Error(
         timeout.aborted
           ? "The translation provider timed out."
-          : "Could not read a reply from the translation provider. Check its API URL and connection.",
+          : "Could not read a reply from the translation provider. Check its API URL, proxy setting and connection.",
       );
     }
     if (!reply.ok)
@@ -560,6 +611,11 @@ export class LlmConversations {
       const next = this.normalizeProvider(input);
       if (input.reasoningEffort === undefined)
         next.reasoningEffort = current.reasoningEffort;
+      // A client that does not send the proxy setting keeps the saved one.
+      if (input.proxyMode === undefined) {
+        next.proxyMode = current.proxyMode;
+        next.proxyUrl = current.proxyUrl;
+      }
       if (
         input.apiKey === undefined &&
         new URL(next.url).origin === new URL(current.url).origin
@@ -737,6 +793,7 @@ export class LlmConversations {
     let result: Pick<LlmTurn, "assistant" | "error">;
     try {
       const reply = await requestChatCompletion(provider, messages, {
+        route: this.route(provider),
         effort: turn.reasoningEffort,
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         onThinking: async (partial) => {
@@ -755,7 +812,7 @@ export class LlmConversations {
     } catch {
       result = {
         error:
-          "Could not read a reply from the provider. Check the API URL and connection.",
+          "Could not read a reply from the provider. Check its API URL, proxy setting and connection.",
       };
     }
     await writeJson(path, { ...turn, ...result });

@@ -114,7 +114,12 @@ import {
 } from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 import type { CodexDeckProxyConfig } from "./config";
-import { codexProxyEnvironment, hasCodexProxyEnvironment } from "./codex-proxy";
+import {
+  codexProxyEnvironment,
+  hasCodexProxyEnvironment,
+  proxyConfigFromEnvironment,
+} from "./codex-proxy";
+import { proxiedFetch } from "./proxy-fetch";
 import WebSocket from "ws";
 import {
   parseElicitationRequest,
@@ -1811,11 +1816,17 @@ export class CodexAppServerClient {
       throw new Error("No API key is available for provider model discovery");
     }
 
-    const response = await fetch(url, {
-      method: "GET",
-      headers,
-      signal: AbortSignal.timeout(PROVIDER_MODELS_REQUEST_TIMEOUT_MS),
-    });
+    // Discovery runs in this process, so it goes through the proxy this
+    // home gives its app-server.
+    const response = await proxiedFetch(
+      proxyConfigFromEnvironment(this.env),
+      url,
+      {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(PROVIDER_MODELS_REQUEST_TIMEOUT_MS),
+      },
+    );
     const responseText = await response.text();
     const payload = parseProviderModelsPayload(responseText);
     if (!response.ok) {

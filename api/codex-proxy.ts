@@ -24,6 +24,24 @@ export function codexProxyEnvironment(
   return env;
 }
 
+/**
+ * The proxy that `codexProxyEnvironment` put in an app-server's extra
+ * environment. Variables the daemon inherited are not consulted.
+ */
+export function proxyConfigFromEnvironment(
+  env?: NodeJS.ProcessEnv,
+): CodexDeckProxyConfig {
+  const proxy: CodexDeckProxyConfig = {};
+  for (const property of Object.keys(PROXY_ENV_KEYS) as Array<
+    keyof CodexDeckProxyConfig
+  >) {
+    const key = PROXY_ENV_KEYS[property];
+    const value = env?.[key]?.trim() || env?.[key.toLowerCase()]?.trim();
+    if (value) proxy[property] = value;
+  }
+  return proxy;
+}
+
 export function hasCodexProxyEnvironment(env?: NodeJS.ProcessEnv): boolean {
   return Object.values(PROXY_ENV_KEYS).some(
     (key) => !!(env?.[key]?.trim() || env?.[key.toLowerCase()]?.trim()),

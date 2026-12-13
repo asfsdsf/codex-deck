@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from "react";
 import { Network, Pencil, Save, Trash2 } from "lucide-react";
 import type {
   CodexHomeDescriptor,
+  LlmProviderProxyMode,
   LlmProviderSettings as ProviderDetails,
 } from "@codex-deck/api";
 import { requestJson } from "../transport";
@@ -23,6 +24,93 @@ function providerPath(id: string) {
   return PROVIDERS + "/" + encodeURIComponent(id.slice("llm:".length));
 }
 
+const PROXY_CHOICES: {
+  value: LlmProviderProxyMode;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: "main",
+    label: "Main settings",
+    description:
+      "Uses the proxy in Main settings → Proxy. Changes there apply after restarting codex-deck.",
+  },
+  {
+    value: "custom",
+    label: "Custom",
+    description:
+      "Sends this provider's requests through the proxy below: HTTP, HTTPS or SOCKS5.",
+  },
+  {
+    value: "off",
+    label: "No proxy",
+    description: "Connects directly, even when Main settings set a proxy.",
+  },
+];
+
+/** Chat, translation and model listing for this provider all use it. */
+function ProxyChoice({
+  mode,
+  url,
+  onModeChange,
+  onUrlChange,
+}: {
+  mode: LlmProviderProxyMode;
+  url: string;
+  onModeChange: (mode: LlmProviderProxyMode) => void;
+  onUrlChange: (url: string) => void;
+}) {
+  const selected =
+    PROXY_CHOICES.find((choice) => choice.value === mode) ?? PROXY_CHOICES[0];
+  return (
+    <div className="sm:col-span-2">
+      <div className="mb-1.5 text-xs font-medium text-zinc-300">Proxy</div>
+      <div
+        role="radiogroup"
+        aria-label="Proxy"
+        className="grid grid-cols-3 gap-0.5 rounded border border-zinc-700 bg-zinc-950 p-0.5"
+      >
+        {PROXY_CHOICES.map((choice) => {
+          const checked = choice.value === mode;
+          return (
+            <button
+              key={choice.value}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              onClick={() => onModeChange(choice.value)}
+              className={`flex min-h-8 items-center justify-center rounded-sm px-2 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                checked
+                  ? "bg-zinc-700 text-zinc-100 shadow-sm"
+                  : "text-zinc-500 hover:bg-zinc-800/70 hover:text-zinc-300"
+              }`}
+            >
+              <span className="truncate">{choice.label}</span>
+            </button>
+          );
+        })}
+      </div>
+      {mode === "custom" && (
+        <input
+          required
+          name="proxyUrl"
+          aria-label="Proxy URL"
+          value={url}
+          onChange={(event) => onUrlChange(event.target.value)}
+          placeholder="http://127.0.0.1:7890"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          className={`${INPUT_CLASS} mt-2 font-mono text-xs`}
+        />
+      )}
+      <p className="mt-2 text-xs leading-5 text-zinc-500">
+        {selected.description}
+      </p>
+    </div>
+  );
+}
+
 function ProviderForm({
   path,
   existing,
@@ -39,6 +127,12 @@ function ProviderForm({
   const [error, setError] = useState("");
   const [clearKey, setClearKey] = useState(false);
   const [url, setUrl] = useState(existing?.url ?? "");
+  const savedProxyMode = existing?.proxyMode ?? "main";
+  const [proxyMode, setProxyMode] = useState(savedProxyMode);
+  const [proxyUrl, setProxyUrl] = useState(existing?.proxyUrl ?? "");
+  const proxyChanged =
+    proxyMode !== savedProxyMode ||
+    (proxyMode === "custom" && proxyUrl.trim() !== (existing?.proxyUrl ?? ""));
   const sameOrigin =
     existing &&
     URL.canParse(url) &&
@@ -55,7 +149,11 @@ function ProviderForm({
     );
   };
   const unsaved = useUnsavedChangesGuard(
-    !saving && (fieldsChanged || clearKey || url !== (existing?.url ?? "")),
+    !saving &&
+      (fieldsChanged ||
+        clearKey ||
+        proxyChanged ||
+        url !== (existing?.url ?? "")),
   );
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,6 +172,8 @@ function ProviderForm({
           url,
           revision: existing?.revision,
           apiKey: clearKey ? "" : key || undefined,
+          proxyMode,
+          ...(proxyMode === "custom" && { proxyUrl: proxyUrl.trim() }),
         }),
       });
       onSaved(provider);
@@ -180,6 +280,12 @@ function ProviderForm({
             </label>
           )}
         </div>
+        <ProxyChoice
+          mode={proxyMode}
+          url={proxyUrl}
+          onModeChange={setProxyMode}
+          onUrlChange={setProxyUrl}
+        />
       </fieldset>
       {error && (
         <p role="alert" className="text-xs text-red-300">

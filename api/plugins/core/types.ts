@@ -449,7 +449,7 @@ export interface CoreChatDeps {
       reasoningEffort?: string | null;
     }>
   >;
-  /** `LlmConversations.completeForPlugin` with the server's proxy settings. */
+  /** `LlmConversations.completeForPlugin`, through the provider's proxy setting. */
   complete(
     params: {
       providerId: string;

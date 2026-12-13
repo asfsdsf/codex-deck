@@ -1160,6 +1160,7 @@ export default function ConfigModal(props: ConfigModalProps) {
 
                 {activeSection === "home-proxy" && homeEditor.settings ? (
                   <ProxySettingsSection
+                    isHome
                     value={homeEditor.settings.proxy}
                     onChange={(proxy) =>
                       homeEditor.setSettings({ ...homeEditor.settings!, proxy })

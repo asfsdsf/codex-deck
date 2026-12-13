@@ -256,6 +256,8 @@ const server = createServer({
   proxy: isRuntimeChild
     ? JSON.parse(process.env[CODEX_HOME_RUNTIME_PROXY_ENV] || "{}")
     : opts.proxy,
+  // A runtime child reads the main config too, so this is Main settings'.
+  mainProxy: opts.proxy,
 });
 
 // A runtime child gets the same grace period its parent waits before sending

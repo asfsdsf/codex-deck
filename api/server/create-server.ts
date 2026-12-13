@@ -2111,7 +2111,13 @@ export interface ServerOptions {
   remotePinnedRealmId?: string;
   remotePinnedOpaqueServerPublicKey?: string;
   remoteProxyAccessToken?: string;
+  /** This home's proxy: its own `[proxy]` over Main settings'. */
   proxy?: CodexDeckConfig["proxy"];
+  /**
+   * Main settings' `[proxy]`, for chat providers left on it; defaults to
+   * `proxy`, which is the same in the main home.
+   */
+  mainProxy?: CodexDeckConfig["proxy"];
   daemonUpdater?: DaemonUpdater;
 }
 
@@ -2210,6 +2216,7 @@ export function createServer(options: ServerOptions) {
     remotePinnedOpaqueServerPublicKey,
     remoteProxyAccessToken,
     proxy,
+    mainProxy = proxy,
     daemonUpdater: configuredDaemonUpdater,
   } = options;
 
@@ -2291,6 +2298,7 @@ export function createServer(options: ServerOptions) {
     app,
     options.conversationHoverCodexHome ?? getCodexDir(),
     (listener) => hoverSettingsRoutes.subscribe(listener),
+    mainProxy,
   );
   // The Agents built-in's agents and homes, while it runs in the main home
   // (a disabled plugin offers none).
@@ -2490,8 +2498,7 @@ export function createServer(options: ServerOptions) {
       ),
     llm: {
       providers: () => llm.providers(),
-      complete: (params, signal) =>
-        llm.completeForPlugin(params, proxy, signal),
+      complete: (params, signal) => llm.completeForPlugin(params, signal),
     },
     codexFacade: () => coreCodexFacade(getCodexAppServerClient()),
   };

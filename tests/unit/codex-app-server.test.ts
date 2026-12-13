@@ -2,6 +2,8 @@ import type { CodexAppServerEvent } from "../../api/storage";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -370,6 +372,54 @@ test("provider model fetching rejects Codex login mode before making a request",
     );
   } finally {
     globalThis.fetch = originalFetch;
+    await client.close();
+  }
+});
+
+test("provider model fetching goes through the proxy this home gives its app-server", async (t) => {
+  const targets: string[] = [];
+  const proxy = createHttpServer((req, res) => {
+    targets.push(req.url!);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "proxied-model" }] }));
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => new Promise<void>((resolve) => proxy.close(() => resolve())));
+  const address = proxy.address();
+  assert.ok(address && typeof address === "object");
+  const client = new __TEST_ONLY__.CodexAppServerClient({
+    env: { HTTP_PROXY: `http://127.0.0.1:${address.port}` },
+  });
+  (
+    client as unknown as {
+      request: (
+        method: string,
+        params: Record<string, unknown>,
+      ) => Promise<unknown>;
+    }
+  ).request = async (method) => {
+    if (method === "config/read") {
+      return {
+        config: {
+          model_provider: "custom",
+          model_providers: {
+            custom: { base_url: "http://provider.invalid/v1" },
+          },
+        },
+      };
+    }
+    return {
+      authMethod: "apiKey",
+      authToken: "secret-key",
+      requiresOpenaiAuth: false,
+    };
+  };
+
+  try {
+    assert.equal((await client.fetchProviderModels())[0]?.id, "proxied-model");
+    assert.deepEqual(targets, ["http://provider.invalid/v1/models"]);
+  } finally {
     await client.close();
   }
 });
