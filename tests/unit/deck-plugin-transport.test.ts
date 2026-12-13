@@ -128,6 +128,33 @@ test("local SSE fans plugin status changes to every subscriber and delivers reco
   assert.equal(source.closed, true);
 });
 
+test("an agent or chat page gets the main home's plugin events on its stream", (t) => {
+  const previous = globalThis.EventSource;
+  globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  const originalHome = getActiveCodexHomeId();
+  t.after(() => {
+    globalThis.EventSource = previous;
+    setActiveCodexHomeId(originalHome);
+  });
+  setActiveCodexHomeId("agent:mock");
+  const transport = createLocalTransport();
+  const batches: unknown[] = [];
+  const stop = transport.subscribePluginEvents({
+    homeId: "main",
+    since: () => "epoch:3",
+    onBatch: (batch) => batches.push(batch),
+  });
+  const source = FakeEventSource.sources.at(-1)!;
+  // The main home's stream (no codexHome), asking for plugin events.
+  assert.match(source.url, /^\/api\/sessions\/stream\?/);
+  assert.doesNotMatch(source.url, /codexHome/);
+  assert.match(source.url, /pluginsSince=epoch%3A3/);
+  const batch = { events: [], cursor: "epoch:4", reset: false };
+  source.send("plugins", batch);
+  assert.deepEqual(batches, [batch]);
+  stop();
+});
+
 test("remote polling preserves plugin status and terminal failure details in encrypted delta delivery", async (t) => {
   const failure: CodexAppServerEvent = {
     type: "thread_status",

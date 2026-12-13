@@ -8,6 +8,7 @@ export const exportPlugin: BuiltinPluginMeta = {
     version: "1.0.0",
     description: "Download the available conversation as Markdown.",
     author: "Codex Deck",
+    homes: ["codex"],
   },
   canDisable: true,
   defaultEnabled: true,

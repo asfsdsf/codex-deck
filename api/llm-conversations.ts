@@ -6,6 +6,7 @@ import {
   readdir,
   rename,
   rm,
+  rmdir,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -23,6 +24,7 @@ import { readChatCompletion } from "./llm-completion";
 import { normalizeProviderModels } from "./codex-app-server";
 import type { CodexDeckProxyConfig } from "./config";
 import { proxiedFetch, type ProxyRoute } from "./proxy-fetch";
+import { withDirectoryLock } from "./plugins/fs-lock";
 
 type StoredProvider = LlmProviderInput & { revision?: string };
 
@@ -195,8 +197,76 @@ async function entries(path: string) {
   }
 }
 
-async function writeJson(path: string, value: unknown, exclusive = false) {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+/**
+ * Move chat providers from the first layout (`providers/<id>.json` and
+ * `conversation/<id>/<conversation>/<n>.json`) into one folder each:
+ * `providers/<id>/provider.json` and `providers/<id>/conversations/...`.
+ * A provider's file moves last, so an interrupted move resumes; a process
+ * of an older Codex Deck that wrote the first layout again is moved too.
+ */
+export async function migrateProviderLayout(deckDir: string): Promise<void> {
+  const providersDir = join(deckDir, "providers");
+  const legacyHistory = join(deckDir, "conversation");
+  const legacy = (await entries(providersDir)).filter(
+    (file) =>
+      file.isFile() &&
+      file.name.endsWith(".json") &&
+      UUID.test(file.name.slice(0, -5)),
+  );
+  if (!legacy.length) return;
+  await withDirectoryLock(join(deckDir, "providers.lock"), async () => {
+    for (const file of legacy) {
+      const id = file.name.slice(0, -5);
+      const source = join(providersDir, file.name);
+      const folder = join(providersDir, id);
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      await moveTree(join(legacyHistory, id), join(folder, "conversations"));
+      try {
+        await rename(source, join(folder, "provider.json"));
+      } catch (error) {
+        // Another process moved it first.
+        if (!hasCode(error, "ENOENT")) throw error;
+      }
+    }
+    // Kept while it holds conversations of providers removed before.
+    await rmdir(legacyHistory).catch(() => {});
+  });
+}
+
+/** Move a folder, merging into one that exists (files there win). */
+async function moveTree(source: string, target: string): Promise<void> {
+  try {
+    await rename(source, target);
+    return;
+  } catch (error) {
+    if (hasCode(error, "ENOENT")) return;
+    if (!hasCode(error, "EEXIST") && !hasCode(error, "ENOTEMPTY")) throw error;
+  }
+  for (const entry of await entries(source)) {
+    const from = join(source, entry.name);
+    const to = join(target, entry.name);
+    if (entry.isDirectory()) {
+      await mkdir(to, { recursive: true, mode: 0o700 });
+      await moveTree(from, to);
+    } else {
+      try {
+        await link(from, to);
+      } catch (error) {
+        if (!hasCode(error, "EEXIST")) throw error;
+      }
+      await rm(from, { force: true });
+    }
+  }
+  await rm(source, { recursive: true, force: true });
+}
+
+async function writeJson(
+  path: string,
+  value: unknown,
+  exclusive = false,
+  create = true,
+) {
+  if (create) await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = join(dirname(path), randomUUID() + ".tmp");
   try {
     await writeFile(temporary, JSON.stringify(value), {
@@ -303,11 +373,23 @@ async function readTurn(path: string): Promise<LlmTurn> {
   return turn;
 }
 
+/** A conversation's turn got its reply or error in this process. */
+export interface LlmTurnEnded {
+  providerId: string;
+  conversationId: string;
+  /** The turn's position (its file's number), from 0. */
+  turn: number;
+  status: "completed" | "failed";
+  at: number;
+}
+
 export class LlmConversations {
   private readonly changeProvider = createSerializedRunner();
+  private readonly turnEndListeners = new Set<(event: LlmTurnEnded) => void>();
+  private readonly deckDir: string;
   private readonly providersDir: string;
-  private readonly historyDir: string;
   private readonly mainProxy: CodexDeckProxyConfig | undefined;
+  private layout: Promise<void> | null = null;
   /**
    * `mainProxy` is Main settings' proxy as this process started with it:
    * providers left on "main" use it, in every home's runtime.
@@ -316,9 +398,35 @@ export class LlmConversations {
     codexHome: string,
     options: { mainProxy?: CodexDeckProxyConfig } = {},
   ) {
-    this.providersDir = join(codexHome, "codex-deck", "providers");
-    this.historyDir = join(codexHome, "codex-deck", "conversation");
+    this.deckDir = join(codexHome, "codex-deck");
+    this.providersDir = join(this.deckDir, "providers");
     this.mainProxy = options.mainProxy;
+  }
+
+  /** Each provider's folder holds its settings and its conversations. */
+  private providerDir(id: string) {
+    return join(this.providersDir, validId(id));
+  }
+
+  private providerFile(id: string) {
+    return join(this.providerDir(id), "provider.json");
+  }
+
+  /** Move the first layout's files once per process (see migrateProviderLayout). */
+  private async ready() {
+    this.layout ??= migrateProviderLayout(this.deckDir).catch((error) => {
+      this.layout = null;
+      throw error;
+    });
+    await this.layout;
+  }
+
+  /** Hear every turn this process completes; returns the unsubscribe. */
+  onTurnEnded(listener: (event: LlmTurnEnded) => void): () => void {
+    this.turnEndListeners.add(listener);
+    return () => {
+      this.turnEndListeners.delete(listener);
+    };
   }
 
   /** How every request to this provider leaves: chat, translation, models. */
@@ -330,10 +438,9 @@ export class LlmConversations {
   }
 
   private async provider(id: string): Promise<StoredProvider> {
+    await this.ready();
     try {
-      return JSON.parse(
-        await readFile(join(this.providersDir, validId(id) + ".json"), "utf8"),
-      );
+      return JSON.parse(await readFile(this.providerFile(id), "utf8"));
     } catch (error) {
       if (hasCode(error, "ENOENT"))
         throw new HTTPException(404, { message: "Provider not found" });
@@ -342,15 +449,12 @@ export class LlmConversations {
   }
 
   async providers() {
-    const files = (await entries(this.providersDir)).filter(
-      (file) =>
-        file.isFile() &&
-        file.name.endsWith(".json") &&
-        UUID.test(file.name.slice(0, -5)),
+    await this.ready();
+    const folders = (await entries(this.providersDir)).filter(
+      (entry) => entry.isDirectory() && UUID.test(entry.name),
     );
     const providers = await Promise.all(
-      files.map(async (file) => {
-        const id = file.name.slice(0, -5);
+      folders.map(async ({ name: id }) => {
         try {
           return describe(id, await this.provider(id));
         } catch (error) {
@@ -424,7 +528,8 @@ export class LlmConversations {
   async addProvider(input: Partial<LlmProviderInput>) {
     const provider = this.normalizeProvider(input);
     const id = randomUUID();
-    await writeJson(join(this.providersDir, id + ".json"), provider, true);
+    await this.ready();
+    await writeJson(this.providerFile(id), provider, true);
     return describe(id, provider);
   }
 
@@ -622,20 +727,29 @@ export class LlmConversations {
       ) {
         next.apiKey = current.apiKey;
       }
-      await writeJson(join(this.providersDir, id + ".json"), next);
+      await writeJson(this.providerFile(id), next);
       return describe(id, next);
     });
   }
 
+  /** Remove the provider with its conversations (its whole folder). */
   removeProvider(id: string, revision: string | undefined) {
     return this.changeProvider(async () => {
       await this.providerAtRevision(id, revision);
-      await rm(join(this.providersDir, id + ".json"));
+      // Out of the list at once; a reply still being written lands in the
+      // removed folder, not in a provider that looks new.
+      const removed = join(this.providersDir, `.removed-${id}-${randomUUID()}`);
+      await rename(this.providerDir(id), removed);
+      await rm(removed, { recursive: true, force: true });
     });
   }
 
   private directory(providerId: string, conversationId: string) {
-    return join(this.historyDir, validId(providerId), validId(conversationId));
+    return join(
+      this.providerDir(providerId),
+      "conversations",
+      validId(conversationId),
+    );
   }
 
   private async turnFiles(dir: string) {
@@ -647,7 +761,9 @@ export class LlmConversations {
 
   async list(providerId: string) {
     await this.provider(providerId);
-    const dirs = await entries(join(this.historyDir, providerId));
+    const dirs = await entries(
+      join(this.providerDir(providerId), "conversations"),
+    );
     const summaries = await Promise.all(
       dirs
         .filter((entry) => entry.isDirectory() && UUID.test(entry.name))
@@ -673,6 +789,7 @@ export class LlmConversations {
   }
 
   async read(providerId: string, id: string): Promise<LlmConversation> {
+    await this.ready();
     const dir = this.directory(providerId, id);
     const files = await this.turnFiles(dir);
     if (!files.length)
@@ -762,17 +879,29 @@ export class LlmConversations {
       throw conflict;
     }
     // Return the receipt before waiting on inference, including for short-lived relay RPCs.
-    void this.complete(
-      { ...provider, model: turn.model },
-      history,
-      turn,
-      path,
-    ).catch(() => {
-      console.error(
-        "[codex-deck] Could not persist a provider reply for conversation",
-        id,
-      );
-    });
+    void this.complete({ ...provider, model: turn.model }, history, turn, path)
+      .then((result) => {
+        const event: LlmTurnEnded = {
+          providerId,
+          conversationId: id,
+          turn: expectedTurns,
+          status: result.error ? "failed" : "completed",
+          at: Date.now(),
+        };
+        for (const listener of this.turnEndListeners) {
+          try {
+            listener(event);
+          } catch {
+            // One listener's failure does not stop the others.
+          }
+        }
+      })
+      .catch(() => {
+        console.error(
+          "[codex-deck] Could not persist a provider reply for conversation",
+          id,
+        );
+      });
   }
 
   private async complete(
@@ -798,7 +927,7 @@ export class LlmConversations {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         onThinking: async (partial) => {
           turn.thinking = partial;
-          await writeJson(path, turn);
+          await this.writeReply(path, turn);
         },
       });
       if (!reply.ok) {
@@ -815,6 +944,16 @@ export class LlmConversations {
           "Could not read a reply from the provider. Check its API URL, proxy setting and connection.",
       };
     }
-    await writeJson(path, { ...turn, ...result });
+    await this.writeReply(path, { ...turn, ...result });
+    return result;
+  }
+
+  /** A reply never recreates the folder of a provider removed meanwhile. */
+  private async writeReply(path: string, turn: LlmTurn) {
+    try {
+      await writeJson(path, turn, false, false);
+    } catch (error) {
+      if (!hasCode(error, "ENOENT")) throw error;
+    }
   }
 }

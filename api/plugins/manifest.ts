@@ -4,10 +4,12 @@
  */
 import { PluginError } from "./errors";
 import { VersionRangeError, parseVersionRange } from "./semver";
-import type {
-  PluginDependency,
-  PluginManifest,
-  PluginPackageSource,
+import {
+  PLUGIN_HOME_KINDS,
+  type PluginDependency,
+  type PluginHomeKind,
+  type PluginManifest,
+  type PluginPackageSource,
 } from "./types";
 
 /** Lowercase letters, digits, dots, underscores and hyphens; 1 to 64 characters. */
@@ -27,6 +29,7 @@ const MANIFEST_KEYS = [
   "dependencies",
   "server",
   "client",
+  "homes",
 ] as const;
 
 const DEPENDENCY_KEYS = [
@@ -419,6 +422,7 @@ export function parsePluginManifest(
   const dependencies = readDependencies(source.dependencies, uuid);
   const server = readEntryPath(source, "server");
   const client = readEntryPath(source, "client");
+  const homes = readHomes(source.homes);
 
   return {
     id,
@@ -430,5 +434,27 @@ export function parsePluginManifest(
     ...(dependencies === undefined ? {} : { dependencies }),
     ...(server === undefined ? {} : { server }),
     ...(client === undefined ? {} : { client }),
+    ...(homes === undefined ? {} : { homes }),
   };
+}
+
+/** `homes`: some of "codex", "agent" and "chat", each once. */
+function readHomes(value: unknown): PluginHomeKind[] | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value) ||
+    !value.length ||
+    value.some((kind) => !PLUGIN_HOME_KINDS.includes(kind as PluginHomeKind)) ||
+    new Set(value).size !== value.length
+  )
+    throw invalid(
+      "homes",
+      `Plugin manifest homes must list some of ${PLUGIN_HOME_KINDS.map((kind) => `"${kind}"`).join(", ")}, each once (omit it for every kind of home).`,
+    );
+  return PLUGIN_HOME_KINDS.filter((kind) => value.includes(kind));
+}
+
+/** The kinds of home a plugin supports. */
+export function pluginHomes(manifest: PluginManifest): PluginHomeKind[] {
+  return manifest.homes ? [...manifest.homes] : [...PLUGIN_HOME_KINDS];
 }

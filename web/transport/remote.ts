@@ -18,7 +18,7 @@ import {
   PLUGIN_API_BASE,
   type PluginEventsResponse,
 } from "../../api/plugins/http-types";
-import { getActiveCodexHomeId } from "../codex-home-scope";
+import { apiCodexHomeId, getActiveCodexHomeId } from "../codex-home-scope";
 import {
   TERMINAL_ROUTES,
   WORKFLOW_ROUTES,
@@ -554,7 +554,7 @@ export function createRemoteTransport(
     },
 
     subscribePluginEvents(options: PluginEventsSubscriptionOptions) {
-      const homeId = options.homeId ?? getActiveCodexHomeId();
+      const homeId = apiCodexHomeId(options.homeId ?? getActiveCodexHomeId());
       let cancelled = false;
       let failures = 0;
       let endWait: (() => void) | null = null;

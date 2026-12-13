@@ -31,7 +31,8 @@ import {
   coreCodexFacade,
   missingThreadAsNotFound,
 } from "../plugins/core/app-server";
-import type { CoreDeps } from "../plugins/core/types";
+import type { CoreBridgeDeps, CoreDeps } from "../plugins/core/types";
+import { HTTPException } from "hono/http-exception";
 import { coreBuiltin } from "../../builtin-plugins/core/server";
 import { DECK_BUILTIN_PLUGINS } from "../../builtin-plugins/catalog";
 import {
@@ -2355,6 +2356,11 @@ export function createServer(options: ServerOptions) {
       : allCodexHomes;
   const pluginServerDefinitions = builtinServerDefinitions({
     appVersion,
+    agentsDir: join(
+      options.conversationHoverCodexHome ?? getCodexDir(),
+      "codex-deck",
+      "agents",
+    ),
     subscribe: () => ensureAppServerEventSourceSubscribed(),
     getTranslationSettings,
     // Chat providers live in the main home, so every home's runtime can use them.
@@ -2435,6 +2441,63 @@ export function createServer(options: ServerOptions) {
       },
     },
   });
+  // Chat storage answers HTTP errors; plugins get plugin errors.
+  const chatCall = async <T>(read: () => Promise<T>): Promise<T> => {
+    try {
+      return await read();
+    } catch (error) {
+      if (error instanceof HTTPException)
+        throw new PluginError(
+          error.status === 404 ? "not-found" : "invalid-input",
+          error.message,
+        );
+      throw error;
+    }
+  };
+  // Agent homes and chat providers are bridged in the main home's process,
+  // which runs the agents and serves the browser's chat providers.
+  const mainBridge: Partial<CoreBridgeDeps> = options.conversationHoverCodexHome
+    ? {}
+    : {
+        origins: async () => [
+          ...(await llm.providers()).map((home) => ({
+            id: home.id,
+            kind: "chat" as const,
+            label: home.label,
+          })),
+          ...(await agentOrigins()).map((home) => ({
+            id: home.id,
+            kind: "agent" as const,
+            label: home.label,
+          })),
+        ],
+        agent: {
+          sessions: async (agentId) =>
+            ((await agentsService()?.knownSessions(agentId)) ?? []).map(
+              (session) => {
+                const updatedAt = session.updatedAt
+                  ? Date.parse(session.updatedAt)
+                  : NaN;
+                return {
+                  session: session.key,
+                  home: `agent:${agentId}`,
+                  kind: "agent" as const,
+                  title: session.title ?? "",
+                  cwd: session.cwd,
+                  updatedAt: Number.isFinite(updatedAt) ? updatedAt : null,
+                };
+              },
+            ),
+          messages: async (key) => agentsService()?.sessionMessages(key),
+          state: async (key) => agentsService()?.sessionState(key),
+        },
+        chat: {
+          conversations: (providerId) => chatCall(() => llm.list(providerId)),
+          read: (providerId, conversationId) =>
+            chatCall(() => llm.read(providerId, conversationId)),
+          onTurnEnded: (listener) => llm.onTurnEnded(listener),
+        },
+      };
   const coreDeps: CoreDeps<ResolvedCodexHome> = {
     readSession: (threadId) =>
       missingThreadAsNotFound(async () => {
@@ -2501,6 +2564,12 @@ export function createServer(options: ServerOptions) {
       complete: (params, signal) => llm.completeForPlugin(params, signal),
     },
     codexFacade: () => coreCodexFacade(getCodexAppServerClient()),
+    bridge: {
+      codexMessages: (threadId) => getConversation(threadId),
+      // A plugin reads agent and chat sessions only where it serves them.
+      enabledFor: (pluginId, kind) => pluginHost.enabledFor(pluginId, kind),
+      ...mainBridge,
+    },
   };
   const pluginHost: PluginHost = new PluginHost({
     home: pluginHomeInfo(

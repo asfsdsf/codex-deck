@@ -153,6 +153,7 @@ code. Unknown keys are rejected.
 | `description`  | yes      | Nonempty, at most 400 characters.                                                                                       |
 | `author`       | no       | At most 80 characters.                                                                                                  |
 | `dependencies` | no       | Plugins this one needs, by UUID, with a version range and where to import them from. See [Dependencies](#dependencies). |
+| `homes`        | no       | The kinds of home the plugin works in: some of `"codex"`, `"agent"`, `"chat"`. Omitted means all. See below.            |
 | `server`       | no       | Relative POSIX path to a `.mjs`/`.js` file in the package whose default export is a [definition](#server-definition).   |
 | `client`       | no       | Relative POSIX path to a `.mjs`/`.js` [client module](#client-modules).                                                 |
 
@@ -167,6 +168,16 @@ UUID and refuses to replace an installed plugin with one whose UUID differs.
 Generate it once when you create the plugin and never change it; a fork that
 becomes a different plugin gets a new one. Letters are compared
 case-insensitively and stored in lowercase.
+
+**`homes`.** Codex Deck shows Codex homes, agent homes (ACP agents) and chat
+providers. A plugin works in all three unless `homes` narrows it: a plugin
+that reads rollouts, drives the Codex app-server or edits Codex config
+declares `["codex"]`; one that works on any session's project folder
+`["codex", "agent"]`. Agent homes and chat providers use the main Codex
+home's plugins, where the user can also turn a supported kind off (Plugins
+window, "Works in"). Panes, commands and slots of a plugin show only on pages
+of the kinds it serves, and the [`bridge`](#bridge) refuses it the sessions of
+the others. Server code still runs once per Codex home, as before.
 
 - **Server modules** are ES modules. They may import Node built-ins and other
   files of the package with relative imports. A `node_modules` folder next to
@@ -442,6 +453,7 @@ updates from its server half through `ctx.ui.push`.
 | `ui/status-changed`                                   | `{ pluginId, threadId, status \| null }`                                    | client     | `ctx.ui.status.set`                                                                                                                                     |
 | `ui/toast`                                            | `{ pluginId, level, title, body, threadId }`                                | client     | `ctx.ui.toast`                                                                                                                                          |
 | `ui/push`                                             | `{ pluginId, topic, payload }`                                              | client     | `ctx.ui.push`                                                                                                                                           |
+| `bridge/turn-ended`                                   | `{ session, home, kind, turnId, status, at }`                               | client     | A turn ended in any kind of home: Codex threads, agent sessions and chat conversations ([`bridge`](#bridge) keys)                                       |
 | `codexSession/turn-ended`                             | `{ sessionId, key, threadId, turnId, requestId, status, error, finalText }` | owner-only | A turn of a [plugin-owned Codex session](#codexsessions) ended (also ends missed while Codex Deck was down)                                             |
 | `workspace/files-changed`                             | `{ cwd }`                                                                   | server     | The Files and Git built-ins after a write                                                                                                               |
 | `terminal/changed`                                    | `{ terminalId }`                                                            | server     | The Terminal built-in                                                                                                                                   |
@@ -521,7 +533,7 @@ export default {
 
 ### Core services
 
-The required `codex-deck.core` built-in provides five services. The
+The required `codex-deck.core` built-in provides six services. The
 **Browser** column lists the methods browsers may call.
 
 #### `sessions`
@@ -546,6 +558,33 @@ object (`{ threadId }`, `{ requestId }`); browsers always send the object form.
 `revision` changes on every manual action (including a toggle change), turn
 start, new pending interaction or queue change. `manualActionAt` is the time
 of the latest manual action other than a toggle change.
+
+#### `bridge`
+
+One shape for the sessions of every kind of home, so a plugin such as an
+outline or a memory works in Codex homes, agent homes and chat providers
+alike. Session keys: a Codex thread id; `<agent home>/<session>` (both parts
+URI-encoded); `llm:<provider uuid>/<conversation id>`. In a page, the key is
+`DeckContext.threadId`.
+
+| Method                                                     | Returns                  | Browser | Notes                                                                                                                                                                               |
+| ---------------------------------------------------------- | ------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `homes()`                                                  | `BridgeHome[]`           | yes     | `{ id, kind, label }` of the homes this process bridges that the caller serves.                                                                                                     |
+| `list({ home?, limit? })`                                  | `BridgeSessionSummary[]` | yes     | Newest first; `home` defaults to this Codex home.                                                                                                                                   |
+| `state(session)`                                           | `BridgeSessionState`     | yes     | `{ session, home, kind, cwd, running, activeTurnId }`                                                                                                                               |
+| `turns(session, { afterTurnId?, limit? })`                 | `BridgeTurn[]`           | yes     | As `sessions.turns`, plus `startedAt`. Chat turns are `turn-<n>`; agent sessions without turn ids get one at each user message.                                                     |
+| `messages(session, { turnId?, afterId?, kinds?, limit? })` | `BridgeMessagesPage`     | yes     | `{ messages, next }`, oldest first, 200 per page by default (at most 1000); pass `next` as `afterId`. Each message: `id`, `kind`, `turnId`, `at`, `text`, `images`, `tool`, `type`. |
+
+Message kinds: `user`, `assistant` (reply text), `reasoning`, `tool` and
+`other` (notices; `type` is the home's own, such as `turn_aborted`). A `tool`
+message's `tool` is `{ name, callId, input, output, isError, changes }`;
+`changes` lists the files an edit or patch changed (`{ path, kind, diff }`).
+Long tool input and output are cut at 16k characters.
+
+Agent sessions are read while they are open in Codex Deck (`not-found`
+otherwise). Agent and chat sessions exist only in the main Codex home's
+process; a plugin reads them only while it serves that kind (`not-permitted`
+otherwise). Every method accepts the key directly or as `{ session }`.
 
 #### `codexSessions`
 
@@ -906,20 +945,20 @@ export default {
 
 ### `ClientContext`
 
-| Member                                                                                             | Purpose                                                                                                         |
-| -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `plugin`, `signal`, `effect(setup)`                                                                | As on the server; everything registered is released when the instance is disposed.                              |
-| `slots`, `views`, `panes`, `layouts`, `settings`, `commands`, `fileViewers`, `session`             | [Registrations](#registrations); each `register` returns a disposer.                                            |
-| `server.call(method, params?, { signal? })`                                                        | Call an exposed method of this plugin's own service (`<id>`).                                                   |
-| `services.call(service, method, params?, { signal? })`                                             | Call any exposed service method, typed for the built-in services.                                               |
-| `events.on(type, listener)`                                                                        | Client events (`type`: a name, `"prefix/*"` or `"*"`); `listener(payload, event)`.                              |
-| `events.onPush(topic, listener)`                                                                   | This plugin's `ctx.ui.push(topic, payload)` messages.                                                           |
-| `events.onResync(listener)`                                                                        | Events were missed (daemon restart, long sleep, hidden tab): reload your state.                                 |
-| `notify.toast({ message, tone?, title?, durationMs? })`                                            | A toast; 5 s by default (8 s for errors), `0` keeps it until dismissed.                                         |
-| `navigate.session(threadId, { homeId? })`, `.pane(side, id)`, `.view(id, args?)`, `.settings(id?)` | Open a session (in another Codex home with `homeId`), one of your panes, one of your views, or a settings page. |
-| `context.get()`, `context.subscribe(fn)`                                                           | The `DeckContext`: `homeId`, `threadId`, `cwd`, `model`, `theme`, `mobile`, `visible`, `connection`.            |
-| `state.get(key)`, `.set(key, value)`, `.subscribe(fn)`                                             | Small JSON values in this browser's `localStorage`, per home and plugin, synced across tabs.                    |
-| `assets.url`, `.text`, `.import`, `.style`                                                         | [Package files](#assets).                                                                                       |
+| Member                                                                                             | Purpose                                                                                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugin`, `signal`, `effect(setup)`                                                                | As on the server; everything registered is released when the instance is disposed.                                                                                                                                                                                                                      |
+| `slots`, `views`, `panes`, `layouts`, `settings`, `commands`, `fileViewers`, `session`             | [Registrations](#registrations); each `register` returns a disposer.                                                                                                                                                                                                                                    |
+| `server.call(method, params?, { signal? })`                                                        | Call an exposed method of this plugin's own service (`<id>`).                                                                                                                                                                                                                                           |
+| `services.call(service, method, params?, { signal? })`                                             | Call any exposed service method, typed for the built-in services.                                                                                                                                                                                                                                       |
+| `events.on(type, listener)`                                                                        | Client events (`type`: a name, `"prefix/*"` or `"*"`); `listener(payload, event)`.                                                                                                                                                                                                                      |
+| `events.onPush(topic, listener)`                                                                   | This plugin's `ctx.ui.push(topic, payload)` messages.                                                                                                                                                                                                                                                   |
+| `events.onResync(listener)`                                                                        | Events were missed (daemon restart, long sleep, hidden tab): reload your state.                                                                                                                                                                                                                         |
+| `notify.toast({ message, tone?, title?, durationMs? })`                                            | A toast; 5 s by default (8 s for errors), `0` keeps it until dismissed.                                                                                                                                                                                                                                 |
+| `navigate.session(threadId, { homeId? })`, `.pane(side, id)`, `.view(id, args?)`, `.settings(id?)` | Open a session (in another Codex home with `homeId`), one of your panes, one of your views, or a settings page.                                                                                                                                                                                         |
+| `context.get()`, `context.subscribe(fn)`                                                           | The `DeckContext`: `homeId`, `homeKind`, `origin`, `threadId` (a [`bridge`](#bridge) key), `cwd`, `model`, `theme`, `mobile`, `visible`, `connection`. In agent homes and chat providers `homeId` is the main Codex home, `homeKind` is `agent` or `chat` and `origin` is `agent:<id>` or `llm:<uuid>`. |
+| `state.get(key)`, `.set(key, value)`, `.subscribe(fn)`                                             | Small JSON values in this browser's `localStorage`, per home and plugin, synced across tabs.                                                                                                                                                                                                            |
+| `assets.url`, `.text`, `.import`, `.style`                                                         | [Package files](#assets).                                                                                                                                                                                                                                                                               |
 
 Service calls reject with an `Error` carrying the server's message (calls that
 turned into jobs reject with a `PluginServiceError` that also has `code`).
@@ -1184,6 +1223,7 @@ the whole API works over the remote relay.
 | POST   | `/first-message/:jobId/cancel`     | Cancel it                                                                                                                        |
 | DELETE | `/:id`                             | Uninstall a package                                                                                                              |
 | POST   | `/:id/enabled`                     | `{ enabled, alsoEnable? }`; enabling with unmet dependencies is a `conflict`                                                     |
+| POST   | `/:id/homes`                       | `{ kind: "agent" \| "chat", enabled }`: turn the plugin on or off for agent homes or chat providers (main home)                  |
 | POST   | `/:id/restart`                     | Restart and reset the backoff                                                                                                    |
 | GET    | `/:id/logs?after=`                 | Log entries after a sequence number                                                                                              |
 | GET    | `/:id/source`, `/:id/source?path=` | A package's files, or one text file (at most 1 MiB)                                                                              |

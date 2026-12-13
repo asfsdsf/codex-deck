@@ -76,7 +76,6 @@ interface Draft {
   label: string;
   type: string;
   path: string;
-  env: string;
   command: string;
   args: string;
   homeEnv: string;
@@ -88,7 +87,6 @@ function draftOf(home?: AgentHomeSetting): Draft {
     label: home?.label ?? "",
     type: home?.type ?? FIRST_TYPE,
     path: home?.path ?? "",
-    env: envText(home?.env ?? {}),
     command: home?.command ?? "",
     args: joinArgs(home?.args ?? []),
     homeEnv: home?.homeEnv ?? "",
@@ -126,7 +124,8 @@ function AgentHomeForm({
       label: draft.label.trim(),
       type: draft.type,
       path: homeEnv ? draft.path.trim() : "",
-      env: parseEnvText(draft.env),
+      // Set in Settings › Current agent home › Environment.
+      env: existing?.env ?? {},
       command: custom ? draft.command.trim() : "",
       args: custom ? splitArgs(draft.args) : [],
       homeEnv: custom ? homeEnv : "",
@@ -274,18 +273,6 @@ function AgentHomeForm({
             )}
           </p>
         </div>
-        <div className="sm:col-span-2">
-          <Field label="Environment (one NAME=value per line)">
-            <textarea
-              value={draft.env}
-              onChange={(event) =>
-                setDraft({ ...draft, env: event.target.value })
-              }
-              spellCheck={false}
-              className={TEXTAREA}
-            />
-          </Field>
-        </div>
       </fieldset>
       {error && (
         <p role="alert" className="text-xs text-red-300">
@@ -419,6 +406,132 @@ function SavedAgentHome({
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * Settings › Current agent home › Environment: the variables the agent
+ * starts with. An agent home has no proxy setting of its own; HTTP_PROXY,
+ * HTTPS_PROXY and NO_PROXY here are its proxy.
+ */
+export function AgentEnvironmentSettings({
+  agentId,
+  onSaved,
+}: {
+  agentId: string;
+  onSaved?: () => void;
+}) {
+  const [home, setHome] = useState<AgentHomeSetting | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    let active = true;
+    loadAgentsState().then(
+      (loaded) => {
+        if (!active) return;
+        const found =
+          loaded.settings.homes.find((item) => item.id === agentId) ?? null;
+        setHome(found);
+        setText(envText(found?.env ?? {}));
+        if (!found) setLoadError("This agent home is no longer saved.");
+      },
+      (failure: unknown) => {
+        if (active) setLoadError(errorText(failure));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [agentId]);
+  const savedText = envText(home?.env ?? {});
+  const unsaved = useUnsavedChangesGuard(
+    !saving && !!home && text !== savedText,
+  );
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setSaved(false);
+    try {
+      const env = parseEnvText(text);
+      const current = (await loadAgentsState()).settings;
+      if (!current.homes.some((item) => item.id === agentId))
+        throw new Error("This agent home is no longer saved.");
+      const next = await saveAgentsSettings({
+        homes: current.homes.map((item) =>
+          item.id === agentId ? { ...item, env } : item,
+        ),
+      });
+      const updated =
+        next.settings.homes.find((item) => item.id === agentId) ?? null;
+      setHome(updated);
+      setText(envText(updated?.env ?? env));
+      setSaved(true);
+      onSaved?.();
+    } catch (saveError) {
+      setError(errorText(saveError));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <>
+      <SectionHeader
+        title="Environment"
+        badge={<StatusBadge tone="live">Next start</StatusBadge>}
+      />
+      {!home ? (
+        <p className="py-5 text-xs text-zinc-400">
+          {loadError ?? "Loading the agent home…"}
+        </p>
+      ) : (
+        <form onSubmit={save} className="space-y-3 py-5">
+          <fieldset disabled={saving} className="min-w-0">
+            <Field label="Variables (one NAME=value per line)">
+              <textarea
+                value={text}
+                onChange={(event) => {
+                  setText(event.target.value);
+                  setSaved(false);
+                }}
+                spellCheck={false}
+                rows={8}
+                className={TEXTAREA}
+              />
+            </Field>
+            <p className="mt-2 text-xs leading-5 text-zinc-500">
+              {home.label} starts with these variables. An agent home has no
+              proxy setting: set HTTP_PROXY, HTTPS_PROXY and NO_PROXY here. A
+              running agent keeps the old values until it starts again.
+            </p>
+          </fieldset>
+          {error && (
+            <p role="alert" className="text-xs text-red-300">
+              {error}
+            </p>
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={saving || text === savedText}
+              className={`${SETTINGS_BUTTON} inline-flex items-center gap-1.5`}
+            >
+              <Save size={14} />
+              {saving ? "Saving..." : "Save environment"}
+            </button>
+            {saved && (
+              <span role="status" className="text-xs text-zinc-400">
+                Saved.
+              </span>
+            )}
+          </div>
+          {unsaved.dialog}
+        </form>
+      )}
+    </>
   );
 }
 

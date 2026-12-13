@@ -99,6 +99,55 @@ A global plugin is installed once for every Codex home. Its files live under
   home has a package to run: its own, or a global package it has not
   disabled.
 
+## Home kinds and the bridge
+
+Codex Deck shows three kinds of home: **Codex homes**, **agent homes** (ACP
+agents, run by the `codex-deck.agents` built-in) and **chat providers**. Agent
+homes and chat providers have no runtime of their own: the main process serves
+them, and their pages use the main home's plugin host and registry (option A:
+one host). Their files live under the main home:
+
+```text
+<main home>/codex-deck/
+  providers/<provider uuid>/provider.json          the provider (mode 0600)
+  providers/<provider uuid>/conversations/<id>/<n>.json
+  agents/<agent home id>/agent.json                the agent home (mode 0600)
+```
+
+Older layouts move on first start: `providers/<uuid>.json` and
+`conversation/<uuid>/` under `providers.lock` (the provider file moves last, so
+an interrupted move resumes), and the agent homes from the Agents built-in's
+storage key `settings` under `agents.lock`. Removing a provider renames its
+folder to `.removed-<id>-<uuid>` and deletes it, conversations included.
+
+- **Which plugins serve a kind.** The manifest field `homes` lists the kinds a
+  plugin supports (`codex`, `agent`, `chat`; omitted means all). Codex-bound
+  built-ins declare `["codex"]` (Terminal, Workflow, Tasks, Skills, Hooks,
+  Diagnostics, Memory...), the ones that work on any project folder
+  `["codex", "agent"]` (Files, Git, Changes, HTML preview, session Start/Stop).
+  The main registry's `disabledHomes` turns a supported kind off
+  (`POST /api/plugins/:id/homes` with `{ kind: "agent" | "chat", enabled }`;
+  the Plugins window's "Works in" card). `PluginHost.enabledFor(id, kind)`
+  answers both; the snapshot carries `homes` and `disabledHomes`, and the
+  browser registry's `serves` lists the kinds whose pages show a plugin's
+  panes, commands and slots. A Codex home still turns a plugin off with the
+  ordinary toggle.
+- **The page's context.** `DeckContext.homeKind` and `origin` (the home id:
+  a Codex home id, `agent:<id>` or `llm:<uuid>`) say where the page is;
+  `threadId` is the session's bridge key.
+- **The bridge** (`bridge` core service, `api/plugins/core/bridge.ts`) reads
+  any kind's sessions as one shape. Session keys: a Codex thread id;
+  `<agent home>/<session>` (both URI-encoded); `llm:<provider>/<conversation>`.
+  Methods: `homes`, `list`, `state`, `turns` and `messages` (paged with
+  `afterId`/`next`). Each message is `user`, `assistant`, `reasoning`, `tool`
+  (with its input, output, error flag and the files it changed) or `other`
+  (notices, with the home's own `type`), and carries its turn id. Chat turns
+  are `turn-<n>`; agent sessions without turn ids get one at each user message.
+  `bridge/turn-ended` (client-visible) reports every kind's turn ends.
+  Agent sessions are read while they are open in Codex Deck. A plugin reads
+  agent or chat sessions only where `enabledFor` allows it (`not-permitted`
+  otherwise). Forked runtimes bridge only their own Codex home.
+
 ## The host
 
 `api/plugins/host.ts` owns the plugins of one home.
@@ -238,7 +287,7 @@ runner events.
 
 | Built-in                                                                              | Server side                                                                                                                                    | Client side                                                                                                            |
 | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `codex-deck.core` (required)                                                          | `sessions`, `codexSessions`, `chat`, `codex`, `systemPrompt` (`api/plugins/core/`)                                                             | none                                                                                                                   |
+| `codex-deck.core` (required)                                                          | `sessions`, `bridge`, `codexSessions`, `chat`, `codex`, `systemPrompt` (`api/plugins/core/`)                                                   | none                                                                                                                   |
 | `codex-deck.manager` (required)                                                       | none (uses the plugin HTTP API)                                                                                                                | the Plugins window                                                                                                     |
 | `codex-deck.sessions` (required)                                                      | none                                                                                                                                           | the session list (left pane entry)                                                                                     |
 | `codex-deck.left-pane`, `codex-deck.right-pane`                                       | none                                                                                                                                           | the layouts of both sides                                                                                              |
@@ -246,7 +295,7 @@ runner events.
 | `codex-deck.tasks`, `.skills`, `.process`                                             | none                                                                                                                                           | right-pane tools                                                                                                       |
 | `codex-deck.diagnostics`, `.daybreak`, `.experimental`, `.recap`, `.usage`, `.memory` | routes over the `codex` facade                                                                                                                 | views and commands (Memory also fills the `memory.settings` slot)                                                      |
 | `codex-deck.translation`                                                              | translation routes                                                                                                                             | none                                                                                                                   |
-| `codex-deck.turn-changes`                                                             | the `codex-deck.turn-changes` service over `sessions.items` (per-session cache)                                                                | the `session.turn-end` file card and the Changes right pane                                                            |
+| `codex-deck.turn-changes`                                                             | the `codex-deck.turn-changes` service over `sessions.items` (per-session cache); agent sessions through `bridge.messages`                      | the `session.turn-end` file card and the Changes right pane                                                            |
 | `codex-deck.export`                                                                   | none                                                                                                                                           | transcript export                                                                                                      |
 | `codex-deck.html-preview`                                                             | none                                                                                                                                           | the `.html`/`.htm` file viewer of the Files pane                                                                       |
 | `codex-deck.session-process`                                                          | the `codex-deck.session-process` service: the sessions this home's app-server holds (`list`, a `changed` push), and Start/Stop of one session  | the mark left of each session row (`session-list.status`) and its Start/Stop menu; agent homes use `codex-deck.agents` |
@@ -342,7 +391,8 @@ context and system prompt once, for its own thread.
    Codex threads only through threads it owns.
 4. Exclusive resources keep their ownership rules (terminal claim-write); the
    host, bus, service registry and singletons stay safe for concurrent callers.
-5. Each home has its own host, registry, storage and runner; nothing resolves
-   across homes through request parameters. Global plugins share files under
-   the main home's `global/` folder, never in-memory state or events.
+5. Each Codex home has its own host, registry, storage and runner; nothing
+   resolves across homes through request parameters. Global plugins share
+   files under the main home's `global/` folder, never in-memory state or
+   events. Agent homes and chat providers belong to the main home's host.
 6. Local mode and remote mode expose the same plugin behaviour.

@@ -10,6 +10,7 @@ export const sessionProcessPlugin: BuiltinPluginMeta = {
     description:
       "Show beside each session whether Codex Deck holds it (running, idle or not open here), and start or stop it from there.",
     author: "Codex Deck",
+    homes: ["codex", "agent"],
   },
   canDisable: true,
   defaultEnabled: true,

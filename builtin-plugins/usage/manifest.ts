@@ -8,6 +8,7 @@ export const usagePlugin: BuiltinPluginMeta = {
     version: "1.0.0",
     description: "Inspect usage, rate limits, credit estimates and resets.",
     author: "Codex Deck",
+    homes: ["codex"],
   },
   canDisable: true,
   defaultEnabled: true,

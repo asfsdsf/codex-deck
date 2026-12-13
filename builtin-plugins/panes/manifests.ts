@@ -1,3 +1,4 @@
+import type { PluginHomeKind } from "../../api/plugins/types";
 import type { BuiltinPluginMeta } from "../types";
 
 function panePlugin(
@@ -5,7 +6,7 @@ function panePlugin(
   uuid: string,
   name: string,
   description: string,
-  options: { required?: boolean } = {},
+  options: { required?: boolean; homes?: PluginHomeKind[] } = {},
 ): BuiltinPluginMeta {
   return {
     manifest: {
@@ -15,6 +16,7 @@ function panePlugin(
       description,
       version: "1.0.0",
       author: "Codex Deck",
+      ...(options.homes ? { homes: options.homes } : {}),
     },
     canDisable: !options.required,
     defaultEnabled: true,
@@ -41,6 +43,7 @@ export const panePlugins = [
     "04b579f4-4db3-4107-9343-b5f81b989e07",
     "Terminal",
     "Open and manage interactive terminals",
+    { homes: ["codex"] },
   ),
   panePlugin(
     "sessions",
@@ -49,6 +52,7 @@ export const panePlugins = [
     "Browse and search Codex conversations",
     {
       required: true,
+      homes: ["codex"],
     },
   ),
   panePlugin(
@@ -56,41 +60,48 @@ export const panePlugins = [
     "cf5bcf44-81fc-447b-abb3-0b1827c1b050",
     "Workflow",
     "Manage workflows and their task sessions",
+    { homes: ["codex"] },
   ),
   panePlugin(
     "files",
     "58a7bbe2-c49a-4d7e-82f2-384354101daf",
     "Files",
     "Browse workspace files",
+    { homes: ["codex", "agent"] },
   ),
   panePlugin(
     "git",
     "491744a0-0e74-4c74-9161-21afd5d58742",
     "Git",
     "Changes in the working tree",
+    { homes: ["codex", "agent"] },
   ),
   panePlugin(
     "tasks",
     "3e03c9cf-0059-425b-8ce5-824e00c8538f",
     "Tasks",
     "Subagents spawned by this session",
+    { homes: ["codex"] },
   ),
   panePlugin(
     "skills",
     "fc112bf4-9948-433a-bb3e-fd85612c94d6",
     "Skills",
     "Explore and manage agent capabilities",
+    { homes: ["codex"] },
   ),
   panePlugin(
     "hooks",
     "ccbac39b-18ed-46c8-b7f6-1404ace347f9",
     "Hooks",
     "Manage automation and view executions",
+    { homes: ["codex"] },
   ),
   panePlugin(
     "process",
     "bafee2ce-b248-4015-9435-1e28ced493d5",
     "Process",
     "Background processes and live output",
+    { homes: ["codex"] },
   ),
 ];

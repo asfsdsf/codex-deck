@@ -52,6 +52,8 @@ function installed(
     lastError: null,
     dependencies: options.dependencies ?? [],
     origin: null,
+    homes: ["codex", "agent", "chat"],
+    disabledHomes: [],
   };
 }
 

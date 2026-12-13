@@ -4,12 +4,13 @@ import type {
   PluginContext,
   PluginDefinition,
 } from "../../api/plugins/types";
+import { join } from "node:path";
+import { AgentHomeStore } from "./home-store";
 import { AgentsRuntime } from "./runtime";
 import type { CodexHomeDescriptor } from "../../api/storage";
 import {
   AGENTS_PLUGIN_ID,
   agentOriginId,
-  EMPTY_AGENTS_SETTINGS,
   parseAgentsSettings,
   parseSessionKey,
   type AgentConnectionInfo,
@@ -94,17 +95,26 @@ function images(params: Params): { data: string; mimeType: string }[] {
   });
 }
 
-async function readSettings(ctx: PluginContext): Promise<AgentsSettings> {
-  const stored = (await ctx.storage.get<unknown>(SETTINGS_KEY))?.value;
-  if (stored === undefined || stored === null) return EMPTY_AGENTS_SETTINGS;
-  try {
-    return parseAgentsSettings(stored);
-  } catch (error) {
-    ctx.logger.warn(
-      `The saved Agents settings are not valid and were ignored: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return EMPTY_AGENTS_SETTINGS;
-  }
+/**
+ * The agent homes, one folder each under `agentsDir` (the main home's
+ * `codex-deck/agents`); the list moves there from the plugin's storage
+ * entry, where it was kept before, on the first start.
+ */
+async function homeStore(
+  ctx: PluginContext,
+  agentsDir: string | undefined,
+): Promise<AgentHomeStore> {
+  const store = new AgentHomeStore(
+    agentsDir ?? join(ctx.dataDir, "agents"),
+    (message) => ctx.logger.warn(message),
+  );
+  await store.migrate(
+    async () => (await ctx.storage.get<unknown>(SETTINGS_KEY))?.value,
+    async () => {
+      await ctx.storage.delete(SETTINGS_KEY);
+    },
+  );
+  return store;
 }
 
 /**
@@ -114,23 +124,30 @@ async function readSettings(ctx: PluginContext): Promise<AgentsSettings> {
  * running whichever Codex home a page shows.
  */
 export function agentsServer(
-  options: { version?: string } = {},
+  options: { version?: string; agentsDir?: string } = {},
 ): PluginDefinition {
   return {
     provides: [AGENTS_PLUGIN_ID],
-    apply(ctx) {
+    async apply(ctx) {
+      const store = await homeStore(ctx, options.agentsDir);
+      const readSettings = () => store.read();
       const runtime = new AgentsRuntime({
-        settings: () => readSettings(ctx),
+        settings: readSettings,
         clientVersion: options.version,
         log: (level, message) => ctx.logger[level](message),
         // Remember the sign-in method that worked; it applies on every start.
         onAuthenticated: async (agentId, methodId) => {
-          const settings = await readSettings(ctx);
-          const homes = settings.homes.map((home) =>
-            home.id === agentId ? { ...home, authMethod: methodId } : home,
-          );
-          await ctx.storage.set(SETTINGS_KEY, { homes } as unknown as Json);
+          await store.update((settings) => ({
+            homes: settings.homes.map((home) =>
+              home.id === agentId ? { ...home, authMethod: methodId } : home,
+            ),
+          }));
         },
+        // The core bridges it to `bridge/turn-ended` for plugins.
+        onTurnEnded: (event) =>
+          ctx.emit(`${AGENTS_PLUGIN_ID}/turn-ended`, event as unknown as Json, {
+            threadId: event.key,
+          }),
       });
       // A sign-in is an expected state: answered as data so every transport
       // keeps it apart from failures.
@@ -151,7 +168,7 @@ export function agentsServer(
       });
 
       const state = async (): Promise<AgentsState> => ({
-        settings: await readSettings(ctx),
+        settings: await readSettings(),
         agents: await runtime.describeAgents(),
       });
 
@@ -177,6 +194,16 @@ export function agentsServer(
             ? runtime.sessionMessages(key)
             : undefined;
         },
+        async knownSessions(agentId: string) {
+          return typeof agentId === "string"
+            ? runtime.knownSessions(agentId)
+            : [];
+        },
+        async sessionState(key: string) {
+          return typeof key === "string"
+            ? runtime.sessionState(key)
+            : undefined;
+        },
         state,
         async saveSettings(params: Params): Promise<AgentsState> {
           let settings: AgentsSettings;
@@ -188,7 +215,7 @@ export function agentsServer(
               error instanceof Error ? error.message : String(error),
             );
           }
-          await ctx.storage.set(SETTINGS_KEY, settings as unknown as Json);
+          await store.write(settings);
           await runtime.settingsChanged();
           return state();
         },

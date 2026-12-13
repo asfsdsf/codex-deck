@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { once } from "node:events";
-import { readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -170,7 +170,8 @@ test("direct chat sends completed rounds, persists isolated history and handles 
       rootDir,
       "codex-deck",
       "providers",
-      providerId + ".json",
+      providerId,
+      "provider.json",
     );
     if (process.platform !== "win32")
       assert.equal((await stat(credentials)).mode & 0o777, 0o600);
@@ -241,7 +242,15 @@ test("direct chat sends completed rounds, persists isolated history and handles 
       404,
     );
     const saved = await readFile(
-      join(rootDir, "codex-deck", "conversation", providerId, id, "1.json"),
+      join(
+        rootDir,
+        "codex-deck",
+        "providers",
+        providerId,
+        "conversations",
+        id,
+        "1.json",
+      ),
       "utf8",
     );
     assert.equal(JSON.parse(saved).assistant, "Reply 2");
@@ -318,7 +327,12 @@ test("direct chat sends completed rounds, persists isolated history and handles 
     assert.equal((await server.app.request(providerPath)).status, 404);
     assert.equal((await send("Removed", 5)).status, 404);
     assert.ok(!(await store.providers()).some((p) => p.id === descriptor.id));
-    assert.equal((await store.read(providerId, id)).turns.length, 5);
+    // Its conversations went with it: the whole folder is gone.
+    await assert.rejects(store.read(providerId, id), /Conversation not found/);
+    assert.deepEqual(
+      (await readdir(join(rootDir, "codex-deck", "providers"))).sort(),
+      [other.id.slice(4)],
+    );
     assert.deepEqual(await readdir(sessionsDir), []);
   } finally {
     finishFirst();
@@ -327,6 +341,73 @@ test("direct chat sends completed rounds, persists isolated history and handles 
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
     await cleanup();
   }
+});
+
+test("providers saved in the first layout move into one folder each", async (t) => {
+  const { rootDir, cleanup } = await createTempCodexDir("llm-layout");
+  t.after(cleanup);
+  const deck = join(rootDir, "codex-deck");
+  const kept = randomUUID();
+  const orphan = randomUUID();
+  const conversation = randomUUID();
+  await mkdir(join(deck, "providers"), { recursive: true });
+  await writeFile(
+    join(deck, "providers", kept + ".json"),
+    JSON.stringify({
+      label: "Old",
+      url: "https://example.invalid/v1/chat/completions",
+      model: "m",
+    }),
+  );
+  const turn = (n: number) => ({
+    requestId: "r" + n,
+    startedAt: 1000 + n,
+    user: "Q" + n,
+    assistant: "A" + n,
+  });
+  await mkdir(join(deck, "conversation", kept, conversation), {
+    recursive: true,
+  });
+  await writeFile(
+    join(deck, "conversation", kept, conversation, "0.json"),
+    JSON.stringify(turn(0)),
+  );
+  // An interrupted move left one turn in the new place already.
+  await mkdir(join(deck, "providers", kept, "conversations", conversation), {
+    recursive: true,
+  });
+  await writeFile(
+    join(deck, "providers", kept, "conversations", conversation, "1.json"),
+    JSON.stringify(turn(1)),
+  );
+  // Conversations of a provider removed before stay where they were.
+  await mkdir(join(deck, "conversation", orphan, conversation), {
+    recursive: true,
+  });
+  await writeFile(
+    join(deck, "conversation", orphan, conversation, "0.json"),
+    JSON.stringify(turn(0)),
+  );
+
+  const stores = [new LlmConversations(rootDir), new LlmConversations(rootDir)];
+  const [first, second] = await Promise.all(
+    stores.map((store) => store.providers()),
+  );
+  assert.deepEqual(
+    first.map((provider) => provider.id),
+    ["llm:" + kept],
+  );
+  assert.deepEqual(second, first);
+  assert.deepEqual(
+    (await stores[0].read(kept, conversation)).turns.map((t) => t.user),
+    ["Q0", "Q1"],
+  );
+  assert.deepEqual((await readdir(join(deck, "providers"))).sort(), [kept]);
+  assert.deepEqual((await readdir(join(deck, "providers", kept))).sort(), [
+    "conversations",
+    "provider.json",
+  ]);
+  assert.deepEqual(await readdir(join(deck, "conversation")), [orphan]);
 });
 
 test("provider requests go through their proxy route and preserve non-streaming payloads", async (t) => {
@@ -540,7 +621,7 @@ test("each chat provider reaches its server through its own proxy setting", asyn
   });
   const saved = JSON.parse(
     await readFile(
-      join(rootDir, "codex-deck", "providers", customId + ".json"),
+      join(rootDir, "codex-deck", "providers", customId, "provider.json"),
       "utf8",
     ),
   );

@@ -44,6 +44,7 @@ import {
 import { AcpTranscript } from "./transcript";
 import {
   agentLaunchSpecs,
+  parseSessionKey,
   sessionKey,
   type AgentConfigOption,
   type AgentConnectionInfo,
@@ -72,6 +73,16 @@ export interface AgentsRuntimeOptions {
   startTimeoutMs?: number;
   /** `session/new`, `session/load` and `session/resume`. */
   openTimeoutMs?: number;
+  /** A session's turn ended (its last outstanding prompt answered). */
+  onTurnEnded?: (event: AgentTurnEnd) => void;
+}
+
+/** How a session's turn ended, for the session bridge. */
+export interface AgentTurnEnd {
+  key: string;
+  agentId: string;
+  status: "completed" | "failed" | "interrupted";
+  at: number;
 }
 
 type AcpImage = { data: string; mimeType: string };
@@ -217,6 +228,8 @@ class LiveSession {
   epoch = randomUUID();
   version = 0;
   status: AgentSessionStatus = "loading";
+  /** How the running turn's last answered prompt ended. */
+  outcome: AgentTurnEnd["status"] = "completed";
   error: string | null = null;
   title: string | null = null;
   updatedAt: string | null = null;
@@ -980,6 +993,51 @@ export class AgentsRuntime {
   }
 
   /**
+   * The sessions of an agent home this process knows (open or listed),
+   * newest first. It never starts the agent.
+   */
+  knownSessions(agentId: string): AgentSessionSummary[] {
+    const result = new Map<string, AgentSessionSummary>();
+    for (const session of this.sessions.values())
+      if (session.process.launch.agentId === agentId)
+        result.set(session.key, this.summaryOf(session));
+    for (const [key, entry] of this.listed) {
+      if (result.has(key)) continue;
+      const parsed = parseSessionKey(key);
+      if (parsed?.agentId !== agentId) continue;
+      result.set(key, {
+        key,
+        sessionId: parsed.sessionId,
+        cwd: entry.cwd,
+        title: this.knownTitles.get(key) ?? entry.title,
+        updatedAt: entry.updatedAt,
+        open: false,
+        running: false,
+      });
+    }
+    return [...result.values()].sort((left, right) =>
+      (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""),
+    );
+  }
+
+  /** An open or listed session's folder and whether a turn runs. */
+  sessionState(
+    key: string,
+  ): { cwd: string; running: boolean; open: boolean } | undefined {
+    const session = this.sessions.get(key);
+    if (session)
+      return {
+        cwd: session.cwd,
+        running: session.status === "running",
+        open: true,
+      };
+    const listed = this.listed.get(key);
+    return listed
+      ? { cwd: listed.cwd, running: false, open: false }
+      : undefined;
+  }
+
+  /**
    * The project folder of an open or listed session, so Codex Deck's Files
    * and Git panes can show it; undefined for a key it does not know.
    */
@@ -1345,7 +1403,14 @@ export class AgentsRuntime {
       .then(
         (response) => {
           if (steer) accept();
-          session.transcript.endTurn(response?.stopReason ?? "end_turn");
+          const reason = response?.stopReason ?? "end_turn";
+          session.outcome =
+            reason === "cancelled"
+              ? "interrupted"
+              : reason === "refusal"
+                ? "failed"
+                : "completed";
+          session.transcript.endTurn(reason);
         },
         (error: unknown) => {
           const index = steer ? session.steering.indexOf(item) : -1;
@@ -1361,6 +1426,7 @@ export class AgentsRuntime {
             });
             return;
           }
+          session.outcome = "failed";
           session.transcript.endTurn(null);
           session.transcript.addNotice("Error", describeError(error));
         },
@@ -1376,9 +1442,11 @@ export class AgentsRuntime {
           return;
         }
         session.cancelPermissions();
-        if (session.status === "running") session.status = "idle";
+        const ended = session.status === "running";
+        if (ended) session.status = "idle";
         session.updatedAt = new Date().toISOString();
         session.changed();
+        if (ended) this.turnEnded(session);
         if (agent.stale && !this.hasRunningTurn(agent)) {
           this.stopProcess(agent, "Its settings changed.");
           return;
@@ -1387,6 +1455,24 @@ export class AgentsRuntime {
           session.status === "idle" ? session.queue.shift() : undefined;
         if (next) this.startTurn(session, next.text, next.images, next.shown);
       });
+  }
+
+  private turnEnded(session: LiveSession): void {
+    const status = session.outcome;
+    session.outcome = "completed";
+    try {
+      this.options.onTurnEnded?.({
+        key: session.key,
+        agentId: session.process.launch.agentId,
+        status,
+        at: Date.now(),
+      });
+    } catch (error) {
+      this.options.log?.(
+        "warn",
+        `A turn-end listener failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   cancel(key: string): void {
@@ -1686,8 +1772,13 @@ export class AgentsRuntime {
     for (const session of [...this.sessions.values()]) {
       if (session.process !== agent) continue;
       session.cancelPermissions();
-      if (session.status === "running") session.transcript.endTurn(null);
+      const running = session.status === "running";
+      if (running) session.transcript.endTurn(null);
       session.status = "closed";
+      if (running) {
+        session.outcome = "failed";
+        this.turnEnded(session);
+      }
       session.error = `${agent.launch.name} stopped. ${reason}`.trim();
       session.outstanding = 0;
       session.steering = [];

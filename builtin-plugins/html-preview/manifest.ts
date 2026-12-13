@@ -11,6 +11,7 @@ export const htmlPreviewPlugin: BuiltinPluginMeta = {
     description:
       "Render HTML files in the Files pane, with their code a click away.",
     author: "Codex Deck",
+    homes: ["codex", "agent"],
   },
   canDisable: true,
   defaultEnabled: true,

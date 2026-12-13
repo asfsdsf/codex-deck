@@ -8,6 +8,7 @@ export const memoryPlugin: BuiltinPluginMeta = {
     version: "1.0.0",
     description: "Inspect memory readiness and conversation memory summaries.",
     author: "Codex Deck",
+    homes: ["codex"],
   },
   canDisable: true,
   defaultEnabled: true,

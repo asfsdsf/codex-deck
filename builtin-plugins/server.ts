@@ -33,6 +33,8 @@ import { workflowServer } from "./workflow/server";
 export interface BuiltinServerOptions {
   /** This Codex Deck's version, sent to agents that ask who their client is. */
   appVersion?: string;
+  /** `<main home>/codex-deck/agents`: one folder per agent home. */
+  agentsDir?: string;
   /** Subscribe the server to app-server events before a route reads live state. */
   subscribe?: () => void;
   getTranslationCommand?: () => string | undefined;
@@ -109,7 +111,10 @@ export function builtinServerDefinitions(
     },
     "codex-deck.computer-use": computerUseServer({ deckUrl: options.deckUrl }),
     "codex-deck.browser-use": browserUseServer({ deckUrl: options.deckUrl }),
-    "codex-deck.agents": agentsServer({ version: options.appVersion }),
+    "codex-deck.agents": agentsServer({
+      version: options.appVersion,
+      agentsDir: options.agentsDir,
+    }),
     "codex-deck.spritecubby": spritecubbyServer({
       drive: options.codexDrive,
       deckUrl: options.deckUrl ?? (() => null),

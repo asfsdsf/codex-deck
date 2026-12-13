@@ -42,6 +42,8 @@ function packageSnapshot(id: string): PluginSnapshot {
     lastError: null,
     dependencies: [],
     origin: null,
+    homes: ["codex", "agent", "chat"],
+    disabledHomes: [],
   };
 }
 

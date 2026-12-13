@@ -10,13 +10,32 @@ import { dirname } from "node:path";
 import { PluginError } from "./errors";
 import { withDirectoryLock, writeFileAtomic } from "./fs-lock";
 import { isValidPluginId } from "./manifest";
-import type { Disposer, Json, PluginPackageOrigin } from "./types";
+import type {
+  Disposer,
+  Json,
+  PluginHomeKind,
+  PluginPackageOrigin,
+} from "./types";
+
+/** Kinds of home a plugin can be turned off for apart from `enabled`. */
+export const PLUGIN_SWITCHABLE_HOMES: readonly PluginHomeKind[] = [
+  "agent",
+  "chat",
+];
 
 export interface PluginRegistryEntry {
   enabled?: boolean;
   config?: Json;
   /** Where the package was imported from (Git or a folder), when known. */
   origin?: PluginPackageOrigin;
+  /** Agent homes and chat providers the plugin is turned off for. */
+  disabledHomes?: PluginHomeKind[];
+}
+
+function readDisabledHomes(value: unknown): PluginHomeKind[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const kinds = PLUGIN_SWITCHABLE_HOMES.filter((kind) => value.includes(kind));
+  return kinds.length ? kinds : undefined;
 }
 
 function isText(value: unknown): value is string {
@@ -156,15 +175,45 @@ export class PluginRegistry {
     const result: Record<string, PluginRegistryEntry> = {};
     for (const [id, entry] of Object.entries(plugins)) {
       const origin = readOrigin(entry.origin);
+      const disabledHomes = readDisabledHomes(entry.disabledHomes);
       result[id] = {
         ...(entry.enabled === undefined
           ? {}
           : { enabled: entry.enabled as boolean }),
         ...(entry.config === undefined ? {} : { config: entry.config as Json }),
         ...(origin ? { origin } : {}),
+        ...(disabledHomes ? { disabledHomes } : {}),
       };
     }
     return result;
+  }
+
+  /** Turn a plugin on or off for agent homes or chat providers. */
+  async setHomeEnabled(
+    id: string,
+    kind: PluginHomeKind,
+    enabled: boolean,
+  ): Promise<void> {
+    requireId(id);
+    if (!PLUGIN_SWITCHABLE_HOMES.includes(kind))
+      throw new PluginError(
+        "invalid-input",
+        "Only agent homes and chat providers are turned on and off apart.",
+      );
+    await this.update((plugins) => {
+      const entry = plugins[id];
+      const current = readDisabledHomes(entry?.disabledHomes) ?? [];
+      const next = PLUGIN_SWITCHABLE_HOMES.filter((other) =>
+        other === kind ? !enabled : current.includes(other),
+      );
+      if (next.join() === current.join()) return false;
+      const rest = { ...entry };
+      if (next.length) rest.disabledHomes = next;
+      else delete rest.disabledHomes;
+      if (Object.keys(rest).length) plugins[id] = rest;
+      else delete plugins[id];
+      return true;
+    });
   }
 
   async setEnabled(id: string, enabled: boolean): Promise<void> {

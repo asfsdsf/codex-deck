@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
 import type { CodexAppServerClientFacade } from "../../api/codex-app-server";
 import { PLUGIN_API_BASE } from "../../api/plugins/http-types";
@@ -18,9 +21,12 @@ export function registerBuiltinPluginRoutes(
   } = {},
 ) {
   const getClient = options.getClient ?? (() => ({}));
+  // Built-ins that keep files (agent homes) get a scratch folder.
+  const dataDir = mkdtempSync(join(tmpdir(), "codex-deck-builtin-routes-"));
   const definitions = builtinServerDefinitions({
     subscribe: options.subscribe,
     getTranslationCommand: options.getTranslationCommand,
+    agentsDir: join(dataDir, "agents"),
   });
   for (const [id, definition] of Object.entries(definitions)) {
     const routes = new Hono();
@@ -37,6 +43,14 @@ export function registerBuiltinPluginRoutes(
       routes,
       signal: new AbortController().signal,
       home: { id: "main", path: "/codex-home", label: "Main", isMain: true },
+      dataDir: join(dataDir, id),
+      storage: {
+        get: async () => null,
+        set: async () => 1,
+        update: async () => null,
+        delete: async () => false,
+        list: async () => [],
+      },
       use: (name: string) => {
         if (name !== "codex") throw new Error(`Unexpected service ${name}.`);
         return getClient();

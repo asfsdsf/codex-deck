@@ -61,6 +61,12 @@ export interface PluginApi {
     enabled: boolean,
     alsoEnable?: string[],
   ): Promise<PluginOkResponse>;
+  /** Turn a plugin on or off for agent homes or chat providers (main home). */
+  setHomeEnabled(
+    pluginId: string,
+    kind: "agent" | "chat",
+    enabled: boolean,
+  ): Promise<PluginOkResponse>;
   restart(pluginId: string): Promise<PluginOkResponse>;
   logs(pluginId: string, after?: number): Promise<PluginLogsResponse>;
   source(pluginId: string): Promise<PluginSourceResponse>;
@@ -172,6 +178,11 @@ export function createPluginApi(
           "POST",
           alsoEnable?.length ? { enabled, alsoEnable } : { enabled },
         ),
+      ),
+    setHomeEnabled: (pluginId, kind, enabled) =>
+      requestJson(
+        url(plugin(pluginId, "/homes")),
+        json("POST", { kind, enabled }),
       ),
     restart: (pluginId) =>
       requestJson(url(plugin(pluginId, "/restart")), json("POST", {})),

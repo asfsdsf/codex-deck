@@ -67,6 +67,17 @@ export interface PluginDependency {
 }
 
 /** `plugin.json`: package metadata only; every contribution is registered in code. */
+/**
+ * The kinds of home the picker offers: Codex homes, agent homes (other
+ * coding agents over ACP) and chat providers.
+ */
+export type PluginHomeKind = "codex" | "agent" | "chat";
+export const PLUGIN_HOME_KINDS: readonly PluginHomeKind[] = [
+  "codex",
+  "agent",
+  "chat",
+];
+
 export interface PluginManifest {
   id: string;
   /** Unique identity that never changes between versions (a UUID). */
@@ -81,6 +92,11 @@ export interface PluginManifest {
   server?: string;
   /** Self-contained ESM client module (see web/plugin-host). */
   client?: string;
+  /**
+   * The kinds of home whose pages show the plugin; every kind when omitted.
+   * A plugin that reads Codex rollouts or drives Codex declares `["codex"]`.
+   */
+  homes?: PluginHomeKind[];
 }
 
 export type PluginSource = "builtin" | "package";
@@ -223,6 +239,19 @@ export interface PluginEventMap {
     status: "completed" | "failed" | "interrupted";
     error: { message: string } | null;
     finalText: string;
+  };
+  /**
+   * A turn ended in a session of any kind of home (the `bridge` service's
+   * session key). Published by the core for Codex threads, agent sessions
+   * and chat conversations.
+   */
+  "bridge/turn-ended": {
+    session: string;
+    home: string;
+    kind: "codex" | "agent" | "chat";
+    turnId: string;
+    status: "completed" | "failed" | "interrupted";
+    at: number;
   };
   "workspace/files-changed": { cwd: string };
   "terminal/changed": { terminalId: string | null };
@@ -557,4 +586,11 @@ export interface PluginSnapshot {
   dependencies: PluginDependencyState[];
   /** Where the package was imported from, when known. */
   origin: PluginPackageOrigin | null;
+  /** The kinds of home the plugin supports (its manifest's `homes`, or all). */
+  homes: PluginHomeKind[];
+  /**
+   * Supported kinds the user turned it off for. Only agent homes and chat
+   * providers: a Codex home turns a plugin off with `enabled`.
+   */
+  disabledHomes: PluginHomeKind[];
 }

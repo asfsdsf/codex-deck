@@ -127,12 +127,6 @@ function ProviderForm({
   const [error, setError] = useState("");
   const [clearKey, setClearKey] = useState(false);
   const [url, setUrl] = useState(existing?.url ?? "");
-  const savedProxyMode = existing?.proxyMode ?? "main";
-  const [proxyMode, setProxyMode] = useState(savedProxyMode);
-  const [proxyUrl, setProxyUrl] = useState(existing?.proxyUrl ?? "");
-  const proxyChanged =
-    proxyMode !== savedProxyMode ||
-    (proxyMode === "custom" && proxyUrl.trim() !== (existing?.proxyUrl ?? ""));
   const sameOrigin =
     existing &&
     URL.canParse(url) &&
@@ -149,11 +143,7 @@ function ProviderForm({
     );
   };
   const unsaved = useUnsavedChangesGuard(
-    !saving &&
-      (fieldsChanged ||
-        clearKey ||
-        proxyChanged ||
-        url !== (existing?.url ?? "")),
+    !saving && (fieldsChanged || clearKey || url !== (existing?.url ?? "")),
   );
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -172,8 +162,8 @@ function ProviderForm({
           url,
           revision: existing?.revision,
           apiKey: clearKey ? "" : key || undefined,
-          proxyMode,
-          ...(proxyMode === "custom" && { proxyUrl: proxyUrl.trim() }),
+          // The proxy is set in Settings › Current chat provider; a save
+          // here keeps it.
         }),
       });
       onSaved(provider);
@@ -280,12 +270,6 @@ function ProviderForm({
             </label>
           )}
         </div>
-        <ProxyChoice
-          mode={proxyMode}
-          url={proxyUrl}
-          onModeChange={setProxyMode}
-          onUrlChange={setProxyUrl}
-        />
       </fieldset>
       {error && (
         <p role="alert" className="text-xs text-red-300">
@@ -309,6 +293,129 @@ function ProviderForm({
         >
           Cancel
         </button>
+      </div>
+      {unsaved.dialog}
+    </form>
+  );
+}
+
+/**
+ * Settings › Current chat provider › Proxy: how this provider's chat,
+ * translation and model listing reach it.
+ */
+export function ProviderProxySettings({
+  provider,
+  onSaved,
+}: {
+  provider: CodexHomeDescriptor;
+  onSaved: (provider: CodexHomeDescriptor) => void;
+}) {
+  const path = providerPath(provider.id);
+  const [details, setDetails] = useState<ProviderDetails | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [mode, setMode] = useState<LlmProviderProxyMode>("main");
+  const [url, setUrl] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setDetails(null);
+    void requestJson<ProviderDetails>(path).then(
+      (value) => {
+        if (!active) return;
+        setDetails(value);
+        setMode(value.proxyMode ?? "main");
+        setUrl(value.proxyUrl ?? "");
+      },
+      (e) => {
+        if (active) setLoadError(e instanceof Error ? e.message : String(e));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [path]);
+  const savedMode = details?.proxyMode ?? "main";
+  const changed =
+    !!details &&
+    (mode !== savedMode ||
+      (mode === "custom" && url.trim() !== (details.proxyUrl ?? "")));
+  const unsaved = useUnsavedChangesGuard(!saving && changed);
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!details) return;
+    setSaving(true);
+    setError("");
+    setSaved(false);
+    try {
+      const updated = await requestJson<CodexHomeDescriptor>(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: details.label,
+          model: details.model,
+          url: details.url,
+          revision: details.revision,
+          proxyMode: mode,
+          ...(mode === "custom" && { proxyUrl: url.trim() }),
+        }),
+      });
+      setDetails({
+        ...details,
+        proxyMode: mode,
+        proxyUrl: mode === "custom" ? url.trim() : undefined,
+        revision: updated.providerRevision ?? details.revision,
+      });
+      setSaved(true);
+      onSaved(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  if (!details)
+    return (
+      <p className="py-5 text-xs text-zinc-400">
+        {loadError || "Loading the provider…"}
+      </p>
+    );
+  return (
+    <form onSubmit={save} className="space-y-3 py-5">
+      <fieldset disabled={saving} className="grid min-w-0 gap-3 sm:grid-cols-2">
+        <ProxyChoice
+          mode={mode}
+          url={url}
+          onModeChange={(next) => {
+            setMode(next);
+            setSaved(false);
+          }}
+          onUrlChange={(next) => {
+            setUrl(next);
+            setSaved(false);
+          }}
+        />
+      </fieldset>
+      {error && (
+        <p role="alert" className="text-xs text-red-300">
+          {error}
+        </p>
+      )}
+      <div className="flex items-center gap-2">
+        <button
+          type="submit"
+          disabled={saving || !changed}
+          className={`${BUTTON} inline-flex items-center gap-1.5`}
+        >
+          <Save size={14} />
+          {saving ? "Saving..." : "Save proxy"}
+        </button>
+        {saved && (
+          <span role="status" className="text-xs text-zinc-400">
+            Saved; the next request uses it.
+          </span>
+        )}
       </div>
       {unsaved.dialog}
     </form>
@@ -423,7 +530,8 @@ function SavedProvider({
       {mode === "remove" && (
         <div className="mt-3 space-y-2">
           <p className="text-xs text-zinc-300">
-            Remove this provider? Conversation files will stay on disk.
+            Remove this provider and all its conversations? They are deleted
+            from disk.
           </p>
           <div className="flex gap-2">
             <button

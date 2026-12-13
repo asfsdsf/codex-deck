@@ -280,6 +280,7 @@ test("the core built-in is required and provides every core service", async (t) 
       .filter((service) => service.pluginId === CORE_PLUGIN_ID)
       .map(({ name, expose }) => [name, expose]),
     [
+      ["bridge", ["homes", "list", "messages", "state", "turns"]],
       ["chat", ["providers"]],
       ["codex", []],
       ["codexSessions", ["homes"]],

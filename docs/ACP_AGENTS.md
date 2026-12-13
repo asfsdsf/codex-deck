@@ -25,9 +25,18 @@ has an ID, a label, a type and, where the type allows, a directory:
 - **Custom** takes any command that speaks ACP, its arguments, and
   optionally the variable that selects its home.
 
-Every agent home may add environment variables. Commands are looked up on
+Every agent home may add environment variables: Settings › Current agent
+home › Environment, while that home is selected (`AgentEnvironmentSettings`).
+`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` set there are the home's proxy;
+agent homes have no proxy setting of their own. Commands are looked up on
 PATH plus the usual install folders (`~/.local/bin`, `/opt/homebrew/bin`,
 ...).
+
+Each agent home is saved in `<main home>/codex-deck/agents/<id>/agent.json`
+(mode 0600, with its `position` in the list), written under
+`codex-deck/agents.lock` (`builtin-plugins/agents/home-store.ts`). Earlier
+versions kept the list in the Agents built-in's storage key `settings`; it
+moves to these files on first start.
 
 The directory is where the agent keeps its settings, sign-ins and sessions.
 A type has one only when the agent has its own variable for it:
@@ -83,16 +92,26 @@ for an agent; settings that try are refused.
   agent leaves untitled is named by its first message, as Codex names a
   thread (kept in memory; an agent that cannot replay a session leaves it
   untitled until a message is sent).
-- **Right pane.** The Files and Git panes (`AGENT_PANE_KEYS` in the app
-  shell) serve the open session. The shell targets them at the session key
+- **Plugins.** Agent homes use the main Codex home's plugins that serve
+  agent homes (manifest `homes` includes `agent`, and the user did not turn
+  it off in the Plugins window's "Works in" card). Their panes, commands and
+  slots get `DeckContext.homeKind: "agent"`, `origin: "agent:<id>"` and the
+  session key as `threadId`; the core [`bridge`](DECK_PLUGINS.md#bridge)
+  reads the open session's messages and turns, and Agents publishes each turn
+  end (`codex-deck.agents/turn-ended`, relayed as `bridge/turn-ended`).
+- **Left pane.** Plugin views that serve agent homes (Screen, SpriteCubby)
+  join the list switcher; Terminal and Workflow belong to a Codex home.
+- **Right pane.** The Files, Git and Changes panes serve the open session,
+  with other plugins that serve agent homes (Outline). The shell targets them at the session key
   (`<home>/<session>`), and the server resolves it through
   `addSessionProjectResolver` (`api/server/route-helpers.ts`) to the folder
   the Agents runtime knows (`sessionCwd`), so the session file, diff, file
   search and Git routes work unchanged; file links in the conversation open
   in Files. Git's Session tab shows the last turn's edits from the agent's
-  transcript (`addSessionConversationResolver`, `sessionMessages`). Hooks,
-  Skills, Process, Tasks and Changes read Codex's own threads or settings
-  and stay Codex-only.
+  transcript (`addSessionConversationResolver`, `sessionMessages`). Changes
+  lists each turn's patches from the bridge's tool calls (agents report
+  edits as diffs, shown as `apply_patch`). Hooks, Skills, Process and Tasks
+  read Codex's own threads or settings and stay Codex-only.
 - **Composer.** `@` mentions search the session's folder; Codex's `$skill`
   picker is left out (`skillSelector={false}`, agents list skills as
   commands) and images are offered only to agents that take them
@@ -116,15 +135,15 @@ itself (an app-server thread, Codex settings) or a call ACP does not have.
 | Session menu                                       | Pin, rename, mark read/unread, copy session ID, copy project path, archive, delete                                                                        | Same except rename, archive and delete (no ACP calls)                                                                                                                                                                      |
 | Project menu                                       | New session here, copy project path, show only this project                                                                                               | Same                                                                                                                                                                                                                       |
 | Deep search of message text                        | Yes                                                                                                                                                       | Not offered (agents have no search call)                                                                                                                                                                                   |
-| Left-pane views (Terminal, Workflow, plugin views) | Yes                                                                                                                                                       | Not offered, as for chat providers: they belong to a Codex home                                                                                                                                                            |
+| Left-pane views (Terminal, Workflow, plugin views) | Yes                                                                                                                                                       | Plugin views that serve agent homes (Screen, SpriteCubby), as for chat providers; Terminal and Workflow belong to a Codex home                                                                                             |
 | Header                                             | Title, project chip (copy path), time, Text Mode, search, theme, Copy ID, right pane                                                                      | Same                                                                                                                                                                                                                       |
 | Conversation                                       | Message blocks, tool cards, plans, approvals in place, queued and steered messages, translate, copy, hover details, navigator, pager, file links to Files | Same                                                                                                                                                                                                                       |
 | Running line, tab title, settle chime              | Yes                                                                                                                                                       | Same                                                                                                                                                                                                                       |
 | Composer                                           | History (Up/Down), slash palette, `@` files, images, translate, Steer / Queue / Interrupt & send, Stop                                                    | Same; images only for agents that take them; `$skill` picker left out (agents list skills as commands); voice input not offered (Codex audio)                                                                              |
 | Toolbar                                            | Plan, model, reasoning effort, permissions (custom values allowed), context meter, compact layout                                                         | Same, with the agent's permission option or modes (plus Full Access approved by Codex Deck when it has none) in the permissions slot, choices only; meter once the agent reports usage                                     |
 | Page slash commands                                | `/model`, `/plan`, `/collab`, `/status`, `/new`, `/pwd`, `/copy`, `/diff` and Codex-only ones                                                             | The listed ones, unless the agent has a command of that name                                                                                                                                                               |
-| Right pane                                         | Files, Git (with Session tab), Hooks, Skills, Process, Tasks, Changes                                                                                     | Files and Git (with Session tab); the others read Codex's threads or settings                                                                                                                                              |
-| Settings                                           | Codex homes, chat providers                                                                                                                               | Agent homes (type, folder, environment)                                                                                                                                                                                    |
+| Right pane                                         | Files, Git (with Session tab), Hooks, Skills, Process, Tasks, Changes                                                                                     | Files, Git (with Session tab), Changes and plugins that serve agent homes (Outline); the others read Codex's threads or settings                                                                                           |
+| Settings                                           | Main settings and Current home settings                                                                                                                   | Main settings (agent homes: type, folder) and Current agent home (environment)                                                                                                                                             |
 | Remote mode                                        | Yes                                                                                                                                                       | Same: tried with the standalone remote server (PGlite) and a CLI connected to it (sessions, Steer, Git pane, translation, idle long polls); plugin service calls name their wait (`waitMs`) so the relay allows long polls |
 
 ## Sessions and history

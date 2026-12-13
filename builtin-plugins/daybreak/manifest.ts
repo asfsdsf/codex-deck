@@ -8,6 +8,7 @@ export const daybreakPlugin: BuiltinPluginMeta = {
     version: "1.0.0",
     description: "Manage eligible Daybreak access for new turns.",
     author: "Codex Deck",
+    homes: ["codex"],
   },
   canDisable: true,
   defaultEnabled: true,

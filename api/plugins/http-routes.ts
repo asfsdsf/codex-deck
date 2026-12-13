@@ -744,6 +744,27 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
     }),
   );
 
+  // Agent homes and chat providers are served by the main home's host, so
+  // pages send this to the main home.
+  app.post(
+    `${base}/:id/homes`,
+    handle(async (c, host) => {
+      const input = await readBody(c, SMALL_BODY);
+      const kind = input.kind;
+      if (kind !== "agent" && kind !== "chat")
+        throw new PluginError(
+          "invalid-input",
+          'kind must be "agent" or "chat".',
+        );
+      await host.setHomeEnabled(
+        param(c, "id"),
+        kind,
+        requireBoolean(input, "enabled"),
+      );
+      return { ok: true };
+    }),
+  );
+
   app.post(
     `${base}/:id/restart`,
     handle(async (c, host) => {

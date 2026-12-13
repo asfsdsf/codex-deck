@@ -13,6 +13,7 @@ import type {
   DeckConnection,
   DeckContext,
   PaneSide,
+  PluginHomeKind,
   PluginInfo,
   PluginSessionStatus,
   PluginSnapshot,
@@ -88,6 +89,18 @@ export interface PluginClientState {
   rev: string;
   status: PluginClientStatus;
   error: string | null;
+  /**
+   * The kinds of home whose pages show the plugin: those it supports that
+   * the user did not turn it off for.
+   */
+  serves: readonly PluginHomeKind[];
+}
+
+/** The kinds of home a plugin's pages show it in, from its snapshot. */
+export function servedHomes(snapshot: PluginSnapshot): PluginHomeKind[] {
+  const homes = snapshot.homes ?? ["codex", "agent", "chat"];
+  const off = snapshot.disabledHomes ?? [];
+  return homes.filter((kind) => !off.includes(kind));
 }
 
 export interface PluginSessionToggleState extends PluginSessionToggleEntry {
@@ -215,6 +228,8 @@ export class PluginClientRegistry {
       new PluginModuleLoader({ homeId: options.homeId, source: options.api });
     this.context = new ValueStore<DeckContext>({
       homeId: options.homeId,
+      homeKind: "codex",
+      origin: options.homeId,
       threadId: null,
       cwd: null,
       model: null,
@@ -536,6 +551,7 @@ export class PluginClientRegistry {
         rev: instance.rev,
         status: instance.status,
         error: instance.error,
+        serves: servedHomes(instance.snapshot),
       }),
     );
     const current = this.plugins.getSnapshot();
@@ -543,7 +559,9 @@ export class PluginClientRegistry {
       current.length === next.length &&
       current.every((item, index) =>
         (Object.keys(item) as Array<keyof PluginClientState>).every((key) =>
-          Object.is(item[key], next[index][key]),
+          key === "serves"
+            ? item.serves.join() === next[index].serves.join()
+            : Object.is(item[key], next[index][key]),
         ),
       )
     )

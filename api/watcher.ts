@@ -1,6 +1,6 @@
 import { isRolloutFile, readRolloutPrefix } from "./rollout-files";
 import { watch, type FSWatcher } from "chokidar";
-import { basename, dirname, join } from "path";
+import { basename, dirname, join, relative, sep } from "path";
 import { isPathWithinDirectory } from "./path-utils";
 
 type HistoryChangeCallback = () => void;
@@ -15,7 +15,7 @@ let workflowsDir = "";
 let workflowSessionIndexDir = "";
 let workflowDaemonDir = "";
 let diffGuidesDir = "";
-let llmHistoryDir = "";
+/** Each chat provider's folder: provider.json and conversations/<id>/<n>.json. */
 let llmProvidersDir = "";
 const providerListeners = new Set<() => void>();
 export function onLlmProvidersChange(listener: () => void) {
@@ -56,7 +56,6 @@ export function initWatcher(dir: string): void {
   workflowSessionIndexDir = join(workflowsDir, "session-index");
   workflowDaemonDir = join(workflowsDir, "daemon-state");
   diffGuidesDir = join(codexDir, "codex-deck", "diff", "sessions");
-  llmHistoryDir = join(codexDir, "codex-deck", "conversation");
   llmProvidersDir = join(codexDir, "codex-deck", "providers");
 }
 
@@ -66,7 +65,6 @@ function getWatchRoots(): string[] {
     sessionsDir,
     workflowsDir,
     diffGuidesDir,
-    llmHistoryDir,
     llmProvidersDir,
   ]
     .map((value) => value.trim())
@@ -241,16 +239,16 @@ function handleChange(filePath: string): void {
 
   const timer = setTimeout(() => {
     debounceTimers.delete(filePath);
-    if (filePath.endsWith(".json") && dirname(filePath) === llmProvidersDir) {
-      for (const listener of providerListeners) listener();
-      return;
-    }
-    if (
-      filePath.endsWith(".json") &&
-      isPathWithinDirectory(filePath, llmHistoryDir)
-    ) {
-      const providerId = basename(dirname(dirname(filePath)));
-      for (const listener of llmHistoryListeners) listener(providerId);
+    if (isPathWithinDirectory(filePath, llmProvidersDir)) {
+      const parts = relative(llmProvidersDir, filePath).split(sep);
+      if (parts.length === 2 && parts[1] === "provider.json")
+        for (const listener of providerListeners) listener();
+      else if (
+        parts.length === 4 &&
+        parts[1] === "conversations" &&
+        parts[3].endsWith(".json")
+      )
+        for (const listener of llmHistoryListeners) listener(parts[0]);
       return;
     }
     if (

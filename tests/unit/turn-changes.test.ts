@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
 import type { ConversationMessage } from "../../api/storage";
-import type { CoreDeps, SessionItemsPage } from "../../api/plugins/core/types";
+import { bridgeMessages } from "../../api/plugins/core/bridge-messages";
+import type {
+  BridgeMessage,
+  BridgeMessageKind,
+  CoreDeps,
+  SessionItemsPage,
+} from "../../api/plugins/core/types";
 import { PluginError } from "../../api/plugins/errors";
 import { createTestHarness } from "../../api/plugins/testing";
 import { coreBuiltin } from "../../builtin-plugins/core/server";
@@ -13,7 +19,11 @@ import {
   parseApplyPatch,
   TurnChangesIndex,
 } from "../../builtin-plugins/turn-changes/extract";
-import { turnChangesServer } from "../../builtin-plugins/turn-changes/server";
+import {
+  bridgeRecords,
+  fileChangeOf,
+  turnChangesServer,
+} from "../../builtin-plugins/turn-changes/server";
 import { createTurnChangesStore } from "../../builtin-plugins/turn-changes/store";
 import type {
   TurnChangesDiff,
@@ -315,12 +325,10 @@ test("the server reads rollouts incrementally and restarts after a reset", async
     resetNext = false;
     const end = Math.min(records.length, start + 2);
     return {
-      items: records
-        .slice(start, end)
-        .map((record, offset) => ({
-          offset: start + offset,
-          record: record as never,
-        })),
+      items: records.slice(start, end).map((record, offset) => ({
+        offset: start + offset,
+        record: record as never,
+      })),
       cursor: String(end),
       reset,
       done: end >= records.length,
@@ -329,7 +337,7 @@ test("the server reads rollouts incrementally and restarts after a reset", async
   const harness = await createTestHarness(turnChangesServer(), {
     id: PLUGIN_ID,
     builtin: true,
-    services: { sessions: { items } },
+    services: { sessions: { items }, bridge: {} },
   });
   t.after(() => harness.dispose());
   const call = (method: string, params: object) =>
@@ -478,6 +486,253 @@ test("the server reads real rollouts through the core sessions service", async (
       ["t2", 1, 1],
     ],
   );
+});
+
+test("an agent session's changes come from its bridge messages", async (t) => {
+  const AGENT = "mock-a/session-1";
+  const patch = [
+    "*** Begin Patch",
+    "*** Update File: notes.md",
+    "@@ -1,2 +1,2 @@",
+    " keep",
+    "-old",
+    "+new",
+    "*** Add File: added.md",
+    "+hello",
+    "*** End Patch",
+  ].join("\n");
+  const messages: ConversationMessage[] = [
+    {
+      type: "user",
+      uuid: "1:u",
+      timestamp: at(1),
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "edit notes" }],
+      },
+    },
+    {
+      type: "assistant",
+      uuid: "1:a",
+      timestamp: at(2),
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "Editing." },
+          {
+            type: "tool_use",
+            id: "call-1",
+            name: "apply_patch",
+            input: { raw: patch },
+          },
+        ],
+      },
+    },
+    {
+      type: "assistant",
+      uuid: "1:r",
+      timestamp: at(3),
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "call-1",
+            content: JSON.stringify({
+              output: "Success.",
+              metadata: { exit_code: 0 },
+            }),
+          },
+        ],
+      },
+    },
+    {
+      type: "user",
+      uuid: "2:u",
+      timestamp: at(4),
+      message: { role: "user", content: [{ type: "text", text: "try again" }] },
+    },
+    {
+      type: "assistant",
+      uuid: "2:a",
+      timestamp: at(5),
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "call-2",
+            name: "apply_patch",
+            input: {
+              raw: "*** Begin Patch\n*** Add File: x.md\n+x\n*** End Patch",
+            },
+          },
+        ],
+      },
+    },
+  ];
+  const all = bridgeMessages(messages);
+  let running = true;
+  const reads: string[] = [];
+  const bridge = {
+    async state(input: { session: string }) {
+      assert.equal(input.session, AGENT);
+      return {
+        session: AGENT,
+        home: "agent:mock-a",
+        kind: "agent",
+        cwd: "/work",
+        running,
+        activeTurnId: running ? (all.at(-1)?.turnId ?? null) : null,
+      };
+    },
+    async messages(input: {
+      session: string;
+      kinds?: BridgeMessageKind[];
+      afterId?: string;
+      limit?: number;
+    }) {
+      reads.push(input.afterId ?? "start");
+      const kinds = new Set(input.kinds);
+      const wanted = all.filter((message) => kinds.has(message.kind));
+      const from = input.afterId
+        ? wanted.findIndex((message) => message.id === input.afterId) + 1
+        : 0;
+      const page: BridgeMessage[] = wanted.slice(from, from + 2);
+      const last = from + page.length >= wanted.length;
+      return { messages: page, next: last ? null : page.at(-1)!.id };
+    },
+  };
+  const harness = await createTestHarness(turnChangesServer(), {
+    id: PLUGIN_ID,
+    builtin: true,
+    services: {
+      sessions: {
+        items: async () => {
+          throw new Error("An agent session has no rollout.");
+        },
+      },
+      bridge,
+    },
+  });
+  t.after(() => harness.dispose());
+  const call = (method: string, params: object) =>
+    harness.callExposed(PLUGIN_ID, method, params);
+
+  let result = (await call("turns", { threadId: AGENT })) as {
+    turns: TurnChangesSummary[];
+  };
+  // The second turn's patch has no result yet: it changed nothing so far.
+  assert.equal(result.turns.length, 1);
+  const [first] = result.turns;
+  assert.equal(first!.prompt, "edit notes");
+  assert.equal(first!.ended, true);
+  assert.deepEqual(
+    first!.files.map((file) => [file.displayPath, file.kind]),
+    [
+      ["added.md", "add"],
+      ["notes.md", "update"],
+    ],
+  );
+  assert.ok(reads.length > 1, "every page is read");
+  const diff = (await call("diff", {
+    threadId: AGENT,
+    turnId: first!.turnId,
+  })) as TurnChangesDiff;
+  // Agents report line numbers: the diff keeps them, with no "older Codex" note.
+  assert.equal(diff.approximateLines, false);
+  const notes = diff.files.find((file) => file.displayPath === "notes.md");
+  assert.match(notes!.diff, /^@@ -1,2 \+1,2 @@$/m);
+  assert.match(notes!.diff, /^-old$/m);
+  assert.match(notes!.diff, /^\+new$/m);
+  const added = diff.files.find((file) => file.displayPath === "added.md");
+  assert.match(added!.diff, /^\+hello$/m);
+
+  running = false;
+  result = (await call("turns", {
+    threadId: AGENT,
+    turnIds: [all.at(-1)!.turnId!],
+  })) as { turns: TurnChangesSummary[] };
+  assert.equal(result.turns[0]!.ended, true);
+  assert.equal(result.turns[0]!.files.length, 0);
+});
+
+test("agent edits without line numbers fall back to patches", () => {
+  const tool = (raw: string, id: string, output: string | null) => ({
+    id,
+    kind: "tool" as const,
+    turnId: "turn-1",
+    at: null,
+    text: "apply_patch",
+    images: 0,
+    type: null,
+    tool: {
+      name: "apply_patch",
+      callId: id,
+      input: null,
+      output,
+      isError: false,
+      changes: bridgeMessages([
+        {
+          type: "assistant",
+          message: {
+            role: "assistant",
+            content: [
+              { type: "tool_use", id, name: "apply_patch", input: raw },
+            ],
+          },
+        },
+      ])[0]!.tool!.changes,
+    },
+  });
+  const records = bridgeRecords(
+    [
+      {
+        id: "u",
+        kind: "user",
+        turnId: "turn-1",
+        at: null,
+        text: "go",
+        images: 0,
+        type: null,
+        tool: null,
+      },
+      tool(
+        "*** Begin Patch\n*** Update File: a.ts\n@@\n-x\n+y\n*** End Patch",
+        "c1",
+        "Done",
+      ),
+      tool(
+        "*** Begin Patch\n*** Update File: b.ts\n*** Move to: c.ts\n*** End Patch",
+        "c2",
+        null,
+      ),
+    ],
+    "/work",
+    null,
+  ) as Array<{ type: string; payload: { type: string; item?: unknown } }>;
+  assert.deepEqual(
+    records.map((record) => record.payload.type),
+    [
+      undefined,
+      "task_started",
+      "user_message",
+      "custom_tool_call",
+      "custom_tool_call_output",
+      "task_complete",
+    ],
+  );
+  // A rename the agent has not finished yet is not recorded.
+  assert.equal(
+    records.some((record) => record.payload.type === "item_completed"),
+    false,
+  );
+  assert.deepEqual(fileChangeOf("*** Update File: b.ts\n*** Move to: c.ts"), {
+    path: "b.ts",
+    kind: { type: "update", move_path: "c.ts" },
+    diff: "",
+  });
+  assert.equal(fileChangeOf("*** Update File: a.ts\n@@\n-x\n+y"), null);
 });
 
 test("turn-end anchors mark the last visible message of each ended turn", () => {

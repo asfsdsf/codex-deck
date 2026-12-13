@@ -8,6 +8,7 @@ export const recapPlugin: BuiltinPluginMeta = {
     version: "1.0.0",
     description: "Generate and view a conversation catch-up summary.",
     author: "Codex Deck",
+    homes: ["codex"],
   },
   canDisable: true,
   defaultEnabled: true,

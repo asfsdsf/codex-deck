@@ -8,6 +8,7 @@ export const diagnosticsPlugin: BuiltinPluginMeta = {
     version: "1.0.0",
     description: "Inspect retained warnings and configuration value origins.",
     author: "Codex Deck",
+    homes: ["codex"],
   },
   canDisable: true,
   defaultEnabled: true,

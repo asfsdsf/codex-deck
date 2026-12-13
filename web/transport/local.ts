@@ -29,6 +29,7 @@ import type {
 } from "./types";
 import {
   addCodexHomeToApiUrl,
+  apiCodexHomeId,
   getActiveCodexHomeId,
 } from "../codex-home-scope";
 
@@ -246,7 +247,9 @@ export function createLocalTransport(): WebTransport {
     sharedRealtimeUrl = url;
     sessionsSnapshot = null;
     terminalsSnapshot = null;
-    const homeId = getActiveCodexHomeId();
+    // The home the stream's URL serves: agent and chat pages get the main
+    // home's stream, so the main home's plugin events.
+    const homeId = apiCodexHomeId();
     sharedRealtimeHomeId = homeId;
 
     // Keep a single local EventSource for global realtime state so two visible
@@ -433,7 +436,7 @@ export function createLocalTransport(): WebTransport {
 
     subscribePluginEvents(options: PluginEventsSubscriptionOptions) {
       const subscriber: PluginEventsSubscriber = {
-        homeId: options.homeId ?? getActiveCodexHomeId(),
+        homeId: apiCodexHomeId(options.homeId ?? getActiveCodexHomeId()),
         options,
       };
       pluginEventsSubscribers.add(subscriber);

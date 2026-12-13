@@ -11,6 +11,14 @@ export function getActiveCodexHomeId(): string {
   return activeCodexHomeId;
 }
 
+/**
+ * The Codex home whose `/api/*` routes serve a page: a chat provider or an
+ * agent home is served by the main home (its plugins and their events too).
+ */
+export function apiCodexHomeId(homeId = activeCodexHomeId): string {
+  return isNonCodexOriginId(homeId) ? MAIN_CODEX_HOME_ID : homeId;
+}
+
 export function setActiveCodexHomeId(homeId: string): void {
   const normalized = homeId.trim();
   activeCodexHomeId = normalized || MAIN_CODEX_HOME_ID;

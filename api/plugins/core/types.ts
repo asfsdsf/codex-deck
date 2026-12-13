@@ -3,6 +3,8 @@
  * dependencies (`CoreDeps`) the server injects. Everything here is type-only.
  */
 import type { CodexAppServerClientFacade } from "../../codex-app-server";
+import type { LlmTurn } from "../../llm-types";
+import type { ConversationMessage } from "../../storage";
 import type { Json, PluginVetoMap } from "../types";
 
 /* ------------------------------------------------------------------ */
@@ -247,6 +249,199 @@ export interface SessionsService {
    * failed turn stays answered by it: no new submission can target it.
    */
   abandon(request: RequestRef): Promise<GuardedSubmission>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Session bridge                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The kinds of home the picker offers. Each one bridges its sessions to the
+ * same shape: a Codex home's threads, an agent home's ACP sessions, a chat
+ * provider's conversations.
+ */
+export type BridgeHomeKind = "codex" | "agent" | "chat";
+
+/** A home whose sessions the bridge reads. */
+export interface BridgeHome {
+  /** `main` or a Codex home id, `agent:<id>`, or `llm:<uuid>`. */
+  id: string;
+  kind: BridgeHomeKind;
+  label: string;
+}
+
+/**
+ * What a message is, whatever home it comes from:
+ * - `user`: what the user sent;
+ * - `assistant`: the model's reply text;
+ * - `reasoning`: its visible thinking;
+ * - `tool`: a tool call with its result once it ended;
+ * - `other`: notices such as errors, an interrupted turn or a compaction.
+ */
+export type BridgeMessageKind =
+  | "user"
+  | "assistant"
+  | "reasoning"
+  | "tool"
+  | "other";
+
+/** A file a tool call changed, when the home reports it. */
+export interface BridgeFileChange {
+  /** As the tool named it: relative to the session's folder when it can be. */
+  path: string;
+  kind: "add" | "delete" | "update";
+  /** The patch or diff text, when known. */
+  diff: string | null;
+}
+
+export interface BridgeToolCall {
+  name: string;
+  callId: string | null;
+  input: Json;
+  /** The result as text; null while the tool runs. */
+  output: string | null;
+  isError: boolean;
+  /** Files it changed (edits and patches). */
+  changes: BridgeFileChange[];
+}
+
+export interface BridgeMessage {
+  /** Stable within the session. */
+  id: string;
+  kind: BridgeMessageKind;
+  /** The turn the message belongs to. */
+  turnId: string | null;
+  /** When it was written (ms), if known. */
+  at: number | null;
+  /**
+   * The text: what the user sent, the reply, the reasoning, a short line for
+   * a tool (`name` and its first input line) or the notice.
+   */
+  text: string;
+  /** Images attached to a user message (counted, not sent). */
+  images: number;
+  /** Set on `tool` messages. */
+  tool: BridgeToolCall | null;
+  /** The home's own type of an `other` message (`system_error`, `turn_aborted`, `compaction`...). */
+  type: string | null;
+}
+
+export interface BridgeMessagesOptions {
+  /** Only this turn's messages. */
+  turnId?: string;
+  /** Return the messages after this one (it must exist). */
+  afterId?: string;
+  /** Only these kinds. */
+  kinds?: BridgeMessageKind[];
+  /** Default 200, at most 1000. */
+  limit?: number;
+}
+
+export interface BridgeMessagesPage {
+  messages: BridgeMessage[];
+  /** The id to pass as `afterId` for the next page; null at the end. */
+  next: string | null;
+}
+
+/** A turn: one user message and everything that answered it. */
+export type BridgeTurn = SessionTurn & {
+  /** When the user message was sent (ms), if known. */
+  startedAt: number | null;
+};
+
+export interface BridgeSessionSummary {
+  /** The session key plugins pass back (`DeckContext.threadId`). */
+  session: string;
+  home: string;
+  kind: BridgeHomeKind;
+  title: string;
+  /** Agent and Codex sessions have a folder; chat conversations do not. */
+  cwd: string | null;
+  updatedAt: number | null;
+}
+
+export interface BridgeSessionState {
+  session: string;
+  home: string;
+  kind: BridgeHomeKind;
+  cwd: string | null;
+  /** A turn is running. */
+  running: boolean;
+  activeTurnId: string | null;
+}
+
+export interface BridgeListOptions {
+  /** A home id from `homes()`; default this process's Codex home. */
+  home?: string;
+  /** Default 100, at most 1000. */
+  limit?: number;
+}
+
+/** Browsers send one object; plugins may pass the key directly. */
+export type BridgeSessionRef = string | { session: string };
+
+/**
+ * `bridge`: the sessions of every home in one shape. Session keys are the
+ * `threadId` the shell gives plugins: a Codex thread id,
+ * `<agent id>/<session id>` (each part URI-encoded) for an agent session,
+ * `llm:<provider uuid>/<conversation id>` for a chat conversation.
+ * Agent homes and chat providers are bridged in the main home's process.
+ */
+export interface BridgeService {
+  /** The homes this process bridges that the caller is enabled for. */
+  homes(): Promise<BridgeHome[]>;
+  list(options?: BridgeListOptions): Promise<BridgeSessionSummary[]>;
+  state(session: BridgeSessionRef): Promise<BridgeSessionState>;
+  /** Turns oldest first, after `afterTurnId` when given. */
+  turns(
+    session: BridgeSessionRef | ({ session: string } & TurnsOptions),
+    options?: TurnsOptions,
+  ): Promise<BridgeTurn[]>;
+  /** Messages oldest first. */
+  messages(
+    session: BridgeSessionRef | ({ session: string } & BridgeMessagesOptions),
+    options?: BridgeMessagesOptions,
+  ): Promise<BridgeMessagesPage>;
+}
+
+/** What the core reads behind the bridge (filled by the server). */
+export interface CoreBridgeDeps {
+  /** A Codex session of this home as the conversation view reads it. */
+  codexMessages(threadId: string): Promise<ConversationMessage[]>;
+  /** Agent homes and chat providers; only the main home's process has them. */
+  origins?(): Promise<BridgeHome[]>;
+  agent?: {
+    /** Sessions the runtime knows (open or listed); never starts an agent. */
+    sessions(agentId: string): Promise<BridgeSessionSummary[]>;
+    /** An open session's messages; undefined when it is not open. */
+    messages(key: string): Promise<ConversationMessage[] | undefined>;
+    /** An open or listed session; undefined when unknown. */
+    state(
+      key: string,
+    ): Promise<{ cwd: string | null; running: boolean } | undefined>;
+  };
+  /* Agent turn ends arrive as the Agents built-in's `turn-ended` event. */
+  chat?: {
+    conversations(
+      providerId: string,
+    ): Promise<Array<{ id: string; title: string; updatedAt: number }>>;
+    read(
+      providerId: string,
+      conversationId: string,
+    ): Promise<{ turns: LlmTurn[] }>;
+    /** Calls back when a conversation's turn has its reply or error. */
+    onTurnEnded(
+      listener: (event: {
+        providerId: string;
+        conversationId: string;
+        turn: number;
+        status: CoreTurnEndStatus;
+        at: number;
+      }) => void,
+    ): () => void;
+  };
+  /** Whether a plugin is enabled for a kind of home (the registry's choice). */
+  enabledFor?(pluginId: string, kind: BridgeHomeKind): boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -527,11 +722,14 @@ export interface CoreDeps<H extends CoreCodexHome = CoreCodexHome> {
     name: N,
     payload: PluginVetoMap[N],
   ): Promise<{ veto: string; pluginId: string } | null>;
-  /** Publish on the plugin bus; `to` makes the event owner-only. */
+  /**
+   * Publish on the plugin bus; `to` makes the event owner-only, `client`
+   * lets browsers receive it.
+   */
   publish(
     name: string,
     payload: unknown,
-    options: { to?: string | null; threadId?: string | null },
+    options: { to?: string | null; threadId?: string | null; client?: boolean },
   ): void;
   /** Codex homes plugin-owned sessions may use. */
   homes(): H[];
@@ -540,11 +738,14 @@ export interface CoreDeps<H extends CoreCodexHome = CoreCodexHome> {
   llm: CoreChatDeps;
   /** The main app-server facade (methods that drive turns are removed). */
   codexFacade(): Partial<CodexAppServerClientFacade>;
+  /** Sessions of every kind of home, for the `bridge` service. */
+  bridge?: CoreBridgeDeps;
 }
 
 declare module "../types" {
   interface PluginServiceMap {
     sessions: SessionsService;
+    bridge: BridgeService;
     codexSessions: CodexSessionsService;
     chat: ChatService;
     codex: CodexFacadeService;

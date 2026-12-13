@@ -301,6 +301,20 @@ export interface AgentsServerService {
    * (`<n>:`) as Codex's readers of a transcript expect; undefined otherwise.
    */
   sessionMessages(key: string): Promise<ConversationMessage[] | undefined>;
+  /** Sessions of an agent home this process knows (open or listed). */
+  knownSessions(agentId: string): Promise<AgentSessionSummary[]>;
+  /** An open or listed session's folder and whether a turn runs. */
+  sessionState(
+    key: string,
+  ): Promise<{ cwd: string; running: boolean; open: boolean } | undefined>;
+}
+
+/** Emitted as `codex-deck.agents/turn-ended` when a session's turn ends. */
+export interface AgentTurnEndedEvent {
+  key: string;
+  agentId: string;
+  status: "completed" | "failed" | "interrupted";
+  at: number;
 }
 
 export function sessionKey(agentId: string, sessionId: string): string {

@@ -15,7 +15,12 @@ import { createProxyFetch, type PluginFetch } from "./fetch";
 import { PackageLoader, type PackageRecord } from "./loader";
 import { RunnerLock } from "./lock";
 import { PluginLogs } from "./logs";
-import { PluginRegistry } from "./registry";
+import { pluginHomes } from "./manifest";
+import {
+  PLUGIN_SWITCHABLE_HOMES,
+  PluginRegistry,
+  type PluginRegistryEntry,
+} from "./registry";
 import { createPluginSecrets } from "./secrets";
 import { ServiceRegistry } from "./services";
 import { createPluginStorage } from "./storage";
@@ -26,6 +31,7 @@ import type {
   PluginDefinition,
   PluginDependencyState,
   PluginHomeInfo,
+  PluginHomeKind,
   PluginInfo,
   PluginManifest,
   PluginPackageOrigin,
@@ -197,6 +203,8 @@ export class PluginHost {
   private packageErrors: Array<{ id: string; dir: string; error: string }> = [];
   /** Enabled plugins that cannot run because of their dependencies. */
   private blocked = new Set<string>();
+  /** Kinds of home each plugin is turned off for (the registry's, cached). */
+  private disabledHomes = new Map<string, PluginHomeKind[]>();
 
   constructor(private options: PluginHostOptions) {
     this.now = options.now ?? Date.now;
@@ -587,12 +595,17 @@ export class PluginHost {
   }
 
   private async enabledMap(): Promise<Map<string, boolean>> {
-    let stored: Record<string, { enabled?: boolean }> = {};
+    let stored: Record<string, PluginRegistryEntry> = {};
     try {
       stored = await this.registry.read();
     } catch (error) {
       this.logs.add(HOST_ID, "error", "registry", message(error), error);
     }
+    this.disabledHomes = new Map(
+      Object.entries(stored).flatMap(([id, entry]) =>
+        entry.disabledHomes ? [[id, entry.disabledHomes]] : [],
+      ),
+    );
     const result = new Map<string, boolean>();
     for (const entry of this.entries.values())
       result.set(
@@ -1275,6 +1288,47 @@ export class PluginHost {
       await this.ui.clearStatuses(id).catch(() => {});
   }
 
+  /**
+   * Whether a plugin serves a kind of home: its manifest supports the kind
+   * and the user did not turn it off for it. (A Codex home turns a plugin
+   * off with `setEnabled`; this does not read that.)
+   */
+  enabledFor(id: string, kind: PluginHomeKind): boolean {
+    const entry = this.entries.get(id);
+    if (!entry) return false;
+    return (
+      pluginHomes(entry.manifest).includes(kind) &&
+      !(this.disabledHomes.get(id) ?? []).includes(kind)
+    );
+  }
+
+  /** Turn a plugin on or off for agent homes or chat providers. */
+  async setHomeEnabled(
+    id: string,
+    kind: PluginHomeKind,
+    enabled: boolean,
+  ): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry) throw new PluginError("not-found", `Unknown plugin ${id}.`);
+    if (!PLUGIN_SWITCHABLE_HOMES.includes(kind))
+      throw new PluginError(
+        "invalid-input",
+        "Only agent homes and chat providers are turned on and off apart.",
+      );
+    if (enabled && !pluginHomes(entry.manifest).includes(kind))
+      throw new PluginError(
+        "not-permitted",
+        `${entry.manifest.name} does not support ${kind === "agent" ? "agent homes" : "chat providers"}.`,
+      );
+    await this.registry.setHomeEnabled(id, kind, enabled);
+    await this.enabledMap();
+    this.bus.publish(
+      "plugin/state-changed",
+      { pluginId: id, state: this.units.get(id)?.state.kind ?? "active" },
+      { client: true },
+    );
+  }
+
   /** The plugin that uses a UUID, if any. */
   uuidOwner(uuid: string): string | null {
     for (const entry of this.entries.values())
@@ -1463,6 +1517,10 @@ export class PluginHost {
           entry.source === "package"
             ? (stored[entry.id]?.origin ?? null)
             : null,
+        homes: pluginHomes(entry.manifest),
+        disabledHomes: (this.disabledHomes.get(entry.id) ?? []).filter((kind) =>
+          pluginHomes(entry.manifest).includes(kind),
+        ),
       });
     }
     plugins.sort((left, right) => left.info.id.localeCompare(right.info.id));

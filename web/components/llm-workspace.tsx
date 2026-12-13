@@ -9,6 +9,7 @@ import {
 } from "react";
 import { Plus } from "lucide-react";
 import LeftPane from "../../builtin-plugins/left-pane/left-pane";
+import type { WorkspacePlugins } from "./workspace-plugins";
 import SessionList, {
   type SessionListItem,
 } from "../../builtin-plugins/sessions/session-list";
@@ -70,6 +71,8 @@ export function LlmWorkspace({
   expandRightPane,
   viewMode,
   onViewModeChange,
+  plugins,
+  onOpenConversationChange,
 }: {
   provider: CodexHomeDescriptor;
   leftPane: Pick<
@@ -90,6 +93,10 @@ export function LlmWorkspace({
   expandRightPane: ReactNode;
   viewMode: boolean;
   onViewModeChange: (enabled: boolean) => void;
+  /** Plugin left panes and center views that serve chat providers. */
+  plugins?: WorkspacePlugins | null;
+  /** The conversation shown (null for a new one), for plugins. */
+  onOpenConversationChange?: (conversationId: string | null) => void;
   header: Pick<
     SessionHeaderProps,
     | "copied"
@@ -116,6 +123,13 @@ export function LlmWorkspace({
   const [listLoaded, setListLoaded] = useState(false);
   const [id, setId] = useState(newConversationId);
   const [isDraft, setIsDraft] = useState(true);
+  const reportOpen = useRef(onOpenConversationChange);
+  reportOpen.current = onOpenConversationChange;
+  const openConversationId = isDraft ? null : id;
+  useEffect(() => {
+    reportOpen.current?.(openConversationId);
+  }, [openConversationId]);
+  useEffect(() => () => reportOpen.current?.(null), []);
   const [conversation, setConversation] = useState<LlmConversation | null>(
     null,
   );
@@ -402,8 +416,18 @@ export function LlmWorkspace({
   );
   return (
     <>
-      <LeftPane {...leftPane} railActions={newConversationRail}>
-        <nav aria-label="Conversation history" className="h-full min-h-0">
+      <LeftPane
+        {...leftPane}
+        entries={plugins?.entries}
+        activeKey={plugins?.activeKey}
+        onSelect={plugins?.onSelect}
+        railActions={plugins?.pane ? null : newConversationRail}
+      >
+        {plugins?.pane}
+        <nav
+          aria-label="Conversation history"
+          className={plugins?.pane ? "hidden" : "h-full min-h-0"}
+        >
           <SessionList
             kind="conversation"
             sessions={listItems}
@@ -420,7 +444,8 @@ export function LlmWorkspace({
           />
         </nav>
       </LeftPane>
-      <main className="pane-main flex min-h-0 min-w-0 flex-1 flex-col">
+      <main className="pane-main relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {plugins?.overlay}
         <header
           data-conversation-chrome
           className="pane-header-center border-b border-zinc-800 px-3 py-2"

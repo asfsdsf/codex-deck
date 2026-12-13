@@ -65,6 +65,7 @@ import {
 } from "./controls";
 import { catalogEntry } from "./catalog";
 import { usePinnedListIds } from "../../web/hooks/use-pinned-list-ids";
+import type { WorkspacePlugins } from "../../web/components/workspace-plugins";
 import { playSessionSettleChime } from "../../web/session-settle-chime";
 import {
   sortSessionsForList,
@@ -266,6 +267,7 @@ export function AgentWorkspace({
   onOpenSessionChange,
   onFilePathLinkClick,
   pluginCommands = [],
+  plugins,
 }: {
   origin: CodexHomeDescriptor;
   leftPane: Pick<
@@ -321,6 +323,8 @@ export function AgentWorkspace({
   pluginCommands?: readonly (AgentSlashCommand & {
     run: (args: string) => Promise<boolean>;
   })[];
+  /** Plugin left panes and center views that serve agent homes. */
+  plugins?: WorkspacePlugins | null;
 }) {
   const agentId = origin.agentId ?? "";
   const store = useMemo(() => new AgentsStore(agentId), [agentId]);
@@ -1071,26 +1075,34 @@ export function AgentWorkspace({
     <>
       <LeftPane
         {...leftPane}
+        entries={plugins?.entries}
+        activeKey={plugins?.activeKey}
+        onSelect={plugins?.onSelect}
         railActions={
-          <button
-            type="button"
-            disabled={creating}
-            onClick={() => {
-              if (newCwd || projects[0]) void create();
-              else {
-                setPromptRequested(true);
-                leftPane.onExpand();
-              }
-            }}
-            className="flex h-9 w-full items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-            aria-label="New session"
-            title="New session"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
+          !plugins?.pane && (
+            <button
+              type="button"
+              disabled={creating}
+              onClick={() => {
+                if (newCwd || projects[0]) void create();
+                else {
+                  setPromptRequested(true);
+                  leftPane.onExpand();
+                }
+              }}
+              className="flex h-9 w-full items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+              aria-label="New session"
+              title="New session"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          )
         }
       >
-        <div className="flex h-full min-h-0 flex-col">
+        {plugins?.pane}
+        <div
+          className={plugins?.pane ? "hidden" : "flex h-full min-h-0 flex-col"}
+        >
           {notices}
           <div className="min-h-0 flex-1">
             <SessionList
@@ -1178,6 +1190,7 @@ export function AgentWorkspace({
         </div>
       </LeftPane>
       <main className="pane-main relative flex-1 overflow-hidden bg-zinc-950 flex flex-col">
+        {plugins?.overlay}
         <div className="pane-header-center border-b border-zinc-800/60 px-4 py-2">
           <div className="flex min-h-[34px] items-center gap-3">
             {open ? (

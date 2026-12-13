@@ -10,6 +10,7 @@ export const turnChangesPlugin: BuiltinPluginMeta = {
     description:
       "After a turn ends, list the files it changed and open their diffs in the right pane.",
     author: "Codex Deck",
+    homes: ["codex", "agent"],
   },
   canDisable: true,
   defaultEnabled: true,

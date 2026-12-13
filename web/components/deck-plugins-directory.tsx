@@ -44,6 +44,7 @@ import {
   type PlanRoot,
 } from "../deck-plugin-dependency-plan";
 import { createPluginApi, type PluginApi } from "../deck-plugins-api";
+import { MAIN_CODEX_HOME_ID } from "../codex-home-scope";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
 import {
   UnsavedChangesScope,
@@ -256,6 +257,88 @@ function plural(count: number, one: string, many = `${one}s`): string {
 function names(items: string[]): string {
   if (items.length <= 1) return items[0] ?? "";
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+const HOME_KIND_LABELS = {
+  codex: "Codex homes",
+  agent: "Agent homes",
+  chat: "Chat providers",
+} as const;
+
+/**
+ * The kinds of home a plugin serves. Agent homes and chat providers are
+ * served by the main home, where each can be turned off apart.
+ */
+function HomeKindsCard({
+  plugin,
+  busy,
+  mainHome,
+  onChange,
+}: {
+  plugin: PluginSnapshot;
+  busy: boolean;
+  mainHome: boolean;
+  onChange: (kind: "agent" | "chat", enabled: boolean) => void;
+}) {
+  const homes = plugin.homes ?? ["codex", "agent", "chat"];
+  const off = plugin.disabledHomes ?? [];
+  return (
+    <section
+      aria-label="Kinds of home"
+      className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3 text-sm"
+    >
+      <h3 className="text-xs font-medium uppercase tracking-wide text-zinc-500">
+        Works in
+      </h3>
+      <ul className="mt-2 flex flex-col gap-1.5">
+        {(["codex", "agent", "chat"] as const).map((kind) => {
+          const supported = homes.includes(kind);
+          const on = supported && !off.includes(kind);
+          return (
+            <li
+              key={kind}
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className={supported ? "text-zinc-200" : "text-zinc-500"}>
+                {HOME_KIND_LABELS[kind]}
+                <span className="ml-2 text-xs text-zinc-500">
+                  {!supported
+                    ? "Not supported"
+                    : kind === "codex"
+                      ? "Enabled per Codex home"
+                      : on
+                        ? "On"
+                        : "Off"}
+                </span>
+              </span>
+              {supported && kind !== "codex" && mainHome && (
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  disabled={busy || !plugin.enabled}
+                  aria-pressed={on}
+                  title={
+                    plugin.enabled
+                      ? undefined
+                      : "Enable the plugin in the main home first."
+                  }
+                  onClick={() => onChange(kind, !on)}
+                >
+                  {on ? "Turn off" : "Turn on"}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {!mainHome && homes.some((kind) => kind !== "codex") && (
+        <p className="mt-2 text-xs text-zinc-500">
+          Agent homes and chat providers use the main home’s plugins; turn them
+          on or off there.
+        </p>
+      )}
+    </section>
+  );
 }
 
 function PluginLogs({ load }: { load: () => Promise<PluginLogsResponse> }) {
@@ -1272,6 +1355,17 @@ export default function DeckPluginsDirectory({
               ))}
             </div>
           )}
+          <HomeKindsCard
+            plugin={selected}
+            busy={busy}
+            mainHome={api.homeId === MAIN_CODEX_HOME_ID}
+            onChange={(kind, enabled) =>
+              void run(async () => {
+                await api.setHomeEnabled(info.id, kind, enabled);
+                return `${info.name} is ${enabled ? "on" : "off"} for ${HOME_KIND_LABELS[kind].toLowerCase()}.`;
+              })
+            }
+          />
           <InstalledDependenciesCard
             plugin={selected}
             dependents={dependents}

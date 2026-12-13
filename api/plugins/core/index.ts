@@ -1,11 +1,12 @@
 /**
  * `codex-deck.core`: the required built-in that provides the core services
- * `sessions`, `codexSessions`, `chat`, `codex` and `systemPrompt` (see
- * ./types for the API).
+ * `sessions`, `bridge`, `codexSessions`, `chat`, `codex` and `systemPrompt`
+ * (see ./types for the API).
  */
 import { PluginError } from "../errors";
 import type { PluginHost } from "../host";
 import type { PluginDefinition, ServiceObject } from "../types";
+import { CoreBridge } from "./bridge";
 import { createChatService, createCodexFacade } from "./chat";
 import { CodexSessions } from "./codex-sessions";
 import { CoreSessions } from "./sessions";
@@ -17,6 +18,7 @@ export type * from "./types";
 export const CORE_PLUGIN_ID = "codex-deck.core";
 export const CORE_SERVICES = [
   "sessions",
+  "bridge",
   "codexSessions",
   "chat",
   "codex",
@@ -26,6 +28,7 @@ export const CORE_SERVICES = [
 /** Methods browsers may call (everything else is plugin-only). */
 export const CORE_EXPOSED = {
   sessions: ["state", "turns", "lastTurnEnd", "items", "tree"],
+  bridge: ["homes", "list", "state", "turns", "messages"],
   codexSessions: ["homes"],
   chat: ["providers"],
   systemPrompt: ["base"],
@@ -43,6 +46,8 @@ export function createCorePlugin<H extends CoreCodexHome>(
     async apply(ctx) {
       const sessions = new CoreSessions(ctx, core);
       sessions.listen();
+      const bridge = new CoreBridge(ctx, core, sessions);
+      await bridge.listen();
       const codexSessions = new CodexSessions(ctx, core);
       await ctx.effect(() => () => codexSessions.stop());
       ctx.provide(
@@ -52,6 +57,9 @@ export function createCorePlugin<H extends CoreCodexHome>(
           expose: CORE_EXPOSED.sessions,
         },
       );
+      ctx.provide("bridge", (caller) => asService(bridge.forCaller(caller)), {
+        expose: CORE_EXPOSED.bridge,
+      });
       ctx.provide(
         "codexSessions",
         (caller) => asService(codexSessions.forCaller(caller)),
@@ -100,6 +108,7 @@ export function hostDeps(
       current().bus.publish(name, payload, {
         to: options.to ?? null,
         threadId: options.threadId ?? null,
+        client: options.client === true,
       });
     },
   };

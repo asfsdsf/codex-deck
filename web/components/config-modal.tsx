@@ -1,5 +1,11 @@
-import { LlmProviderSettings } from "./llm-provider-settings";
-import { AgentSettings } from "../../builtin-plugins/agents/agent-settings";
+import {
+  LlmProviderSettings,
+  ProviderProxySettings,
+} from "./llm-provider-settings";
+import {
+  AgentEnvironmentSettings,
+  AgentSettings,
+} from "../../builtin-plugins/agents/agent-settings";
 import {
   ADD_BUTTON_CLASS,
   EmptySettingsList,
@@ -52,6 +58,7 @@ import {
   RotateCcw,
   Save,
   ServerCog,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -100,7 +107,8 @@ interface ConfigModalProps {
   onProviderRemoved: (id: string) => void;
   onClose: () => void;
   /**
-   * The selected Codex home. An additional home's own settings get a tab of
+   * The selected home or provider. An additional Codex home's own settings,
+   * a chat provider's proxy and an agent home's environment get a tab of
    * their own; the main home's settings are all Main settings.
    */
   currentCodexHome?: import("@codex-deck/api").CodexHomeDescriptor | null;
@@ -109,7 +117,7 @@ interface ConfigModalProps {
   ) => void;
 }
 
-/** Main settings, or the selected Codex home's own settings. */
+/** Main settings, or the selected home's (or provider's) own settings. */
 type SettingsScope = "main" | "home";
 
 type ConfigSection =
@@ -123,6 +131,8 @@ type ConfigSection =
   | "advanced"
   | "home-translation"
   | "home-proxy"
+  | "provider-proxy"
+  | "agent-env"
   | `plugin:${string}`;
 
 interface ConfigValidation {
@@ -319,8 +329,17 @@ export default function ConfigModal(props: ConfigModalProps) {
   // installs its own package plugins. The main home's file and plugins are
   // Main settings, so it has no Current home settings tab.
   const homeHasOverrides = Boolean(
-    currentCodexHome && !currentCodexHome.isMain,
+    currentCodexHome && !currentCodexHome.kind && !currentCodexHome.isMain,
   );
+  // A chat provider's proxy and an agent home's environment are its own
+  // settings, each saved with its own button.
+  const providerHome =
+    currentCodexHome?.kind === "llm" ? currentCodexHome : null;
+  const agentHome =
+    currentCodexHome?.kind === "agent" && currentCodexHome.agentId
+      ? currentCodexHome
+      : null;
+  const originHome = providerHome ?? agentHome;
   const homeEditor = useCodexHomeConfigEditor({
     open,
     homeId: homeHasOverrides ? (currentCodexHome?.id ?? null) : null,
@@ -341,14 +360,18 @@ export default function ConfigModal(props: ConfigModalProps) {
       .filter((page) => !homeHasOverrides || page.source !== "package")
       .map(toPluginSection),
   ];
-  const homeSections = homeHasOverrides
-    ? [
-        ...HOME_OVERRIDE_SECTIONS,
-        ...pluginPages
-          .filter((page) => page.source === "package")
-          .map(toPluginSection),
-      ]
-    : [];
+  const homeSections: typeof SECTIONS = providerHome
+    ? [{ id: "provider-proxy", label: "Proxy", icon: Network }]
+    : agentHome
+      ? [{ id: "agent-env", label: "Environment", icon: SlidersHorizontal }]
+      : homeHasOverrides
+        ? [
+            ...HOME_OVERRIDE_SECTIONS,
+            ...pluginPages
+              .filter((page) => page.source === "package")
+              .map(toPluginSection),
+          ]
+        : [];
   const [settingsScope, setSettingsScope] = useState<SettingsScope>("main");
   const scope: SettingsScope = homeSections.length > 0 ? settingsScope : "main";
   const [mainSection, setMainSection] = useState<ConfigSection>("general");
@@ -362,7 +385,8 @@ export default function ConfigModal(props: ConfigModalProps) {
         : homeSections[0]!.id;
   const setActiveSection = (section: ConfigSection) =>
     scope === "main" ? setMainSection(section) : setHomeSection(section);
-  const usesHomeEditor = scope === "home";
+  const usesHomeEditor = scope === "home" && !originHome;
+  const usesOwnSave = scope === "home" && !!originHome;
   const homeOverrideSection =
     activeSection === "home-translation" || activeSection === "home-proxy";
   const homeLabel = currentCodexHome?.label ?? "This home";
@@ -816,8 +840,8 @@ export default function ConfigModal(props: ConfigModalProps) {
                 { id: "main", label: "Main settings", dirty: isDirty },
                 {
                   id: "home",
-                  label: `Current home settings · ${homeLabel}`,
-                  dirty: homeEditor.isDirty,
+                  label: `${providerHome ? "Current chat provider" : agentHome ? "Current agent home" : "Current home settings"} · ${homeLabel}`,
+                  dirty: !originHome && homeEditor.isDirty,
                 },
               ] as const
             ).map((tab) => {
@@ -1179,6 +1203,34 @@ export default function ConfigModal(props: ConfigModalProps) {
                     }}
                     scopeWarning={homeScopeWarning("proxy")}
                   />
+                ) : null}
+
+                {activeSection === "provider-proxy" && providerHome ? (
+                  <div>
+                    <SectionHeader
+                      title="Proxy"
+                      badge={<StatusBadge tone="live">Applies now</StatusBadge>}
+                    />
+                    <p className="mt-3 text-xs leading-5 text-zinc-500">
+                      {providerHome.label}’s chat, translation and model listing
+                      go through this proxy.
+                    </p>
+                    <ProviderProxySettings
+                      key={providerHome.id}
+                      provider={providerHome}
+                      onSaved={props.onProviderSaved}
+                    />
+                  </div>
+                ) : null}
+
+                {activeSection === "agent-env" && agentHome ? (
+                  <div>
+                    <AgentEnvironmentSettings
+                      key={agentHome.id}
+                      agentId={agentHome.agentId!}
+                      onSaved={props.onAgentsSaved}
+                    />
+                  </div>
                 ) : null}
 
                 {activeSection === "homes" ? (
@@ -1747,15 +1799,17 @@ export default function ConfigModal(props: ConfigModalProps) {
 
         <footer className="flex min-h-[58px] items-center justify-between gap-3 border-t border-zinc-800 bg-zinc-900/70 px-4">
           <div className="min-w-0 text-[11px] text-zinc-500">
-            {usesHomeEditor
-              ? homeEditor.isDirty
-                ? "Unsaved changes"
-                : "No changes"
-              : hasBlockingValidation
-                ? `${validation.count} setting${validation.count === 1 ? "" : "s"} need attention`
-                : isDirty
+            {usesOwnSave
+              ? "This section saves with its own button."
+              : usesHomeEditor
+                ? homeEditor.isDirty
                   ? "Unsaved changes"
-                  : "No changes"}
+                  : "No changes"
+                : hasBlockingValidation
+                  ? `${validation.count} setting${validation.count === 1 ? "" : "s"} need attention`
+                  : isDirty
+                    ? "Unsaved changes"
+                    : "No changes"}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button
@@ -1772,14 +1826,15 @@ export default function ConfigModal(props: ConfigModalProps) {
                 usesHomeEditor ? void homeEditor.apply() : void handleApply()
               }
               disabled={
-                usesHomeEditor
+                usesOwnSave ||
+                (usesHomeEditor
                   ? homeDisabled ||
                     !homeEditor.file?.revision ||
                     !homeEditor.isDirty
                   : disabled ||
                     !editor.file?.revision ||
                     !isDirty ||
-                    hasBlockingValidation
+                    hasBlockingValidation)
               }
               className="inline-flex h-8 items-center gap-1.5 rounded border border-cyan-600/70 bg-cyan-600/25 px-3 text-xs font-medium text-cyan-100 transition-colors hover:bg-cyan-600/35 disabled:cursor-not-allowed disabled:opacity-50"
             >

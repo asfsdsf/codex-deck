@@ -23,6 +23,7 @@ import type {
   PluginDefinition,
   PluginEvent,
   PluginEventMap,
+  PluginHomeKind,
   PluginInfo,
   PluginSessionStatus,
   ServiceName,
@@ -35,6 +36,20 @@ export type { PluginErrorCode } from "../api/plugins/errors";
 /* Core services (`codex-deck.core`). Importing them also merges their
  * `PluginServiceMap` entries. */
 export type {
+  BridgeFileChange,
+  BridgeHome,
+  BridgeHomeKind,
+  BridgeListOptions,
+  BridgeMessage,
+  BridgeMessageKind,
+  BridgeMessagesOptions,
+  BridgeMessagesPage,
+  BridgeService,
+  BridgeSessionRef,
+  BridgeSessionState,
+  BridgeSessionSummary,
+  BridgeToolCall,
+  BridgeTurn,
   ChatCompleteInput,
   ChatCompletion,
   ChatProvider,
@@ -131,7 +146,19 @@ export type PaneSide = "left" | "right";
 
 /** What the app is showing right now. */
 export interface DeckContext {
+  /**
+   * The plugin registry's home: the Codex home shown, or `main` while an
+   * agent home or a chat provider is shown (the main home serves them).
+   */
   homeId: string;
+  /** The kind of home shown; `origin` is its picker id (`agent:…`, `llm:…`). */
+  homeKind: PluginHomeKind;
+  origin: string;
+  /**
+   * The session shown, as the `bridge` service names it: a Codex thread id,
+   * `<agent>/<session>` for an agent session, `llm:<provider>/<conversation>`
+   * for a chat conversation.
+   */
   threadId: string | null;
   cwd: string | null;
   model: string | null;

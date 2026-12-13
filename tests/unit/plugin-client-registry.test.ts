@@ -56,6 +56,8 @@ function snapshot(
     lastError: null,
     dependencies: [],
     origin: null,
+    homes: ["codex", "agent", "chat"],
+    disabledHomes: [],
   };
 }
 

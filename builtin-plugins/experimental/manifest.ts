@@ -8,6 +8,7 @@ export const experimentalPlugin: BuiltinPluginMeta = {
     version: "1.0.0",
     description: "Discover and configure experimental Codex features.",
     author: "Codex Deck",
+    homes: ["codex"],
   },
   canDisable: true,
   defaultEnabled: true,
