@@ -43,6 +43,8 @@ export class AcpConnection {
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
   private buffer = "";
+  /** Lines wait while the handlers of a reply run (see `drain`). */
+  private paused = false;
   private stderrLines: string[] = [];
   private exited = false;
 
@@ -147,15 +149,33 @@ export class AcpConnection {
 
   private read(chunk: string): void {
     this.buffer += chunk;
+    if (!this.paused) this.drain();
+  }
+
+  /**
+   * Handle the lines read so far, in order. A reply settles a promise whose
+   * handlers run later, while notifications apply at once; so after a reply
+   * the lines that follow wait for the next turn of the event loop. Otherwise
+   * the first words of a steer, read with the reply to the prompt it ended,
+   * would land before that prompt finished and split the conversation.
+   */
+  private drain(): void {
+    this.paused = false;
     let newline: number;
     while ((newline = this.buffer.indexOf("\n")) >= 0) {
       const line = this.buffer.slice(0, newline).trim();
       this.buffer = this.buffer.slice(newline + 1);
-      if (line) this.handleLine(line);
+      if (!line || !this.handleLine(line) || this.exited) continue;
+      if (this.buffer.includes("\n")) {
+        this.paused = true;
+        setImmediate(() => this.drain());
+        return;
+      }
     }
   }
 
-  private handleLine(line: string): void {
+  /** Handle one line; true when it was the reply to a request. */
+  private handleLine(line: string): boolean {
     let message: {
       id?: number | string | null;
       method?: string;
@@ -168,9 +188,9 @@ export class AcpConnection {
     } catch {
       // Some agents log to stdout; keep it with stderr for diagnostics.
       this.keepStderr(line);
-      return;
+      return false;
     }
-    if (!message || typeof message !== "object") return;
+    if (!message || typeof message !== "object") return false;
     if (typeof message.method === "string") {
       if (message.id === undefined || message.id === null) {
         try {
@@ -178,14 +198,14 @@ export class AcpConnection {
         } catch {
           // A bad notification must not break the stream.
         }
-        return;
+        return false;
       }
       void this.answer(message.id, message.method, message.params);
-      return;
+      return false;
     }
-    if (typeof message.id !== "number") return;
+    if (typeof message.id !== "number") return false;
     const pending = this.pending.get(message.id);
-    if (!pending) return;
+    if (!pending) return false;
     if (message.error)
       pending.reject(
         new AcpError(
@@ -195,6 +215,7 @@ export class AcpConnection {
         ),
       );
     else pending.resolve(message.result ?? null);
+    return true;
   }
 
   private async answer(
@@ -220,6 +241,8 @@ export class AcpConnection {
 
   private end(reason: string): void {
     if (this.exited) return;
+    // Lines held back after a reply still come before the end.
+    while (this.paused) this.drain();
     this.exited = true;
     const detail = this.stderr ? `${reason}\n${this.stderr}` : reason;
     for (const pending of [...this.pending.values()])
