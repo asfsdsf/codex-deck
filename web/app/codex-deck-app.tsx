@@ -11,6 +11,7 @@ import type {
   PluginPaneEntry,
   SessionUiSnapshot,
 } from "../plugin-host/contributions";
+import { useConversationSearch } from "./use-conversation-search";
 import { PluginMount } from "../plugin-host/mount";
 import type { WorkspacePlugins } from "../components/workspace-plugins";
 import {
@@ -162,8 +163,6 @@ import SessionDeleteDialog, {
 } from "../components/session-delete-dialog";
 import SessionView, {
   getConversationActivityDetails,
-  type SessionSearchStatus,
-  type SessionViewHandle,
 } from "../components/session-view";
 import {
   DiffGuideViewer,
@@ -475,21 +474,12 @@ import MessageComposer, {
 } from "../components/message-composer";
 import RemoteAdminApp from "../components/remote-admin-app";
 import PasswordField from "../components/password-field";
-import { detectMobilePhone } from "../detect-mobile-phone";
-import {
-  SIDE_PANES_COVER_PAGE_QUERY,
-  useMediaQuery,
-} from "../hooks/use-media-query";
-import {
-  resolveVisualViewportOffsets,
-  shouldUseTopSafeAreaInset,
-} from "../viewport-insets";
-import { watchFullscreenOrientation } from "../fullscreen-orientation";
+import { usePaneLayout, LEFT_PANE_COLLAPSED_WIDTH } from "./use-pane-layout";
+import { useAppViewport } from "./use-app-viewport";
 import {
   COMPOSER_TOOLBAR_TOGGLE_WIDTH,
   resolveComposerToolbarLayout,
 } from "../composer-toolbar-layout";
-import { isBrowserSidePanel } from "../browser-embed";
 import { settingsLinkFrom } from "../settings-link";
 import {
   loadRemoteBootstrapConfig,
@@ -648,25 +638,12 @@ function formatWorkflowStopHint(output: string | null | undefined): string {
 
 const FIX_DANGLING_WAIT_THRESHOLD_MS = 8_000;
 const WAIT_STATE_SETTLE_DELAY_MS = 750;
-const MESSAGE_BOX_MIN_HEIGHT = 36;
-const MESSAGE_BOX_MAX_HEIGHT = 360;
-const MESSAGE_BOX_DEFAULT_HEIGHT = 48;
-const LEFT_PANE_MIN_WIDTH = 120;
-const LEFT_PANE_MAX_WIDTH = 1200;
-const LEFT_PANE_DEFAULT_WIDTH = 320;
-const LEFT_PANE_COLLAPSED_WIDTH = 48;
 /** Left pane entries the shell renders itself (the session list, Terminal, Workflow). */
 const SHELL_LEFT_PANE_KEYS: ReadonlySet<string> = new Set([
   "sessions",
   "terminal",
   "workflow",
 ]);
-const RIGHT_PANE_MIN_WIDTH = 120;
-const RIGHT_PANE_MAX_WIDTH = 1400;
-const RIGHT_PANE_DEFAULT_WIDTH = 520;
-const RIGHT_PANE_COLLAPSED_WIDTH = 40;
-const MOBILE_RIGHT_PANE_DEFAULT_RATIO = 0.9;
-const MOBILE_RIGHT_PANE_MIN_OPEN_WIDTH = 280;
 const PLAN_IMPLEMENTATION_MESSAGE = "Implement the plan.";
 const INIT_AGENTS_PROMPT = `Generate a file named AGENTS.md that serves as a contributor guide for this repository.
 Your goal is to produce a clear, concise, and well-structured document with descriptive headings and actionable explanations for each section.
@@ -827,20 +804,6 @@ function getWorkflowCreateTurnLifecycleState(
   return sawStart ? "started" : "unknown";
 }
 
-interface ResizeState {
-  startY: number;
-  startHeight: number;
-  pointerId: number;
-  pointerType: string;
-}
-
-interface PaneResizeState {
-  target: "left" | "right";
-  startX: number;
-  startWidth: number;
-  pointerId: number;
-}
-
 function createPageClientId(): string {
   if (
     typeof crypto !== "undefined" &&
@@ -990,10 +953,6 @@ function formatThreadStatus(status: CodexThreadSummary["status"]): string {
   }
 }
 
-function clampNumber(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
 function homeScopedStorageKey(baseKey: string, homeId: string): string {
   return homeId === MAIN_CODEX_HOME_ID
     ? baseKey
@@ -1110,144 +1069,7 @@ function persistSessionModeMap(
 }
 
 export default function CodexDeckApp() {
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-
-    const root = document.documentElement;
-    let animationFrameId: number | null = null;
-    const settleTimeoutIds = new Set<number>();
-    const SETTLE_DELAYS_MS = [120, 320];
-
-    const syncViewportMetrics = () => {
-      animationFrameId = null;
-      const viewport = window.visualViewport;
-      const layoutViewportHeight = window.innerHeight;
-      const viewportOffsets = resolveVisualViewportOffsets({
-        layoutHeight: layoutViewportHeight,
-        visualHeight: viewport ? viewport.height : layoutViewportHeight,
-        visualOffsetTop: viewport ? viewport.offsetTop : 0,
-      });
-
-      if (Number.isFinite(layoutViewportHeight) && layoutViewportHeight > 0) {
-        root.style.setProperty(
-          "--app-viewport-height",
-          `${Math.round(layoutViewportHeight)}px`,
-        );
-      }
-
-      root.style.setProperty(
-        "--app-viewport-offset-top",
-        `${Math.round(viewportOffsets.top)}px`,
-      );
-      root.style.setProperty(
-        "--app-viewport-offset-bottom",
-        `${Math.round(viewportOffsets.bottom)}px`,
-      );
-
-      const useTopSafeAreaInset = shouldUseTopSafeAreaInset({
-        userAgent: window.navigator.userAgent || "",
-        edgeToEdgeDisplay:
-          Boolean(document.fullscreenElement) ||
-          (window.navigator as Navigator & { standalone?: boolean })
-            .standalone === true ||
-          (typeof window.matchMedia === "function" &&
-            window.matchMedia(
-              "(display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui)",
-            ).matches),
-        innerHeight: layoutViewportHeight,
-        screenHeight: window.screen?.height ?? 0,
-      });
-      if (useTopSafeAreaInset) {
-        root.removeAttribute("data-ignore-top-safe-area");
-      } else {
-        root.setAttribute("data-ignore-top-safe-area", "");
-      }
-    };
-
-    const scheduleViewportSync = () => {
-      if (animationFrameId !== null) {
-        return;
-      }
-      animationFrameId = window.requestAnimationFrame(syncViewportMetrics);
-    };
-
-    const scheduleViewportSyncWithSettling = () => {
-      scheduleViewportSync();
-      for (const delayMs of SETTLE_DELAYS_MS) {
-        const timeoutId = window.setTimeout(() => {
-          settleTimeoutIds.delete(timeoutId);
-          scheduleViewportSync();
-        }, delayMs);
-        settleTimeoutIds.add(timeoutId);
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        scheduleViewportSyncWithSettling();
-      }
-    };
-
-    scheduleViewportSyncWithSettling();
-    window.addEventListener("resize", scheduleViewportSyncWithSettling);
-    window.addEventListener(
-      "orientationchange",
-      scheduleViewportSyncWithSettling,
-    );
-    window.addEventListener("focus", scheduleViewportSyncWithSettling);
-    window.addEventListener("pageshow", scheduleViewportSyncWithSettling);
-    document.addEventListener("focusin", scheduleViewportSyncWithSettling);
-    document.addEventListener("focusout", scheduleViewportSyncWithSettling);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.visualViewport?.addEventListener("resize", scheduleViewportSync);
-    window.visualViewport?.addEventListener("scroll", scheduleViewportSync);
-    document.addEventListener("fullscreenchange", scheduleViewportSync);
-
-    return () => {
-      if (animationFrameId !== null) {
-        window.cancelAnimationFrame(animationFrameId);
-      }
-      for (const timeoutId of settleTimeoutIds) {
-        window.clearTimeout(timeoutId);
-      }
-      settleTimeoutIds.clear();
-      window.removeEventListener("resize", scheduleViewportSyncWithSettling);
-      window.removeEventListener(
-        "orientationchange",
-        scheduleViewportSyncWithSettling,
-      );
-      window.removeEventListener("focus", scheduleViewportSyncWithSettling);
-      window.removeEventListener("pageshow", scheduleViewportSyncWithSettling);
-      document.removeEventListener("focusin", scheduleViewportSyncWithSettling);
-      document.removeEventListener(
-        "focusout",
-        scheduleViewportSyncWithSettling,
-      );
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.visualViewport?.removeEventListener(
-        "resize",
-        scheduleViewportSync,
-      );
-      window.visualViewport?.removeEventListener(
-        "scroll",
-        scheduleViewportSync,
-      );
-      document.removeEventListener("fullscreenchange", scheduleViewportSync);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    return watchFullscreenOrientation({
-      document,
-      orientation: window.screen?.orientation,
-      now: () => performance.now(),
-    });
-  }, []);
+  useAppViewport();
 
   const remoteBootstrap = useMemo(() => loadRemoteBootstrapConfig(), []);
   const isAdminRoute = useMemo(() => {
@@ -1565,19 +1387,26 @@ export default function CodexDeckApp() {
   const [loading, setLoading] = useState(true);
   const [loadingTerminals, setLoadingTerminals] = useState(true);
   const [loadingWorkflows, setLoadingWorkflows] = useState(true);
-  const [isMobilePhone, setIsMobilePhone] = useState(false);
-  // On a phone, or below the width where the side panes cover the whole page,
-  // only one side pane shows at a time and picking something in the left pane
-  // closes it.
-  const narrowViewport = useMediaQuery(SIDE_PANES_COVER_PAGE_QUERY);
-  const sidePanesCoverPage = isMobilePhone || narrowViewport;
-  // In the browser side panel the conversation gets the narrow width first.
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(isBrowserSidePanel);
-  const [leftPaneWidth, setLeftPaneWidth] = useState(LEFT_PANE_DEFAULT_WIDTH);
-  const [diffPaneCollapsed, setDiffPaneCollapsed] = useState(true);
-  const [rightPaneWidth, setRightPaneWidth] = useState(
-    RIGHT_PANE_DEFAULT_WIDTH,
-  );
+  const {
+    isMobilePhone,
+    sidePanesCoverPage,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    leftPaneWidth,
+    diffPaneCollapsed,
+    setDiffPaneCollapsed,
+    rightPaneWidth,
+    messageBoxHeight,
+    isTouchResizeOverlayVisible,
+    handleLeftPaneResizeStart,
+    handleRightPaneResizeStart,
+    handleResizeMessageBoxStart,
+    handleTouchResizeOverlayPointerMove,
+    handleTouchResizeOverlayPointerUp,
+    handleTouchResizeOverlayPointerCancel,
+    openLeftPane,
+    openRightPane,
+  } = usePaneLayout();
   const [selectedPaneMode, setSelectedPaneMode] =
     useState<RightPaneMode>("home");
   const [secondaryPaneMode, setSecondaryPaneMode] =
@@ -1641,13 +1470,9 @@ export default function CodexDeckApp() {
   >(null);
   const [fileLinkOpenVersion, setFileLinkOpenVersion] = useState(0);
   const [copied, setCopied] = useState(false);
-  const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
-  const [conversationSearchQuery, setConversationSearchQuery] = useState("");
-  const [conversationSearchStatus, setConversationSearchStatus] =
-    useState<SessionSearchStatus>({
-      totalMatches: 0,
-      activeMatchIndex: null,
-    });
+  const search = useConversationSearch(
+    centerView === "session" ? selectedSession : null,
+  );
   const [models, setModels] = useState<CodexModelOption[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [configDefaults, setConfigDefaults] =
@@ -1756,9 +1581,6 @@ export default function CodexDeckApp() {
   const [deleteTerminalTargetId, setDeleteTerminalTargetId] = useState<
     string | null
   >(null);
-  const [messageBoxHeight, setMessageBoxHeight] = useState(
-    MESSAGE_BOX_DEFAULT_HEIGHT,
-  );
   const [contextLeftPercent, setContextLeftPercent] = useState<number | null>(
     null,
   );
@@ -1852,8 +1674,6 @@ export default function CodexDeckApp() {
     visibleProjectThreadIds,
   );
   const [contextRefreshVersion, setContextRefreshVersion] = useState(0);
-  const [isTouchResizeOverlayVisible, setIsTouchResizeOverlayVisible] =
-    useState(false);
   const [isToolbarCompact, setIsToolbarCompact] = useState(false);
   const [isToolbarControlsExpanded, setIsToolbarControlsExpanded] =
     useState(false);
@@ -2155,21 +1975,7 @@ export default function CodexDeckApp() {
   const terminalSkillInstallPromptResolveRef = useRef<
     ((choice: TerminalSkillInstallChoice) => void) | null
   >(null);
-  const resizeStateRef = useRef<ResizeState | null>(null);
-  const paneResizeStateRef = useRef<PaneResizeState | null>(null);
-  const leftPaneWidthRef = useRef(leftPaneWidth);
-  const rightPaneWidthRef = useRef(rightPaneWidth);
-  const sidebarCollapsedRef = useRef(sidebarCollapsed);
-  const diffPaneCollapsedRef = useRef(diffPaneCollapsed);
   const pendingFilePathLinkTargetRef = useRef<string | null>(null);
-  const resizeScrollLockRef = useRef<{
-    bodyTouchAction: string;
-    bodyOverflow: string;
-    bodyOverscrollBehavior: string;
-    htmlTouchAction: string;
-    htmlOverflow: string;
-    htmlOverscrollBehavior: string;
-  } | null>(null);
   const sessionSelectionRequestIdRef = useRef(0);
   const activeWaitSessionRef = useRef<string | null>(null);
   const pendingTurnRef = useRef<PendingTurn | null>(null);
@@ -2181,8 +1987,6 @@ export default function CodexDeckApp() {
   const modelSelectRef = useRef<CodexValuePickerHandle | null>(null);
   const compactModelSelectRef = useRef<CodexValuePickerHandle | null>(null);
   const sessionListSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const conversationSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const sessionViewRef = useRef<SessionViewHandle | null>(null);
   const commandNoticeTimeoutRef = useRef<number | null>(null);
   const modelFetchRequestIdRef = useRef(0);
   const waitStateSyncTimeoutRef = useRef<number | null>(null);
@@ -2239,49 +2043,6 @@ export default function CodexDeckApp() {
     },
     [],
   );
-
-  const hideConversationSearch = useCallback(() => {
-    setConversationSearchOpen(false);
-  }, []);
-
-  const resetConversationSearch = useCallback(() => {
-    setConversationSearchOpen(false);
-    setConversationSearchQuery("");
-    setConversationSearchStatus({
-      totalMatches: 0,
-      activeMatchIndex: null,
-    });
-  }, []);
-
-  useEffect(() => {
-    resetConversationSearch();
-  }, [centerView, resetConversationSearch, selectedSession]);
-
-  useEffect(() => {
-    if (!conversationSearchOpen) {
-      return;
-    }
-
-    const animationFrameId = requestAnimationFrame(() => {
-      conversationSearchInputRef.current?.focus();
-      conversationSearchInputRef.current?.select();
-    });
-
-    return () => {
-      cancelAnimationFrame(animationFrameId);
-    };
-  }, [conversationSearchOpen]);
-
-  const handleNavigateConversationSearch = useCallback(
-    (direction: "previous" | "next") => {
-      sessionViewRef.current?.navigateConversationSearchMatch(direction);
-    },
-    [],
-  );
-
-  const handleToggleConversationSearch = useCallback(() => {
-    setConversationSearchOpen((current) => !current);
-  }, []);
 
   useEffect(() => {
     const previousVisibility = lastPageVisibilityRef.current;
@@ -3033,30 +2794,6 @@ export default function CodexDeckApp() {
   );
 
   useEffect(() => {
-    const updateMobilePhoneState = () => {
-      // The browser side panel is as narrow as a phone: one pane at a time.
-      setIsMobilePhone(detectMobilePhone() || isBrowserSidePanel());
-    };
-
-    updateMobilePhoneState();
-    window.addEventListener("resize", updateMobilePhoneState);
-    window.addEventListener("orientationchange", updateMobilePhoneState);
-    return () => {
-      window.removeEventListener("resize", updateMobilePhoneState);
-      window.removeEventListener("orientationchange", updateMobilePhoneState);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!sidePanesCoverPage) {
-      return;
-    }
-    if (!sidebarCollapsed && !diffPaneCollapsed) {
-      setDiffPaneCollapsed(true);
-    }
-  }, [sidePanesCoverPage, sidebarCollapsed, diffPaneCollapsed]);
-
-  useEffect(() => {
     pendingTurnRef.current = pendingTurn;
   }, [pendingTurn]);
 
@@ -3067,436 +2804,6 @@ export default function CodexDeckApp() {
   useEffect(() => {
     connectionFailureNoticeRef.current = connectionFailureNotice;
   }, [connectionFailureNotice]);
-
-  useEffect(() => {
-    leftPaneWidthRef.current = leftPaneWidth;
-  }, [leftPaneWidth]);
-
-  useEffect(() => {
-    rightPaneWidthRef.current = rightPaneWidth;
-  }, [rightPaneWidth]);
-
-  useEffect(() => {
-    sidebarCollapsedRef.current = sidebarCollapsed;
-  }, [sidebarCollapsed]);
-
-  useEffect(() => {
-    diffPaneCollapsedRef.current = diffPaneCollapsed;
-  }, [diffPaneCollapsed]);
-
-  const getMessageBoxMaxHeight = useCallback(() => {
-    if (typeof window === "undefined") {
-      return MESSAGE_BOX_MAX_HEIGHT;
-    }
-
-    const viewportLimited = Math.floor(window.innerHeight * 0.6);
-    return Math.max(
-      MESSAGE_BOX_MIN_HEIGHT,
-      Math.min(MESSAGE_BOX_MAX_HEIGHT, viewportLimited),
-    );
-  }, []);
-
-  const lockBodyScrollForResize = useCallback(() => {
-    if (typeof document === "undefined" || resizeScrollLockRef.current) {
-      return;
-    }
-
-    resizeScrollLockRef.current = {
-      bodyTouchAction: document.body.style.touchAction,
-      bodyOverflow: document.body.style.overflow,
-      bodyOverscrollBehavior: document.body.style.overscrollBehavior,
-      htmlTouchAction: document.documentElement.style.touchAction,
-      htmlOverflow: document.documentElement.style.overflow,
-      htmlOverscrollBehavior: document.documentElement.style.overscrollBehavior,
-    };
-    document.body.style.touchAction = "none";
-    document.body.style.overflow = "hidden";
-    document.body.style.overscrollBehavior = "none";
-    document.documentElement.style.touchAction = "none";
-    document.documentElement.style.overflow = "hidden";
-    document.documentElement.style.overscrollBehavior = "none";
-  }, []);
-
-  const unlockBodyScrollForResize = useCallback(() => {
-    if (typeof document === "undefined" || !resizeScrollLockRef.current) {
-      return;
-    }
-
-    document.body.style.touchAction =
-      resizeScrollLockRef.current.bodyTouchAction;
-    document.body.style.overflow = resizeScrollLockRef.current.bodyOverflow;
-    document.body.style.overscrollBehavior =
-      resizeScrollLockRef.current.bodyOverscrollBehavior;
-    document.documentElement.style.touchAction =
-      resizeScrollLockRef.current.htmlTouchAction;
-    document.documentElement.style.overflow =
-      resizeScrollLockRef.current.htmlOverflow;
-    document.documentElement.style.overscrollBehavior =
-      resizeScrollLockRef.current.htmlOverscrollBehavior;
-    resizeScrollLockRef.current = null;
-  }, []);
-
-  const handleResizeMessageBoxMoveByClientY = useCallback(
-    (clientY: number) => {
-      const state = resizeStateRef.current;
-      if (!state) {
-        return;
-      }
-
-      const delta = state.startY - clientY;
-      const maxHeight = getMessageBoxMaxHeight();
-      const nextHeight = Math.max(
-        MESSAGE_BOX_MIN_HEIGHT,
-        Math.min(maxHeight, state.startHeight + delta),
-      );
-      setMessageBoxHeight(nextHeight);
-    },
-    [getMessageBoxMaxHeight],
-  );
-
-  const handleResizeMessageBoxMove = useCallback(
-    (event: PointerEvent) => {
-      const state = resizeStateRef.current;
-      if (!state) {
-        return;
-      }
-      if (event.pointerId !== state.pointerId) {
-        return;
-      }
-
-      event.preventDefault();
-      handleResizeMessageBoxMoveByClientY(event.clientY);
-    },
-    [handleResizeMessageBoxMoveByClientY],
-  );
-
-  const handleWindowTouchMoveWhileResizing = useCallback(
-    (event: TouchEvent) => {
-      const state = resizeStateRef.current;
-      if (!state || state.pointerType !== "touch") {
-        return;
-      }
-
-      const touch = event.touches[0];
-      if (!touch) {
-        return;
-      }
-
-      event.preventDefault();
-      handleResizeMessageBoxMoveByClientY(touch.clientY);
-    },
-    [handleResizeMessageBoxMoveByClientY],
-  );
-
-  const stopResizeMessageBox = useCallback(() => {
-    resizeStateRef.current = null;
-    setIsTouchResizeOverlayVisible(false);
-    unlockBodyScrollForResize();
-    window.removeEventListener("pointermove", handleResizeMessageBoxMove);
-    window.removeEventListener("pointerup", stopResizeMessageBox);
-    window.removeEventListener("pointercancel", stopResizeMessageBox);
-    window.removeEventListener("touchmove", handleWindowTouchMoveWhileResizing);
-    window.removeEventListener("touchend", stopResizeMessageBox);
-    window.removeEventListener("touchcancel", stopResizeMessageBox);
-  }, [
-    handleResizeMessageBoxMove,
-    handleWindowTouchMoveWhileResizing,
-    unlockBodyScrollForResize,
-  ]);
-
-  const handleResizeMessageBoxStart = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (event.pointerType === "mouse" && event.button !== 0) {
-        return;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.pointerType !== "touch") {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }
-      if (event.pointerType === "touch") {
-        setIsTouchResizeOverlayVisible(true);
-        lockBodyScrollForResize();
-      }
-      resizeStateRef.current = {
-        startY: event.clientY,
-        startHeight: messageBoxHeight,
-        pointerId: event.pointerId,
-        pointerType: event.pointerType,
-      };
-      window.addEventListener("pointermove", handleResizeMessageBoxMove);
-      window.addEventListener("pointerup", stopResizeMessageBox);
-      window.addEventListener("pointercancel", stopResizeMessageBox);
-      window.addEventListener("touchmove", handleWindowTouchMoveWhileResizing, {
-        passive: false,
-      });
-      window.addEventListener("touchend", stopResizeMessageBox);
-      window.addEventListener("touchcancel", stopResizeMessageBox);
-    },
-    [
-      handleResizeMessageBoxMove,
-      handleWindowTouchMoveWhileResizing,
-      lockBodyScrollForResize,
-      messageBoxHeight,
-      stopResizeMessageBox,
-    ],
-  );
-
-  const handleTouchResizeOverlayPointerMove = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const state = resizeStateRef.current;
-      if (!state || state.pointerType !== "touch") {
-        return;
-      }
-      if (event.pointerId !== state.pointerId) {
-        return;
-      }
-
-      event.preventDefault();
-      handleResizeMessageBoxMoveByClientY(event.clientY);
-    },
-    [handleResizeMessageBoxMoveByClientY],
-  );
-
-  const handleTouchResizeOverlayPointerUp = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const state = resizeStateRef.current;
-      if (!state || state.pointerType !== "touch") {
-        return;
-      }
-      if (event.pointerId !== state.pointerId) {
-        return;
-      }
-
-      event.preventDefault();
-      stopResizeMessageBox();
-    },
-    [stopResizeMessageBox],
-  );
-
-  const handleTouchResizeOverlayPointerCancel = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const state = resizeStateRef.current;
-      if (!state || state.pointerType !== "touch") {
-        return;
-      }
-      if (event.pointerId !== state.pointerId) {
-        return;
-      }
-
-      event.preventDefault();
-      stopResizeMessageBox();
-    },
-    [stopResizeMessageBox],
-  );
-
-  useEffect(
-    () => () => {
-      stopResizeMessageBox();
-    },
-    [stopResizeMessageBox],
-  );
-
-  useEffect(() => {
-    const handleViewportResize = () => {
-      const nextMaxHeight = getMessageBoxMaxHeight();
-      setMessageBoxHeight((current) => Math.min(current, nextMaxHeight));
-    };
-
-    handleViewportResize();
-    window.addEventListener("resize", handleViewportResize);
-    return () => {
-      window.removeEventListener("resize", handleViewportResize);
-    };
-  }, [getMessageBoxMaxHeight]);
-
-  const getLeftPaneMaxWidth = useCallback(() => {
-    if (typeof window === "undefined") {
-      return LEFT_PANE_MAX_WIDTH;
-    }
-
-    const reservedRight = diffPaneCollapsedRef.current
-      ? RIGHT_PANE_COLLAPSED_WIDTH
-      : rightPaneWidthRef.current;
-    const maxByViewport = window.innerWidth - reservedRight;
-    return Math.min(
-      LEFT_PANE_MAX_WIDTH,
-      Math.max(LEFT_PANE_MIN_WIDTH, maxByViewport),
-    );
-  }, []);
-
-  const getRightPaneMaxWidth = useCallback(() => {
-    if (typeof window === "undefined") {
-      return RIGHT_PANE_MAX_WIDTH;
-    }
-
-    const reservedLeft = sidebarCollapsedRef.current
-      ? LEFT_PANE_COLLAPSED_WIDTH
-      : leftPaneWidthRef.current;
-    const maxByViewport = window.innerWidth - reservedLeft;
-    return Math.min(
-      RIGHT_PANE_MAX_WIDTH,
-      Math.max(RIGHT_PANE_MIN_WIDTH, maxByViewport),
-    );
-  }, []);
-
-  const getMobileRightPaneDefaultWidth = useCallback(() => {
-    if (typeof window === "undefined") {
-      return RIGHT_PANE_DEFAULT_WIDTH;
-    }
-
-    const viewportWidth = window.innerWidth;
-    const maxWidth = Math.min(
-      RIGHT_PANE_MAX_WIDTH,
-      Math.max(RIGHT_PANE_MIN_WIDTH, viewportWidth),
-    );
-    const preferredWidth = Math.max(
-      MOBILE_RIGHT_PANE_MIN_OPEN_WIDTH,
-      Math.round(viewportWidth * MOBILE_RIGHT_PANE_DEFAULT_RATIO),
-    );
-
-    return clampNumber(preferredWidth, RIGHT_PANE_MIN_WIDTH, maxWidth);
-  }, []);
-
-  const handlePaneResizeMove = useCallback(
-    (event: PointerEvent) => {
-      const state = paneResizeStateRef.current;
-      if (!state || event.pointerId !== state.pointerId) {
-        return;
-      }
-
-      event.preventDefault();
-      const deltaX = event.clientX - state.startX;
-
-      if (state.target === "left") {
-        const next = clampNumber(
-          state.startWidth + deltaX,
-          LEFT_PANE_MIN_WIDTH,
-          getLeftPaneMaxWidth(),
-        );
-        setLeftPaneWidth(next);
-        return;
-      }
-
-      const next = clampNumber(
-        state.startWidth - deltaX,
-        RIGHT_PANE_MIN_WIDTH,
-        getRightPaneMaxWidth(),
-      );
-      setRightPaneWidth(next);
-    },
-    [getLeftPaneMaxWidth, getRightPaneMaxWidth],
-  );
-
-  const stopPaneResize = useCallback(() => {
-    paneResizeStateRef.current = null;
-    window.removeEventListener("pointermove", handlePaneResizeMove);
-    window.removeEventListener("pointerup", stopPaneResize);
-    window.removeEventListener("pointercancel", stopPaneResize);
-  }, [handlePaneResizeMove]);
-
-  const startPaneResize = useCallback(
-    (
-      event: ReactPointerEvent<HTMLDivElement>,
-      target: "left" | "right",
-      width: number,
-    ) => {
-      if (event.pointerType === "mouse" && event.button !== 0) {
-        return;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-      event.currentTarget.setPointerCapture(event.pointerId);
-
-      paneResizeStateRef.current = {
-        target,
-        startX: event.clientX,
-        startWidth: width,
-        pointerId: event.pointerId,
-      };
-
-      window.addEventListener("pointermove", handlePaneResizeMove);
-      window.addEventListener("pointerup", stopPaneResize);
-      window.addEventListener("pointercancel", stopPaneResize);
-    },
-    [handlePaneResizeMove, stopPaneResize],
-  );
-
-  const handleLeftPaneResizeStart = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      startPaneResize(event, "left", leftPaneWidth);
-    },
-    [startPaneResize, leftPaneWidth],
-  );
-
-  const handleRightPaneResizeStart = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      startPaneResize(event, "right", rightPaneWidth);
-    },
-    [startPaneResize, rightPaneWidth],
-  );
-
-  useEffect(
-    () => () => {
-      stopPaneResize();
-    },
-    [stopPaneResize],
-  );
-
-  useEffect(() => {
-    const clampPaneWidths = () => {
-      setLeftPaneWidth((current) =>
-        clampNumber(current, LEFT_PANE_MIN_WIDTH, getLeftPaneMaxWidth()),
-      );
-      setRightPaneWidth((current) =>
-        clampNumber(current, RIGHT_PANE_MIN_WIDTH, getRightPaneMaxWidth()),
-      );
-    };
-
-    clampPaneWidths();
-    window.addEventListener("resize", clampPaneWidths);
-    return () => {
-      window.removeEventListener("resize", clampPaneWidths);
-    };
-  }, [getLeftPaneMaxWidth, getRightPaneMaxWidth]);
-
-  useEffect(() => {
-    setLeftPaneWidth((current) =>
-      clampNumber(current, LEFT_PANE_MIN_WIDTH, getLeftPaneMaxWidth()),
-    );
-    setRightPaneWidth((current) =>
-      clampNumber(current, RIGHT_PANE_MIN_WIDTH, getRightPaneMaxWidth()),
-    );
-  }, [
-    sidebarCollapsed,
-    diffPaneCollapsed,
-    getLeftPaneMaxWidth,
-    getRightPaneMaxWidth,
-  ]);
-
-  const openLeftPane = useCallback(() => {
-    setSidebarCollapsed(false);
-    if (sidePanesCoverPage) {
-      setDiffPaneCollapsed(true);
-    }
-  }, [sidePanesCoverPage]);
-
-  const openRightPane = useCallback(() => {
-    if (isMobilePhone) {
-      setRightPaneWidth((current) => {
-        if (current > RIGHT_PANE_MIN_WIDTH + 8) {
-          return current;
-        }
-        return getMobileRightPaneDefaultWidth();
-      });
-    }
-    setDiffPaneCollapsed(false);
-    if (sidePanesCoverPage) {
-      setSidebarCollapsed(true);
-    }
-  }, [getMobileRightPaneDefaultWidth, isMobilePhone, sidePanesCoverPage]);
 
   const handleCopySessionId = useCallback((sessionId: string) => {
     void copyTextToClipboard(sessionId)
@@ -13841,11 +13148,11 @@ export default function CodexDeckApp() {
                 copied={copied}
                 isMobilePhone={isMobilePhone}
                 railCollapsedByDefault={railCollapsedByDefault}
-                conversationSearchOpen={conversationSearchOpen}
+                conversationSearchOpen={search.open}
                 resolvedTheme={resolvedTheme}
                 onCopySessionId={handleCopySessionId}
                 onCopyProjectPath={handleCopyProjectPath}
-                onToggleConversationSearch={handleToggleConversationSearch}
+                onToggleConversationSearch={search.toggle}
                 onToggleRailCollapsedByDefault={() =>
                   setRailCollapsedByDefault((current) => !current)
                 }
@@ -13874,20 +13181,18 @@ export default function CodexDeckApp() {
             )}
             {expandRightPane}
           </div>
-          {centerView === "session" &&
-            selectedSessionData &&
-            conversationSearchOpen && (
-              <div className="pt-2">
-                <SessionSearchBar
-                  query={conversationSearchQuery}
-                  status={conversationSearchStatus}
-                  inputRef={conversationSearchInputRef}
-                  onChangeQuery={setConversationSearchQuery}
-                  onClose={hideConversationSearch}
-                  onNavigate={handleNavigateConversationSearch}
-                />
-              </div>
-            )}
+          {centerView === "session" && selectedSessionData && search.open && (
+            <div className="pt-2">
+              <SessionSearchBar
+                query={search.query}
+                status={search.status}
+                inputRef={search.input}
+                onChangeQuery={search.change}
+                onClose={search.close}
+                onNavigate={search.navigate}
+              />
+            </div>
+          )}
         </div>
 
         {interactionError && (
@@ -15431,7 +14736,7 @@ export default function CodexDeckApp() {
                   // render that made them, so a reused instance would keep
                   // every earlier session's messages alive.
                   key={selectedSession}
-                  ref={sessionViewRef}
+                  ref={search.view}
                   sessionId={selectedSession}
                   projectPath={selectedSessionData?.project ?? null}
                   pendingUserMessages={selectedSessionPendingUserMessages}
@@ -15443,8 +14748,8 @@ export default function CodexDeckApp() {
                   turnActive={isGeneratingForSelectedSession}
                   onAnswerAsyncQuestion={handleAnswerAsyncQuestion}
                   railCollapsedByDefault={railCollapsedByDefault}
-                  conversationSearchOpen={conversationSearchOpen}
-                  conversationSearchQuery={conversationSearchQuery}
+                  conversationSearchOpen={search.open}
+                  conversationSearchQuery={search.query}
                   workflowShortcut={
                     workflowEnabled && selectedSessionWorkflowShortcut
                       ? {
@@ -15503,7 +14808,7 @@ export default function CodexDeckApp() {
                   onFilePathLinkClick={handleFilePathLinkClick}
                   onMessageHistoryChange={handleMessageHistoryChange}
                   onConversationActivity={handleConversationActivity}
-                  onConversationSearchStatusChange={setConversationSearchStatus}
+                  onConversationSearchStatusChange={search.setStatus}
                   onStreamConnect={handleStreamConnect}
                   aiTerminalTerminalId={
                     selectedSessionTerminalRole?.terminalId ?? null
