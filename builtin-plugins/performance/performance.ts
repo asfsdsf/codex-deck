@@ -59,7 +59,7 @@ export class PerformanceSamples {
 let startup: PerformanceSamples | undefined =
   typeof window === "undefined" ? undefined : new PerformanceSamples();
 let active = startup;
-/** Drop early timings if Diagnostics was disabled or failed to load. */
+/** Drop early timings if Performance was disabled or failed to load. */
 export function finishPerformanceStartup() {
   if (active === startup) active = undefined;
   startup = undefined;
@@ -71,7 +71,7 @@ export function takeStartupSamples() {
   return samples;
 }
 
-/** Sample the initial load and live Diagnostics plugin, never a disposed instance. */
+/** Sample the initial load and live Performance plugin, never a disposed instance. */
 export function recordPerformance(metric: Metric, value: number) {
   active?.add(metric, value);
 }

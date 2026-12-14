@@ -14,8 +14,48 @@ export function useDraftKey(kind: SessionListKind, id: string) {
 const temporary = new Map<string, string>();
 const listeners = new Map<string, Set<() => void>>();
 
+// Drafts are kept only while the Drafts built-in runs: it calls `keepDrafts`.
+// Otherwise composers start empty and nothing is written.
+let keepers = 0;
+const keptListeners = new Set<() => void>();
+
+function keptChanged() {
+  keptListeners.forEach((update) => update());
+  listeners.forEach((group) => group.forEach((update) => update()));
+}
+
+/** Keep drafts until the returned function is called. */
+export function keepDrafts(): () => void {
+  keepers++;
+  keptChanged();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    keepers--;
+    if (!keepers) temporary.clear();
+    keptChanged();
+  };
+}
+
+function subscribeKept(update: () => void) {
+  keptListeners.add(update);
+  return () => {
+    keptListeners.delete(update);
+  };
+}
+
+/** Whether drafts are kept now (the Drafts built-in runs). */
+export function useDraftsKept(): boolean {
+  return useSyncExternalStore(
+    subscribeKept,
+    () => keepers > 0,
+    () => false,
+  );
+}
+
 export function readDraft(key: string): string {
-  if (!key) return "";
+  if (!key || !keepers) return "";
   if (temporary.has(key)) return temporary.get(key)!;
   try {
     return localStorage.getItem(key) ?? "";
@@ -25,7 +65,7 @@ export function readDraft(key: string): string {
 }
 
 export function saveDraft(key: string, text: string): void {
-  if (!key) return;
+  if (!key || !keepers) return;
   try {
     if (text) localStorage.setItem(key, text);
     else localStorage.removeItem(key);

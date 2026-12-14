@@ -1,7 +1,7 @@
 import {
   recordPerformance,
   recordRemoteFailure,
-} from "../builtin-plugins/diagnostics/performance";
+} from "../builtin-plugins/performance/performance";
 import { io, type Socket } from "socket.io-client";
 import {
   decryptRemotePayload,

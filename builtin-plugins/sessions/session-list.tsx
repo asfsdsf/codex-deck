@@ -8,11 +8,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import {
-  SearchResults,
-  useSearchSnippets,
-  type OpenSearchResult,
-} from "./search-results";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
@@ -71,15 +66,54 @@ import {
 import { SessionHoverCard } from "./session-hover-card";
 import { SessionListViewOptionsButton } from "./view-options";
 import { copyTextToClipboard } from "../../web/clipboard";
-import { useSlotEntries } from "../../web/plugin-host/react";
+import { useDeckContext, useSlotEntries } from "../../web/plugin-host/react";
+import { DeckSlot } from "../../web/plugin-host/slot";
 import type {
+  OpenSearchResult,
   SessionListItem,
   SessionRowExtension,
+  SessionSearchTarget,
   SessionStatusOrigin,
 } from "./types";
 
 export type { SessionListItem, SessionRowExtension } from "./types";
 export { NewSessionPopover } from "./new-session-popover";
+
+/**
+ * Under a row a deep search found: what plugins of the
+ * `session-list.search-result` slot show (the Deep search built-in lists the
+ * matching messages).
+ */
+const SearchResultSlot = memo(function SearchResultSlot({
+  sessionId,
+  query,
+  includeAttached,
+  open,
+}: {
+  sessionId: string;
+  query: string;
+  includeAttached: boolean;
+  open: OpenSearchResult;
+}) {
+  const context = useDeckContext();
+  const props = useMemo(
+    () => ({
+      sessionId,
+      query,
+      includeAttached,
+      open: (target?: SessionSearchTarget) => open(sessionId, query, target),
+    }),
+    [sessionId, query, includeAttached, open],
+  );
+  if (!context) return null;
+  return (
+    <DeckSlot
+      name="session-list.search-result"
+      context={context}
+      props={props}
+    />
+  );
+});
 
 const HOVER_CARD_DELAY_MS = 700;
 const HOVER_CARD_CLOSE_MS = 120;
@@ -497,30 +531,23 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   });
   const virtualItems = virtualizer.getVirtualItems();
 
-  const visibleSessionIds =
-    onVisibleSessionIdsChange || deepSearchResult
-      ? virtualItems
-          .map(({ index }) => {
-            const entry = entries[index];
-            return entry?.type === "row" ? entry.session.id : null;
-          })
-          .filter((id): id is string => Boolean(id))
-          .sort()
-          .join("\n")
-      : "";
+  const visibleSessionIds = onVisibleSessionIdsChange
+    ? virtualItems
+        .map(({ index }) => {
+          const entry = entries[index];
+          return entry?.type === "row" ? entry.session.id : null;
+        })
+        .filter((id): id is string => Boolean(id))
+        .sort()
+        .join("\n")
+    : "";
   const deepQuery = onOpenSearchResult ? (deepSearchResult?.query ?? "") : "";
-  const snippets = useSearchSnippets(
-    deepQuery,
-    includeAttached,
-    visibleSessionIds,
-  );
   const selectResult = useCallback(
     (id: string) => {
-      if (deepQuery && onOpenSearchResult)
-        onOpenSearchResult(id, deepQuery, snippets.get(id)?.[0]);
+      if (deepQuery && onOpenSearchResult) onOpenSearchResult(id, deepQuery);
       else onSelectSession(id);
     },
-    [deepQuery, snippets, onOpenSearchResult, onSelectSession],
+    [deepQuery, onOpenSearchResult, onSelectSession],
   );
   useEffect(() => {
     onVisibleSessionIdsChange?.(
@@ -1123,11 +1150,11 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                     />
                   )}
                   {entry.type === "row" && deepQuery && onOpenSearchResult && (
-                    <SearchResults
+                    <SearchResultSlot
                       sessionId={entry.session.id}
                       query={deepQuery}
+                      includeAttached={includeAttached}
                       open={onOpenSearchResult}
-                      rows={snippets.get(entry.session.id)}
                     />
                   )}
                 </div>

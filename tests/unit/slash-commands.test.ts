@@ -79,7 +79,7 @@ test("built-in client modules register their slash commands", () => {
     ["/skills", "codex-deck.skills", true, false],
     ["/hooks", "codex-deck.hooks", true, false],
     ["/ps", "codex-deck.process", true, false],
-    ["/warnings", "codex-deck.diagnostics", false, false],
+    ["/warnings", "codex-deck.warnings", false, false],
     ["/debug-config", "codex-deck.diagnostics", false, false],
     ["/daybreak", "codex-deck.daybreak", true, false],
     ["/experimental", "codex-deck.experimental", false, false],

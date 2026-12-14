@@ -4,10 +4,10 @@ export const diagnosticsPlugin: BuiltinPluginMeta = {
   manifest: {
     id: "codex-deck.diagnostics",
     uuid: "42086cbe-87b2-46cd-ad5a-03520c7ac573",
-    name: "Diagnostics",
+    name: "Configuration diagnostics",
     version: "1.0.0",
     description:
-      "Inspect performance, retained warnings and configuration value origins.",
+      "Inspect configuration layers, value origins and requirements.",
     author: "Codex Deck",
     homes: ["codex"],
   },

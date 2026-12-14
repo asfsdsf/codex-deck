@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readPresets } from "../../builtin-plugins/sessions/workspaces";
+import { readPresets } from "../../builtin-plugins/workspaces/workspaces";
 
 test("presets ignore malformed storage and discard unavailable list filters", () => {
   const valid = {

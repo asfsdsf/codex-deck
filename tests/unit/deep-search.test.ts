@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { searchSnippets } from "../../builtin-plugins/sessions/server";
+import { searchSnippets } from "../../builtin-plugins/deep-search/server";
 
 test("snippets match displayed Markdown and tool blocks and exclude hidden answers", () => {
   const results = searchSnippets(

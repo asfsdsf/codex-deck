@@ -34,7 +34,7 @@ import {
   type SessionHeaderProps,
 } from "./session-header";
 import ConversationCanvas from "./conversation-canvas";
-import { readDraft, useDraftKey } from "../../builtin-plugins/sessions/drafts";
+import { readDraft, useDraftKey } from "../../builtin-plugins/drafts/drafts";
 import MessageComposer from "./message-composer";
 import CodexValuePicker, { ModelPicker } from "./codex-value-picker";
 import { REASONING_EFFORTS } from "../reasoning-efforts";

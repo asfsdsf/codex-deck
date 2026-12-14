@@ -9,7 +9,8 @@ import {
   readDraft,
   saveDraft,
   useDraftKey,
-} from "../../builtin-plugins/sessions/drafts";
+  useDraftsKept,
+} from "../../builtin-plugins/drafts/drafts";
 import type { SessionListKind } from "../session-list-model";
 import RunningTurnComposerActions from "./running-turn-composer-actions";
 import {
@@ -443,6 +444,27 @@ const MessageComposer = memo(function MessageComposer(
     composerResetKey,
     resetDraftTranslation,
   ]);
+
+  // The Drafts built-in starts after the page (or is turned on later): keep
+  // what was typed meanwhile, or else show the draft saved for this composer.
+  const draftsKept = useDraftsKept();
+  const draftsKeptBefore = useRef(draftsKept);
+  useEffect(() => {
+    const wasKept = draftsKeptBefore.current;
+    draftsKeptBefore.current = draftsKept;
+    if (!draftsKept || wasKept) return;
+    const current = activeDraft.current;
+    if (current.key !== composerResetKey) return;
+    if (current.text) {
+      saveDraft(composerResetKey, current.text);
+      return;
+    }
+    const saved = readDraft(composerResetKey);
+    if (!saved) return;
+    activeDraft.current = { key: composerResetKey, text: saved };
+    displayDraft(saved);
+    setCursorPosition(saved.length);
+  }, [composerResetKey, draftsKept]);
 
   useEffect(() => {
     if (!sessionId) return;

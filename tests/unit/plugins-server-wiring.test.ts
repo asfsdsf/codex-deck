@@ -327,17 +327,17 @@ test("built-in routes are served under /api/plugins/<id>/routes while enabled", 
     reads++;
     return [];
   };
-  const path = "/api/plugins/codex-deck.diagnostics/routes/warnings";
+  const path = "/api/plugins/codex-deck.warnings/routes/warnings";
   const ready = await until(
     () => h.call("GET", path),
     (response) => response.status === 200,
-    "the diagnostics routes",
+    "the retained warnings routes",
   );
   assert.deepEqual(ready.body, { warnings: [] });
 
   assert.equal(
     (
-      await h.call("POST", "/api/plugins/codex-deck.diagnostics/enabled", {
+      await h.call("POST", "/api/plugins/codex-deck.warnings/enabled", {
         enabled: false,
       })
     ).status,
@@ -346,7 +346,7 @@ test("built-in routes are served under /api/plugins/<id>/routes while enabled", 
   const readsWhileEnabled = reads;
   assert.notEqual((await h.call("GET", path)).status, 200);
   assert.equal(reads, readsWhileEnabled, "a disabled built-in serves nothing");
-  await h.call("POST", "/api/plugins/codex-deck.diagnostics/enabled", {
+  await h.call("POST", "/api/plugins/codex-deck.warnings/enabled", {
     enabled: true,
   });
   assert.equal((await h.call("GET", path)).status, 200);

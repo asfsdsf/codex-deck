@@ -55,6 +55,8 @@ export interface BuiltinPlugin {
    * home (under the global directory). Defaults to "home".
    */
   scope?: PluginScope;
+  /** The built-in this one was split out of (see `BuiltinPluginMeta`). */
+  splitFrom?: string;
 }
 
 /** Plugins shared by every Codex home. */
@@ -116,6 +118,8 @@ interface Entry {
   loadError: string | null;
   canDisable: boolean;
   defaultEnabled: boolean;
+  /** The built-in this one was split out of. */
+  splitFrom: string | null;
   hasClient: boolean;
   clientRev: string | null;
   record: PackageRecord | null;
@@ -203,6 +207,8 @@ export class PluginHost {
   private packageErrors: Array<{ id: string; dir: string; error: string }> = [];
   /** Enabled plugins that cannot run because of their dependencies. */
   private blocked = new Set<string>();
+  /** Whether each plugin without a server half was enabled at the last reconcile. */
+  private clientOnlyEnabled = new Map<string, boolean>();
   /** Kinds of home each plugin is turned off for (the registry's, cached). */
   private disabledHomes = new Map<string, PluginHomeKind[]>();
 
@@ -477,6 +483,7 @@ export class PluginHost {
           loadError: null,
           canDisable: builtin.canDisable,
           defaultEnabled: builtin.defaultEnabled,
+          splitFrom: builtin.splitFrom ?? null,
           hasClient: builtin.hasClient,
           clientRev: builtin.hasClient
             ? `builtin:${builtin.manifest.version}`
@@ -484,6 +491,7 @@ export class PluginHost {
           record: null,
         });
       }
+    if (!changed) await this.adoptSplitBuiltins();
     if (this.options.packages !== false) await this.refreshPackages();
     await this.reconcileNow();
   }
@@ -566,6 +574,7 @@ export class PluginHost {
         loadError,
         canDisable: true,
         defaultEnabled: true,
+        splitFrom: null,
         hasClient: !!record.manifest.client,
         clientRev: record.clientRev,
         record,
@@ -592,6 +601,26 @@ export class PluginHost {
           { client: true },
         );
       }
+  }
+
+  /**
+   * A built-in split out of another starts disabled where the user had
+   * disabled that one. Written once, so it never follows later changes.
+   */
+  private async adoptSplitBuiltins(): Promise<void> {
+    try {
+      const stored = await this.registry.read();
+      const off = [...this.entries.values()].flatMap((entry) =>
+        entry.splitFrom &&
+        !stored[entry.id] &&
+        stored[entry.splitFrom]?.enabled === false
+          ? [entry.id]
+          : [],
+      );
+      if (off.length) await this.registry.setEnabledMany(off, false);
+    } catch (error) {
+      this.logs.add(HOST_ID, "error", "registry", message(error), error);
+    }
   }
 
   private async enabledMap(): Promise<Map<string, boolean>> {
@@ -647,6 +676,36 @@ export class PluginHost {
             ? "blocked"
             : entry?.definition
               ? "waiting"
+              : "active",
+        },
+        { client: true },
+      );
+    }
+  }
+
+  /**
+   * Plugins without a server half have no unit to report their state, so
+   * browsers learn here that one was turned on or off (by any tab or
+   * process) and load or unload its client module.
+   */
+  private announceClientOnly(
+    enabled: Map<string, boolean>,
+    blocked: ReadonlySet<string>,
+  ): void {
+    for (const entry of this.entries.values()) {
+      if (entry.definition) continue;
+      const now = enabled.get(entry.id) ?? false;
+      const before = this.clientOnlyEnabled.get(entry.id);
+      this.clientOnlyEnabled.set(entry.id, now);
+      if (before === undefined || before === now) continue;
+      this.bus.publish(
+        "plugin/state-changed",
+        {
+          pluginId: entry.id,
+          state: !now
+            ? "disabled"
+            : blocked.has(entry.id)
+              ? "blocked"
               : "active",
         },
         { client: true },
@@ -712,6 +771,7 @@ export class PluginHost {
     const configs = await this.configMap();
     const blocked = blockedPlugins(this.candidates(enabled));
     this.updateBlocked(blocked);
+    this.announceClientOnly(enabled, blocked);
     for (let round = 0; round < 32; round++) {
       const desired = this.desiredUnits(enabled, blocked);
       // 1. Stop units that should not run as they are.
@@ -1273,6 +1333,14 @@ export class PluginHost {
           { pluginId: other, dependencies: unmet },
         );
       }
+    }
+    if (!enabled) {
+      // Built-ins split out of this one keep running: they are on their own now.
+      const stored = await this.registry.read();
+      const split = [...this.entries.values()].flatMap((other) =>
+        other.splitFrom === id && !stored[other.id] ? [other.id] : [],
+      );
+      if (split.length) await this.registry.setEnabledMany(split, true);
     }
     await this.registry.setEnabledMany(ids, enabled);
     for (const other of ids) {

@@ -1,6 +1,8 @@
 import type { BuiltinPluginMeta } from "../types";
 
 export const NOTIFICATIONS = "codex-deck.notifications";
+/** Emitted (server-side) when a device of this home opts in or out. */
+export const NOTIFICATIONS_DEVICES_CHANGED = `${NOTIFICATIONS}/devices-changed`;
 export const notificationsPlugin: BuiltinPluginMeta = {
   manifest: {
     id: NOTIFICATIONS,
@@ -37,3 +39,22 @@ export type NotificationTarget = {
   session?: string;
   workflow?: string;
 };
+
+/** The `codex-deck.notifications` service. */
+export interface NotificationsService {
+  publicKey(): Promise<string>;
+  /** Send an alert to every device of this home that chose its category. */
+  notify(input: {
+    category: Category;
+    session?: string;
+    workflow?: string;
+  }): Promise<boolean>;
+  /** Whether any device of this home receives notifications. */
+  hasDevices(): Promise<boolean>;
+}
+
+declare module "../../api/plugins/types" {
+  interface PluginServiceMap {
+    "codex-deck.notifications": NotificationsService;
+  }
+}

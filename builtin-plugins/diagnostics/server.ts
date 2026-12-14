@@ -10,15 +10,6 @@ export function registerFeatureRoutes(
   deps: BuiltinCodexRouteOptions,
 ) {
   const run = builtinCodexRouteRunner(deps);
-  app.get("/warnings", (c) =>
-    run(c, async (client) => {
-      if (!client.listRetainedWarnings)
-        return c.json({ error: "Retained warnings unavailable." }, 501);
-      return {
-        warnings: client.listRetainedWarnings(c.req.query("threadId") || null),
-      };
-    }),
-  );
   app.get("/debug-config", (c) =>
     run(c, async (client) => {
       if (!client.getConfigDiagnostics)

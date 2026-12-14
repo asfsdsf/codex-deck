@@ -23,7 +23,7 @@ import type {
   SessionListKind,
   SessionRowState,
 } from "../../web/session-list-model";
-import { DraftMark } from "./drafts";
+import { DraftMark } from "../drafts/drafts";
 import { useDeckContext } from "../../web/plugin-host/react";
 import { DeckSlot } from "../../web/plugin-host/slot";
 import { anchorBelow, type PopoverAnchor } from "./popover";

@@ -2,12 +2,13 @@ import type { Hono } from "hono";
 import type { PluginContext, PluginDefinition } from "../api/plugins/types";
 import type { CodexFacadeService } from "../api/plugins/core/types";
 import { notificationsServer } from "./notifications/server";
-import { sessionsServer } from "./sessions/server";
+import { deepSearchServer } from "./deep-search/server";
 import { agentsServer } from "./agents/server";
 import { browserUseServer } from "./browser-use/server";
 import { computerUseServer } from "./computer-use/server";
 import { registerFeatureRoutes as daybreak } from "./daybreak/server";
 import { registerFeatureRoutes as diagnostics } from "./diagnostics/server";
+import { registerFeatureRoutes as warnings } from "./warnings/server";
 import { registerFeatureRoutes as experimental } from "./experimental/server";
 import { filesServer } from "./files/server";
 import { gitServer } from "./git/server";
@@ -31,6 +32,7 @@ import type { TranslationSettings } from "../api/translation-settings";
 import { turnChangesServer } from "./turn-changes/server";
 import { registerFeatureRoutes as usage } from "./usage/server";
 import { workflowServer } from "./workflow/server";
+import { workflowNotificationsServer } from "./workflow-notifications/server";
 
 export interface BuiltinServerOptions {
   /** This Codex Deck's version, sent to agents that ask who their client is. */
@@ -87,8 +89,10 @@ export function builtinServerDefinitions(
 ): Record<string, PluginDefinition> {
   return {
     "codex-deck.notifications": notificationsServer(options.subscribe),
-    "codex-deck.sessions": sessionsServer,
+    "codex-deck.workflow-notifications": workflowNotificationsServer(),
+    "codex-deck.deep-search": deepSearchServer,
     "codex-deck.diagnostics": codexRoutes(diagnostics, options),
+    "codex-deck.warnings": codexRoutes(warnings, options),
     "codex-deck.daybreak": codexRoutes(daybreak, options),
     "codex-deck.experimental": codexRoutes(experimental, options),
     "codex-deck.recap": codexRoutes(recap, options),

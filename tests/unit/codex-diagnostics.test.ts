@@ -190,7 +190,7 @@ test("diagnostics routes read native data and warning changes fan out to every c
       2,
     );
     const warnings = await app.request(
-      "/api/plugins/codex-deck.diagnostics/routes/warnings?threadId=thread",
+      "/api/plugins/codex-deck.warnings/routes/warnings?threadId=thread",
     );
     const warningSnapshot = await warnings.json();
     assert.equal(warningSnapshot.warnings.length, 1);
@@ -214,7 +214,7 @@ test("diagnostics routes read native data and warning changes fan out to every c
   assert.equal(
     (
       await unavailable.request(
-        "/api/plugins/codex-deck.diagnostics/routes/warnings",
+        "/api/plugins/codex-deck.warnings/routes/warnings",
       )
     ).status,
     501,

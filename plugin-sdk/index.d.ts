@@ -229,6 +229,22 @@ export interface DeckSlotPropsMap {
   "memory.settings": Record<never, never>;
   /** Left of each row of the Codex and agent session lists, one piece per row. */
   "session-list.status": SessionListStatusProps;
+  /** Under each session a deep search of the Codex session list found. */
+  "session-list.search-result": SessionListSearchResultProps;
+}
+
+/** Props of the `session-list.search-result` slot. */
+export interface SessionListSearchResultProps {
+  sessionId: string;
+  /** The words the deep search looked for. */
+  query: string;
+  /** Whether the search includes attached sessions (side chats). */
+  includeAttached: boolean;
+  /**
+   * Open the session with `query` in its find bar, at a message (and a
+   * block of it) when given. Message numbers are the conversation's.
+   */
+  open(target?: { messageNumber: number; blockIndex: number | null }): void;
 }
 
 /** Props of the `session-list.status` slot. */

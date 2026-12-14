@@ -29,6 +29,14 @@ export function registerBuiltinPluginRoutes(
     agentsDir: join(dataDir, "agents"),
   });
   for (const [id, definition] of Object.entries(definitions)) {
+    // Built-ins that need another built-in's service run only in a host.
+    const inject = definition.inject;
+    const required: readonly string[] = !inject
+      ? []
+      : Array.isArray(inject)
+        ? inject
+        : ((inject as { required?: readonly string[] }).required ?? []);
+    if (required.some((name) => name !== "codex")) continue;
     const routes = new Hono();
     const ctx = {
       plugin: {
@@ -60,6 +68,7 @@ export function registerBuiltinPluginRoutes(
       // children (runner-only work) do not run without a host.
       provide: () => () => {},
       on: () => () => {},
+      emit: () => {},
       child: () => () => {},
     } as unknown as PluginContext;
     void definition.apply(ctx, undefined);

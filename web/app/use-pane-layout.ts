@@ -5,7 +5,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type { PaneLayout } from "../../builtin-plugins/sessions/workspaces";
+import type { PaneLayout } from "../../builtin-plugins/workspaces/workspaces";
 import { detectMobilePhone } from "../detect-mobile-phone";
 import {
   SIDE_PANES_COVER_PAGE_QUERY,

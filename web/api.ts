@@ -2610,7 +2610,7 @@ export function getCodexWarnings(
   threadId: string | null,
 ): Promise<{ warnings: CodexOperationalNotification[] }> {
   return requestJson(
-    `/api/plugins/codex-deck.diagnostics/routes/warnings${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
+    `/api/plugins/codex-deck.warnings/routes/warnings${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
   );
 }
 export function getCodexConfigDiagnostics(

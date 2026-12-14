@@ -10,7 +10,8 @@ import {
   forwardRef,
   Fragment,
 } from "react";
-import { recordPerformance } from "../../builtin-plugins/diagnostics/performance";
+import { recordPerformance } from "../../builtin-plugins/performance/performance";
+import type { SessionSearchTarget } from "../../builtin-plugins/sessions/types";
 import type { MouseEvent, ReactNode, UIEvent } from "react";
 import {
   defaultRangeExtractor,
@@ -19,7 +20,6 @@ import {
 } from "@tanstack/react-virtual";
 import type {
   ConversationMessage,
-  SessionSearchSnippet,
   CodexApprovalRequest,
   CodexApprovalResponsePayload,
   CodexUserInputRequest,
@@ -322,7 +322,7 @@ interface SessionViewProps {
   latestButtonBottomOffsetPx?: number;
   conversationSearchOpen?: boolean;
   conversationSearchQuery?: string;
-  conversationSearchTarget?: SessionSearchSnippet;
+  conversationSearchTarget?: SessionSearchTarget;
   workflowShortcut?: {
     label: string;
     title?: string;
@@ -914,9 +914,7 @@ const SessionView = memo(
       // Whether the active match was scrolled to since it became active.
       const searchRevealedRef = useRef(false);
       const searchAnchorQueryRef = useRef("");
-      const followedTarget = useRef<SessionSearchSnippet | undefined>(
-        undefined,
-      );
+      const followedTarget = useRef<SessionSearchTarget | undefined>(undefined);
       const searchFollowIncompleteRef = useRef<{
         key: string | null;
         ready: boolean;

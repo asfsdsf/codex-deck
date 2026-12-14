@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SessionSearchSnippet } from "@codex-deck/api";
+import type { SessionSearchTarget } from "../../builtin-plugins/sessions/types";
 import type {
   SessionSearchStatus,
   SessionViewHandle,
@@ -18,7 +18,7 @@ export function useConversationSearch(sessionId: string | null) {
     sessionId: string | null;
     open: boolean;
     query: string;
-    target?: SessionSearchSnippet;
+    target?: SessionSearchTarget;
   }>({ sessionId, open: false, query: "" });
   const [status, setStatus] = useState(emptyStatus);
   const open = search.sessionId === sessionId && search.open;
@@ -42,7 +42,7 @@ export function useConversationSearch(sessionId: string | null) {
     view.current?.navigateConversationSearchMatch(direction);
   }, []);
   const openResult = useCallback(
-    (id: string, query: string, target?: SessionSearchSnippet) => {
+    (id: string, query: string, target?: SessionSearchTarget) => {
       setSearch({
         sessionId: id,
         query,

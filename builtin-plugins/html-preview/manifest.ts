@@ -16,4 +16,5 @@ export const htmlPreviewPlugin: BuiltinPluginMeta = {
   canDisable: true,
   defaultEnabled: true,
   hasClient: true,
+  dependsOn: ["codex-deck.files"],
 };

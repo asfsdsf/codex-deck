@@ -16,16 +16,16 @@ import {
   useNotificationNavigation,
 } from "../../builtin-plugins/notifications/navigation";
 import { useConversationSearch } from "./use-conversation-search";
-import { finishPerformanceStartup } from "../../builtin-plugins/diagnostics/performance";
+import { finishPerformanceStartup } from "../../builtin-plugins/performance/performance";
 import {
   WorkspaceContext,
   type WorkspacePreset,
-} from "../../builtin-plugins/sessions/workspaces";
+} from "../../builtin-plugins/workspaces/workspaces";
 import {
   readSessionListViewOptions,
   persistSessionListViewOptions,
 } from "../session-list-model";
-import { DraftScope } from "../../builtin-plugins/sessions/drafts";
+import { DraftScope } from "../../builtin-plugins/drafts/drafts";
 import { PluginMount } from "../plugin-host/mount";
 import type { WorkspacePlugins } from "../components/workspace-plugins";
 import {

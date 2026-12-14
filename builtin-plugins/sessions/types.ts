@@ -1,5 +1,8 @@
 import type { ComponentType } from "react";
-import type { SessionListStatusProps } from "../../plugin-sdk";
+import type {
+  SessionListSearchResultProps,
+  SessionListStatusProps,
+} from "../../plugin-sdk";
 import type { SessionStatus } from "../../web/session-status";
 import type {
   SessionListModelItem,
@@ -30,6 +33,18 @@ export interface SessionListItem extends SessionListModelItem {
  * slot draw each row's status mark instead of the list.
  */
 export type SessionStatusOrigin = SessionListStatusProps["origin"];
+
+/** A message (and a block of it) to open a conversation at. */
+export type SessionSearchTarget = NonNullable<
+  Parameters<SessionListSearchResultProps["open"]>[0]
+>;
+
+/** Open a session a deep search found, with its query in the find bar. */
+export type OpenSearchResult = (
+  sessionId: string,
+  query: string,
+  target?: SessionSearchTarget,
+) => void;
 
 export type SessionRowIcon = ComponentType<{
   className?: string;

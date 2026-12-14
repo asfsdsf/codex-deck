@@ -4,7 +4,7 @@ import type { BuiltinClientModules } from "../web/plugin-host/loader";
  * Client modules of the built-ins, by plugin id. Each default-exports a
  * `ClientModule` whose `apply(ctx)` registers that built-in's UI; the plugin
  * registry applies them like package client modules. Built-ins without UI
- * (translation) have no entry.
+ * (translation, workflow notifications) have no entry.
  */
 export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.manager": () => import("./manager/client"),
@@ -12,6 +12,9 @@ export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.right-pane": () => import("./right-pane/client"),
   "codex-deck.terminal": () => import("./terminal/client"),
   "codex-deck.sessions": () => import("./sessions/client"),
+  "codex-deck.drafts": () => import("./drafts/client"),
+  "codex-deck.deep-search": () => import("./deep-search/client"),
+  "codex-deck.workspaces": () => import("./workspaces/client"),
   "codex-deck.workflow": () => import("./workflow/client"),
   "codex-deck.files": () => import("./files/client"),
   "codex-deck.git": () => import("./git/client"),
@@ -21,6 +24,8 @@ export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.process": () => import("./process/client"),
   "codex-deck.notifications": () => import("./notifications/client"),
   "codex-deck.diagnostics": () => import("./diagnostics/client"),
+  "codex-deck.warnings": () => import("./warnings/client"),
+  "codex-deck.performance": () => import("./performance/client"),
   "codex-deck.daybreak": () => import("./daybreak/client"),
   "codex-deck.experimental": () => import("./experimental/client"),
   "codex-deck.export": () => import("./export/client"),

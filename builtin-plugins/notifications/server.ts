@@ -9,6 +9,7 @@ import {
 import {
   categories,
   NOTIFICATIONS,
+  NOTIFICATIONS_DEVICES_CHANGED,
   type Category,
   type Preferences,
   type NotificationTarget,
@@ -135,7 +136,6 @@ export function notificationsServer(
   deliver: PushDelivery = sendPush,
 ): PluginDefinition {
   return {
-    inject: { optional: ["workflow"] },
     provides: [NOTIFICATIONS],
     async apply(ctx) {
       const devices = async () =>
@@ -145,6 +145,7 @@ export function notificationsServer(
           all?.filter((d) => d.subscription.endpoint !== address),
         );
         ctx.ui.push("changed", null);
+        ctx.emit(NOTIFICATIONS_DEVICES_CHANGED, null);
       };
       async function send(device: Device, alert: Alert, keys: VapidKeys) {
         const target: NotificationTarget = {
@@ -182,37 +183,7 @@ export function notificationsServer(
         if (results.some((result) => result.status === "rejected"))
           ctx.logger.warn("Some devices could not receive a notification.");
       }
-      const workflow = ctx.get("workflow");
-      const states = new Map<string, string>();
-      async function watchWorkflows(baseline: boolean) {
-        if (!workflow || !(await devices()).length) return;
-        const summaries = await workflow.list();
-        const known = new Set(summaries.map((item) => item.key));
-        for (const key of states.keys())
-          if (!known.has(key)) states.delete(key);
-        for (const item of summaries) {
-          const previous = states.get(item.key);
-          states.set(item.key, item.status);
-          if (
-            !baseline &&
-            previous &&
-            previous !== item.status &&
-            (item.status === "completed" || item.status === "failed")
-          ) {
-            await notify({ category: item.status, workflow: item.key });
-          }
-        }
-      }
-      const start = () => {
-        subscribe?.();
-        void watchWorkflows(true).catch(() =>
-          ctx.logger.warn(
-            "Workflow notifications are waiting for the workflow list.",
-          ),
-        );
-      };
-      if ((await devices()).length) start();
-      ctx.on("workflow/changed", () => watchWorkflows(false));
+      if ((await devices()).length) subscribe?.();
       ctx.on("turn/completed", ({ threadId }) =>
         notify({ category: "completed", session: threadId }),
       );
@@ -254,8 +225,9 @@ export function notificationsServer(
                 );
               return [...rest, device];
             });
-            start();
+            subscribe?.();
             ctx.ui.push("changed", null);
+            ctx.emit(NOTIFICATIONS_DEVICES_CHANGED, null);
             return device.preferences;
           },
           async disable(input: unknown) {
@@ -271,6 +243,30 @@ export function notificationsServer(
               );
             await send(device, { category: "test" }, await signingKeys(ctx));
             return true;
+          },
+          // For other plugins only (Workflow notifications), never browsers.
+          async notify(input: unknown) {
+            const value = serviceInput(input);
+            const category = value.category;
+            if (
+              typeof category !== "string" ||
+              !Object.keys(categories).includes(category)
+            )
+              throw new PluginError(
+                "invalid-input",
+                "category must be one of " +
+                  Object.keys(categories).join(", ") +
+                  ".",
+              );
+            await notify({
+              category: category as Category,
+              session: optionalText(value, "session", 512),
+              workflow: optionalText(value, "workflow", 512),
+            });
+            return true;
+          },
+          async hasDevices() {
+            return (await devices()).length > 0;
           },
         },
         { expose: ["publicKey", "status", "enable", "disable", "test"] },

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PerformanceSamples } from "../../builtin-plugins/diagnostics/performance";
+import { PerformanceSamples } from "../../builtin-plugins/performance/performance";
 
 test("performance samples are bounded, pause cleanly, and report percentiles without identifiers", () => {
   const samples = new PerformanceSamples();

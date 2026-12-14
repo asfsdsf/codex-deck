@@ -250,7 +250,7 @@ This document records the current button-to-command mapping for the Workflow pan
 
 - Each workflow keeps its own text draft in this browser. Switching workflows or reloading restores it. A successful send or initialization clears the submitted draft. Reattach images and audio after switching or reloading.
 - Save a layout in **Settings → Workspaces** to reopen the workflow with its project, list settings and panes.
-- Use **Settings → Notifications** to receive an alert when a workflow finishes or fails. Select the alert to open that workflow.
+- Use **Settings → Notifications** to receive an alert when a workflow finishes or fails. Select the alert to open that workflow. The Workflow notifications built-in sends these alerts, so it needs the Notifications and Workflow built-ins turned on.
 - UI location: bottom composer in the main Workflow viewport
 - When the workflow already has `workflow.boundSession`:
   - Primary button: `Send`

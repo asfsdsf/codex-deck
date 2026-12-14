@@ -45,8 +45,13 @@ export function searchSnippets(
   return snippets;
 }
 
-/** Only parse the rows in view, in small batches, after the file search. */
-export const sessionsServer: PluginDefinition = {
+/**
+ * The Deep search built-in's server half, mounted at
+ * /api/plugins/codex-deck.deep-search/routes: the matching messages of the
+ * sessions a deep search found. Only the rows in view are parsed, in small
+ * batches, after the session list's file search.
+ */
+export const deepSearchServer: PluginDefinition = {
   apply(ctx) {
     ctx.routes.post("/snippets", async (c) => {
       const input = await c.req
