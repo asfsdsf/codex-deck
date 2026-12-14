@@ -484,6 +484,7 @@ import {
   resolveVisualViewportOffsets,
   shouldUseTopSafeAreaInset,
 } from "../viewport-insets";
+import { watchFullscreenOrientation } from "../fullscreen-orientation";
 import {
   COMPOSER_TOOLBAR_TOGGLE_WIDTH,
   resolveComposerToolbarLayout,
@@ -1235,6 +1236,17 @@ export default function CodexDeckApp() {
       );
       document.removeEventListener("fullscreenchange", scheduleViewportSync);
     };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    return watchFullscreenOrientation({
+      document,
+      orientation: window.screen?.orientation,
+      now: () => performance.now(),
+    });
   }, []);
 
   const remoteBootstrap = useMemo(() => loadRemoteBootstrapConfig(), []);
