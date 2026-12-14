@@ -1047,6 +1047,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                     />
                   ) : (
                     <SessionRow
+                      kind={kind}
                       session={entry.session}
                       state={stateOf(entry.session.id)}
                       selected={selectedSession === entry.session.id}

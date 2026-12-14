@@ -1385,7 +1385,7 @@ export function AgentWorkspace({
                         skillSelector={false}
                         placeholder={`Ask ${name} anything...`}
                         sessionId={open.key}
-                        draftResetKey={open.key}
+                        draftResetKey={open.sessionId}
                         history={history}
                         slashCommands={slashCommands}
                         isGeneratingForSelectedSession={running}

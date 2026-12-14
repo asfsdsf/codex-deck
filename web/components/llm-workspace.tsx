@@ -34,6 +34,7 @@ import {
   type SessionHeaderProps,
 } from "./session-header";
 import ConversationCanvas from "./conversation-canvas";
+import { readDraft, useDraftKey } from "../../builtin-plugins/sessions/drafts";
 import MessageComposer from "./message-composer";
 import CodexValuePicker, { ModelPicker } from "./codex-value-picker";
 import { REASONING_EFFORTS } from "../reasoning-efforts";
@@ -122,6 +123,7 @@ export function LlmWorkspace({
   );
   const [listLoaded, setListLoaded] = useState(false);
   const [id, setId] = useState(newConversationId);
+  const newDraftKey = useDraftKey("conversation", "new");
   const [isDraft, setIsDraft] = useState(true);
   const reportOpen = useRef(onOpenConversationChange);
   reportOpen.current = onOpenConversationChange;
@@ -223,7 +225,7 @@ export function LlmWorkspace({
             // Codex home shows its first session: once, on the first list.
             if (!autoOpened.current) {
               autoOpened.current = true;
-              if (isDraft && items[0]) {
+              if (isDraft && items[0] && !readDraft(newDraftKey)) {
                 setId(items[0].id);
                 setIsDraft(false);
               }
@@ -244,7 +246,7 @@ export function LlmWorkspace({
       subscription.unsubscribe();
       wake.current = () => {};
     };
-  }, [base, id, isDraft, visible, remote, retry]);
+  }, [base, id, isDraft, visible, remote, retry, newDraftKey]);
 
   useEventSource(base + "/stream", {
     enabled: !remote && visible,
@@ -562,7 +564,8 @@ export function LlmWorkspace({
               {...composerSize}
               textOnly
               sessionId={null}
-              draftResetKey={id}
+              draftKind="conversation"
+              draftResetKey={isDraft ? "new" : id}
               history={conversation?.turns.map((turn) => turn.user) ?? []}
               slashCommands={[]}
               inputDisabled={!isDraft && !conversation}

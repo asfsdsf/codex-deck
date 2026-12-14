@@ -12,6 +12,7 @@ import type {
   SessionUiSnapshot,
 } from "../plugin-host/contributions";
 import { useConversationSearch } from "./use-conversation-search";
+import { DraftScope } from "../../builtin-plugins/sessions/drafts";
 import { PluginMount } from "../plugin-host/mount";
 import type { WorkspacePlugins } from "../components/workspace-plugins";
 import {
@@ -12166,6 +12167,7 @@ export default function CodexDeckApp() {
         ) : (
           <MessageComposer
             sessionId={input.sessionId}
+            draftKind={centerView}
             draftResetKey={input.draftResetKey}
             history={input.history}
             slashCommands={input.slashCommands}
@@ -14917,7 +14919,11 @@ export default function CodexDeckApp() {
         className="app-viewport-height app-viewport-safe-area flex bg-zinc-950 text-zinc-100"
         data-conversation-view-mode={conversationViewMode || undefined}
       >
-        {workspace}
+        <DraftScope.Provider
+          value={JSON.stringify([configScopeKey, selectedCodexHomeId])}
+        >
+          {workspace}
+        </DraftScope.Provider>
         {!nonCodexOrigin &&
           rightLayout &&
           rightLayout.source !== "builtin" &&

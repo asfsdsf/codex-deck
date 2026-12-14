@@ -20,8 +20,10 @@ import {
 import type {
   SessionListDensity,
   SessionListGroup,
+  SessionListKind,
   SessionRowState,
 } from "../../web/session-list-model";
+import { DraftMark } from "./drafts";
 import { useDeckContext } from "../../web/plugin-host/react";
 import { DeckSlot } from "../../web/plugin-host/slot";
 import { anchorBelow, type PopoverAnchor } from "./popover";
@@ -381,6 +383,7 @@ function RenameInput({
 }
 
 export interface SessionRowProps {
+  kind?: SessionListKind;
   session: SessionListItem;
   state: SessionRowState;
   selected: boolean;
@@ -411,6 +414,7 @@ export interface SessionRowProps {
 }
 
 export const SessionRow = memo(function SessionRow({
+  kind = "session",
   session,
   state,
   selected,
@@ -491,6 +495,7 @@ export const SessionRow = memo(function SessionRow({
           : undefined
       }
     >
+      <DraftMark kind={kind} id={session.id} />
       {session.display}
     </span>
   );

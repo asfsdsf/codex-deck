@@ -4,6 +4,13 @@ import {
   VoiceToggleButton,
   useAudioAttachments,
 } from "./audio-attachments";
+import {
+  clearSubmittedDraft,
+  readDraft,
+  saveDraft,
+  useDraftKey,
+} from "../../builtin-plugins/sessions/drafts";
+import type { SessionListKind } from "../session-list-model";
 import RunningTurnComposerActions from "./running-turn-composer-actions";
 import {
   memo,
@@ -89,6 +96,7 @@ interface MessageComposerProps {
   /** No typing and no sending; the draft stays (Codex CLI's blocked view). */
   inputDisabled?: boolean;
   sessionId: string | null;
+  draftKind?: SessionListKind;
   draftResetKey?: string;
   history: string[];
   slashCommands: SlashCommandDefinition[];
@@ -250,8 +258,21 @@ const MessageComposer = memo(function MessageComposer(
   } = props;
   const audio = useAudioAttachments();
   const clearAudioAttachments = audio.clear;
-  const composerResetKey = draftResetKey ?? sessionId ?? "";
-  const [draft, setDraft] = useState("");
+  const composerResetKey = useDraftKey(
+    props.draftKind ?? "session",
+    draftResetKey ?? sessionId ?? "",
+  );
+  const [draft, displayDraft] = useState(() => readDraft(composerResetKey));
+  const activeDraft = useRef({ key: composerResetKey, text: draft });
+  const setDraft = useCallback(
+    (text: string) => {
+      if (activeDraft.current.key !== composerResetKey) return;
+      activeDraft.current = { key: composerResetKey, text };
+      saveDraft(composerResetKey, text);
+      displayDraft(text);
+    },
+    [composerResetKey],
+  );
   const [draftTranslation, setDraftTranslation] = useState<{
     status: "idle" | "loading" | "active" | "error";
     original: string | null;
@@ -387,14 +408,16 @@ const MessageComposer = memo(function MessageComposer(
     imageAttachmentsRef.current = imageAttachments;
   }, [imageAttachments]);
 
-  useEffect(() => {
-    setDraft("");
+  useLayoutEffect(() => {
+    const text = readDraft(composerResetKey);
+    activeDraft.current = { key: composerResetKey, text };
+    displayDraft(text);
     resetDraftTranslation();
     setHistoryNavigation({
       index: null,
       draftBeforeNavigation: "",
     });
-    setCursorPosition(0);
+    setCursorPosition(text.length);
     setSlashPaletteDismissed(false);
     setSelectedSlashCommandIndex(0);
     setDismissedFileMentionQuery(null);
@@ -441,7 +464,7 @@ const MessageComposer = memo(function MessageComposer(
     return subscribeComposerDraftRequests((requestedSessionId) => {
       if (requestedSessionId === sessionId) apply();
     });
-  }, [composerResetKey, resetDraftTranslation, sessionId]);
+  }, [composerResetKey, resetDraftTranslation, sessionId, setDraft]);
 
   useEffect(() => {
     const updateMobilePhoneState = () => {
@@ -622,23 +645,29 @@ const MessageComposer = memo(function MessageComposer(
     [imageAttachments],
   );
 
-  const clearAfterSendSuccess = useCallback(() => {
-    setDraft("");
-    resetDraftTranslation();
-    setHistoryNavigation({
-      index: null,
-      draftBeforeNavigation: "",
-    });
-    setCursorPosition(0);
-    setSlashPaletteDismissed(false);
-    setSelectedSlashCommandIndex(0);
-    setDismissedFileMentionQuery(null);
-    setSelectedFileMentionIndex(0);
-    setDismissedSkillSelectorQuery(null);
-    setSelectedSkillSelectorIndex(0);
-    clearImageAttachments();
-    clearAudioAttachments();
-  }, [clearAudioAttachments, clearImageAttachments, resetDraftTranslation]);
+  const clearAfterSendSuccess = useCallback(
+    (submittedDraft: typeof activeDraft.current) => {
+      clearSubmittedDraft(submittedDraft.key, submittedDraft.text);
+      if (activeDraft.current !== submittedDraft) return;
+      activeDraft.current = { key: submittedDraft.key, text: "" };
+      displayDraft("");
+      resetDraftTranslation();
+      setHistoryNavigation({
+        index: null,
+        draftBeforeNavigation: "",
+      });
+      setCursorPosition(0);
+      setSlashPaletteDismissed(false);
+      setSelectedSlashCommandIndex(0);
+      setDismissedFileMentionQuery(null);
+      setSelectedFileMentionIndex(0);
+      setDismissedSkillSelectorQuery(null);
+      setSelectedSkillSelectorIndex(0);
+      clearImageAttachments();
+      clearAudioAttachments();
+    },
+    [clearAudioAttachments, clearImageAttachments, resetDraftTranslation],
+  );
 
   const focusComposerInput = useCallback(() => {
     const applyFocus = () => {
@@ -678,7 +707,8 @@ const MessageComposer = memo(function MessageComposer(
     translateText(
       { text: source, inputLang: "zh", outputLang: "en" },
       (text) => {
-        if (draftTranslationRequestRef.current === requestId) setDraft(text);
+        if (draftTranslationRequestRef.current === requestId)
+          displayDraft(text);
       },
     )
       .then((response) => {
@@ -704,7 +734,7 @@ const MessageComposer = memo(function MessageComposer(
           error: err instanceof Error ? err.message : String(err),
         });
       });
-  }, [draft, draftTranslation, focusComposerInput]);
+  }, [draft, draftTranslation, focusComposerInput, setDraft]);
 
   const activeFileMention = useMemo(
     () => (textOnly ? null : findActiveFileMentionToken(draft, cursorPosition)),
@@ -1042,7 +1072,7 @@ const MessageComposer = memo(function MessageComposer(
         textarea.setSelectionRange(nextCursor, nextCursor);
       });
     },
-    [activeFileMention, draft, historyNavigation.index],
+    [activeFileMention, draft, historyNavigation.index, setDraft],
   );
 
   const insertSelectedSkillSelector = useCallback(
@@ -1074,7 +1104,7 @@ const MessageComposer = memo(function MessageComposer(
         textarea.setSelectionRange(nextCursor, nextCursor);
       });
     },
-    [activeSkillSelector, draft, historyNavigation.index],
+    [activeSkillSelector, draft, historyNavigation.index, setDraft],
   );
 
   const slashCommandBusyRef = useRef(false);
@@ -1125,15 +1155,16 @@ const MessageComposer = memo(function MessageComposer(
       }
 
       if (slashCommandBusyRef.current) return;
+      const submittedDraft = activeDraft.current;
       slashCommandBusyRef.current = true;
       try {
         const handled = await onRunSlashCommand?.(command.name, args);
-        if (handled) clearAfterSendSuccess();
+        if (handled) clearAfterSendSuccess(submittedDraft);
       } finally {
         slashCommandBusyRef.current = false;
       }
     },
-    [clearAfterSendSuccess, onRunSlashCommand],
+    [clearAfterSendSuccess, onRunSlashCommand, setDraft],
   );
 
   const handleSendMessage = useCallback(
@@ -1152,6 +1183,7 @@ const MessageComposer = memo(function MessageComposer(
         return;
       }
 
+      const submittedDraft = activeDraft.current;
       let imageDataUrls: string[] = [];
       try {
         imageDataUrls = await Promise.all(
@@ -1177,7 +1209,7 @@ const MessageComposer = memo(function MessageComposer(
         return;
       }
 
-      clearAfterSendSuccess();
+      clearAfterSendSuccess(submittedDraft);
       if (trigger === "textarea-enter" || trigger === "send-button") {
         focusComposerInput();
       }
@@ -1203,6 +1235,7 @@ const MessageComposer = memo(function MessageComposer(
         return;
       }
 
+      const submittedDraft = activeDraft.current;
       let imageDataUrls: string[] = [];
       try {
         imageDataUrls = await Promise.all(
@@ -1220,7 +1253,7 @@ const MessageComposer = memo(function MessageComposer(
         return;
       }
 
-      clearAfterSendSuccess();
+      clearAfterSendSuccess(submittedDraft);
       if (trigger === "textarea-enter" || trigger === "send-button") {
         focusComposerInput();
       }
@@ -1246,7 +1279,7 @@ const MessageComposer = memo(function MessageComposer(
             index: history.length - 1,
             draftBeforeNavigation: draft,
           });
-          setDraft(nextDraft);
+          displayDraft(nextDraft);
           setCursorPosition(nextDraft.length);
           return;
         }
@@ -1258,7 +1291,7 @@ const MessageComposer = memo(function MessageComposer(
             ...current,
             index: nextIndex,
           }));
-          setDraft(nextDraft);
+          displayDraft(nextDraft);
           setCursorPosition(nextDraft.length);
         }
         return;
@@ -1275,7 +1308,7 @@ const MessageComposer = memo(function MessageComposer(
           ...current,
           index: nextIndex,
         }));
-        setDraft(nextDraft);
+        displayDraft(nextDraft);
         setCursorPosition(nextDraft.length);
         return;
       }
@@ -1285,7 +1318,7 @@ const MessageComposer = memo(function MessageComposer(
         index: null,
         draftBeforeNavigation: "",
       });
-      setDraft(restoredDraft);
+      displayDraft(restoredDraft);
       setCursorPosition(restoredDraft.length);
     },
     [draft, history, historyNavigation],
