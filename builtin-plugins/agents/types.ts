@@ -22,6 +22,10 @@ const HOME_ID = /^[A-Za-z0-9_-]{1,40}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Never set for an agent: moving HOME moves every tool the agent runs. */
 const RESERVED_ENV = new Set(["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"]);
+/** How long an agent home's process may sit unused when it sets nothing. */
+export const DEFAULT_AGENT_IDLE_MINUTES = 10;
+/** The longest idle time a home may set: a week. */
+export const MAX_AGENT_IDLE_MINUTES = 7 * 24 * 60;
 
 /**
  * An agent home the user added, as a Codex home is added: an agent type
@@ -51,6 +55,12 @@ export interface AgentHomeSetting {
    * applied again each time its process starts. Never a credential.
    */
   authMethod?: string;
+  /**
+   * Minutes the home's process may go unused before Codex Deck stops it
+   * (closing its open sessions); 0 keeps it running. Unset is
+   * `DEFAULT_AGENT_IDLE_MINUTES`.
+   */
+  idleMinutes?: number;
 }
 
 export interface AgentsSettings {
@@ -392,6 +402,20 @@ function parseHomeEnv(value: unknown, what: string): string {
   return name;
 }
 
+function parseIdleMinutes(value: unknown, label: string): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > MAX_AGENT_IDLE_MINUTES
+  )
+    fail(
+      `${label}: the idle time is whole minutes from 0 to ${MAX_AGENT_IDLE_MINUTES}.`,
+    );
+  return value;
+}
+
 /** The name of an agent type, for labels and errors. */
 export function agentTypeName(type: string): string {
   return type === CUSTOM_AGENT_TYPE
@@ -433,6 +457,7 @@ export function parseAgentsSettings(input: unknown): AgentsSettings {
     if (path && !isHomePath(path))
       fail(`${label}: the folder must be an absolute path.`);
     const authMethod = text(value.authMethod, `${label} sign-in method`);
+    const idleMinutes = parseIdleMinutes(value.idleMinutes, label);
     return {
       id,
       label,
@@ -443,6 +468,7 @@ export function parseAgentsSettings(input: unknown): AgentsSettings {
       args: custom ? textList(value.args, `${label} arguments`) : [],
       homeEnv: custom ? homeEnv : "",
       ...(authMethod ? { authMethod } : {}),
+      ...(idleMinutes !== undefined ? { idleMinutes } : {}),
     };
   });
   return { homes };
@@ -463,6 +489,8 @@ export interface AgentLaunchSpec {
   defaultHome: string | null;
   install: string | null;
   authMethod: string | null;
+  /** The home's idle time; null when it sets none (the default applies). */
+  idleMinutes: number | null;
 }
 
 /** Every agent home with its type's command filled in. */
@@ -485,6 +513,7 @@ export function agentLaunchSpecs(settings: AgentsSettings): AgentLaunchSpec[] {
       defaultHome: entry?.defaultHome ?? null,
       install: entry?.install ?? null,
       authMethod: home.authMethod || null,
+      idleMinutes: home.idleMinutes ?? null,
     };
   });
 }

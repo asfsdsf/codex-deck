@@ -4,6 +4,7 @@ import {
 } from "./llm-provider-settings";
 import {
   AgentEnvironmentSettings,
+  AgentIdleSettings,
   AgentSettings,
 } from "../../builtin-plugins/agents/agent-settings";
 import {
@@ -112,8 +113,8 @@ interface ConfigModalProps {
   onClose: () => void;
   /**
    * The selected home or provider. An additional Codex home's own settings,
-   * a chat provider's proxy and an agent home's environment get a tab of
-   * their own; the main home's settings are all Main settings.
+   * a chat provider's proxy and an agent home's idle stop and environment
+   * get a tab of their own; the main home's settings are all Main settings.
    */
   currentCodexHome?: import("@codex-deck/api").CodexHomeDescriptor | null;
   onApplied: (
@@ -139,6 +140,7 @@ type ConfigSection =
   | "home-translation"
   | "home-proxy"
   | "provider-proxy"
+  | "agent-general"
   | "agent-env"
   | `plugin:${string}`;
 
@@ -339,8 +341,8 @@ export default function ConfigModal(props: ConfigModalProps) {
   const homeHasOverrides = Boolean(
     currentCodexHome && !currentCodexHome.kind && !currentCodexHome.isMain,
   );
-  // A chat provider's proxy and an agent home's environment are its own
-  // settings, each saved with its own button.
+  // A chat provider's proxy and an agent home's idle stop and environment
+  // are its own settings, each saved with its own button.
   const providerHome =
     currentCodexHome?.kind === "llm" ? currentCodexHome : null;
   const agentHome =
@@ -371,7 +373,10 @@ export default function ConfigModal(props: ConfigModalProps) {
   const homeSections: typeof SECTIONS = providerHome
     ? [{ id: "provider-proxy", label: "Proxy", icon: Network }]
     : agentHome
-      ? [{ id: "agent-env", label: "Environment", icon: SlidersHorizontal }]
+      ? [
+          { id: "agent-general", label: "General", icon: ServerCog },
+          { id: "agent-env", label: "Environment", icon: SlidersHorizontal },
+        ]
       : homeHasOverrides
         ? [
             ...HOME_OVERRIDE_SECTIONS,
@@ -1232,6 +1237,16 @@ export default function ConfigModal(props: ConfigModalProps) {
                       key={providerHome.id}
                       provider={providerHome}
                       onSaved={props.onProviderSaved}
+                    />
+                  </div>
+                ) : null}
+
+                {activeSection === "agent-general" && agentHome ? (
+                  <div>
+                    <AgentIdleSettings
+                      key={agentHome.id}
+                      agentId={agentHome.agentId!}
+                      onSaved={props.onAgentsSaved}
                     />
                   </div>
                 ) : null}

@@ -3,8 +3,9 @@
  *
  * One process per agent and home serves every session of that pair (ACP
  * multiplexes sessions on one connection). A process starts on first use
- * and stops after it has been idle for a while; settings that change how it
- * starts stop it once no turn is running.
+ * and stops after it has been idle for the time its home sets (ten minutes
+ * unless set); settings that change how it starts stop it once no turn is
+ * running.
  *
  * Nothing here is written to disk. An open session's messages are what the
  * agent sent since it was opened (on `session/load`, its whole history),
@@ -58,6 +59,7 @@ import {
   type AgentSessionView,
   type AgentSessionsWatch,
   type AgentsSettings,
+  DEFAULT_AGENT_IDLE_MINUTES,
 } from "./types";
 
 export interface AgentsRuntimeOptions {
@@ -67,7 +69,10 @@ export interface AgentsRuntimeOptions {
   /** Codex Deck's version, sent in `initialize`. */
   clientVersion?: string;
   log?: (level: "info" | "warn" | "error", message: string) => void;
-  /** Stop an agent process nobody has used for this long. */
+  /**
+   * Stop an agent process nobody has used for this long, when its home sets
+   * no idle time of its own.
+   */
   idleMs?: number;
   /** `initialize` and sign-in may wait for an npx download or a browser. */
   startTimeoutMs?: number;
@@ -87,7 +92,7 @@ export interface AgentTurnEnd {
 
 type AcpImage = { data: string; mimeType: string };
 
-const DEFAULT_IDLE_MS = 10 * 60_000;
+const DEFAULT_IDLE_MS = DEFAULT_AGENT_IDLE_MINUTES * 60_000;
 // Listed sessions whose folder is remembered for the Files and Git panes.
 const MAX_LISTED_CWDS = 5000;
 const DEFAULT_START_TIMEOUT_MS = 120_000;
@@ -111,11 +116,26 @@ interface Launch {
   args: string[];
   env: NodeJS.ProcessEnv;
   fingerprint: string;
+  /**
+   * How long the process may go unused; null keeps it running. Not part of
+   * the fingerprint: changing it never restarts the agent.
+   */
+  idleMs: number | null;
 }
 
 /** Open here: loading, idle or running, not closed (Stop, or its agent stopped). */
 function isHeld(session: LiveSession): boolean {
   return session.status !== "closed" && session.status !== "error";
+}
+
+/** "10 minutes", "1 minute", or seconds below a minute (tests). */
+function idleText(ms: number): string {
+  if (ms < 60_000) {
+    const seconds = Math.max(1, Math.round(ms / 1000));
+    return `${seconds} second${seconds === 1 ? "" : "s"}`;
+  }
+  const minutes = Math.round(ms / 60_000);
+  return `${minutes} minute${minutes === 1 ? "" : "s"}`;
 }
 
 function invalid(message: string): PluginError {
@@ -474,14 +494,20 @@ class AgentProcess {
   info: AcpInitializeResponse | null = null;
   lastUsed = Date.now();
   stale = false;
+  /** Its home's idle time as last read (null: never stopped for idling). */
+  idleMs: number | null;
   private starting: Promise<void> | null = null;
+  /** Requests sent and not answered yet. */
+  private inFlight = 0;
   /** Updates for sessions not open yet (they arrive around `session/new`). */
   readonly buffered = new Map<string, AcpSessionUpdate[]>();
 
   constructor(
     readonly launch: Launch,
     private readonly owner: AgentsRuntime,
-  ) {}
+  ) {
+    this.idleMs = launch.idleMs;
+  }
 
   get running(): boolean {
     return !!this.connection?.alive && !!this.info;
@@ -489,6 +515,14 @@ class AgentProcess {
 
   get isStarting(): boolean {
     return this.starting !== null;
+  }
+
+  /**
+   * Starting, or waiting for an answer (a sign-in or a session load can
+   * take minutes): in use, however short its home's idle time.
+   */
+  get busy(): boolean {
+    return this.starting !== null || this.inFlight > 0;
   }
 
   get canList(): boolean {
@@ -531,6 +565,8 @@ class AgentProcess {
     if (this.running) return Promise.resolve();
     this.starting ??= this.start().finally(() => {
       this.starting = null;
+      // Idle time counts from when the start ended.
+      this.lastUsed = Date.now();
     });
     return this.starting;
   }
@@ -604,10 +640,14 @@ class AgentProcess {
   ): Promise<T> {
     await this.ensure();
     this.lastUsed = Date.now();
+    this.inFlight++;
     try {
       return await this.connection!.request<T>(method, params, timeoutMs);
     } catch (error) {
       throw toPluginError(error, this.launch.name);
+    } finally {
+      this.inFlight--;
+      this.lastUsed = Date.now();
     }
   }
 
@@ -662,6 +702,7 @@ export class AgentsRuntime {
     }
   >();
   private readonly reaper: ReturnType<typeof setInterval>;
+  private reaping = false;
   private disposed = false;
 
   constructor(private readonly options: AgentsRuntimeOptions) {
@@ -670,7 +711,13 @@ export class AgentsRuntime {
     this.openTimeoutMs = options.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS;
     this.idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
     this.reaper = setInterval(
-      () => this.reapIdle(),
+      () =>
+        void this.reapIdle().catch((error: unknown) =>
+          this.log(
+            "warn",
+            `Stopping idle agents failed: ${describeError(error)}`,
+          ),
+        ),
       Math.min(60_000, this.idleMs),
     );
     this.reaper.unref?.();
@@ -748,7 +795,14 @@ export class AgentsRuntime {
         spec.homeEnv,
         homePath,
       ]),
+      idleMs: this.idleLimit(spec.idleMinutes),
     };
+  }
+
+  /** A home's idle time in ms (null: never), the default when it sets none. */
+  private idleLimit(minutes: number | null): number | null {
+    if (minutes === null) return this.idleMs;
+    return minutes === 0 ? null : minutes * 60_000;
   }
 
   private async process(agentId: string): Promise<AgentProcess> {
@@ -763,6 +817,7 @@ export class AgentsRuntime {
     });
     const current = this.processes.get(id);
     if (current && current.launch.fingerprint === launch.fingerprint) {
+      current.idleMs = launch.idleMs;
       await this.ensureStarted(current);
       return current;
     }
@@ -1647,14 +1702,17 @@ export class AgentsRuntime {
   /** Settings changed: agents that would start differently restart. */
   async settingsChanged(): Promise<void> {
     for (const agent of [...this.processes.values()]) {
-      let fingerprint: string | null = null;
+      let launch: Launch | null = null;
       try {
-        fingerprint = (await this.resolveLaunch(agent.launch.agentId))
-          .fingerprint;
+        launch = await this.resolveLaunch(agent.launch.agentId);
       } catch {
-        fingerprint = null;
+        launch = null;
       }
-      if (fingerprint === agent.launch.fingerprint) continue;
+      // A new idle time applies to the running process as it is.
+      if (launch?.fingerprint === agent.launch.fingerprint) {
+        agent.idleMs = launch.idleMs;
+        continue;
+      }
       agent.stale = true;
       if (!this.hasRunningTurn(agent))
         this.stopProcess(agent, "Its settings changed.");
@@ -1817,16 +1875,36 @@ export class AgentsRuntime {
     agent.stop();
   }
 
-  private reapIdle(): void {
-    const now = Date.now();
-    for (const agent of [...this.processes.values()]) {
-      if (this.hasRunningTurn(agent)) continue;
-      let lastUsed = agent.lastUsed;
-      for (const session of this.sessions.values())
-        if (session.process === agent)
-          lastUsed = Math.max(lastUsed, session.lastUsed);
-      if (now - lastUsed >= this.idleMs)
-        this.stopProcess(agent, "It was idle.");
+  private async reapIdle(): Promise<void> {
+    if (this.reaping || this.processes.size === 0) return;
+    this.reaping = true;
+    try {
+      // Another Codex Deck process may have changed a home's idle time, so
+      // it is read again; a process keeps the one it had if reading fails.
+      const settings = await Promise.resolve()
+        .then(() => this.options.settings())
+        .catch(() => null);
+      if (this.disposed) return;
+      if (settings)
+        for (const spec of agentLaunchSpecs(settings)) {
+          const agent = this.processes.get(spec.id);
+          if (agent) agent.idleMs = this.idleLimit(spec.idleMinutes);
+        }
+      const now = Date.now();
+      for (const agent of [...this.processes.values()]) {
+        if (agent.idleMs === null || agent.busy || this.hasRunningTurn(agent))
+          continue;
+        let lastUsed = agent.lastUsed;
+        for (const session of this.sessions.values())
+          if (session.process === agent)
+            lastUsed = Math.max(lastUsed, session.lastUsed);
+        if (now - lastUsed < agent.idleMs) continue;
+        const reason = `It was idle for ${idleText(agent.idleMs)}.`;
+        this.log("info", `${agent.launch.name} stopped: ${reason}`);
+        this.stopProcess(agent, reason);
+      }
+    } finally {
+      this.reaping = false;
     }
   }
 

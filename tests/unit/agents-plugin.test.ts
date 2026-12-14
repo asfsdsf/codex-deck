@@ -29,6 +29,7 @@ import {
 } from "../../builtin-plugins/agents/transcript";
 import {
   AGENTS_PLUGIN_ID,
+  MAX_AGENT_IDLE_MINUTES,
   agentLaunchSpecs,
   parseAgentsSettings,
   parseSessionKey,
@@ -184,6 +185,33 @@ describe("Agents settings", () => {
       args: ["acp"],
       homeEnv: "MINE_HOME",
     });
+  });
+
+  test("an agent home's idle time is whole minutes, 0 for never", () => {
+    const parsed = parseAgentsSettings({
+      homes: [
+        { id: "a", type: "claude", idleMinutes: 30 },
+        { id: "b", type: "claude", idleMinutes: 0 },
+        { id: "c", type: "claude" },
+      ],
+    });
+    assert.deepEqual(
+      parsed.homes.map((home) => home.idleMinutes),
+      [30, 0, undefined],
+    );
+    assert.ok(!("idleMinutes" in parsed.homes[2]!));
+    assert.deepEqual(
+      agentLaunchSpecs(parsed).map((spec) => spec.idleMinutes),
+      [30, 0, null],
+    );
+    for (const idleMinutes of [-1, 1.5, "10", MAX_AGENT_IDLE_MINUTES + 1])
+      assert.throws(
+        () =>
+          parseAgentsSettings({
+            homes: [{ id: "x", type: "claude", idleMinutes }],
+          }),
+        /idle time is whole minutes/,
+      );
   });
 
   test("session keys round-trip ids with slashes", () => {
@@ -534,6 +562,50 @@ describe("Agents runtime with a mock ACP agent", () => {
 
     runtime.dispose();
     assert.equal(runtime.runStatus("mock-a").state, "down");
+  });
+
+  test("each agent home stops after its own idle time", async () => {
+    const home = (id: string, idleMinutes?: number) => ({
+      ...settings.homes.find((item) => item.id === "mock-a")!,
+      id,
+      label: id,
+      ...(idleMinutes !== undefined ? { idleMinutes } : {}),
+    });
+    let own: AgentsSettings = {
+      homes: [home("default"), home("longer", 5), home("never", 0)],
+    };
+    const logs: string[] = [];
+    // The default idle time is short here; homes that set one keep theirs.
+    const runtime = new AgentsRuntime({
+      settings: async () => own,
+      clientVersion: "test",
+      startTimeoutMs: 15_000,
+      idleMs: 150,
+      log: (_level, message) => logs.push(message),
+    });
+    runtimes.push(runtime);
+    const state = (id: string) => runtime.runStatus(id).state;
+    const waitFor = async (done: () => boolean) => {
+      for (let i = 0; i < 300 && !done(); i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.ok(done());
+    };
+    await Promise.all(
+      ["default", "longer", "never"].map((id) => runtime.connect(id)),
+    );
+    await waitFor(() => state("default") === "down");
+    assert.match(logs.join("\n"), /default stopped: It was idle for 1 second/);
+    // Several reaper ticks later the others still run.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(state("longer"), "up");
+    assert.equal(state("never"), "up");
+
+    // A change saved by another process applies on the next tick, without
+    // a restart: "longer" goes back to the default and stops.
+    own = { homes: [home("default"), home("longer"), home("never", 0)] };
+    await waitFor(() => state("longer") === "down");
+    assert.equal(state("never"), "up");
+    runtime.dispose();
   });
 
   test("run status tells an agent that is up from one that opens sessions", async () => {

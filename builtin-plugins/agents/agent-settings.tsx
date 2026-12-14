@@ -16,6 +16,8 @@ import { AGENT_CATALOG, catalogEntry } from "./catalog";
 import { loadAgentsState, saveAgentsSettings } from "./store";
 import {
   CUSTOM_AGENT_TYPE,
+  DEFAULT_AGENT_IDLE_MINUTES,
+  MAX_AGENT_IDLE_MINUTES,
   type AgentDescriptor,
   type AgentHomeSetting,
   type AgentsSettings,
@@ -132,6 +134,10 @@ function AgentHomeForm({
       // The remembered sign-in method stays while the type stays.
       ...(existing?.authMethod && existing.type === draft.type
         ? { authMethod: existing.authMethod }
+        : {}),
+      // Set in Settings › Current agent home › General.
+      ...(existing?.idleMinutes !== undefined
+        ? { idleMinutes: existing.idleMinutes }
         : {}),
     };
     try {
@@ -406,6 +412,158 @@ function SavedAgentHome({
         </p>
       )}
     </div>
+  );
+}
+
+function idleText(minutes: number | undefined): string {
+  return String(minutes ?? DEFAULT_AGENT_IDLE_MINUTES);
+}
+
+/** The minutes typed, or null when they are not a valid idle time. */
+function parseIdleText(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const minutes = Number(trimmed);
+  return minutes <= MAX_AGENT_IDLE_MINUTES ? minutes : null;
+}
+
+/**
+ * Settings › Current agent home › General: how long the home's agent
+ * process may go unused before Codex Deck stops it. Read again by every
+ * Codex Deck process each minute, so a change applies to a running agent
+ * without restarting it.
+ */
+export function AgentIdleSettings({
+  agentId,
+  onSaved,
+}: {
+  agentId: string;
+  onSaved?: () => void;
+}) {
+  const [home, setHome] = useState<AgentHomeSetting | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    let active = true;
+    loadAgentsState().then(
+      (loaded) => {
+        if (!active) return;
+        const found =
+          loaded.settings.homes.find((item) => item.id === agentId) ?? null;
+        setHome(found);
+        setText(idleText(found?.idleMinutes));
+        if (!found) setLoadError("This agent home is no longer saved.");
+      },
+      (failure: unknown) => {
+        if (active) setLoadError(errorText(failure));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [agentId]);
+  const savedText = idleText(home?.idleMinutes);
+  const minutes = parseIdleText(text);
+  const unsaved = useUnsavedChangesGuard(
+    !saving && !!home && text.trim() !== savedText,
+  );
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (minutes === null) {
+      setError(
+        `Give whole minutes from 0 to ${MAX_AGENT_IDLE_MINUTES} (0 keeps it running).`,
+      );
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setSaved(false);
+    try {
+      const current = (await loadAgentsState()).settings;
+      if (!current.homes.some((item) => item.id === agentId))
+        throw new Error("This agent home is no longer saved.");
+      const next = await saveAgentsSettings({
+        homes: current.homes.map((item) =>
+          item.id === agentId ? { ...item, idleMinutes: minutes } : item,
+        ),
+      });
+      const updated =
+        next.settings.homes.find((item) => item.id === agentId) ?? null;
+      setHome(updated);
+      setText(idleText(updated?.idleMinutes ?? minutes));
+      setSaved(true);
+      onSaved?.();
+    } catch (saveError) {
+      setError(errorText(saveError));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <>
+      <SectionHeader
+        title="Idle stop"
+        badge={<StatusBadge tone="live">Applies now</StatusBadge>}
+      />
+      {!home ? (
+        <p className="py-5 text-xs text-zinc-400">
+          {loadError ?? "Loading the agent home…"}
+        </p>
+      ) : (
+        <form onSubmit={save} className="space-y-3 py-5">
+          <fieldset disabled={saving} className="min-w-0">
+            <Field label="Stop the agent after this many idle minutes">
+              <input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={MAX_AGENT_IDLE_MINUTES}
+                step={1}
+                required
+                value={text}
+                onChange={(event) => {
+                  setText(event.target.value);
+                  setSaved(false);
+                  setError("");
+                }}
+                className={`${INPUT_CLASS} max-w-[10rem]`}
+              />
+            </Field>
+            <p className="mt-2 text-xs leading-5 text-zinc-500">
+              Codex Deck stops {home.label} when no page has shown or used any
+              of its sessions for this long, but never during a running turn.
+              Its open sessions close, and a page that shows one again opens it
+              again. 0 keeps the agent running until Codex Deck stops. The
+              default is {DEFAULT_AGENT_IDLE_MINUTES} minutes.
+            </p>
+          </fieldset>
+          {error && (
+            <p role="alert" className="text-xs text-red-300">
+              {error}
+            </p>
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={saving || text.trim() === savedText}
+              className={`${SETTINGS_BUTTON} inline-flex items-center gap-1.5`}
+            >
+              <Save size={14} />
+              {saving ? "Saving..." : "Save idle stop"}
+            </button>
+            {saved && (
+              <span role="status" className="text-xs text-zinc-400">
+                Saved.
+              </span>
+            )}
+          </div>
+          {unsaved.dialog}
+        </form>
+      )}
+    </>
   );
 }
 

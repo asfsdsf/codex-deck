@@ -25,6 +25,12 @@ has an ID, a label, a type and, where the type allows, a directory:
 - **Custom** takes any command that speaks ACP, its arguments, and
   optionally the variable that selects its home.
 
+Every agent home may set how long its process may sit unused before Codex
+Deck stops it: Settings › Current agent home › General, while that home is
+selected (`AgentIdleSettings`). It is saved as `idleMinutes` (whole minutes,
+0 to 10080); 0 keeps the process running, and a home without it uses ten
+minutes.
+
 Every agent home may add environment variables: Settings › Current agent
 home › Environment, while that home is selected (`AgentEnvironmentSettings`).
 `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` set there are the home's proxy;
@@ -143,7 +149,7 @@ itself (an app-server thread, Codex settings) or a call ACP does not have.
 | Toolbar                                            | Plan, model, reasoning effort, permissions (custom values allowed), context meter, compact layout                                                         | Same, with the agent's permission option or modes (plus Full Access approved by Codex Deck when it has none) in the permissions slot, choices only; meter once the agent reports usage                                     |
 | Page slash commands                                | `/model`, `/plan`, `/collab`, `/status`, `/new`, `/pwd`, `/copy`, `/diff` and Codex-only ones                                                             | The listed ones, unless the agent has a command of that name                                                                                                                                                               |
 | Right pane                                         | Files, Git (with Session tab), Hooks, Skills, Process, Tasks, Changes                                                                                     | Files, Git (with Session tab), Changes and plugins that serve agent homes (Outline); the others read Codex's threads or settings                                                                                           |
-| Settings                                           | Main settings and Current home settings                                                                                                                   | Main settings (agent homes: type, folder) and Current agent home (environment)                                                                                                                                             |
+| Settings                                           | Main settings and Current home settings                                                                                                                   | Main settings (agent homes: type, folder) and Current agent home (idle stop, environment)                                                                                                                                  |
 | Remote mode                                        | Yes                                                                                                                                                       | Same: tried with the standalone remote server (PGlite) and a CLI connected to it (sessions, Steer, Git pane, translation, idle long polls); plugin service calls name their wait (`waitMs`) so the relay allows long polls |
 
 ## Sessions and history
@@ -180,8 +186,12 @@ Codex Deck process, whatever Codex home a page shows; browsers call the
 service on the main home (`codexHome=main`). The process starts on first use
 (`initialize`; Codex Deck offers no file-system or terminal methods, so
 agents use their own tools), serves every session of that home, and stops
-after ten idle minutes. Settings that change how it starts restart it once
-no turn runs.
+when it has been idle for its home's `idleMinutes` (ten unless set; never at
+0), never during a running turn. Any use counts, including a page's `watch`
+long poll on one of its sessions. The reaper reads the setting again each
+minute, so a change made in any Codex Deck process applies to a running
+agent without restarting it. Settings that change how it starts restart it
+once no turn runs.
 
 - **Run status.** A button left of the home picker shows whether the selected
   agent home can be used. Green: its process runs and the last session it was
