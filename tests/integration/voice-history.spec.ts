@@ -58,11 +58,12 @@ test("saved voice history reopens without media and keeps its pagination snapsho
   await ui.selectSession("Review the launch checklist");
   await page.reload();
   await ui.selectSession("Review the launch checklist");
-  await page.getByText("Saved voice history", { exact: true }).click();
+  await page.getByText("Voice history", { exact: true }).click();
+  // Each line reads "You said: …" to screen readers.
   await expect(
-    page.getByText("Update the labels", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Load more voice history" }).click();
+    page.getByRole("list", { name: "Voice history transcript" }),
+  ).toContainText("Update the labels");
+  await page.getByRole("button", { name: "Load more", exact: true }).click();
   await expect(page.getByText("Steered a turn", { exact: true })).toBeVisible();
   await expect(
     page.getByText("Saved when voice ended", { exact: true }),

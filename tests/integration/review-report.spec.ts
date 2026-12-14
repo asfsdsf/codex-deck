@@ -125,8 +125,13 @@ for (const theme of ["dark", "light"] as const) {
         await route.fulfill({ response });
       });
       await final.locator('a[href$="#L2"]').click();
+      await expect(sourceLine).toBeVisible();
+      // A linked file opens with the tree panel closed.
+      await page
+        .getByRole("button", { name: "File tree panel", exact: true })
+        .click();
       await expect(
-        page.getByRole("button", { name: "src", exact: true }),
+        page.getByRole("treeitem", { name: "src", exact: true }),
       ).toBeVisible();
       await expect(sourceLine).toBeVisible();
     });

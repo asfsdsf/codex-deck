@@ -201,7 +201,7 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
   ).toHaveCount(0);
 
   await pane.getByRole("button", { name: "Collapse right sidebar" }).click();
-  await page.getByRole("button", { name: "Collapse left pane" }).click();
+  await ui.collapseLeftPane();
   const draft = page.getByPlaceholder("Ask Codex anything...");
   await draft.fill("/plugins");
   await draft.press("Enter");

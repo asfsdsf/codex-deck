@@ -211,7 +211,7 @@ test("mobile answer controls support both themes, clipboard fallback, and retrie
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await ui.selectSession("Review the launch checklist");
-  await page.getByRole("button", { name: "Collapse left pane" }).click();
+  await ui.collapseLeftPane();
   const actions = page.getByRole("group", { name: "Completed task actions" });
   const copy = actions.getByRole("button", {
     name: "Copy entire answer",

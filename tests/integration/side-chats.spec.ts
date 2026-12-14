@@ -62,7 +62,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     const ui = new CodexDeckPage(page);
     await ui.goto(app.baseURL);
     await ui.selectSession("Review the launch checklist");
-    await page.getByRole("button", { name: "Collapse left pane" }).click();
+    await ui.collapseLeftPane();
     await expect(page.locator("html")).toHaveAttribute(
       "data-theme",
       colorScheme,

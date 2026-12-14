@@ -7,12 +7,10 @@ function escapeRegExp(value: string): string {
 export class CodexDeckPage {
   readonly page: Page;
   readonly rightPane: Locator;
-  readonly paneModeSelect: Locator;
 
   constructor(page: Page) {
     this.page = page;
     this.rightPane = page.locator("aside").last();
-    this.paneModeSelect = this.rightPane.locator("select").first();
   }
 
   async goto(baseURL: string): Promise<void> {
@@ -57,7 +55,8 @@ export class CodexDeckPage {
       .getByRole("button", { name: "New session", exact: true })
       .click();
     await this.page
-      .getByRole("textbox", { name: "Project path", exact: true })
+      // The path field suggests known projects as you type.
+      .getByRole("combobox", { name: "Project path", exact: true })
       .fill(projectPath);
     await this.page
       .getByRole("button", { name: "Create session", exact: true })
@@ -74,6 +73,38 @@ export class CodexDeckPage {
         name: new RegExp(escapeRegExp(promptSnippet), "i"),
       })
       .click();
+  }
+
+  /**
+   * Leaves the left pane collapsed to its rail. On a phone, picking a session
+   * already closes it, so its Collapse button may be gone.
+   */
+  async collapseLeftPane(): Promise<void> {
+    const collapse = this.page.getByRole("button", {
+      name: "Collapse left pane",
+      exact: true,
+    });
+    if (await collapse.isVisible()) await collapse.click();
+    await expect(this.page.locator(".pane-left")).toHaveAttribute(
+      "aria-label",
+      "Collapsed left pane",
+    );
+  }
+
+  /**
+   * Shrinks a loaded page to phone width and shows its right pane. The phone
+   * layout folds the right pane away, and a page opened at desktop width
+   * keeps its left pane open over the rest.
+   */
+  async showRightPaneAtPhoneWidth(): Promise<void> {
+    await this.page.setViewportSize({ width: 390, height: 844 });
+    await this.collapseLeftPane();
+    const expand = this.page.getByRole("button", {
+      name: "Expand right pane",
+      exact: true,
+    });
+    if (await expand.isVisible()) await expand.click();
+    await expect(this.page.locator(".pane-right")).toBeInViewport();
   }
 
   async requestDeleteSession(sessionId: string): Promise<void> {
@@ -146,31 +177,27 @@ export class CodexDeckPage {
       .fill(query);
   }
 
-  async chooseRightPaneMode(label: string): Promise<void> {
+  /** Opens the right pane on a tool from its Start tab ("files", "git", …). */
+  async openRightPaneTool(entry: string): Promise<void> {
     const expandRightPaneButton = this.page.getByRole("button", {
       name: "Expand right pane",
+      exact: true,
     });
     if (await expandRightPaneButton.isVisible().catch(() => false)) {
       await expandRightPaneButton.click();
     }
 
-    await expect(this.paneModeSelect).toBeVisible();
-    await this.paneModeSelect.selectOption({ label });
+    await this.page
+      .locator(".pane-right")
+      .locator(`[data-right-pane-guide-entry="${entry}"]`)
+      .click();
   }
 
   async openProjectDirectory(name: string): Promise<void> {
-    await this.rightPane
-      .getByRole("button", {
-        name: new RegExp(`^${escapeRegExp(name)}$`),
-      })
-      .click();
+    await this.rightPane.getByRole("treeitem", { name, exact: true }).click();
   }
 
   async openProjectFile(name: string): Promise<void> {
-    await this.rightPane
-      .getByRole("button", {
-        name: new RegExp(`^${escapeRegExp(name)}(?:\\s|$)`),
-      })
-      .click();
+    await this.rightPane.getByRole("treeitem", { name, exact: true }).click();
   }
 }

@@ -226,7 +226,7 @@ test("a delayed background refresh preserves edits and their saved revision", as
   ).toContain("port = 14002");
 });
 
-test("reopening settings preserves unsaved forms and blank home rows", async ({
+test("closing settings asks before dropping unsaved forms and keeps blank home rows", async ({
   page,
   app,
 }) => {
@@ -237,23 +237,43 @@ test("reopening settings preserves unsaved forms and blank home rows", async ({
     exact: true,
   });
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const discardPrompt = page.getByRole("dialog", {
+    name: "Discard unsaved changes?",
+    exact: true,
+  });
+  const close = settings.getByRole("button", { name: "Close settings" });
   await open.click();
   const port = settings.getByLabel("Port", { exact: false });
   await expect(port).toBeVisible();
   await port.fill("14500");
-  await settings.getByRole("button", { name: "Close settings" }).click();
-  await open.click();
-  await expect(port).toHaveValue("14500");
-  await settings
-    .getByRole("button", { name: "Reload settings", exact: true })
+
+  // Keep editing leaves the form as it was.
+  await close.click();
+  await discardPrompt
+    .getByRole("button", { name: "Keep editing", exact: true })
     .click();
+  await expect(discardPrompt).toBeHidden();
+  await expect(port).toHaveValue("14500");
+
+  // Discard closes, and the next opening starts from the saved settings.
+  await close.click();
+  await discardPrompt
+    .getByRole("button", { name: "Discard", exact: true })
+    .click();
+  await expect(settings).toBeHidden();
+  await open.click();
   await expect(port).toHaveValue("");
+
+  // A blank home row is not a change to ask about, and it is still there
+  // when settings open again.
   await settings
     .getByRole("button", { name: "Codex homes", exact: true })
     .click();
   await settings.getByRole("button", { name: "Add home", exact: true }).click();
   await expect(settings.getByLabel("Home ID", { exact: true })).toBeVisible();
-  await settings.getByRole("button", { name: "Close settings" }).click();
+  await close.click();
+  await expect(settings).toBeHidden();
+  await expect(discardPrompt).toHaveCount(0);
   await open.click();
   await settings
     .getByRole("button", { name: "Codex homes", exact: true })

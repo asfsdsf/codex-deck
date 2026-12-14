@@ -82,8 +82,7 @@ test("More browses plugins and prepares an unsent pane-specific draft", async ({
     dialog.getByRole("searchbox", { name: "Search Deck plugins" }),
   ).toBeVisible();
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Expand right pane" }).click();
+  await ui.showRightPaneAtPhoneWidth();
   await page.getByRole("button", { name: "More right pane options" }).click();
   await expect(
     page.getByRole("menuitem", { name: "Create your plugin" }),

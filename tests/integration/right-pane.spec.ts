@@ -241,7 +241,7 @@ test("narrow panes keep header buttons and upload actions inside the pane", asyn
   await page
     .getByRole("button", { name: "Expand right pane", exact: true })
     .click();
-  await page.setViewportSize({ width: 390, height: 844 });
+  await ui.showRightPaneAtPhoneWidth();
   const pane = page.locator(".pane-right");
   await pane.locator('[data-right-pane-guide-entry="files"]').click();
   for (const label of [

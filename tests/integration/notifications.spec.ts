@@ -32,8 +32,13 @@ test("a device can opt in, save choices, reload, and opt out", async ({
 }) => {
   // Use the real service worker and plugin, with a local stand-in for the push provider.
   await page.addInitScript(() => {
+    // Start from "not asked yet": headless browsers deny by default.
+    let permission: NotificationPermission = "default";
+    Object.defineProperty(Notification, "permission", {
+      get: () => permission,
+    });
     Object.defineProperty(Notification, "requestPermission", {
-      value: async () => "granted",
+      value: async () => (permission = "granted"),
     });
     const sub = {
       endpoint: "https://fcm.googleapis.com/fcm/send/fixture",

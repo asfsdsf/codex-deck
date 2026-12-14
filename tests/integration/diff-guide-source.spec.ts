@@ -50,7 +50,7 @@ async function open(page: Page, app: IntegrationAppFixture) {
   await ui.goto(app.baseURL);
   // Finish home selection before opening a viewer keyed to that home.
   await expect(
-    page.getByRole("combobox", { name: "Codex home" }),
+    page.getByRole("button", { name: /^Codex home:/ }),
   ).toBeEnabled();
   await ui.selectSession("Review the launch checklist");
   await page.getByRole("button", { name: "Diff guide", exact: true }).click();

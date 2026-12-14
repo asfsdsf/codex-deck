@@ -22,7 +22,8 @@ export async function mockStreamingTranslations(page: Page) {
     "**/codex-deck.translation/routes/translations/**",
     async (route) => {
       const url = new URL(route.request().url());
-      const id = url.pathname.split("/")[3];
+      const segments = url.pathname.split("/");
+      const id = segments[segments.indexOf("translations") + 1];
       const text = sources[Number(id)];
       if (url.pathname.endsWith("/stream")) {
         await route.fulfill({

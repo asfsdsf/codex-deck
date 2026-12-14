@@ -60,8 +60,7 @@ for (const theme of ["dark", "light"] as const) {
       const ui = new CodexDeckPage(page);
       await ui.goto(app.baseURL);
       await ui.selectSession("Review the launch checklist");
-      if (mobile)
-        await page.getByRole("button", { name: "Collapse left pane" }).click();
+      if (mobile) await ui.collapseLeftPane();
       await page.getByPlaceholder("Ask Codex anything...").fill("/mcp");
       await page.getByPlaceholder("Ask Codex anything...").press("Enter");
       const dialog = page.getByRole("dialog", { name: "MCP administration" });
@@ -93,7 +92,7 @@ for (const theme of ["dark", "light"] as const) {
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await expect(dialog).toBeHidden();
       let redemptions = 0;
-      await page.route("**/api/codex/usage**", async (route) => {
+      await page.route("**/codex-deck.usage/routes/usage**", async (route) => {
         if (route.request().method() === "POST") {
           expect(route.request().postDataJSON().idempotencyKey).toBeTruthy();
           redemptions++;
@@ -167,23 +166,26 @@ for (const theme of ["dark", "light"] as const) {
       });
       await usage.getByRole("button", { name: "Close", exact: true }).click();
       let recapStarted = false;
-      await page.route("**/api/codex/threads/*/recap*", async (route) => {
-        if (route.request().method() === "POST") recapStarted = true;
-        await route.fulfill({
-          json: {
-            recap: recapStarted
-              ? {
-                  threadId: app.sessions.alpha,
-                  status: "completed",
-                  phase: "Summary ready",
-                  summary: "The launch checklist is ready and validated.",
-                  nextAction: "Publish the launch notes.",
-                  error: null,
-                }
-              : null,
-          },
-        });
-      });
+      await page.route(
+        "**/codex-deck.recap/routes/threads/*/recap*",
+        async (route) => {
+          if (route.request().method() === "POST") recapStarted = true;
+          await route.fulfill({
+            json: {
+              recap: recapStarted
+                ? {
+                    threadId: app.sessions.alpha,
+                    status: "completed",
+                    phase: "Summary ready",
+                    summary: "The launch checklist is ready and validated.",
+                    nextAction: "Publish the launch notes.",
+                    error: null,
+                  }
+                : null,
+            },
+          });
+        },
+      );
       await page.getByPlaceholder("Ask Codex anything...").fill("/recap");
       await page.getByPlaceholder("Ask Codex anything...").press("Enter");
       const recap = page.getByRole("dialog", { name: "Conversation recap" });
@@ -233,15 +235,20 @@ for (const theme of ["dark", "light"] as const) {
         enabled: featureEnabled,
         defaultEnabled: false,
       });
-      await page.route("**/api/codex/experimental**", async (route) => {
-        if (route.request().method() === "POST") {
-          expect(route.request().postDataJSON().updates).toEqual({
-            beta_feature: true,
+      await page.route(
+        "**/codex-deck.experimental/routes/experimental**",
+        async (route) => {
+          if (route.request().method() === "POST") {
+            expect(route.request().postDataJSON().updates).toEqual({
+              beta_feature: true,
+            });
+            featureEnabled = true;
+          }
+          await route.fulfill({
+            json: { features: [feature()], warning: null },
           });
-          featureEnabled = true;
-        }
-        await route.fulfill({ json: { features: [feature()], warning: null } });
-      });
+        },
+      );
       await page
         .getByPlaceholder("Ask Codex anything...")
         .fill("/experimental");
@@ -271,28 +278,31 @@ for (const theme of ["dark", "light"] as const) {
         .click();
       let daybreakEnabled = false;
       let daybreakEligible = true;
-      await page.route("**/api/codex/threads/*/daybreak*", async (route) => {
-        if (route.request().method() === "POST") {
-          daybreakEnabled = route.request().postDataJSON().enabled;
-        }
-        await route.fulfill({
-          json: {
-            enabled: daybreakEnabled,
-            eligible: daybreakEligible,
-            model: "example",
-            models: [
-              {
-                id: "example",
-                name: "Example",
-                programs: ["standard", "daybreakBlue"],
-              },
-            ],
-            reason: daybreakEligible
-              ? null
-              : "Daybreak eligibility is unavailable.",
-          },
-        });
-      });
+      await page.route(
+        "**/codex-deck.daybreak/routes/threads/*/daybreak*",
+        async (route) => {
+          if (route.request().method() === "POST") {
+            daybreakEnabled = route.request().postDataJSON().enabled;
+          }
+          await route.fulfill({
+            json: {
+              enabled: daybreakEnabled,
+              eligible: daybreakEligible,
+              model: "example",
+              models: [
+                {
+                  id: "example",
+                  name: "Example",
+                  programs: ["standard", "daybreakBlue"],
+                },
+              ],
+              reason: daybreakEligible
+                ? null
+                : "Daybreak eligibility is unavailable.",
+            },
+          });
+        },
+      );
       await page.getByPlaceholder("Ask Codex anything...").fill("/daybreak");
       await page.getByPlaceholder("Ask Codex anything...").press("Enter");
       const daybreak = page.getByRole("dialog", { name: "Daybreak selection" });
@@ -327,32 +337,35 @@ for (const theme of ["dark", "light"] as const) {
         .getByRole("button", { name: "Close", exact: true })
         .click();
       let warningRefreshes = 0;
-      await page.route("**/api/codex/warnings*", async (route) => {
-        warningRefreshes++;
-        await route.fulfill({
-          json: {
-            warnings: [
-              {
-                id: "warning-1",
-                timestamp: 1800000000000,
-                method: "configWarning",
-                threadId: null,
-                summary:
-                  "Project configuration is disabled until this project is trusted.",
-                details: { path: "/repo/.codex", password: "[redacted]" },
-              },
-              {
-                id: "warning-2",
-                timestamp: 1800000001000,
-                method: "deprecationNotice",
-                threadId: app.sessions.alpha,
-                summary: "A configured feature is deprecated.",
-                details: { feature: "legacy_feature" },
-              },
-            ],
-          },
-        });
-      });
+      await page.route(
+        "**/codex-deck.warnings/routes/warnings*",
+        async (route) => {
+          warningRefreshes++;
+          await route.fulfill({
+            json: {
+              warnings: [
+                {
+                  id: "warning-1",
+                  timestamp: 1800000000000,
+                  method: "configWarning",
+                  threadId: null,
+                  summary:
+                    "Project configuration is disabled until this project is trusted.",
+                  details: { path: "/repo/.codex", password: "[redacted]" },
+                },
+                {
+                  id: "warning-2",
+                  timestamp: 1800000001000,
+                  method: "deprecationNotice",
+                  threadId: app.sessions.alpha,
+                  summary: "A configured feature is deprecated.",
+                  details: { feature: "legacy_feature" },
+                },
+              ],
+            },
+          });
+        },
+      );
       await page.getByPlaceholder("Ask Codex anything...").fill("/warnings");
       await page.getByPlaceholder("Ask Codex anything...").press("Enter");
       const warnings = page.getByRole("dialog", { name: "Retained warnings" });
@@ -380,37 +393,40 @@ for (const theme of ["dark", "light"] as const) {
       await warnings
         .getByRole("button", { name: "Close", exact: true })
         .click();
-      await page.route("**/api/codex/debug-config*", async (route) => {
-        await route.fulfill({
-          json: {
-            cwd: "/repo",
-            config: { model: "example", api_key: "[redacted]" },
-            origins: {
-              model: {
-                name: { type: "user", file: "/home/user/.codex/config.toml" },
-                version: "v1",
+      await page.route(
+        "**/codex-deck.diagnostics/routes/debug-config*",
+        async (route) => {
+          await route.fulfill({
+            json: {
+              cwd: "/repo",
+              config: { model: "example", api_key: "[redacted]" },
+              origins: {
+                model: {
+                  name: { type: "user", file: "/home/user/.codex/config.toml" },
+                  version: "v1",
+                },
               },
+              layers: [
+                {
+                  name: { type: "user", file: "/home/user/.codex/config.toml" },
+                  version: "v1",
+                  config: { model: "example" },
+                },
+                {
+                  name: { type: "project", dot_codex_folder: "/repo/.codex" },
+                  version: "v2",
+                  config: {},
+                  disabledReason: "Project is not trusted",
+                },
+              ],
+              requirements: { allowed_approval_policies: ["never"] },
+              requirementSources: null,
+              supportsIndependentSpeedModes: true,
+              errors: [],
             },
-            layers: [
-              {
-                name: { type: "user", file: "/home/user/.codex/config.toml" },
-                version: "v1",
-                config: { model: "example" },
-              },
-              {
-                name: { type: "project", dot_codex_folder: "/repo/.codex" },
-                version: "v2",
-                config: {},
-                disabledReason: "Project is not trusted",
-              },
-            ],
-            requirements: { allowed_approval_policies: ["never"] },
-            requirementSources: null,
-            supportsIndependentSpeedModes: true,
-            errors: [],
-          },
-        });
-      });
+          });
+        },
+      );
       await page
         .getByPlaceholder("Ask Codex anything...")
         .fill("/debug-config");

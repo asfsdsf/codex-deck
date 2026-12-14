@@ -318,7 +318,7 @@ test("Process keeps commands, output, and controls inside a phone-sized pane", a
   await ui.goto(app.baseURL);
   await ui.selectSession("Review the launch checklist");
   const pane = await openProcess(page);
-  await page.setViewportSize({ width: 390, height: 844 });
+  await ui.showRightPaneAtPhoneWidth();
   await pane.locator('[data-catalog-key="123"]').click();
   await expect(
     pane.getByLabel("Process output", { exact: true }),

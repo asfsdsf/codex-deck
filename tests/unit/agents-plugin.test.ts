@@ -428,13 +428,15 @@ describe("Agents runtime with a mock ACP agent", () => {
       };
     };
     keep(view);
-    for (let i = 0; i < 100 && !done(current); i++)
+    // A missed condition fails within seconds, not after minutes of waits.
+    const deadline = Date.now() + 20_000;
+    while (!done(current) && Date.now() < deadline)
       keep(
         await runtime.watch(current.key, {
           epoch: current.epoch,
           revision: current.revision,
           version: current.version,
-          waitMs: 2000,
+          waitMs: Math.min(2000, Math.max(1, deadline - Date.now())),
         }),
       );
     assert.ok(done(current), `condition not met; status ${current.status}`);

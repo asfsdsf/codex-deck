@@ -89,7 +89,7 @@ async function openGuide(page: Page, app: IntegrationAppFixture) {
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await expect(
-    page.getByRole("combobox", { name: "Codex home" }),
+    page.getByRole("button", { name: /^Codex home:/ }),
   ).toBeEnabled();
   await ui.selectSession("Review the launch checklist");
   await page.getByRole("button", { name: "Diff guide", exact: true }).click();

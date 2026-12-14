@@ -27,6 +27,25 @@ import {
 
 const TEST_TIMEOUT_MS = 6000;
 
+/**
+ * Makes a change and waits until the watcher reports it. macOS can drop a
+ * change made just as a watcher starts (waiting longer does not help), so
+ * the change is made again until it is reported.
+ */
+async function changeUntilReported(
+  change: () => Promise<unknown>,
+  reported: () => boolean,
+  timeoutMs = 4000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!reported()) {
+    if (Date.now() > deadline)
+      throw new Error(`No change reported within ${timeoutMs}ms`);
+    await change();
+    await waitFor(reported, 500).catch(() => {});
+  }
+}
+
 test(
   "diff artifact changes broadcast to every subscribed listener",
   { timeout: TEST_TIMEOUT_MS },
@@ -48,8 +67,10 @@ test(
     try {
       startWatcher();
       await waitForWatcherReady();
-      await appendFile(path, "</html>");
-      await waitFor(() => first > 0 && second > 0, 3000);
+      await changeUntilReported(
+        () => appendFile(path, "</html>"),
+        () => first > 0 && second > 0,
+      );
       assert.equal(first, second);
     } finally {
       stopFirst();
@@ -79,13 +100,15 @@ test(
       startWatcher();
       await waitForWatcherReady();
 
-      await appendFile(
-        historyPath,
-        JSON.stringify({ hello: "world" }) + "\n",
-        "utf-8",
+      await changeUntilReported(
+        () =>
+          appendFile(
+            historyPath,
+            JSON.stringify({ hello: "world" }) + "\n",
+            "utf-8",
+          ),
+        () => fired > 0,
       );
-
-      await waitFor(() => fired > 0, 3000);
       assert.equal(fired > 0, true);
     } finally {
       offHistoryChange(callback);
@@ -123,13 +146,15 @@ test(
       startWatcher();
       await waitForWatcherReady();
 
-      await appendFile(
-        filePath,
-        JSON.stringify({ type: "event_msg" }) + "\n",
-        "utf-8",
+      await changeUntilReported(
+        () =>
+          appendFile(
+            filePath,
+            JSON.stringify({ type: "event_msg" }) + "\n",
+            "utf-8",
+          ),
+        () => received !== null,
       );
-
-      await waitFor(() => received !== null, 5000);
       assert.equal(received?.sessionId, sessionId);
       assert.equal(received?.filePath, filePath);
     } finally {
@@ -165,13 +190,15 @@ test(
       startWatcher();
       await waitForWatcherReady();
 
-      await appendFile(
-        filePath,
-        JSON.stringify({ type: "event_msg" }) + "\n",
-        "utf-8",
+      await changeUntilReported(
+        () =>
+          appendFile(
+            filePath,
+            JSON.stringify({ type: "event_msg" }) + "\n",
+            "utf-8",
+          ),
+        () => Boolean(receivedSessionId),
       );
-
-      await waitFor(() => Boolean(receivedSessionId), 5000);
       assert.equal(receivedSessionId, sessionId);
     } finally {
       offSessionChange(callback);
@@ -211,13 +238,15 @@ test(
       startWatcher();
       await waitForWatcherReady();
 
-      await writeFile(
-        workflowPath,
-        JSON.stringify({ key: "project-demo", status: "running" }),
-        "utf-8",
+      await changeUntilReported(
+        () =>
+          writeFile(
+            workflowPath,
+            JSON.stringify({ key: "project-demo", status: "running" }),
+            "utf-8",
+          ),
+        () => received !== null,
       );
-
-      await waitFor(() => received !== null, 5000);
       assert.equal(received?.workflowKey, "project-demo");
       assert.equal(received?.filePath, workflowPath);
     } finally {
@@ -370,8 +399,10 @@ test(
       callbacks.forEach(onSessionChange);
       startWatcher();
       await waitForWatcherReady();
-      await appendFile(path, "{}\n");
-      await waitFor(() => seen.every((events) => events.length > 0), 3000);
+      await changeUntilReported(
+        () => appendFile(path, "{}\n"),
+        () => seen.every((events) => events.length > 0),
+      );
       assert.deepEqual(seen[0], seen[1]);
       assert.ok(seen[0].every((id) => id === threadId));
     } finally {
@@ -400,11 +431,14 @@ test(
       startWatcher();
       await waitForWatcherReady();
       const { zstdFrame } = await import("./test-utils");
-      await writeFile(
-        path,
-        zstdFrame(sessionMetaLine(id, "/repo", Date.now()) + "\n"),
+      await changeUntilReported(
+        () =>
+          writeFile(
+            path,
+            zstdFrame(sessionMetaLine(id, "/repo", Date.now()) + "\n"),
+          ),
+        () => seen.every((entries) => entries.includes(id)),
       );
-      await waitFor(() => seen.every((entries) => entries.includes(id)), 3000);
       assert.deepEqual(seen[0], seen[1]);
     } finally {
       callbacks.forEach(offSessionChange);

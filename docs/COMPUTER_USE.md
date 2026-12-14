@@ -187,7 +187,10 @@ dev.codexdeck.computer-use`) and adds the current copy afresh.
   started by hand. Otherwise the address is replaced only when the Codex Deck
   recorded there no longer answers. Tests also point
   `CODEX_DECK_BROWSER_STATE_DIR` at a temporary folder
-  (`scripts/run-unit-tests.mjs`, `playwright.config.ts`).
+  (`scripts/run-unit-tests.mjs`, `playwright.config.ts`); each browser
+  test's Codex Deck gets a folder of its own inside its scratch home
+  (`tests/integration/helpers/codex-deck-fixture.ts`), since those tests run
+  side by side.
 - **Tests never meet the user's browser.** The extension's bridge port is
   baked in at build time (`browser-extension/build.mjs --port`; 17860 by
   default). The browser specs build their own copy for a free port and run

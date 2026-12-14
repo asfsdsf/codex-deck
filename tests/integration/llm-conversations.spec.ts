@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
-import type { Page } from "@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 import { test, expect } from "./helpers/codex-deck-fixture";
+import { CodexDeckPage } from "./pages/codex-deck-page";
 
 // Leave text mode. A narrow header folds the Text Mode button into its More
 // menu, and it can only tell once the conversation ID is in the header.
@@ -20,7 +21,21 @@ async function leaveTextMode(page: Page): Promise<void> {
   else await page.keyboard.press("Escape");
 }
 
-test("add a provider, continue chat from another tab, and switch back to Codex", async ({
+/** Copies the conversation ID from the header, or from its menu when crowded. */
+async function copyConversationId(page: Page): Promise<void> {
+  const button = page.getByRole("button", { name: "Copy ID", exact: true });
+  const more = page.getByRole("button", { name: "More conversation actions" });
+  await expect(button.or(more).first()).toBeVisible();
+  if (await button.isVisible()) {
+    await button.click();
+    return;
+  }
+  await more.click();
+  await page.getByRole("menuitem", { name: "Copy session ID" }).click();
+}
+
+test("add a provider, continue chat from another window, and switch back to Codex", async ({
+  browser,
   page,
   context,
   app,
@@ -82,6 +97,7 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
   const address = upstream.address();
   if (!address || typeof address === "string")
     throw Error("Missing mock provider port");
+  let otherWindow: BrowserContext | undefined;
   try {
     await page.goto(app.baseURL, { waitUntil: "domcontentloaded" });
     const selector = page.getByRole("button", { name: /^Codex home:/ });
@@ -236,9 +252,12 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
       .click();
     await input.fill("First question");
     await input.press("Enter");
-    // Block mode exposes individual reasoning blocks when compact rails are enabled.
+    // Block mode folds the reasoning under a summary line: "Thinking" while
+    // it runs, "Thought" once it is done.
     await leaveTextMode(page);
-    const thinking = page.getByRole("button", { name: /^thinking/i });
+    const thinking = page.getByRole("button", {
+      name: /^(thinking|thought)\b/i,
+    });
     await thinking.click();
     await expect(
       page.getByText("Checking the route.", { exact: true }),
@@ -251,7 +270,7 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
     await context.grantPermissions(["clipboard-read", "clipboard-write"], {
       origin: app.baseURL,
     });
-    await page.getByRole("button", { name: "Copy ID", exact: true }).click();
+    await copyConversationId(page);
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(id);
     await page
       .getByRole("button", { name: "Search this conversation" })
@@ -264,7 +283,11 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
     ).toBeEnabled();
     await page.getByRole("button", { name: "Close search" }).click();
 
-    const second = await context.newPage();
+    // Another window with its own connections: two visible Codex Deck tabs in
+    // one browser keep six streams open, every connection a browser allows one
+    // host over HTTP/1.1, and the second tab's requests would wait forever.
+    otherWindow = await browser.newContext();
+    const second = await otherWindow.newPage();
     await second.goto(app.baseURL, { waitUntil: "domcontentloaded" });
     await second.getByRole("button", { name: /^Codex home:/ }).click();
     await second.getByRole("menuitemradio", { name: /Test provider/ }).click();
@@ -274,7 +297,9 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
       .click();
     await expect(second.getByTitle("Conversation ID")).toHaveText(id!);
     await leaveTextMode(second);
-    await second.getByRole("button", { name: /^thinking/i }).click();
+    await second
+      .getByRole("button", { name: /^(thinking|thought)\b/i })
+      .click();
     await expect(
       second.getByText("Checking the route.", { exact: true }),
     ).toBeVisible();
@@ -307,7 +332,8 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
     expect(sentModels).toEqual(["refreshed-model", "vendor/custom-model"]);
     await page.bringToFront();
     await expect(page.getByText("Received 3 messages")).toBeVisible();
-    await page.setViewportSize({ width: 390, height: 844 });
+    const ui = new CodexDeckPage(page);
+    await ui.showRightPaneAtPhoneWidth();
     await expect(
       right.getByRole("button", { name: "More right pane options" }),
     ).toBeInViewport();
@@ -322,7 +348,7 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
     await expect(
       left.getByRole("button", { name: "Codex Deck settings" }),
     ).toBeInViewport();
-    await left.getByRole("button", { name: "Collapse left pane" }).click();
+    await ui.collapseLeftPane();
     await page
       .getByRole("button", { name: "New conversation", exact: true })
       .click();
@@ -373,6 +399,7 @@ test("add a provider, continue chat from another tab, and switch back to Codex",
       page.getByRole("menuitemradio", { name: /Renamed provider/ }),
     ).toHaveCount(0);
   } finally {
+    await otherWindow?.close();
     releaseAnswer();
     upstream.closeAllConnections();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));

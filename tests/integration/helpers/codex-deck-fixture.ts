@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   access,
   appendFile,
@@ -109,19 +109,38 @@ async function getFreePort(): Promise<number> {
   });
 }
 
+class PortTakenError extends Error {}
+
+function hasExited(child: ChildProcess): boolean {
+  // A process killed by a signal has no exit code, only a signal code.
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
 async function waitForServerReady(
   baseURL: string,
-  child: ChildProcessWithoutNullStreams,
+  port: number,
+  child: ChildProcess,
   logs: string[],
 ): Promise<void> {
   const deadline = Date.now() + SERVER_START_TIMEOUT_MS;
   const healthUrl = `${baseURL}/api/sessions`;
+  // Workers pick free ports independently, so another test's server may take
+  // this one first: only this server's own "running at" line proves the
+  // port is ours before anything is asked of it.
+  const listening = `running at http://localhost:${port}/`;
 
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+    if (hasExited(child)) {
+      const output = formatLogs(logs);
+      if (output.includes("EADDRINUSE")) throw new PortTakenError(output);
       throw new Error(
-        `codex-deck exited before becoming ready (exit ${child.exitCode}).\n${formatLogs(logs)}`,
+        `codex-deck exited before becoming ready (exit ${child.exitCode ?? child.signalCode}).\n${output}`,
       );
+    }
+
+    if (!formatLogs(logs).includes(listening)) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      continue;
     }
 
     try {
@@ -141,10 +160,8 @@ async function waitForServerReady(
   );
 }
 
-async function stopServerProcess(
-  child: ChildProcessWithoutNullStreams,
-): Promise<void> {
-  if (child.exitCode !== null) {
+async function stopServerProcess(child: ChildProcess): Promise<void> {
+  if (hasExited(child)) {
     return;
   }
 
@@ -157,7 +174,7 @@ async function stopServerProcess(
     });
   });
 
-  if (exited || child.exitCode !== null) {
+  if (exited || hasExited(child)) {
     return;
   }
 
@@ -263,43 +280,63 @@ async function createIntegrationApp(): Promise<RunningIntegrationApp> {
     );
   };
 
-  const port = await getFreePort();
-  const baseURL = `http://127.0.0.1:${port}`;
-  const logs: string[] = [];
-  const child = spawn(
-    process.execPath,
-    [
-      join(process.cwd(), "dist", "index.js"),
-      "--port",
-      String(port),
-      "--dir",
-      rootDir,
-      "--no-open",
-    ],
-    {
-      cwd: process.cwd(),
-      env: {
-        ...process.env,
-        CI: process.env.CI ?? "1",
+  const start = async () => {
+    const port = await getFreePort();
+    const baseURL = `http://127.0.0.1:${port}`;
+    const logs: string[] = [];
+    const child = spawn(
+      process.execPath,
+      [
+        join(process.cwd(), "dist", "index.js"),
+        "--port",
+        String(port),
+        "--dir",
+        rootDir,
+        "--no-open",
+      ],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          CI: process.env.CI ?? "1",
+          // Each server keeps its own browser-control state, so servers
+          // running side by side never read or replace each other's.
+          CODEX_DECK_BROWSER_STATE_DIR: join(rootDir, "browser-state"),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
       },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+    );
 
-  child.stdout.on("data", (chunk: Buffer) => {
-    appendLogs(logs, "[stdout] ", chunk);
-  });
-  child.stderr.on("data", (chunk: Buffer) => {
-    appendLogs(logs, "[stderr] ", chunk);
-  });
+    child.stdout.on("data", (chunk: Buffer) => {
+      appendLogs(logs, "[stdout] ", chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      appendLogs(logs, "[stderr] ", chunk);
+    });
 
+    try {
+      await waitForServerReady(baseURL, port, child, logs);
+      return { baseURL, child };
+    } catch (error) {
+      await stopServerProcess(child);
+      throw error;
+    }
+  };
+
+  let started: Awaited<ReturnType<typeof start>> | null = null;
   try {
-    await waitForServerReady(baseURL, child, logs);
+    for (let attempt = 1; !started; attempt++) {
+      try {
+        started = await start();
+      } catch (error) {
+        if (!(error instanceof PortTakenError) || attempt >= 3) throw error;
+      }
+    }
   } catch (error) {
-    await stopServerProcess(child);
     await cleanup();
     throw error;
   }
+  const { baseURL, child } = started;
 
   return {
     baseURL,

@@ -57,14 +57,15 @@ test("floating tip settings persist in TOML and update another browser without r
   await expect(tooltip.getByText("50.0%", { exact: true })).toBeVisible();
   await expect(tooltip.getByText("recorded-model")).toHaveCount(0);
 
-  const loadingConfig = page.waitForResponse((response) =>
-    response.url().includes("/api/codex-deck/config"),
-  );
+  // The page loads the settings file ahead of time, so opening Settings
+  // may not request it again.
+  const loadedConfig = await (
+    await page.request.get(`${app.baseURL}/api/codex-deck/config`)
+  ).json();
+  expect(typeof loadedConfig.revision).toBe("string");
   await page
     .getByRole("button", { name: "Codex Deck settings", exact: true })
     .click();
-  const loadedConfig = await (await loadingConfig).json();
-  expect(typeof loadedConfig.revision).toBe("string");
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings
     .getByRole("button", { name: "Floating tip", exact: true })
@@ -153,9 +154,7 @@ test("direct config edits select fields and work on a mobile layout in both them
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await ui.selectSession("Review the launch checklist");
-  await page
-    .getByRole("button", { name: "Collapse left pane", exact: true })
-    .click();
+  await ui.collapseLeftPane();
   const reply = page.locator('[data-conversation-message="3"]');
   await reply.hover();
   const tooltip = page.getByRole("tooltip");
@@ -241,9 +240,8 @@ test("additional Codex homes receive global floating tip preferences on their sh
   expect(saved.ok()).toBe(true);
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
-  await page
-    .getByRole("combobox", { name: "Codex home", exact: true })
-    .selectOption("work");
+  await page.getByRole("button", { name: /^Codex home:/ }).click();
+  await page.getByRole("menuitemradio", { name: /Work/ }).click();
   await ui.selectSession("Work home conversation");
   const reply = page.locator('[data-conversation-message="2"]');
   await reply.hover();

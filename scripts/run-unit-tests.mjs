@@ -1,6 +1,6 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 function collectTestFiles(directory) {
@@ -22,7 +22,27 @@ function collectTestFiles(directory) {
 }
 
 const testsDirectory = resolve("tests/unit");
-const testFiles = collectTestFiles(testsDirectory).sort();
+// How long each file's tests took in earlier runs (scripts/unit-test-timings.mjs).
+const timesFile = resolve(
+  "node_modules/.cache/codex-deck/unit-test-times.json",
+);
+
+function readTimes() {
+  try {
+    return JSON.parse(readFileSync(timesFile, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+// Files run a few at a time in the order given, so one slow file started
+// last decides when the run ends: start the slowest first (files not timed
+// yet before them), then the rest by name.
+const times = readTimes();
+const timeOf = (file) => times[relative(process.cwd(), file)] ?? Infinity;
+const testFiles = collectTestFiles(testsDirectory).sort(
+  (a, b) => timeOf(b) - timeOf(a) || a.localeCompare(b),
+);
 
 if (testFiles.length === 0) {
   console.error(`No unit test files found under ${testsDirectory}`);
@@ -54,11 +74,19 @@ const result = spawnSync(
     "tsconfig.test.json",
     "--test",
     "--test-concurrency=4",
+    "--test-reporter=spec",
+    "--test-reporter-destination=stdout",
+    "--test-reporter=./scripts/unit-test-timings.mjs",
+    "--test-reporter-destination=stderr",
     ...testFiles,
   ],
   {
     stdio: "inherit",
-    env: { ...testEnv, CODEX_DECK_BROWSER_STATE_DIR: browserStateDir },
+    env: {
+      ...testEnv,
+      CODEX_DECK_BROWSER_STATE_DIR: browserStateDir,
+      CODEX_DECK_UNIT_TIMES: timesFile,
+    },
     shell: process.platform === "win32",
   },
 );

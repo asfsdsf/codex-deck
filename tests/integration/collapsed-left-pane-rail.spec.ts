@@ -19,7 +19,8 @@ test("a collapsed left rail stays beside the workspace and keeps its controls us
   await expect(leftPane.getByRole("button", { name: /selector/ })).toHaveCount(
     0,
   );
-  for (const label of ["Terminal", "Codex", "Workflow"]) {
+  // End on Codex: the rail's actions follow the view (Search sessions here).
+  for (const label of ["Terminal", "Workflow", "Codex"]) {
     const view = views.getByRole("button", { name: label });
     await expect(view).toBeVisible();
     await view.click();

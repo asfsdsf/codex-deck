@@ -185,7 +185,7 @@ for (const theme of ["light", "dark"] as const) {
     const ui = new CodexDeckPage(page);
     await ui.goto(app.baseURL);
     await ui.selectSession("Review the launch checklist");
-    await page.getByRole("button", { name: "Collapse left pane" }).click();
+    await ui.collapseLeftPane();
     const panel = page.getByRole("region", { name: "Pending approvals" });
     const allow = panel.getByRole("button", {
       name: "Allow once",

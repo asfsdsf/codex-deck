@@ -314,7 +314,7 @@ for (const theme of ["light", "dark"] as const) {
       .click();
     await pane.getByRole("button", { name: "All 2", exact: true }).click();
     await expect(rows).toHaveCount(2);
-    await page.setViewportSize({ width: 390, height: 844 });
+    await new CodexDeckPage(page).showRightPaneAtPhoneWidth();
     await rows.filter({ hasText: "PreToolUse" }).click();
     await expect(
       pane.getByRole("heading", { name: "PreToolUse", exact: true }),

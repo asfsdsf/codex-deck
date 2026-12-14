@@ -19,7 +19,7 @@ for (const viewport of [
       await ui.goto(app.baseURL);
       await ui.selectSession("Review the launch checklist");
       if (viewport.width < 500) {
-        await page.getByRole("button", { name: "Collapse left pane" }).click();
+        await ui.collapseLeftPane();
       } else {
         await page
           .getByRole("button", { name: "Expand right pane", exact: true })

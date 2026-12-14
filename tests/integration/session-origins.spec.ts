@@ -32,25 +32,28 @@ for (const kind of ["review", "side"] as const) {
             forked_from_id: app.sessions.beta,
           }),
     });
-    await writeFile(
-      path,
-      [
-        JSON.stringify(meta),
-        ...(kind === "side"
-          ? [responseItemMessageLine("user", SIDE_CONVERSATION_BOUNDARY_PROMPT)]
-          : []),
-        responseItemMessageLine("user", `Existing ${kind} of the changes`),
-        responseItemMessageLine("assistant", `Existing ${kind} complete.`),
-        "",
-      ].join("\n"),
-    );
+    const content = [
+      JSON.stringify(meta),
+      ...(kind === "side"
+        ? [responseItemMessageLine("user", SIDE_CONVERSATION_BOUNDARY_PROMPT)]
+        : []),
+      responseItemMessageLine("user", `Existing ${kind} of the changes`),
+      responseItemMessageLine("assistant", `Existing ${kind} complete.`),
+      "",
+    ].join("\n");
+    await writeFile(path, content);
     const ui = new CodexDeckPage(page);
     await ui.goto(app.baseURL);
     const badge = page.getByLabel(
       kind === "review" ? "Review session" : "Side session",
       { exact: true },
     );
-    await expect(badge).toBeVisible();
+    // macOS can drop a change made just after the server starts watching, and
+    // the session list waits for one; write the same file again until it shows.
+    await expect(async () => {
+      if (!(await badge.isVisible())) await writeFile(path, content);
+      await expect(badge).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 15_000 });
     await badge.click();
     const origin = page.getByRole("button", {
       name: "Origin session",
@@ -152,7 +155,7 @@ for (const kind of ["review", "side"] as const) {
       await otherPage.goto(app.baseURL);
       await expect(otherPage.getByPlaceholder("Search...")).toBeVisible();
       await page.bringToFront();
-      await page.getByPlaceholder("Message Codex...").fill(`/${kind}`);
+      await page.getByPlaceholder("Ask Codex anything...").fill(`/${kind}`);
       await page.getByRole("button", { name: "Run", exact: true }).click();
       if (kind === "review") {
         await page

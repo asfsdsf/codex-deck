@@ -26,9 +26,7 @@ for (const viewport of [
       const ui = new CodexDeckPage(page);
       await ui.goto(app.baseURL);
       await ui.selectSession("Review the launch checklist");
-      if (viewport.width < 500) {
-        await page.getByRole("button", { name: "Collapse left pane" }).click();
-      }
+      if (viewport.width < 500) await ui.collapseLeftPane();
       const entry = page.locator('[data-conversation-message="4"]');
       await expect(entry.getByRole("link", { name: "source" })).toBeVisible();
       const code = entry.locator("pre");

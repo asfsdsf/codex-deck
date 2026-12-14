@@ -12,10 +12,12 @@ process.env.CODEX_DECK_BROWSER_STATE_DIR ??= mkdtempSync(
 
 export default defineConfig({
   testDir: "./tests/integration",
-  fullyParallel: false,
+  // Every test starts its own Codex Deck on a scratch home and port, so
+  // tests run side by side; files that share setup ask for serial mode.
+  fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: 1,
+  workers: "50%",
   timeout: 30_000,
   expect: {
     timeout: 10_000,

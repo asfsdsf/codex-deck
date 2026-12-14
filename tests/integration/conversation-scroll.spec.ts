@@ -176,9 +176,7 @@ for (const viewport of [
     const ui = new CodexDeckPage(page);
     await ui.goto(app.baseURL);
     await ui.selectSession("Review the launch checklist");
-    if (viewport.width < 500) {
-      await page.getByRole("button", { name: "Collapse left pane" }).click();
-    }
+    if (viewport.width < 500) await ui.collapseLeftPane();
     await jumpToMessage(page, 342);
     const container = page.locator("[data-conversation-scroll]");
     await container.evaluate((node) => (node.scrollTop += 15));
@@ -578,7 +576,7 @@ test("search jumps between virtual pages on a mobile viewport without following 
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await ui.selectSession("Review the launch checklist");
-  await page.getByRole("button", { name: "Collapse left pane" }).click();
+  await ui.collapseLeftPane();
   await expect(
     page.getByText("Mobile history 600", { exact: true }),
   ).toBeVisible();
@@ -800,8 +798,7 @@ test("page steps and numeric jumps stop at the bottom of a 542-message conversat
     await page.evaluate((theme) => {
       document.documentElement.dataset.theme = theme;
     }, theme);
-    if (width < 500)
-      await page.getByRole("button", { name: "Collapse left pane" }).click();
+    if (width < 500) await ui.collapseLeftPane();
     await jumpToMessage(page, 442);
     await page.getByRole("button", { name: "Next page" }).click();
     const bottomTop = await expectNavigationAtBottom(page, 542);

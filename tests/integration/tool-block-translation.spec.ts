@@ -120,8 +120,7 @@ for (const theme of ["dark", "light"] as const) {
       const ui = new CodexDeckPage(page);
       await ui.goto(app.baseURL);
       await ui.selectSession("Review the launch checklist");
-      if (theme === "light")
-        await page.getByRole("button", { name: "Collapse left pane" }).click();
+      if (theme === "light") await ui.collapseLeftPane();
 
       const translatePlan = page.getByRole("button", {
         name: "Translate plan to Chinese",
