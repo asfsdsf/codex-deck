@@ -54,6 +54,7 @@ Remote mode:
 
 UI design:
 
+- **Workspaces** - Save a project, selection, list filters and pane sizes in **Settings → Workspaces** or `/workspaces`. Switch saved layouts from the sidebar in this browser.
 - **Mobile-friendly interface** - The UI is designed to adapt to mobile phone browsers.
 - **Block mode** - View full, detailed message content in blocks.
 - **Text mode** - Simplify less important message blocks into readable text lines.

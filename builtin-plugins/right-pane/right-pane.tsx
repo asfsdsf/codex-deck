@@ -306,7 +306,12 @@ function DiffPaneContent(props: PaneContentProps) {
 }
 /** A split pane has its own file selection and page, rather than changing its neighbour. */
 function SecondaryPane(props: PaneContentProps) {
-  const [mode, setMode] = useState<RightPaneMode>("home");
+  const [mode, setMode] = useState<RightPaneMode>(
+    props.splitPreset?.mode ?? "home",
+  );
+  useEffect(() => {
+    if (props.splitPreset?.mode) setMode(props.splitPreset.mode);
+  }, [props.splitPreset]);
   const onModeChange = props.onSecondaryModeChange;
   useEffect(() => {
     onModeChange?.(mode);
@@ -382,6 +387,19 @@ export default function DiffPane(props: DiffPaneProps) {
   useEffect(() => {
     setSplit(false);
   }, [props.runtimeScopeKey, props.sessionId]);
+  useEffect(() => {
+    if (!props.splitPreset) return;
+    setFullscreen(false);
+    setFraction(props.splitPreset.fraction);
+    setSplit(
+      Boolean(props.splitPreset.mode) &&
+        props.width >= 560 &&
+        !props.isMobilePhone,
+    );
+  }, [props.splitPreset]);
+  useEffect(() => {
+    props.onSplitFractionChange?.(fraction);
+  }, [fraction, props.onSplitFractionChange]);
   if (props.collapsed) return null;
   const contentProps: PaneContentProps = {
     ...props,

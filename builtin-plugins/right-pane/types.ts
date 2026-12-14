@@ -58,6 +58,8 @@ export interface RightPaneProps {
   onToggleCollapsed: () => void;
   onResizeStart: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onChangeMode: (mode: RightPaneMode) => void;
+  splitPreset?: { mode: string | null; fraction: number };
+  onSplitFractionChange?: (value: number) => void;
   onSecondaryModeChange?: (mode: RightPaneMode | null) => void;
   onSelectFilePath: (path: string) => void;
   onOpenFileTreeDirectory: (dirPath: string) => void;

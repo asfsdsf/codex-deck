@@ -12,6 +12,14 @@ import type {
   SessionUiSnapshot,
 } from "../plugin-host/contributions";
 import { useConversationSearch } from "./use-conversation-search";
+import {
+  WorkspaceContext,
+  type WorkspacePreset,
+} from "../../builtin-plugins/sessions/workspaces";
+import {
+  readSessionListViewOptions,
+  persistSessionListViewOptions,
+} from "../session-list-model";
 import { DraftScope } from "../../builtin-plugins/sessions/drafts";
 import { PluginMount } from "../plugin-host/mount";
 import type { WorkspacePlugins } from "../components/workspace-plugins";
@@ -1407,9 +1415,16 @@ export default function CodexDeckApp() {
     handleTouchResizeOverlayPointerCancel,
     openLeftPane,
     openRightPane,
+    restoreLayout,
   } = usePaneLayout();
   const [selectedPaneMode, setSelectedPaneMode] =
     useState<RightPaneMode>("home");
+  const splitFraction = useRef(0.5);
+  const [splitPreset, setSplitPreset] = useState<{
+    mode: string | null;
+    fraction: number;
+  }>();
+  const [layoutVersion, setLayoutVersion] = useState(0);
   const [secondaryPaneMode, setSecondaryPaneMode] =
     useState<RightPaneMode | null>(null);
   const [sessionDiff, setSessionDiff] = useState<SessionDiffResponse | null>(
@@ -12552,6 +12567,83 @@ export default function CodexDeckApp() {
       </label>
     ),
   };
+  const workspaceControls = {
+    scope: configScopeKey,
+    capture: () => ({
+      view: centerView,
+      item:
+        centerView === "workflow"
+          ? selectedWorkflowKey
+          : centerView === "terminal"
+            ? selectedTerminalId
+            : selectedSession,
+      project:
+        centerView === "workflow"
+          ? selectedWorkflowProject
+          : centerView === "terminal"
+            ? selectedTerminalProject
+            : selectedProject,
+      left: leftPaneWidth,
+      right: rightPaneWidth,
+      composer: messageBoxHeight,
+      leftHidden: sidebarCollapsed,
+      rightHidden: diffPaneCollapsed,
+      tool: selectedPaneMode,
+      secondary: secondaryPaneMode,
+      fraction: splitFraction.current,
+      list: readSessionListViewOptions(undefined, centerView),
+    }),
+    apply(preset: WorkspacePreset) {
+      const { view, item, project } = preset;
+      setLeftPluginKey(null);
+      setConversationViewMode(false);
+      persistSessionListViewOptions(preset.list, undefined, view);
+      setLayoutVersion((version) => version + 1);
+      setNewSessionCwdState(clearNewSessionCwdForProjectSelection());
+      if (view === "workflow" && workflowEnabled) {
+        setSelectedWorkflowProject(
+          project && workflowProjects.includes(project) ? project : null,
+        );
+        handleSelectWorkflow(
+          workflows.find((w) => w.key === item)?.key ??
+            workflows.find((w) => w.projectRoot === project)?.key,
+        );
+      } else if (view === "terminal" && terminalEnabled) {
+        setSelectedTerminalProject(
+          project && terminalProjects.includes(project) ? project : null,
+        );
+        handleSelectTerminal(
+          terminals.find((t) => t.id === item)?.id ??
+            terminals.find((t) => t.project === project)?.id,
+        );
+      } else {
+        setSelectedProject(
+          project && projects.includes(project) ? project : null,
+        );
+        const target =
+          sessions.find((s) => s.id === item) ??
+          sessions.find((s) => s.project === project && !s.origin?.attached);
+        if (target) handleSelectSession(target.id);
+        else handleSelectCodex();
+      }
+      const available = (key: string) =>
+        rightEntries.some((entry) => entry.key === key) ? key : "home";
+      handleChangePaneMode(available(preset.tool));
+      setSplitPreset({
+        mode:
+          preset.secondary && !sidePanesCoverPage
+            ? available(preset.secondary)
+            : null,
+        fraction: preset.fraction,
+      });
+      restoreLayout({
+        ...preset,
+        rightHidden: !rightLayout || preset.rightHidden,
+      });
+      setConfigModalAction(null);
+      setConfigPluginPage(null);
+    },
+  };
   const settingsModal = (showConfigModal || hasOpenedConfigModal) && (
     <ConfigModal
       key={configScopeKey}
@@ -12836,7 +12928,11 @@ export default function CodexDeckApp() {
             )
           }
           footer={
-            deckContext && <DeckSlot name="app.sidebar" context={deckContext} />
+            deckContext && (
+              <WorkspaceContext.Provider value={workspaceControls}>
+                <DeckSlot name="app.sidebar" context={deckContext} />
+              </WorkspaceContext.Provider>
+            )
           }
         >
           {leftPluginEntry ? (
@@ -12859,7 +12955,12 @@ export default function CodexDeckApp() {
               <SessionListView
                 // Each list keeps its own view options, collapsed groups and
                 // search, so switching lists starts a fresh instance.
-                key={centerView}
+                key={JSON.stringify([
+                  configScopeKey,
+                  selectedCodexHomeId,
+                  centerView,
+                  layoutVersion,
+                ])}
                 kind={centerView}
                 sessions={
                   centerView === "terminal"
@@ -14993,6 +15094,10 @@ export default function CodexDeckApp() {
             selectedHookKey={selectedHookKey}
             updatingHookKey={updatingHookKey}
             skillsData={sessionSkills}
+            splitPreset={splitPreset}
+            onSplitFractionChange={(value) => {
+              splitFraction.current = value;
+            }}
             onSecondaryModeChange={setSecondaryPaneMode}
             skillsLoading={loadingSessionSkills}
             skillsError={sessionSkillsError}
@@ -15045,7 +15150,9 @@ export default function CodexDeckApp() {
             onPointerCancel={handleTouchResizeOverlayPointerCancel}
           />
         )}
-        <Suspense fallback={null}>{settingsModal}</Suspense>
+        <WorkspaceContext.Provider value={workspaceControls}>
+          <Suspense fallback={null}>{settingsModal}</Suspense>
+        </WorkspaceContext.Provider>
         {pluginDialog && (
           <NativeDialog
             title={pluginDialogEntry?.title ?? "Plugins"}

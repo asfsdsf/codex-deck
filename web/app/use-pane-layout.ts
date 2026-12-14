@@ -5,6 +5,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import type { PaneLayout } from "../../builtin-plugins/sessions/workspaces";
 import { detectMobilePhone } from "../detect-mobile-phone";
 import {
   SIDE_PANES_COVER_PAGE_QUERY,
@@ -533,6 +534,30 @@ export function usePaneLayout() {
     }
   }, [getMobileRightPaneDefaultWidth, isMobilePhone, sidePanesCoverPage]);
 
+  const restoreLayout = useCallback(
+    (layout: PaneLayout) => {
+      const showRight = !layout.rightHidden;
+      setSidebarCollapsed(
+        layout.leftHidden || (sidePanesCoverPage && showRight),
+      );
+      setDiffPaneCollapsed(!showRight);
+      setLeftPaneWidth(
+        clampNumber(layout.left, LEFT_PANE_MIN_WIDTH, LEFT_PANE_MAX_WIDTH),
+      );
+      setRightPaneWidth(
+        clampNumber(layout.right, RIGHT_PANE_MIN_WIDTH, RIGHT_PANE_MAX_WIDTH),
+      );
+      setMessageBoxHeight(
+        clampNumber(
+          layout.composer,
+          MESSAGE_BOX_MIN_HEIGHT,
+          getMessageBoxMaxHeight(),
+        ),
+      );
+    },
+    [sidePanesCoverPage, getMessageBoxMaxHeight],
+  );
+
   return {
     isMobilePhone,
     sidePanesCoverPage,
@@ -552,5 +577,6 @@ export function usePaneLayout() {
     handleTouchResizeOverlayPointerCancel,
     openLeftPane,
     openRightPane,
+    restoreLayout,
   };
 }

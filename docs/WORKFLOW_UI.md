@@ -249,6 +249,7 @@ This document records the current button-to-command mapping for the Workflow pan
 ### Workflow composer send/init
 
 - Each workflow keeps its own text draft in this browser. Switching workflows or reloading restores it. A successful send or initialization clears the submitted draft. Reattach images and audio after switching or reloading.
+- Save a layout in **Settings → Workspaces** to reopen the workflow with its project, list settings and panes.
 - UI location: bottom composer in the main Workflow viewport
 - When the workflow already has `workflow.boundSession`:
   - Primary button: `Send`
