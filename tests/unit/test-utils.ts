@@ -16,7 +16,8 @@ export async function createTempCodexDir(prefix: string): Promise<{
     rootDir,
     sessionsDir,
     cleanup: async () => {
-      await rm(rootDir, { recursive: true, force: true });
+      // A just-stopped Codex child can still be removing its temporary shims.
+      await rm(rootDir, { recursive: true, force: true, maxRetries: 4 });
     },
   };
 }

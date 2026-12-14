@@ -8,6 +8,7 @@ import { htmlPreviewPlugin } from "./html-preview/manifest";
 import { managerPlugin } from "./manager/manifest";
 import { browserUsePlugin, computerUsePlugin } from "./own/manifests";
 import { memoryPlugin } from "./memory/manifest";
+import { notificationsPlugin } from "./notifications/manifest";
 import { panePlugins } from "./panes/manifests";
 import { recapPlugin } from "./recap/manifest";
 import { sessionProcessPlugin } from "./session-process/manifest";
@@ -22,6 +23,7 @@ export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   managerPlugin,
   ...panePlugins,
   diagnosticsPlugin,
+  notificationsPlugin,
   daybreakPlugin,
   experimentalPlugin,
   exportPlugin,

@@ -43,6 +43,7 @@ Codex capabilities:
 - **SpriteCubby office** - Run a [SpriteCubby](docs/SPRITECUBBY.md) pixel office of agents from a folder or Git repository (branch, tag or commit) and open it from the left pane. Its Codex agents share their sessions with the Codex pane through Codex Deck's own app-server, so either side can send, steer or stop, and you jump between an agent and its conversation in one click.
 - **Live session list** - Real-time session updates grouped by project or date, sorted by last activity or creation time, with pins, search, project and status filters, and rows that call out sessions waiting for an approval or an answer. Hover a row for its full title, path and times; the row's `…` or right-click menu pins, renames, archives, copies IDs and paths, marks read or unread, and switches plugin session toggles. The Terminal and Workflow lists in the left pane work the same way, with their own filters (workflows by running, draft or failed), pins and **New** button.
 - **Deep search** - Type in the sidebar search box and press Enter to search conversation content. Select a highlighted preview to jump to that message.
+- **Push notifications** - Open **Settings → Notifications** or `/notifications` over HTTPS or localhost. Enable alerts for this device and choose approvals, questions, completions or failures. Click an alert to open the conversation or workflow.
 - **Environment variables** - Pass environment variables into codex sessions.
 
 Remote mode:

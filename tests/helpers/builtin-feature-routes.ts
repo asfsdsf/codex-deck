@@ -59,6 +59,7 @@ export function registerBuiltinPluginRoutes(
       // Built-ins that only provide services (no routes) still register them;
       // children (runner-only work) do not run without a host.
       provide: () => () => {},
+      on: () => () => {},
       child: () => () => {},
     } as unknown as PluginContext;
     void definition.apply(ctx, undefined);

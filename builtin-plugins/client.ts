@@ -19,6 +19,7 @@ export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.skills": () => import("./skills/client"),
   "codex-deck.hooks": () => import("./hooks/client"),
   "codex-deck.process": () => import("./process/client"),
+  "codex-deck.notifications": () => import("./notifications/client"),
   "codex-deck.diagnostics": () => import("./diagnostics/client"),
   "codex-deck.daybreak": () => import("./daybreak/client"),
   "codex-deck.experimental": () => import("./experimental/client"),

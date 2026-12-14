@@ -11,6 +11,10 @@ import type {
   PluginPaneEntry,
   SessionUiSnapshot,
 } from "../plugin-host/contributions";
+import {
+  notificationTarget,
+  useNotificationNavigation,
+} from "../../builtin-plugins/notifications/navigation";
 import { useConversationSearch } from "./use-conversation-search";
 import {
   WorkspaceContext,
@@ -1238,8 +1242,12 @@ export default function CodexDeckApp() {
   // The address names the home (`/#work`), so a reload stays in it. An
   // unknown or unavailable one falls back to the main home once the list of
   // homes has loaded.
+  const [initialNotification] = useState(() =>
+    notificationTarget(window.location.hash),
+  );
   const [initialCodexHomeId] = useState(() => {
-    const homeId = codexHomeIdFromHash(window.location.hash);
+    const homeId =
+      initialNotification?.home ?? codexHomeIdFromHash(window.location.hash);
     setActiveCodexHomeId(homeId);
     return homeId;
   });
@@ -5793,6 +5801,24 @@ export default function CodexDeckApp() {
     },
     [sidePanesCoverPage, selectedTerminalId, terminals],
   );
+
+  useNotificationNavigation({
+    initial: initialNotification,
+    ready: connectionReady && !codexHomesLoading && pluginSnapshotLoaded,
+    machine: selectedRemoteMachine,
+    machines: remoteMachines,
+    chooseMachine: handleSelectRemoteMachine,
+    home: selectedCodexHomeId,
+    homes: codexHomes,
+    chooseHome: handleSelectCodexHome,
+    sessions,
+    workflows,
+    loading,
+    loadingWorkflows: workflowEnabled && loadingWorkflows,
+    openSession: handleSelectSession,
+    openWorkflow: handleSelectWorkflow,
+    error: setInteractionError,
+  });
 
   const handleOpenTerminalForSession = useCallback(() => {
     const terminalId = selectedSessionTerminalRole?.terminalId?.trim() ?? "";

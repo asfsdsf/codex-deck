@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import type { PluginContext, PluginDefinition } from "../api/plugins/types";
 import type { CodexFacadeService } from "../api/plugins/core/types";
+import { notificationsServer } from "./notifications/server";
 import { sessionsServer } from "./sessions/server";
 import { agentsServer } from "./agents/server";
 import { browserUseServer } from "./browser-use/server";
@@ -85,6 +86,7 @@ export function builtinServerDefinitions(
   options: BuiltinServerOptions = {},
 ): Record<string, PluginDefinition> {
   return {
+    "codex-deck.notifications": notificationsServer(options.subscribe),
     "codex-deck.sessions": sessionsServer,
     "codex-deck.diagnostics": codexRoutes(diagnostics, options),
     "codex-deck.daybreak": codexRoutes(daybreak, options),
