@@ -13050,6 +13050,10 @@ export default function CodexDeckApp() {
                       ? "Delete workflow"
                       : "Delete session"
                 }
+                onOpenSearchResult={(id, query, target) => {
+                  handleSelectSession(id);
+                  search.openResult(id, query, target);
+                }}
                 onDeepSearch={
                   centerView === "session" ? searchSessionContent : undefined
                 }
@@ -14752,6 +14756,7 @@ export default function CodexDeckApp() {
                   railCollapsedByDefault={railCollapsedByDefault}
                   conversationSearchOpen={search.open}
                   conversationSearchQuery={search.query}
+                  conversationSearchTarget={search.target}
                   workflowShortcut={
                     workflowEnabled && selectedSessionWorkflowShortcut
                       ? {

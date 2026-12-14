@@ -1648,11 +1648,13 @@ export async function getSessionExists(
 export async function searchSessionContent(
   query: string,
   includeAttachedThreads = false,
+  signal?: AbortSignal,
 ): Promise<SessionContentSearchResponse> {
   const params = new URLSearchParams({ query });
   if (includeAttachedThreads) params.set("includeAttachedThreads", "true");
   return requestJson<SessionContentSearchResponse>(
     `/api/sessions/search?${params.toString()}`,
+    { signal },
   );
 }
 

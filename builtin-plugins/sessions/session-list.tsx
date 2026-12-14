@@ -8,6 +8,11 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import {
+  SearchResults,
+  useSearchSnippets,
+  type OpenSearchResult,
+} from "./search-results";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
@@ -109,9 +114,11 @@ interface SessionListProps {
   deleteButtonLabel?: string;
   copyIdLabel?: string;
   searchPlaceholder?: string;
+  onOpenSearchResult?: OpenSearchResult;
   onDeepSearch?: (
     query: string,
     includeAttachedThreads: boolean,
+    signal?: AbortSignal,
   ) => Promise<SessionContentSearchResponse>;
   /** Grouping, sorting, filters and pins; off keeps the given order. */
   enableViewOptions?: boolean;
@@ -198,6 +205,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     deleteButtonLabel = "Delete session",
     copyIdLabel = "Copy session ID",
     searchPlaceholder = "Search...",
+    onOpenSearchResult,
     onDeepSearch,
     enableViewOptions = false,
     toolbarActions,
@@ -223,7 +231,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   } | null>(null);
   const [deepSearchLoading, setDeepSearchLoading] = useState(false);
   const [deepSearchError, setDeepSearchError] = useState<string | null>(null);
-  const deepSearchRequestIdRef = useRef(0);
+  const searchAbort = useRef<AbortController | null>(null);
 
   const spec = SESSION_LIST_KINDS[kind];
   const [storedViewOptions, setStoredViewOptions] =
@@ -269,8 +277,15 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     [sessions],
   );
 
+  useEffect(() => {
+    setDeepSearchResult(null);
+    setDeepSearchError(null);
+    setDeepSearchLoading(false);
+    return () => searchAbort.current?.abort();
+  }, [includeAttached]);
+
   const handleSearchChange = (value: string) => {
-    deepSearchRequestIdRef.current += 1;
+    searchAbort.current?.abort();
     setSearch(value);
     setDeepSearchResult(null);
     setDeepSearchError(null);
@@ -280,26 +295,31 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   const handleDeepSearch = async () => {
     const trimmed = search.trim();
     if (!trimmed || !onDeepSearch || deepSearchLoading) return;
-    const requestId = deepSearchRequestIdRef.current + 1;
-    deepSearchRequestIdRef.current = requestId;
+    searchAbort.current?.abort();
+    const controller = new AbortController();
+    searchAbort.current = controller;
     setDeepSearchLoading(true);
     setDeepSearchError(null);
     try {
-      const result = await onDeepSearch(trimmed, includeAttached);
-      if (deepSearchRequestIdRef.current !== requestId) return;
+      const result = await onDeepSearch(
+        trimmed,
+        includeAttached,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       setDeepSearchResult({
         query: trimmed,
         sessionIds: new Set(result.sessionIds),
         command: result.command,
       });
     } catch (error) {
-      if (deepSearchRequestIdRef.current !== requestId) return;
+      if (controller.signal.aborted) return;
       setDeepSearchResult(null);
       setDeepSearchError(
         error instanceof Error ? error.message : "Deep search failed.",
       );
     } finally {
-      if (deepSearchRequestIdRef.current === requestId) {
+      if (!controller.signal.aborted) {
         setDeepSearchLoading(false);
       }
     }
@@ -477,16 +497,31 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   });
   const virtualItems = virtualizer.getVirtualItems();
 
-  const visibleSessionIds = onVisibleSessionIdsChange
-    ? virtualItems
-        .map(({ index }) => {
-          const entry = entries[index];
-          return entry?.type === "row" ? entry.session.id : null;
-        })
-        .filter((id): id is string => Boolean(id))
-        .sort()
-        .join("\n")
-    : "";
+  const visibleSessionIds =
+    onVisibleSessionIdsChange || deepSearchResult
+      ? virtualItems
+          .map(({ index }) => {
+            const entry = entries[index];
+            return entry?.type === "row" ? entry.session.id : null;
+          })
+          .filter((id): id is string => Boolean(id))
+          .sort()
+          .join("\n")
+      : "";
+  const deepQuery = onOpenSearchResult ? (deepSearchResult?.query ?? "") : "";
+  const snippets = useSearchSnippets(
+    deepQuery,
+    includeAttached,
+    visibleSessionIds,
+  );
+  const selectResult = useCallback(
+    (id: string) => {
+      if (deepQuery && onOpenSearchResult)
+        onOpenSearchResult(id, deepQuery, snippets.get(id)?.[0]);
+      else onSelectSession(id);
+    },
+    [deepQuery, snippets, onOpenSearchResult, onSelectSession],
+  );
   useEffect(() => {
     onVisibleSessionIdsChange?.(
       visibleSessionIds ? visibleSessionIds.split("\n") : [],
@@ -850,6 +885,14 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               onKeyDown={(event) => {
+                if (
+                  event.key === "Enter" &&
+                  !event.nativeEvent.isComposing &&
+                  onDeepSearch
+                ) {
+                  event.preventDefault();
+                  void handleDeepSearch();
+                }
                 if (event.key === "Escape" && search) {
                   event.preventDefault();
                   handleSearchChange("");
@@ -1068,7 +1111,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                       hasMenu={hasRowMenu}
                       noun={countLabel}
                       statusOrigin={rowStatusOrigin}
-                      onSelect={onSelectSession}
+                      onSelect={selectResult}
                       onOpenMenu={openSessionMenu}
                       onRequestRename={
                         onRenameSession ? requestRename : undefined
@@ -1077,6 +1120,14 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                       onCancelRename={cancelRename}
                       onHoverStart={handleHoverStart}
                       onHoverEnd={handleHoverEnd}
+                    />
+                  )}
+                  {entry.type === "row" && deepQuery && onOpenSearchResult && (
+                    <SearchResults
+                      sessionId={entry.session.id}
+                      query={deepQuery}
+                      open={onOpenSearchResult}
+                      rows={snippets.get(entry.session.id)}
                     />
                   )}
                 </div>

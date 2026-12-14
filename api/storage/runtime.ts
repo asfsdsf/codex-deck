@@ -169,6 +169,14 @@ export interface SessionContentSearchResponse {
   sessionIds: string[];
 }
 
+export interface SessionSearchSnippet {
+  messageNumber: number;
+  blockIndex: number | null;
+  before: string;
+  match: string;
+  after: string;
+}
+
 export interface SessionSearchFileEntry {
   sessionId: string;
   filePath: string;

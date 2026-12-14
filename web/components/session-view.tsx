@@ -18,6 +18,7 @@ import {
 } from "@tanstack/react-virtual";
 import type {
   ConversationMessage,
+  SessionSearchSnippet,
   CodexApprovalRequest,
   CodexApprovalResponsePayload,
   CodexUserInputRequest,
@@ -320,6 +321,7 @@ interface SessionViewProps {
   latestButtonBottomOffsetPx?: number;
   conversationSearchOpen?: boolean;
   conversationSearchQuery?: string;
+  conversationSearchTarget?: SessionSearchSnippet;
   workflowShortcut?: {
     label: string;
     title?: string;
@@ -696,6 +698,7 @@ const SessionView = memo(
         latestButtonBottomOffsetPx,
         conversationSearchOpen = false,
         conversationSearchQuery = "",
+        conversationSearchTarget,
         workflowShortcut = null,
         terminalShortcut = null,
         diffGuideShortcut = null,
@@ -898,6 +901,9 @@ const SessionView = memo(
       // Whether the active match was scrolled to since it became active.
       const searchRevealedRef = useRef(false);
       const searchAnchorQueryRef = useRef("");
+      const followedTarget = useRef<SessionSearchSnippet | undefined>(
+        undefined,
+      );
       const searchFollowIncompleteRef = useRef<{
         key: string | null;
         ready: boolean;
@@ -1155,6 +1161,7 @@ const SessionView = memo(
         searchRevealedRef.current = false;
         searchIndexRef.current = null;
         searchAnchorQueryRef.current = "";
+        followedTarget.current = undefined;
         searchDomCountsRef.current = { query: "", counts: new Map() };
         searchDomMatchesRef.current = new Map();
         if (containerRef.current) {
@@ -3242,6 +3249,34 @@ const SessionView = memo(
       // A new query (or reopening the search) starts at the first match at or
       // after the reading position, like a browser find.
       useLayoutEffect(() => {
+        // A clicked sidebar snippet may arrive before its history page. Keep
+        // waiting for that exact message and block, then follow it only once.
+        if (
+          conversationSearchTarget &&
+          followedTarget.current !== conversationSearchTarget &&
+          normalizedSearchQuery
+        ) {
+          const target = conversationSearchUnits.find(
+            (unit, index) =>
+              unit.messageNumber === conversationSearchTarget.messageNumber &&
+              unit.blockIndex === conversationSearchTarget.blockIndex &&
+              conversationSearchUnitCounts[index].count > 0,
+          );
+          if (!target && (historyStartSequenceRef.current ?? 0) > 1) return;
+          if (target) {
+            followedTarget.current = conversationSearchTarget;
+            searchAnchorQueryRef.current = normalizedSearchQuery;
+            searchDirectionRef.current = "next";
+            searchFollowIncompleteRef.current = { key: null, ready: false };
+            shouldFollowActiveSearchMatchRef.current = true;
+            searchRevealedRef.current = true;
+            setAutoScroll(false);
+            setMessageJumpTarget(null);
+            setSearchPosition({ unitKey: target.key, ordinal: 0 });
+            setSearchFollowRequest((request) => request + 1);
+            return;
+          }
+        }
         const findAnchor = () => {
           const container = containerRef.current;
           return findConversationSearchAnchor(
@@ -3275,6 +3310,9 @@ const SessionView = memo(
         }
       }, [
         conversationSearchUnitCounts,
+        conversationSearchTarget,
+        conversationSearchUnits,
+        setAutoScroll,
         normalizedSearchQuery,
         searchPosition,
         totalSearchMatches,

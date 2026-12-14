@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { SessionSearchSnippet } from "@codex-deck/api";
 import type {
   SessionSearchStatus,
   SessionViewHandle,
@@ -9,7 +10,7 @@ const emptyStatus: SessionSearchStatus = {
   activeMatchIndex: null,
 };
 
-/** Own the find bar state, focus and navigation for the selected session. */
+/** A sidebar result can select a different session and open its search together. */
 export function useConversationSearch(sessionId: string | null) {
   const input = useRef<HTMLInputElement>(null);
   const view = useRef<SessionViewHandle>(null);
@@ -17,6 +18,7 @@ export function useConversationSearch(sessionId: string | null) {
     sessionId: string | null;
     open: boolean;
     query: string;
+    target?: SessionSearchSnippet;
   }>({ sessionId, open: false, query: "" });
   const [status, setStatus] = useState(emptyStatus);
   const open = search.sessionId === sessionId && search.open;
@@ -29,16 +31,27 @@ export function useConversationSearch(sessionId: string | null) {
     );
   }, [sessionId]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || search.target) return;
     const frame = requestAnimationFrame(() => {
       input.current?.focus();
       input.current?.select();
     });
     return () => cancelAnimationFrame(frame);
-  }, [open, sessionId]);
+  }, [open, sessionId, search.target]);
   const navigate = useCallback((direction: "previous" | "next") => {
     view.current?.navigateConversationSearchMatch(direction);
   }, []);
+  const openResult = useCallback(
+    (id: string, query: string, target?: SessionSearchSnippet) => {
+      setSearch({
+        sessionId: id,
+        query,
+        open: true,
+        target: target && { ...target },
+      });
+    },
+    [],
+  );
   return {
     open,
     input,
@@ -46,7 +59,9 @@ export function useConversationSearch(sessionId: string | null) {
     navigate,
     status,
     setStatus,
+    openResult,
     query: search.query,
+    target: open ? search.target : undefined,
     change: (query: string) => setSearch({ sessionId, query, open: true }),
     toggle: () =>
       setSearch((current) => ({
@@ -55,6 +70,6 @@ export function useConversationSearch(sessionId: string | null) {
         open: !current.open,
       })),
     close: () =>
-      setSearch((current) => ({ ...current, open: false })),
+      setSearch((current) => ({ ...current, open: false, target: undefined })),
   };
 }
