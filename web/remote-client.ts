@@ -1,3 +1,7 @@
+import {
+  recordPerformance,
+  recordRemoteFailure,
+} from "../builtin-plugins/diagnostics/performance";
 import { io, type Socket } from "socket.io-client";
 import {
   decryptRemotePayload,
@@ -362,7 +366,11 @@ async function requestJson<T>(
         typeof (payload as { error?: string }).error === "string"
           ? (payload as { error: string }).error
           : nonJsonText !== null
-            ? formatNonJsonResponseError(response, nonJsonText, "Remote request")
+            ? formatNonJsonResponseError(
+                response,
+                nonJsonText,
+                "Remote request",
+              )
             : null;
       const requestError = new Error(
         error ?? `Request failed with status ${response.status}`,
@@ -958,6 +966,19 @@ export class RemoteClient {
           ? bodyWithStatus.status
           : null;
 
+      // Long polls intentionally spend most of their time waiting for events.
+      if (!proxiedPath.includes("waitMs=")) {
+        const duration = monotonicNow() - startedAt;
+        recordPerformance("remote", duration);
+        if (
+          proxiedPath.startsWith("/api/conversation/") &&
+          proxiedPath.includes("/updates?")
+        ) {
+          recordPerformance("sync", duration);
+        }
+      }
+      if (responseStatus !== null && responseStatus >= 400)
+        recordRemoteFailure();
       if (shouldLogTiming) {
         const totalMs = monotonicNow() - startedAt;
         console.log(
@@ -967,6 +988,7 @@ export class RemoteClient {
 
       return response.body as T;
     } catch (error) {
+      recordRemoteFailure();
       if (shouldLogTiming) {
         const totalMs = monotonicNow() - startedAt;
         const message = error instanceof Error ? error.message : String(error);

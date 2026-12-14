@@ -56,6 +56,7 @@ Remote mode:
 UI design:
 
 - **Workspaces** - Save a project, selection, list filters and pane sizes in **Settings → Workspaces** or `/workspaces`. Switch saved layouts from the sidebar in this browser.
+- **Performance monitoring** - Open **Settings → Performance** or run `/performance` to see how long pages, conversations and remote requests take. Samples stay in this tab and reset on reload. [Desktop preview](docs/img/performance.png) · [Mobile preview](docs/img/performance-mobile.png)
 - **Mobile-friendly interface** - The UI is designed to adapt to mobile phone browsers.
 - **Block mode** - View full, detailed message content in blocks.
 - **Text mode** - Simplify less important message blocks into readable text lines.

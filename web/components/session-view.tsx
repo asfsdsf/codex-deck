@@ -10,6 +10,7 @@ import {
   forwardRef,
   Fragment,
 } from "react";
+import { recordPerformance } from "../../builtin-plugins/diagnostics/performance";
 import type { MouseEvent, ReactNode, UIEvent } from "react";
 import {
   defaultRangeExtractor,
@@ -783,6 +784,18 @@ const SessionView = memo(
       >(null);
       const [streamLoading, setLoading] = useState(true);
       const loading = isCodexSession && streamLoading;
+      const loadingSince = useRef<number | null>(null);
+      const receivedAt = useRef<number | null>(null);
+      useLayoutEffect(() => {
+        if (loading || receivedAt.current === null) return;
+        const now = performance.now();
+        recordPerformance("render", now - receivedAt.current);
+        receivedAt.current = null;
+        if (loadingSince.current !== null) {
+          recordPerformance("conversation", now - loadingSince.current);
+          loadingSince.current = null;
+        }
+      }, [loading, streamMessages]);
       const [autoScroll, setAutoScrollState] = useState(true);
       const [resizingAnswer, setResizingAnswer] = useState(false);
       const answerResizeCleanupRef = useRef<(() => void) | null>(null);
@@ -1007,6 +1020,8 @@ const SessionView = memo(
           return;
         }
 
+        if (offsetRef.current === 0) loadingSince.current = performance.now();
+        receivedAt.current = null;
         remoteBootstrapInProgressRef.current = offsetRef.current === 0;
         lastEventAtRef.current = Date.now();
         onStreamConnectRef.current?.(sessionId);
@@ -1015,6 +1030,7 @@ const SessionView = memo(
           sessionId,
           {
             onMessages: (newMessages, batch) => {
+              receivedAt.current = performance.now();
               lastEventAtRef.current = Date.now();
               const phase = batch?.phase ?? "incremental";
               if (batch && Number.isFinite(batch.nextOffset)) {

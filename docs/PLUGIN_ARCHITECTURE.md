@@ -304,6 +304,10 @@ runner events.
 | `codex-deck.agents` (global)                                                          | the agents over ACP and their `codex-deck.agents` service; the agent homes the user adds join `GET /api/codex-homes` ([agents](ACP_AGENTS.md)) | none: the shell shows the agent workspace and settings while it runs                                                   |
 | `codex-deck.spritecubby` (global)                                                     | the office runner (global runner only), a service, and the token-guarded bridge routes the office plugin drives Codex through                  | the SpriteCubby left pane and center view, a settings page, a `session.toolbar` chip ([SpriteCubby](SPRITECUBBY.md))   |
 
+The Diagnostics plugin adds **Settings → Performance** and the `/performance`
+command. It keeps up to 120 numeric samples per metric in the current tab.
+Disabling Diagnostics stops the observers and releases the samples.
+
 The core gets its dependencies (`CoreDeps` in `api/plugins/core/types.ts`)
 from the server: session reads, sends and compaction with a `validate` hook
 that runs immediately before submitting, the runner state, toggles, the veto

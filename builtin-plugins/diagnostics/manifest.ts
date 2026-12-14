@@ -6,7 +6,8 @@ export const diagnosticsPlugin: BuiltinPluginMeta = {
     uuid: "42086cbe-87b2-46cd-ad5a-03520c7ac573",
     name: "Diagnostics",
     version: "1.0.0",
-    description: "Inspect retained warnings and configuration value origins.",
+    description:
+      "Inspect performance, retained warnings and configuration value origins.",
     author: "Codex Deck",
     homes: ["codex"],
   },

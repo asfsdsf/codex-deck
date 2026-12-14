@@ -16,6 +16,7 @@ import {
   useNotificationNavigation,
 } from "../../builtin-plugins/notifications/navigation";
 import { useConversationSearch } from "./use-conversation-search";
+import { finishPerformanceStartup } from "../../builtin-plugins/diagnostics/performance";
 import {
   WorkspaceContext,
   type WorkspacePreset,
@@ -1742,6 +1743,9 @@ export default function CodexDeckApp() {
   const pluginSnapshotLoaded = useReadable(
     pluginRegistry?.snapshotLoaded ?? NOT_LOADED,
   );
+  useEffect(() => {
+    if (pluginSnapshotLoaded) finishPerformanceStartup();
+  }, [pluginSnapshotLoaded]);
   const deckContext = useDeckContext(pluginRegistry);
   const renderTurnEnd = useCallback(
     (turn: TurnEndAnchor) =>

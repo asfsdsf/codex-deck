@@ -1,6 +1,9 @@
+import { Activity } from "lucide-react";
+import { monitorPerformance, takeStartupSamples } from "./performance";
 import { lazy } from "react";
 import type { ClientModule, ViewProps } from "../../plugin-sdk";
 
+const PerformanceView = lazy(() => import("./performance-view"));
 const RetainedWarnings = lazy(() => import("./retained-warnings"));
 const ConfigDiagnostics = lazy(() => import("./config-diagnostics"));
 
@@ -14,6 +17,24 @@ function ConfigDiagnosticsView({ context }: ViewProps) {
 
 const client: ClientModule = {
   apply(ctx) {
+    const samples = takeStartupSamples();
+    void ctx.effect(() => monitorPerformance(samples));
+    ctx.settings.register({
+      title: "Performance",
+      description:
+        "Measure this tab’s loading, rendering and remote request times. Samples stay in the browser.",
+      icon: Activity,
+      order: 30,
+      component: ({ active }: ViewProps) => (
+        <PerformanceView samples={samples} active={active} />
+      ),
+    });
+    ctx.commands.register({
+      id: "performance",
+      title: "Performance",
+      description: "View browser and remote timings",
+      run: () => ctx.navigate.settings(),
+    });
     ctx.views.register({
       id: "warnings",
       title: "Retained warnings",
