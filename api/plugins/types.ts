@@ -277,9 +277,29 @@ export interface FirstMessageDraft {
   baseInstructions: string | null;
 }
 
+/**
+ * A message the user is sending to an idle Codex session (see "Before-message
+ * checks" in docs/DECK_PLUGINS.md). Listeners may only set `compactFirst`
+ * and `reason`.
+ */
+export interface MessageSendPlan {
+  threadId: string;
+  /** The message text; images are only counted. */
+  text: string;
+  imageCount: number;
+  /**
+   * Compact the session first; the message waits in the session's queue and
+   * is sent when the compaction completes.
+   */
+  compactFirst: boolean;
+  /** Why the session is compacted first, for the user. */
+  reason: string | null;
+}
+
 /** Transform (waterfall) events: each listener receives and may return the value. */
 export interface PluginTransformMap {
   "session/before-first-message": FirstMessageDraft;
+  "session/before-message": MessageSendPlan;
 }
 
 export interface GuardedSubmitRequest {

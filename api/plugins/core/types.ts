@@ -596,6 +596,7 @@ export interface SystemPromptService {
 export type CodexFacadeBlocked =
   | "sendMessage"
   | "compactThread"
+  | "compactThenQueueMessage"
   | "interruptThread"
   | "startThreadQueueMessage"
   | "implementPlanInFreshThread";

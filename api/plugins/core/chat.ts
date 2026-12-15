@@ -68,6 +68,7 @@ export function createChatService(
 const BLOCKED: ReadonlySet<string> = new Set<CodexFacadeBlocked>([
   "sendMessage",
   "compactThread",
+  "compactThenQueueMessage",
   "interruptThread",
   "startThreadQueueMessage",
   "implementPlanInFreshThread",

@@ -644,7 +644,12 @@ test("the codex facade hides the methods that drive turns", async (t) => {
     threadId: "thread",
   });
   const raw = codex as Record<string, unknown>;
-  for (const name of ["sendMessage", "compactThread", "interruptThread"])
+  for (const name of [
+    "sendMessage",
+    "compactThread",
+    "compactThenQueueMessage",
+    "interruptThread",
+  ])
     assert.equal(raw[name], undefined, name);
   assert.equal("sendMessage" in codex, false);
 });

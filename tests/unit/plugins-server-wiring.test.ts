@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -40,6 +40,11 @@ export default {
       "session/before-first-message",
       (draft) => ({ ...draft, context: [...draft.context, "Follow rule A."] }),
       { label: "Rules" },
+    );
+    ctx.transform("session/before-message", (plan) =>
+      plan.text.includes("[long]")
+        ? { ...plan, compactFirst: true, reason: "Long session" }
+        : undefined,
     );
   },
 };
@@ -88,6 +93,13 @@ interface Boot {
   client: InstanceType<typeof __TEST_ONLY__.CodexAppServerClient>;
   /** Model and effort of every turn/start, and its additional context. */
   submitted: Array<{ model: string; effort: string; context: unknown }>;
+  /** Every app-server method called, in order. */
+  methods: string[];
+  /** The thread's shared queue. */
+  queue: Array<Record<string, unknown>>;
+  settings: { model: string; effort: string };
+  /** The working directory the app-server reports for the thread. */
+  thread: { cwd: string };
   call(
     method: string,
     path: string,
@@ -120,11 +132,25 @@ async function boot(
   const client = new __TEST_ONLY__.CodexAppServerClient();
   const settings = { model: "gpt-6.2-astra", effort: "xhigh" };
   const submitted: Boot["submitted"] = [];
+  const methods: string[] = [];
+  const queue: Boot["queue"] = [];
+  const thread = { cwd: "/work" };
   client.readPluginSession = async () => failedSession();
   const rpc = client as unknown as {
     request(method: string, params: Record<string, unknown>): Promise<unknown>;
   };
   rpc.request = async (method, params) => {
+    methods.push(method);
+    if (method === "thread/queue/list") return { data: [...queue] };
+    if (method === "thread/queue/add") {
+      const item = {
+        id: `queued-${queue.length + 1}`,
+        input: params.input,
+        clientUserMessageId: params.clientUserMessageId,
+      };
+      queue.push(item);
+      return { queuedSubmission: item };
+    }
     if (method === "config/read")
       return {
         config: {
@@ -134,7 +160,7 @@ async function boot(
         },
       };
     if (method === "thread/read")
-      return { thread: { id: THREAD, model: settings.model, cwd: "/work" } };
+      return { thread: { id: THREAD, model: settings.model, cwd: thread.cwd } };
     if (method === "thread/resume") {
       // A resume that names the provider resets the thread to the defaults.
       if (params.modelProvider) {
@@ -182,7 +208,17 @@ async function boot(
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };
   };
-  return { root, server, client, submitted, call };
+  return {
+    root,
+    server,
+    client,
+    submitted,
+    methods,
+    queue,
+    settings,
+    thread,
+    call,
+  };
 }
 
 async function plugins(boot: Boot): Promise<PluginListResponse> {
@@ -405,4 +441,114 @@ test("the sessions stream carries plugin event batches from the page's cursor", 
   });
   // Plugin-only events (the toggle's manual action) never reach browsers.
   assert.ok(batch.events.every((event) => event.client));
+});
+
+test("a plugin can have the session compacted before a composer message", async (t) => {
+  const h = await boot(t);
+  await waitForRunnerAndPlugin(h);
+  h.methods.length = 0;
+  const send = await h.call("POST", `/api/codex/threads/${THREAD}/messages`, {
+    text: "[long] go on",
+    effort: "high",
+    allowCompactFirst: true,
+  });
+  assert.equal(send.status, 200, JSON.stringify(send.body));
+  assert.equal(send.body.turnId, null);
+  assert.equal(send.body.queuedAfterCompaction.reason, "Long session");
+  assert.equal(send.body.queuedAfterCompaction.item.text, "[long] go on");
+  // Compacted first; the message waits in the queue with the sender's settings.
+  const order = ["thread/compact/start", "thread/settings/update"].map(
+    (method) => h.methods.indexOf(method),
+  );
+  assert.ok(order[0] >= 0 && order[1] > order[0], h.methods.join(", "));
+  assert.ok(h.methods.indexOf("thread/queue/add") > order[1]);
+  assert.equal(h.methods.includes("turn/start"), false);
+  assert.equal(h.settings.effort, "high");
+  assert.equal(h.queue.length, 1);
+});
+
+test("other sends ignore before-message plans", async (t) => {
+  const h = await boot(t);
+  await waitForRunnerAndPlugin(h);
+  const sends = [
+    // The caller waits on a turn id.
+    { text: "[long] go on" },
+    // The plugin declines.
+    { text: "go on", allowCompactFirst: true },
+    // Steering a running turn.
+    { text: "[long] go on", allowCompactFirst: true, steerActiveTurn: true },
+    // A working directory other than the session's.
+    { text: "[long] go on", allowCompactFirst: true, cwd: "/elsewhere" },
+  ];
+  for (const body of sends) {
+    const send = await h.call(
+      "POST",
+      `/api/codex/threads/${THREAD}/messages`,
+      body,
+    );
+    assert.equal(send.status, 200, JSON.stringify(send.body));
+    assert.equal(send.body.queuedAfterCompaction, undefined);
+  }
+  assert.equal(h.methods.includes("thread/compact/start"), false);
+  assert.equal(
+    h.methods.filter((m) => m === "turn/start" || m === "turn/steer").length,
+    sends.length,
+  );
+});
+
+test("a session with queued messages or stored context is not compacted first", async (t) => {
+  const h = await boot(t);
+  await waitForRunnerAndPlugin(h);
+  const longSend = () =>
+    h.call("POST", `/api/codex/threads/${THREAD}/messages`, {
+      text: "[long] go on",
+      allowCompactFirst: true,
+    });
+
+  h.queue.push({ id: "older", input: [{ type: "text", text: "older" }] });
+  let send = await longSend();
+  assert.equal(send.status, 200, JSON.stringify(send.body));
+  assert.equal(send.body.queuedAfterCompaction, undefined);
+  h.queue.length = 0;
+
+  // First-message context lives in the thread; only a turn Codex Deck
+  // starts can attach it again after a compaction.
+  const start = await h.call("POST", "/api/plugins/first-message", {
+    threadId: THREAD,
+    text: "Build feature X",
+  });
+  const jobId = start.body.jobId as string;
+  await until(
+    async () =>
+      (await h.call("GET", `/api/plugins/first-message/${jobId}`)).body,
+    (value) => value.state !== "running",
+    "the first-message job",
+  );
+  await h.call("POST", `/api/codex/threads/${THREAD}/messages`, {
+    text: "Build feature X",
+    beforeFirstMessageHookJobId: jobId,
+  });
+  send = await longSend();
+  assert.equal(send.status, 200, JSON.stringify(send.body));
+  assert.equal(send.body.queuedAfterCompaction, undefined);
+  assert.equal(h.methods.includes("thread/compact/start"), false);
+  assert.equal(h.submitted.length, 3);
+});
+
+test("the session's directory matches through symbolic links", async (t) => {
+  const h = await boot(t);
+  await waitForRunnerAndPlugin(h);
+  // Codex reports resolved paths (/private/var for /var on macOS).
+  const real = join(h.root, "real-work");
+  const link = join(h.root, "linked-work");
+  await mkdir(real);
+  await symlink(real, link);
+  h.thread.cwd = real;
+  const send = await h.call("POST", `/api/codex/threads/${THREAD}/messages`, {
+    text: "[long] go on",
+    allowCompactFirst: true,
+    cwd: link,
+  });
+  assert.equal(send.status, 200, JSON.stringify(send.body));
+  assert.equal(send.body.queuedAfterCompaction?.reason, "Long session");
 });

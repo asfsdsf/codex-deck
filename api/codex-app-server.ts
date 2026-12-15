@@ -400,6 +400,15 @@ export interface SendCodexMessageInput {
   readOnly?: boolean;
 }
 
+export interface CompactThenQueueMessageInput extends Pick<
+  SendCodexMessageInput,
+  "cwd" | "model" | "serviceTier" | "effort" | "collaborationMode"
+> {
+  threadId: string;
+  input: CodexQueueInputItem[];
+  clientUserMessageId: string;
+}
+
 export type CodexRawResponseItem = Record<string, unknown>;
 
 export type SendCodexInputItem =
@@ -2704,6 +2713,71 @@ export class CodexAppServerClient {
     }
   }
 
+  /**
+   * Compact a thread, then put a message on its shared queue, which the
+   * app-server sends once the compaction completes. Returns null, having
+   * changed nothing, when a queued message would reach Codex without what a
+   * turn Codex Deck starts carries (stored thread context, a pending
+   * environment selection, a cyber access program, read-only turns), when
+   * the queue is unsupported or already holds messages, or when the
+   * compaction does not start. The caller then sends the message normally.
+   */
+  public async compactThenQueueMessage(
+    input: CompactThenQueueMessageInput,
+  ): Promise<CodexQueuedMessage | null> {
+    const threadId = input.threadId.trim();
+    if (!threadId) {
+      throw new Error("threadId is required");
+    }
+    if (this.readOnly) return null;
+    const context = await this.threadContexts.read(threadId);
+    if (context && Object.keys(context.entries).length > 0) return null;
+    const queue = await this.listThreadQueue(threadId).catch(() => null);
+    if (!queue?.supported || queue.items.length > 0) return null;
+
+    await this.reloadAuthIfChanged();
+    const params: Record<string, unknown> = {};
+    if (typeof input.cwd === "string" && input.cwd.trim()) {
+      params.cwd = input.cwd.trim();
+    }
+    const activeConfig = await this.resolveTurnSettings(input, params);
+    await this.reloadProviderIfChanged(activeConfig);
+    await this.applyDaybreakToTurn(threadId, params, activeConfig);
+    this.organization.environments.applyPendingSelection(threadId, params);
+    if (
+      params.cyberAccessProgram !== undefined ||
+      params.environments !== undefined
+    )
+      return null;
+    await this.reloadAuthIfChanged();
+
+    try {
+      this.clearThreadStateCache(threadId);
+      await this.compactThread(threadId);
+    } catch (error) {
+      console.warn(`Could not compact ${threadId} before a message:`, error);
+      return null;
+    }
+    // The compaction runs with the thread's settings; the queued message
+    // runs with the sender's, as a turn/start would.
+    try {
+      await this.updateThreadSettingsForTurn(threadId, params);
+    } catch (error) {
+      console.warn(
+        `Could not apply the message settings of ${threadId}:`,
+        error,
+      );
+    }
+    return this.mutateThreadQueue(threadId, (rpc) =>
+      threadQueue.addThreadQueueMessage(
+        rpc,
+        threadId,
+        input.input,
+        input.clientUserMessageId,
+      ),
+    );
+  }
+
   public async archiveThread(threadId: string): Promise<void> {
     const normalizedThreadId = threadId.trim();
     if (!normalizedThreadId) {
@@ -3314,71 +3388,11 @@ export class CodexAppServerClient {
       params.cwd = input.cwd.trim();
     }
 
-    if (typeof input.model === "string" && input.model.trim()) {
-      params.model = input.model.trim();
-    }
-
-    if (input.serviceTier === null) {
-      params.serviceTier = null;
-    } else if (input.serviceTier !== undefined) {
-      params.serviceTier = input.serviceTier;
-    }
-
-    if (input.effort) {
-      params.effort = input.effort;
-    }
-
     if (input.outputSchema) {
       params.outputSchema = input.outputSchema;
     }
 
-    if (input.collaborationMode === null) {
-      params.collaborationMode = null;
-    } else if (input.collaborationMode !== undefined) {
-      params.collaborationMode = toCollaborationModePayload(
-        input.collaborationMode,
-      );
-    }
-
-    const activeConfig = await this.readActiveConfig(
-      typeof params.cwd === "string" ? params.cwd : undefined,
-    );
-    if (
-      !input.inheritModelSettings &&
-      typeof params.model !== "string" &&
-      activeConfig.model
-    ) {
-      params.model = activeConfig.model;
-    }
-    if (input.serviceTier === null) {
-      // An explicit reset must overwrite any tier stored on this thread. A
-      // missing turn/start tier would preserve the previous selection.
-      if (activeConfig.serviceTier !== null) {
-        params.serviceTier = activeConfig.serviceTier;
-      } else {
-        const models = await this.listModels();
-        const requestedModel =
-          input.model?.trim() ||
-          input.collaborationMode?.settings?.model?.trim() ||
-          activeConfig.model;
-        const model = requestedModel
-          ? models.find((entry) => entry.id === requestedModel)
-          : models.find((entry) => entry.isDefault);
-        params.serviceTier = model?.defaultServiceTier ?? "default";
-      }
-    } else if (
-      params.serviceTier === undefined &&
-      activeConfig.serviceTier !== null
-    ) {
-      params.serviceTier = activeConfig.serviceTier;
-    }
-    if (
-      !input.inheritModelSettings &&
-      typeof params.effort !== "string" &&
-      activeConfig.reasoningEffort
-    ) {
-      params.effort = activeConfig.reasoningEffort;
-    }
+    const activeConfig = await this.resolveTurnSettings(input, params);
     await this.reloadProviderIfChanged(activeConfig);
 
     await this.applyDaybreakToTurn(threadId, params, activeConfig);
@@ -3451,6 +3465,86 @@ export class CodexAppServerClient {
       if (withContext) await this.confirmThreadContext(threadId, turnId);
       return { turnId };
     }
+  }
+
+  /**
+   * Fill a turn's model, service tier, effort and collaboration mode the way
+   * turn/start receives them, defaulting to the home's configuration.
+   * `params.cwd`, when set, selects the project configuration.
+   */
+  private async resolveTurnSettings(
+    input: Pick<
+      SendCodexMessageInput,
+      | "model"
+      | "serviceTier"
+      | "effort"
+      | "collaborationMode"
+      | "inheritModelSettings"
+    >,
+    params: Record<string, unknown>,
+  ): Promise<ActiveCodexConfig> {
+    if (typeof input.model === "string" && input.model.trim()) {
+      params.model = input.model.trim();
+    }
+
+    if (input.serviceTier === null) {
+      params.serviceTier = null;
+    } else if (input.serviceTier !== undefined) {
+      params.serviceTier = input.serviceTier;
+    }
+
+    if (input.effort) {
+      params.effort = input.effort;
+    }
+
+    if (input.collaborationMode === null) {
+      params.collaborationMode = null;
+    } else if (input.collaborationMode !== undefined) {
+      params.collaborationMode = toCollaborationModePayload(
+        input.collaborationMode,
+      );
+    }
+
+    const activeConfig = await this.readActiveConfig(
+      typeof params.cwd === "string" ? params.cwd : undefined,
+    );
+    if (
+      !input.inheritModelSettings &&
+      typeof params.model !== "string" &&
+      activeConfig.model
+    ) {
+      params.model = activeConfig.model;
+    }
+    if (input.serviceTier === null) {
+      // An explicit reset must overwrite any tier stored on this thread. A
+      // missing turn/start tier would preserve the previous selection.
+      if (activeConfig.serviceTier !== null) {
+        params.serviceTier = activeConfig.serviceTier;
+      } else {
+        const models = await this.listModels();
+        const requestedModel =
+          input.model?.trim() ||
+          input.collaborationMode?.settings?.model?.trim() ||
+          activeConfig.model;
+        const model = requestedModel
+          ? models.find((entry) => entry.id === requestedModel)
+          : models.find((entry) => entry.isDefault);
+        params.serviceTier = model?.defaultServiceTier ?? "default";
+      }
+    } else if (
+      params.serviceTier === undefined &&
+      activeConfig.serviceTier !== null
+    ) {
+      params.serviceTier = activeConfig.serviceTier;
+    }
+    if (
+      !input.inheritModelSettings &&
+      typeof params.effort !== "string" &&
+      activeConfig.reasoningEffort
+    ) {
+      params.effort = activeConfig.reasoningEffort;
+    }
+    return activeConfig;
   }
 
   /** Attach stored context that the thread's history may be missing. */
@@ -8202,6 +8296,9 @@ export interface CodexAppServerClientFacade {
     items: CodexRawResponseItem[],
   ) => Promise<void>;
   compactThread?: (threadId: string) => Promise<void>;
+  compactThenQueueMessage?: (
+    input: CompactThenQueueMessageInput,
+  ) => Promise<CodexQueuedMessage | null>;
   archiveThread?: (threadId: string) => Promise<void>;
   getThreadGoal?: (threadId: string) => Promise<CodexThreadGoal | null>;
   setThreadGoal?: (input: SetCodexThreadGoalInput) => Promise<CodexThreadGoal>;
@@ -8416,6 +8513,8 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
     injectThreadItems: (threadId: string, items: CodexRawResponseItem[]) =>
       client!.injectThreadItems(threadId, items),
     compactThread: (threadId: string) => client!.compactThread(threadId),
+    compactThenQueueMessage: (input: CompactThenQueueMessageInput) =>
+      client!.compactThenQueueMessage(input),
     archiveThread: (threadId: string) => client!.archiveThread(threadId),
     getThreadGoal: (threadId: string) => client!.getThreadGoal(threadId),
     setThreadGoal: (input: SetCodexThreadGoalInput) =>

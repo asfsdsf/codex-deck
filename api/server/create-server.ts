@@ -13,6 +13,8 @@ import { PluginHost } from "../plugins/host";
 import { globalPluginDeckDir } from "../plugins/paths";
 import { PluginError } from "../plugins/errors";
 import { FirstMessageJobs } from "../plugins/first-message";
+import { planMessageSend } from "../plugins/before-message";
+import type { CodexQueueInputItem } from "../codex-thread-queue";
 import { createPluginIngest, createRolloutTurnEnds } from "../plugins/ingest";
 import {
   pluginSseBatch,
@@ -190,7 +192,7 @@ import { homedir } from "os";
 import { fileURLToPath } from "url";
 import { createReadStream } from "fs";
 import { readFileSync, existsSync, realpathSync } from "fs";
-import { open as openFile, readdir, stat } from "fs/promises";
+import { open as openFile, readdir, realpath, stat } from "fs/promises";
 import open from "open";
 import { isPathWithinDirectory, splitPathSegments } from "../path-utils";
 import {
@@ -2196,6 +2198,15 @@ function getChangedConfigKeys(
     }
   }
   return changed;
+}
+
+/** Whether two paths name one directory (Codex reports resolved paths, such as /private/var for /var). */
+async function sameDirectory(a: string, b: string): Promise<boolean> {
+  if (a === b) return true;
+  const [left, right] = await Promise.all(
+    [a, b].map((path) => realpath(path).catch(() => path)),
+  );
+  return left === right;
 }
 
 export function createServer(options: ServerOptions) {
@@ -5975,6 +5986,60 @@ export function createServer(options: ServerOptions) {
         body.ideContext === true
           ? await applyIdeContextForSend(input, normalizedCwd || threadCwd)
           : null;
+
+      // A plugin may have the session compacted before this message (for a
+      // provider that refuses long sessions). The message then waits in the
+      // shared queue, which carries only its text and images, so only plain
+      // messages for the thread as it is qualify.
+      const queueInput = input.filter(
+        (item): item is CodexQueueInputItem =>
+          item.type === "text" || item.type === "image",
+      );
+      if (
+        body.allowCompactFirst === true &&
+        client.compactThenQueueMessage &&
+        queueInput.length === input.length &&
+        targetThreadId === threadId &&
+        !hookResult &&
+        !withIdeContext &&
+        !outputSchema.value &&
+        body.steerActiveTurn !== true &&
+        (!normalizedCwd ||
+          (threadCwd !== null &&
+            (await sameDirectory(normalizeCwdPath(threadCwd), normalizedCwd))))
+      ) {
+        const plan = await planMessageSend(pluginHost, {
+          threadId,
+          text: queueInput
+            .map((item) => (item.type === "text" ? item.text : ""))
+            .filter(Boolean)
+            .join("\n"),
+          imageCount: queueInput.filter((item) => item.type === "image").length,
+        });
+        const item = plan
+          ? await client.compactThenQueueMessage({
+              threadId,
+              input: queueInput,
+              clientUserMessageId: randomUUID(),
+              ...(normalizedCwd ? { cwd: normalizedCwd } : {}),
+              ...(model !== undefined ? { model } : {}),
+              ...(serviceTier !== undefined ? { serviceTier } : {}),
+              ...(effort !== undefined ? { effort } : {}),
+              ...(collaborationMode !== undefined ? { collaborationMode } : {}),
+            })
+          : null;
+        if (plan && item) {
+          for (const listener of conversationWakeListeners) {
+            listener(threadId);
+          }
+          const response: SendCodexMessageResponse = {
+            ok: true,
+            turnId: null,
+            queuedAfterCompaction: { item, reason: plan.reason },
+          };
+          return c.json(response);
+        }
+      }
 
       const result = await client.sendMessage({
         threadId: targetThreadId,

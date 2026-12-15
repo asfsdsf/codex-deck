@@ -487,6 +487,7 @@ updates from its server half through `ctx.ui.push`.
 | Chain                           | Mode      | Value                                                                                         |
 | ------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
 | `session/before-first-message`  | transform | `FirstMessageDraft`, see [First-message transforms](#first-message-transforms)                |
+| `session/before-message`        | transform | `MessageSendPlan`, see [Before-message checks](#before-message-checks)                        |
 | `session/before-guarded-submit` | veto      | `{ callerPluginId, threadId, action, text }`, see [Guarded submissions](#guarded-submissions) |
 
 ### Plugin events
@@ -1267,6 +1268,53 @@ job's own thread.
 
 Transforms must run in whichever process the browser sends through, so a
 transform plugin should not inject `lease`.
+
+## Before-message checks
+
+When the user sends a message from the composer to an idle Codex session,
+Codex Deck runs the `session/before-message` transform chain first. A plugin
+can answer that the session should be compacted before the message goes out,
+for example for a provider that refuses long sessions:
+
+```js
+ctx.transform("session/before-message", async (plan) => {
+  if ((await requestsSinceCompaction(plan.threadId)) < 90) return undefined;
+  return {
+    ...plan,
+    compactFirst: true,
+    reason: "90 model requests since the last compaction",
+  };
+});
+```
+
+The plan (`MessageSendPlan`) carries `threadId`, the message `text` and its
+`imageCount`; listeners set `compactFirst` and `reason` (at most 500
+characters, shown to the user). Nothing else is read back. The message itself
+cannot be changed here.
+
+With `compactFirst`, Codex Deck starts the compaction, applies the composer's
+model, effort, service tier and mode to the session, and puts the message on
+the session's shared queue. The app-server sends it when the compaction
+completes. The composer shows it as queued, with the reason. The send answers
+`queuedAfterCompaction: { item, reason }` and a null `turnId`.
+
+The chain only advises:
+
+- It runs only for composer sends (`allowCompactFirst`), not for steering a
+  running turn, a first message with a first-message job, IDE context, an
+  output schema, audio, or a working directory other than the session's.
+- Codex Deck sends the message normally, without compacting, when the queue
+  would lose something a turn it starts carries: stored [first-message
+  context](#first-message-transforms), a pending environment selection, a
+  cyber access program, or read-only turns. It also does so when the
+  app-server has no shared queue, when the queue already holds messages, or
+  when the compaction does not start.
+- The whole chain must answer within 10 seconds. A listener that throws, a
+  timeout or a malformed value sends the message normally.
+
+Like other transforms, this one must run in whichever process the browser
+sends through, so the listener should not inject `lease`. The send counts as
+a manual action (`session/manual-action` with kind `messages`), as usual.
 
 ## HTTP endpoints
 

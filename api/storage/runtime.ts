@@ -54,6 +54,7 @@ export type {
   CodexQueuedMessage,
   CodexThreadQueueSnapshot,
 } from "../codex-thread-queue";
+import type { CodexQueuedMessage } from "../codex-thread-queue";
 import type { CodexOperationalNotification } from "../operational-notifications";
 export type { CodexOperationalNotification } from "../operational-notifications";
 import type { CodexHookRun } from "../hook-runs";
@@ -278,6 +279,12 @@ export interface SendCodexMessageRequest {
    * IPC router and prepend it like Codex CLI `/ide` does.
    */
   ideContext?: boolean;
+  /**
+   * The caller accepts `queuedAfterCompaction` instead of a started turn, so
+   * plugins may have the session compacted first (`session/before-message`).
+   * The composer sets it; callers that wait on `turnId` leave it out.
+   */
+  allowCompactFirst?: boolean;
 }
 
 export interface CodexIdeContextFile {
@@ -339,6 +346,15 @@ export interface SendCodexMessageResponse {
    */
   threadId?: string;
   replacedThreadId?: string;
+  /**
+   * A plugin had the session compacted first (`session/before-message`): the
+   * compaction runs now (`turnId` is null) and the message waits in the
+   * session's shared queue until it completes.
+   */
+  queuedAfterCompaction?: {
+    item: CodexQueuedMessage;
+    reason: string | null;
+  };
 }
 
 /**

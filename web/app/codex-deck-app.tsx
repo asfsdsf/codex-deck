@@ -8163,8 +8163,44 @@ export default function CodexDeckApp() {
           ...(hookContextJobId
             ? { beforeFirstMessageHookJobId: hookContextJobId }
             : {}),
+          ...(steerRunningTurn ? {} : { allowCompactFirst: true }),
         });
         ideContext.handleSendResult(response.ideContext);
+
+        if (response.queuedAfterCompaction) {
+          // A plugin had the session compacted first: the message waits in
+          // the shared queue and goes out when the compaction completes.
+          const { item, reason } = response.queuedAfterCompaction;
+          sharedQueueSupportedRef.current = true;
+          setSharedQueueData((current) =>
+            current &&
+            current.threadId === sessionId &&
+            !current.items.some((entry) => entry.id === item.id)
+              ? { ...current, items: [...current.items, item] }
+              : current,
+          );
+          refreshSharedQueue();
+          pendingSendOptionsByIdRef.current.delete(pendingId);
+          removePendingUserMessageById(sessionId, pendingId);
+          markSessionUserMessagedAt(sessionId, Date.now());
+          freshSessionIdsRef.current.delete(sessionId);
+          firstMessageHookDoneSessionsRef.current.add(sessionId);
+          setSessionMode(sessionId, modeToUse);
+          trackWebManagedSessionTurn(sessionId, null);
+          setPendingTurn((current) =>
+            current?.sessionId === sessionId
+              ? current
+              : { sessionId, turnId: null },
+          );
+          showCommandNoticeForDuration(
+            reason
+              ? `Compacting first: ${reason}`
+              : "Compacting the session first. Your message is queued.",
+            5000,
+          );
+          void syncSessionWaitState(sessionId);
+          return true;
+        }
 
         // The message may have gone to a replacement thread (see
         // adoptReplacementSession); continue with the session that has it.
@@ -8274,9 +8310,13 @@ export default function CodexDeckApp() {
       ideContext.handleSendResult,
       markPendingUserMessageAwaitingConfirmation,
       markSessionUserMessagedAt,
+      refreshSharedQueue,
       removePendingUserMessageById,
       sessionsWithThreadNames,
       setSessionMode,
+      setSharedQueueData,
+      showCommandNoticeForDuration,
+      syncSessionWaitState,
       trackWebManagedSessionTurn,
     ],
   );
