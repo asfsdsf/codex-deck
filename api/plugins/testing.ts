@@ -83,6 +83,8 @@ export interface TestHarness {
     pluginId?: string,
   ): Promise<Response>;
   toggle(threadId: string, enabled: boolean, pluginId?: string): Promise<void>;
+  /** Turn the toggle on or off for sessions without a choice. */
+  toggleDefault(enabled: boolean, pluginId?: string): Promise<void>;
   statuses(pluginId?: string): Promise<Record<string, PluginSessionStatus>>;
   toasts(pluginId?: string): Json[];
   pushes(pluginId?: string): Json[];
@@ -250,6 +252,8 @@ export async function createTestHarness(
       ),
     toggle: (threadId, enabled, id = pluginId) =>
       host.ui.setToggle(id, threadId, enabled),
+    toggleDefault: (enabled, id = pluginId) =>
+      host.ui.setToggleDefault(id, enabled),
     statuses: (id = pluginId) => host.ui.statuses(id),
     toasts: (id = pluginId) => byPlugin("ui/toast", id),
     pushes: (id = pluginId) => byPlugin("ui/push", id),

@@ -722,3 +722,38 @@ test("intents survive a host restart and are not sent twice", async (t) => {
   assert.equal(answer.turnId, "turn-3");
   assert.equal(w.sent.length, 1);
 });
+
+test("a caller's toggle default lets guarded submissions through, unless the session is switched off", async (t) => {
+  const w = await world(t);
+  const h = await w.boot();
+  const sessions = h.service<SessionsService>("sessions", CALLER);
+  const request = (revision: string): GuardedSubmitInput => ({
+    threadId: THREAD,
+    action: "message",
+    text: "continue",
+    requestId: "request-1",
+    expectedTurnId: "turn-2",
+    revision,
+    expiresAt: Date.now() + 60_000,
+  });
+  // No choice for the session: it follows the caller's default.
+  await h.toggleDefault(true, CALLER);
+  await h.flush();
+  const accepted = await sessions.submitGuarded(
+    request((await sessions.state(THREAD)).revision),
+  );
+  assert.equal(accepted.phase, "accepted");
+
+  // The session's own choice (off) wins over the default.
+  const w2 = await world(t);
+  const h2 = await w2.boot();
+  const sessions2 = h2.service<SessionsService>("sessions", CALLER);
+  await h2.toggleDefault(true, CALLER);
+  await h2.toggle(THREAD, false, CALLER);
+  await h2.flush();
+  await rejectsWith(
+    sessions2.submitGuarded(request((await sessions2.state(THREAD)).revision)),
+    "not-permitted",
+  );
+  assert.deepEqual(w2.sent, []);
+});

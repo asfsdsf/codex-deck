@@ -570,6 +570,27 @@ test("session toggles, tips and toasts follow the snapshot and live events; a re
     ["acme.recovery", "refused", true],
   ]);
 
+  // A default covers threads without a choice; a thread's choice wins.
+  events.onBatch({
+    cursor: "e1:14",
+    reset: false,
+    events: [
+      event(14, "plugin/toggle-default-changed", {
+        pluginId: "acme.recovery",
+        enabled: true,
+      }),
+    ],
+  });
+  const [withDefault] = registry.sessionToggles.getSnapshot();
+  assert.equal(withDefault.defaultOn, true);
+  assert.equal(withDefault.isOn("never-touched"), true);
+  await withDefault.set("t4", false);
+  assert.equal(registry.sessionUi.isOn("acme.recovery", "t4"), false);
+  // A refused switch goes back to following the default.
+  await assert.rejects(withDefault.set("refused", false), /not permitted/);
+  assert.equal(registry.sessionUi.choice("acme.recovery", "refused"), null);
+  assert.equal(registry.sessionUi.isOn("acme.recovery", "refused"), true);
+
   events.onBatch({ events: [], cursor: "e2:0", reset: true });
   await delay(10);
   assert.equal(lists, 2);

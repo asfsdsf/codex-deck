@@ -35,10 +35,19 @@ export interface PluginListResponse {
   plugins: PluginSnapshot[];
   packageErrors: Array<{ id: string; dir: string; error: string }>;
   runner: { holder: boolean; pid: number | null };
-  /** Session toggles and status tips per plugin id. */
+  /**
+   * Session toggles and status tips per plugin id: the sessions the user
+   * turned on (`toggles`) and off (`off`), and whether the others are on
+   * (`defaultOn`). Older servers send only `toggles`.
+   */
   sessionUi: Record<
     string,
-    { toggles: string[]; statuses: Record<string, PluginSessionStatus> }
+    {
+      toggles: string[];
+      off?: string[];
+      defaultOn?: boolean;
+      statuses: Record<string, PluginSessionStatus>;
+    }
   >;
 }
 

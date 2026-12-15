@@ -434,3 +434,52 @@ test("timers stop when the plugin stops and intervals never overlap", async (t) 
   assert.equal(ticks, after);
   assert.equal(maxConcurrent, 1);
 });
+
+test("a plugin's toggle default covers sessions without a choice of their own", async (t) => {
+  let ctxRef: PluginContext | null = null;
+  const h = await createTestHarness({
+    apply(ctx) {
+      ctxRef = ctx;
+    },
+  });
+  t.after(() => h.dispose());
+  const ctx = ctxRef!;
+  assert.equal(await ctx.ui.toggles.defaultOn(), false);
+  await h.toggle("chosen-on", true);
+  await h.toggle("chosen-off", false);
+
+  const before = h.events.length;
+  await ctx.ui.toggles.setDefault(true);
+  assert.equal(await ctx.ui.toggles.defaultOn(), true);
+  assert.equal(await ctx.ui.toggles.isOn("any-session"), true);
+  // A session's own choice wins.
+  assert.equal(await ctx.ui.toggles.isOn("chosen-off"), false);
+  assert.equal(await ctx.ui.toggles.isOn("chosen-on"), true);
+  assert.deepEqual(await ctx.ui.toggles.list(), ["chosen-on"]);
+  const changed = h.events.slice(before);
+  assert.deepEqual(
+    changed.map((event) => [event.name, event.payload, event.client]),
+    [
+      [
+        "plugin/toggle-default-changed",
+        { pluginId: "test-plugin", enabled: true },
+        true,
+      ],
+    ],
+  );
+  // Setting the same default again publishes nothing.
+  await ctx.ui.toggles.setDefault(true);
+  assert.equal(h.events.length, before + 1);
+
+  // Turning the default off clears the status of sessions now off only.
+  await ctx.ui.status.set("any-session", { phase: "waiting", reason: "A" });
+  await ctx.ui.status.set("chosen-on", { phase: "waiting", reason: "B" });
+  await ctx.ui.toggles.setDefault(false);
+  assert.equal(await ctx.ui.toggles.isOn("any-session"), false);
+  assert.equal(await ctx.ui.toggles.isOn("chosen-on"), true);
+  assert.deepEqual(Object.keys(await h.statuses()), ["chosen-on"]);
+  await assert.rejects(
+    ctx.ui.toggles.setDefault("yes" as unknown as boolean),
+    /true or false/,
+  );
+});

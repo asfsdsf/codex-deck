@@ -384,11 +384,18 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
       await Promise.all(
         snapshot.plugins.map(async (plugin) => {
           const id = plugin.info.id;
-          const [toggles, statuses] = await Promise.all([
+          const [toggles, off, defaultOn, statuses] = await Promise.all([
             host.ui.listOn(id),
+            host.ui.listOff(id),
+            host.ui.defaultOn(id),
             host.ui.statuses(id),
           ]);
-          sessionUi[id] = { toggles: toggles.sort(), statuses };
+          sessionUi[id] = {
+            toggles: toggles.sort(),
+            off: off.sort(),
+            defaultOn,
+            statuses,
+          };
         }),
       );
       return {

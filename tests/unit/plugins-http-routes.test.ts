@@ -176,6 +176,8 @@ test("GET / lists plugins with state, runner, cursor and session UI", async (t) 
     builtin("beta.test", null as never, { definition: null, hasClient: true }),
   ]);
   await s.host.ui.setToggle("alpha.test", "thread-1", true);
+  await s.host.ui.setToggle("alpha.test", "thread-2", false);
+  await s.host.ui.setToggleDefault("alpha.test", true);
   await s.host.ui.setStatus("alpha.test", "thread-1", {
     phase: "waiting",
     reason: "Retrying soon",
@@ -199,11 +201,18 @@ test("GET / lists plugins with state, runner, cursor and session UI", async (t) 
     "beta.test",
   ]);
   assert.deepEqual(list.sessionUi["alpha.test"].toggles, ["thread-1"]);
+  assert.deepEqual(list.sessionUi["alpha.test"].off, ["thread-2"]);
+  assert.equal(list.sessionUi["alpha.test"].defaultOn, true);
   assert.equal(
     list.sessionUi["alpha.test"].statuses["thread-1"].reason,
     "Retrying soon",
   );
-  assert.deepEqual(list.sessionUi["beta.test"], { toggles: [], statuses: {} });
+  assert.deepEqual(list.sessionUi["beta.test"], {
+    toggles: [],
+    off: [],
+    defaultOn: false,
+    statuses: {},
+  });
 });
 
 test("installing a package activates it; reinstalling reloads; uninstalling removes everything", async (t) => {

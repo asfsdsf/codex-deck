@@ -407,7 +407,8 @@ export default {
 | `storage`                                      | Revisioned key/value storage with compare-and-swap.                                                   |
 | `secrets`                                      | Private string values (`get`, `names`, `set`).                                                        |
 | `http.fetch(input, init?)`                     | `fetch()` through Codex Deck's proxy settings, aborted with the plugin; `init.timeoutMs` is optional. |
-| `ui.toggles.isOn(threadId)`, `.list()`         | Whether the user turned this plugin's [session toggle](#session-toggle-and-status-tip) on.            |
+| `ui.toggles.isOn(threadId)`, `.list()`         | Whether this plugin's [session toggle](#session-toggle-and-status-tip) is on; sessions turned on.     |
+| `ui.toggles.defaultOn()`, `.setDefault(on)`    | Whether sessions without a choice of their own are on; set it (for an "every session" setting).       |
 | `ui.status.set(threadId, status \| null)`      | Publish (or clear) this plugin's status for a session (its status tip).                               |
 | `ui.toast({ level, title, body?, threadId? })` | Show a toast in the browsers connected to this process.                                               |
 | `ui.push(topic, payload, { threadId? })`       | Send JSON to this plugin's client modules (`ctx.events.onPush(topic)`).                               |
@@ -470,6 +471,7 @@ updates from its server half through `ctx.ui.push`.
 | `session/manual-action`                               | `{ threadId, kind }`                                                        | server     | A user acted on the session: `messages`, `interrupt`, `archive`, `compact`, `revert`, `queue…`, `review`, `items`, `delete`, or `plugin-toggle`.        |
 | `subagent/activity`                                   | `{ threadId, agentThreadId, kind }`                                         | server     | Codex app-server                                                                                                                                        |
 | `plugin/toggle-changed`                               | `{ pluginId, threadId, enabled }`                                           | client     | A session toggle changed                                                                                                                                |
+| `plugin/toggle-default-changed`                       | `{ pluginId, enabled }`                                                     | client     | `ui.toggles.setDefault`: sessions without a choice turned on or off                                                                                     |
 | `plugin/config-changed`                               | `{ pluginId }`                                                              | client     | `PUT /:id/config`                                                                                                                                       |
 | `plugin/state-changed`                                | `{ pluginId, state }`                                                       | client     | A plugin's [lifecycle state](#lifecycle) changed                                                                                                        |
 | `runner/changed`                                      | `{ holder, pid }`                                                           | client     | This process gained or lost the [runner lease](#the-runner-lease-and-passive-processes)                                                                 |
@@ -729,7 +731,8 @@ The submission is refused unless every guard holds, checked in this order:
    exists per failed turn: another request for the same failed turn returns the
    first intent (or `conflict` when another plugin made it).
 2. **Toggle.** The caller's [session toggle](#session-toggle-and-status-tip) is
-   on for the thread (`not-permitted`).
+   on for the thread, by the session's own choice or the caller's default
+   (`not-permitted`).
 3. **Runner.** This process holds the [runner lease](#the-runner-lease-and-passive-processes) (`not-runner`).
 4. **Idle.** The session is interactive, with no running turn, pending approval
    or question, or queued message (`busy`).
@@ -1105,7 +1108,18 @@ session row's `…` and right-click menu. The server stores it per home and
 session, so every browser and process sees the same value; `ctx.ui.toggles`
 reads it on the server and `ctx.session.isOn(threadId)` in the browser.
 Turning it on or off counts as a manual action on the session (its revision
-changes) but does not set `manualActionAt`. While it is on, the row shows
+changes) but does not set `manualActionAt`.
+
+The switch is off for every session until the user turns it on. A plugin can
+offer "on for every session" instead: `ctx.ui.toggles.setDefault(true)` turns
+it on for every session the user has not switched, and `setDefault(false)`
+turns those off again (clearing their status, as turning a toggle off does).
+A session's own choice, on or off, always wins and outlasts later default
+changes; `ctx.ui.toggles.defaultOn()` reads the default. Changing the default
+is not a manual action on any session. `ui.toggles.list()` returns only the
+sessions turned on by hand, so with the default on, ask `isOn(threadId)`. The
+snapshot's `sessionUi` carries `toggles` (turned on), `off` (turned off) and
+`defaultOn`. While it is on, the row shows
 `icon`: `"trailing"` (default) beside the row's time, `"leading"` in the
 status position while the session is idle, `"none"` nowhere. The row's hover
 card lists the switch and the plugin's status.
@@ -1432,6 +1446,7 @@ The harness:
 | `callExposed(service, method, params?)`         | Call an exposed method as the browser does                            |
 | `request(method, path, body?)`                  | Send a request to the plugin's routes                                 |
 | `toggle(threadId, enabled)`                     | Switch the session toggle                                             |
+| `toggleDefault(enabled)`                        | Turn the toggle on or off for sessions without a choice               |
 | `statuses()`, `toasts()`, `pushes()`, `logs()`  | What the plugin published                                             |
 | `state()`                                       | The plugin's lifecycle state (`"active"`, `"waiting"`, `"failed"`, …) |
 | `events`, `host`, `home`                        | Every published event, the `PluginHost`, the home                     |

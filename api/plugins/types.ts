@@ -211,6 +211,8 @@ export interface PluginEventMap {
     threadId: string;
     enabled: boolean;
   };
+  /** A plugin turned its session toggle on or off for sessions without a choice. */
+  "plugin/toggle-default-changed": { pluginId: string; enabled: boolean };
   "plugin/config-changed": { pluginId: string };
   "plugin/state-changed": { pluginId: string; state: PluginState["kind"] };
   "runner/changed": { holder: boolean; pid: number | null };
@@ -472,10 +474,24 @@ export interface PluginToast {
 
 export interface PluginUi {
   toggles: {
-    /** Whether the user turned this plugin's session toggle on for the thread. */
+    /**
+     * Whether this plugin's session toggle is on for the thread: the user's
+     * choice for the session, else the plugin's default.
+     */
     isOn(threadId: string): Promise<boolean>;
-    /** Threads with this plugin's toggle on. */
+    /**
+     * Threads the user turned on. With the default on, sessions without a
+     * choice are on too; ask `isOn` for one session.
+     */
     list(): Promise<string[]>;
+    /** Whether sessions without a choice are on (initially false). */
+    defaultOn(): Promise<boolean>;
+    /**
+     * Turn the toggle on or off for every session without a choice of its
+     * own (for example from a setting "On for every session"). Sessions the
+     * user switched keep their choice.
+     */
+    setDefault(enabled: boolean): Promise<void>;
   };
   status: {
     set(threadId: string, status: PluginSessionStatus | null): Promise<void>;

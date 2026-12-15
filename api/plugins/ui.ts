@@ -10,7 +10,10 @@ import type {
   PluginUi,
 } from "./types";
 
+/** `toggle/<thread>`: the user's choice for a session, on (`true`) or off (`false`). */
 const TOGGLE = "toggle/";
+/** Whether sessions without a choice are on (absent: off). */
+const TOGGLE_DEFAULT = "toggle-default";
 const STATUS = "status/";
 
 function validStatus(status: PluginSessionStatus): PluginSessionStatus {
@@ -71,38 +74,83 @@ export class PluginUiStore {
     return store;
   }
 
-  async isOn(pluginId: string, threadId: string): Promise<boolean> {
+  /** Whether sessions the user made no choice for are on. */
+  async defaultOn(pluginId: string): Promise<boolean> {
     return (
-      (await this.store(pluginId).get<boolean>(TOGGLE + threadId))?.value ===
-      true
+      (await this.store(pluginId).get<boolean>(TOGGLE_DEFAULT))?.value === true
     );
   }
 
-  async listOn(pluginId: string): Promise<string[]> {
+  /** The user's choice for a session, or null when it follows the default. */
+  async choice(pluginId: string, threadId: string): Promise<boolean | null> {
+    const value = (await this.store(pluginId).get<boolean>(TOGGLE + threadId))
+      ?.value;
+    return typeof value === "boolean" ? value : null;
+  }
+
+  /** A session's choice wins over the plugin's default. */
+  async isOn(pluginId: string, threadId: string): Promise<boolean> {
+    return (
+      (await this.choice(pluginId, threadId)) ??
+      (await this.defaultOn(pluginId))
+    );
+  }
+
+  private async listChoice(
+    pluginId: string,
+    enabled: boolean,
+  ): Promise<string[]> {
     const store = this.store(pluginId);
     const threads: string[] = [];
     for (const key of await store.list(TOGGLE))
-      if ((await store.get<boolean>(key))?.value === true)
+      if ((await store.get<boolean>(key))?.value === enabled)
         threads.push(key.slice(TOGGLE.length));
     return threads;
   }
 
+  /** Sessions the user turned on. */
+  listOn(pluginId: string): Promise<string[]> {
+    return this.listChoice(pluginId, true);
+  }
+
+  /** Sessions the user turned off. */
+  listOff(pluginId: string): Promise<string[]> {
+    return this.listChoice(pluginId, false);
+  }
+
+  /** Record the user's choice for a session; it outlasts default changes. */
   async setToggle(
     pluginId: string,
     threadId: string,
     enabled: boolean,
   ): Promise<void> {
-    const store = this.store(pluginId);
-    if (enabled) await store.set(TOGGLE + threadId, true);
-    else {
-      await store.delete(TOGGLE + threadId);
-      await this.setStatus(pluginId, threadId, null);
-    }
+    await this.store(pluginId).set(TOGGLE + threadId, enabled);
+    if (!enabled) await this.setStatus(pluginId, threadId, null);
     this.bus.publish(
       "plugin/toggle-changed",
       { pluginId, threadId, enabled },
       { threadId, client: true },
     );
+  }
+
+  /** Turn the toggle on or off for every session without a choice. */
+  async setToggleDefault(pluginId: string, enabled: boolean): Promise<void> {
+    if (typeof enabled !== "boolean")
+      throw new PluginError("invalid-input", "enabled must be true or false.");
+    if ((await this.defaultOn(pluginId)) === enabled) return;
+    const store = this.store(pluginId);
+    if (enabled) await store.set(TOGGLE_DEFAULT, true);
+    else await store.delete(TOGGLE_DEFAULT);
+    this.bus.publish(
+      "plugin/toggle-default-changed",
+      { pluginId, enabled },
+      { client: true },
+    );
+    // As when one toggle is turned off, sessions now off lose their status.
+    if (!enabled)
+      for (const threadId of Object.keys(await this.statuses(pluginId)))
+        if (!(await this.isOn(pluginId, threadId)))
+          await this.setStatus(pluginId, threadId, null);
   }
 
   async statuses(
@@ -176,6 +224,8 @@ export class PluginUiStore {
       toggles: {
         isOn: (threadId) => this.isOn(pluginId, threadId),
         list: () => this.listOn(pluginId),
+        defaultOn: () => this.defaultOn(pluginId),
+        setDefault: (enabled) => this.setToggleDefault(pluginId, enabled),
       },
       status: {
         set: (threadId, status) => this.setStatus(pluginId, threadId, status),

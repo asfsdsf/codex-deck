@@ -241,14 +241,33 @@ export class ContributionStores {
 }
 
 export interface PluginSessionUiState {
-  /** Threads whose toggle is on. */
+  /** Threads the user turned on. */
   toggles: ReadonlySet<string>;
+  /** Threads the user turned off. */
+  off: ReadonlySet<string>;
+  /** Whether threads without a choice are on. */
+  defaultOn: boolean;
   statuses: Readonly<Record<string, PluginSessionStatus>>;
 }
 
 export type SessionUiSnapshot = Readonly<Record<string, PluginSessionUiState>>;
 
-const EMPTY_UI: PluginSessionUiState = { toggles: new Set(), statuses: {} };
+const EMPTY_UI: PluginSessionUiState = {
+  toggles: new Set(),
+  off: new Set(),
+  defaultOn: false,
+  statuses: {},
+};
+
+/** A thread's own choice wins over the plugin's default. */
+export function sessionToggleIsOn(
+  state: PluginSessionUiState,
+  threadId: string,
+): boolean {
+  if (state.toggles.has(threadId)) return true;
+  if (state.off.has(threadId)) return false;
+  return state.defaultOn;
+}
 
 /** Toggles and status tips per plugin: the snapshot, then live events. */
 export class SessionUiStore extends ValueStore<SessionUiSnapshot> {
@@ -261,7 +280,7 @@ export class SessionUiStore extends ValueStore<SessionUiSnapshot> {
   }
 
   isOn(pluginId: string, threadId: string): boolean {
-    return this.of(pluginId).toggles.has(threadId);
+    return sessionToggleIsOn(this.of(pluginId), threadId);
   }
 
   replace(sessionUi: PluginListResponse["sessionUi"] | undefined): void {
@@ -269,18 +288,48 @@ export class SessionUiStore extends ValueStore<SessionUiSnapshot> {
     for (const [pluginId, value] of Object.entries(sessionUi ?? {}))
       next[pluginId] = {
         toggles: new Set(value.toggles ?? []),
+        off: new Set(value.off ?? []),
+        defaultOn: value.defaultOn === true,
         statuses: { ...(value.statuses ?? {}) },
       };
     this.set(next);
   }
 
+  /** Record the user's choice for a thread. */
   setToggle(pluginId: string, threadId: string, enabled: boolean): void {
+    this.setChoice(pluginId, threadId, enabled);
+  }
+
+  /** The user's choice for a thread, or null when it follows the default. */
+  choice(pluginId: string, threadId: string): boolean | null {
     const current = this.of(pluginId);
-    if (current.toggles.has(threadId) === enabled) return;
+    if (current.toggles.has(threadId)) return true;
+    if (current.off.has(threadId)) return false;
+    return null;
+  }
+
+  setChoice(pluginId: string, threadId: string, choice: boolean | null): void {
+    if (this.choice(pluginId, threadId) === choice) return;
+    const current = this.of(pluginId);
     const toggles = new Set(current.toggles);
-    if (enabled) toggles.add(threadId);
-    else toggles.delete(threadId);
-    this.set({ ...this.getSnapshot(), [pluginId]: { ...current, toggles } });
+    const off = new Set(current.off);
+    toggles.delete(threadId);
+    off.delete(threadId);
+    if (choice === true) toggles.add(threadId);
+    if (choice === false) off.add(threadId);
+    this.set({
+      ...this.getSnapshot(),
+      [pluginId]: { ...current, toggles, off },
+    });
+  }
+
+  setDefault(pluginId: string, enabled: boolean): void {
+    const current = this.of(pluginId);
+    if (current.defaultOn === enabled) return;
+    this.set({
+      ...this.getSnapshot(),
+      [pluginId]: { ...current, defaultOn: enabled },
+    });
   }
 
   setStatus(

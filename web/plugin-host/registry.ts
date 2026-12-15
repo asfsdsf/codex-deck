@@ -32,6 +32,7 @@ import {
 import {
   ContributionStores,
   SessionUiStore,
+  sessionToggleIsOn,
   type PluginSessionTipEntry,
   type PluginSessionToggleEntry,
 } from "./contributions";
@@ -104,8 +105,11 @@ export function servedHomes(snapshot: PluginSnapshot): PluginHomeKind[] {
 }
 
 export interface PluginSessionToggleState extends PluginSessionToggleEntry {
-  /** Threads whose toggle is on. */
+  /** Threads the user turned on; with `defaultOn`, threads without a choice are on too. */
   threads: ReadonlySet<string>;
+  /** Whether threads without a choice of their own are on. */
+  defaultOn: boolean;
+  /** A thread's own choice, else the default. */
   isOn(threadId: string): boolean;
   /** Optimistic; reverted (and toasted) when the server refuses. */
   set(threadId: string, enabled: boolean): Promise<void>;
@@ -253,11 +257,13 @@ export class PluginClientRegistry {
       [this.stores.toggles, this.sessionUi],
       (toggles, ui) =>
         toggles.map((entry) => {
-          const threads = ui[entry.pluginId]?.toggles ?? EMPTY_THREADS;
+          const state = ui[entry.pluginId];
           return {
             ...entry,
-            threads,
-            isOn: (threadId: string) => threads.has(threadId),
+            threads: state?.toggles ?? EMPTY_THREADS,
+            defaultOn: state?.defaultOn ?? false,
+            isOn: (threadId: string) =>
+              state ? sessionToggleIsOn(state, threadId) : false,
             set: (threadId: string, enabled: boolean) =>
               this.setSessionToggle(entry.pluginId, threadId, enabled),
           };
@@ -372,12 +378,12 @@ export class PluginClientRegistry {
     threadId: string,
     enabled: boolean,
   ): Promise<void> {
-    const previous = this.sessionUi.isOn(pluginId, threadId);
+    const previous = this.sessionUi.choice(pluginId, threadId);
     this.sessionUi.setToggle(pluginId, threadId, enabled);
     try {
       await this.api.toggle(pluginId, threadId, enabled);
     } catch (error) {
-      this.sessionUi.setToggle(pluginId, threadId, previous);
+      this.sessionUi.setChoice(pluginId, threadId, previous);
       this.toasts.push({
         tone: "error",
         title: this.pluginName(pluginId),
@@ -645,6 +651,14 @@ export class PluginClientRegistry {
           payload.threadId,
           payload.enabled,
         );
+      },
+    });
+    hub.on({
+      pluginId: null,
+      type: "plugin/toggle-default-changed",
+      listener: (event) => {
+        const payload = event.payload as { pluginId: string; enabled: boolean };
+        this.sessionUi.setDefault(payload.pluginId, payload.enabled === true);
       },
     });
     hub.on({
