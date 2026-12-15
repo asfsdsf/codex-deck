@@ -5,7 +5,7 @@ export type HomeSetting = "translation" | "proxy";
 
 /**
  * Whether an additional Codex home sets this setting itself. A home that
- * sets any translation key or proxy variable has set that setting.
+ * opts out of proxies also overrides Main settings, even with blank fields.
  */
 export function isHomeSettingSet(
   setting: HomeSetting,
@@ -18,5 +18,10 @@ export function isHomeSettingSet(
         home.translationProvider.trim() ||
         home.translationPrompt.trim(),
       )
-    : Object.values(home.proxy).some((value) => value.trim());
+    : Boolean(
+        home.proxy.disabledForHome ||
+        home.proxy.httpProxy.trim() ||
+        home.proxy.httpsProxy.trim() ||
+        home.proxy.noProxy.trim(),
+      );
 }

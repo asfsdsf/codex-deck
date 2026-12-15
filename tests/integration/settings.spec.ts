@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
@@ -117,6 +117,72 @@ test("settings display effective config values without saving inherited fields",
   ).not.toBeVisible();
   await expect(settings.getByLabel("Port", { exact: false })).toHaveValue(
     "14000",
+  );
+});
+
+test("No proxy affects only the selected Codex home and keeps its saved proxy", async ({
+  page,
+  app,
+}) => {
+  const work = join(app.rootDir, "work");
+  const workFile = join(work, "codex-deck", "config.toml");
+  await mkdir(join(work, "codex-deck"), { recursive: true });
+  await writeFile(workFile, '[proxy]\nhttps_proxy = "http://work:7890"\n');
+  const url = app.baseURL + "/api/codex-deck/config";
+  const { revision } = await (await page.request.get(url)).json();
+  const content = [
+    "[proxy]",
+    'http_proxy = "http://main:7890"',
+    "",
+    "[codex_homes.work]",
+    "path = " + JSON.stringify(work),
+    'label = "Work"',
+    "",
+  ].join("\n");
+  expect(
+    (await page.request.post(url, { data: { revision, content } })).ok(),
+  ).toBe(true);
+
+  await new CodexDeckPage(page).goto(app.baseURL);
+  await page.getByRole("button", { name: /^Codex home:/ }).click();
+  await page.getByRole("menuitemradio", { name: /Work/ }).click();
+  await page
+    .getByRole("button", { name: "Codex Deck settings", exact: true })
+    .click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings
+    .getByRole("tab", { name: /Current home settings.*Work/ })
+    .click();
+  await settings.getByRole("button", { name: "Proxy", exact: true }).click();
+  const toggle = settings.getByRole("checkbox", {
+    name: "No proxy for this home",
+  });
+  const http = settings.getByLabel("HTTP_PROXY", { exact: true });
+  const https = settings.getByLabel("HTTPS_PROXY", { exact: true });
+  const apply = settings.getByRole("button", { name: "Apply changes" });
+  await expect(http).toHaveAttribute("placeholder", "http://main:7890");
+  await expect(https).toHaveValue("http://work:7890");
+  await toggle.check();
+  await expect(http).toBeDisabled();
+  await expect(https).toBeDisabled();
+  await apply.click();
+  await expect(settings.getByText("Restart: proxy")).toBeVisible();
+  expect(await readFile(workFile, "utf8")).toContain(
+    "disabled_for_home = true",
+  );
+  expect(
+    await readFile(join(app.rootDir, "codex-deck", "config.toml"), "utf8"),
+  ).toBe(content);
+
+  await settings.getByRole("button", { name: "Reload settings" }).click();
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck();
+  await expect(https).toBeEnabled();
+  await expect(https).toHaveValue("http://work:7890");
+  await apply.click();
+  await expect(settings.getByText("Restart: proxy")).toBeVisible();
+  expect(await readFile(workFile, "utf8")).toBe(
+    '[proxy]\nhttps_proxy = "http://work:7890"\n',
   );
 });
 

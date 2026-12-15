@@ -1,4 +1,9 @@
-import { EnvHttpProxyAgent, fetch as undiciFetch } from "undici";
+import {
+  Agent,
+  EnvHttpProxyAgent,
+  fetch as undiciFetch,
+  type Dispatcher,
+} from "undici";
 import type { CodexDeckProxyConfig } from "../config";
 import { PluginError } from "./errors";
 
@@ -15,19 +20,22 @@ export function createProxyFetch(
   getProxy: () => CodexDeckProxyConfig | undefined,
 ): (signal?: AbortSignal) => PluginFetch {
   let key: string | null = null;
-  let agent: EnvHttpProxyAgent | null = null;
+  let agent: Dispatcher | null = null;
   const dispatcher = () => {
     const proxy = getProxy();
-    const next = JSON.stringify([
-      proxy?.httpProxy?.trim() ?? "",
-      proxy?.httpsProxy?.trim() ?? "",
-      proxy?.noProxy?.trim() ?? "",
-    ]);
+    const next = proxy?.disabledForHome
+      ? "direct"
+      : JSON.stringify([
+          proxy?.httpProxy?.trim() ?? "",
+          proxy?.httpsProxy?.trim() ?? "",
+          proxy?.noProxy?.trim() ?? "",
+        ]);
     if (next !== key) {
       void agent?.close().catch(() => {});
       key = next;
-      agent =
-        proxy?.httpProxy?.trim() || proxy?.httpsProxy?.trim()
+      agent = proxy?.disabledForHome
+        ? new Agent()
+        : proxy?.httpProxy?.trim() || proxy?.httpsProxy?.trim()
           ? new EnvHttpProxyAgent({
               httpProxy: proxy?.httpProxy?.trim() || undefined,
               httpsProxy: proxy?.httpsProxy?.trim() || undefined,
@@ -56,6 +64,12 @@ export function createProxyFetch(
       try {
         if (!proxyAgent)
           return await fetch(input, { ...rest, signal: combined });
+        // Node's Request and the installed undici's Request are distinct.
+        // Keep native requests with Node's fetch, using the same dispatcher.
+        if (input instanceof Request) {
+          const options = { ...rest, signal: combined, dispatcher: proxyAgent };
+          return await fetch(input, options);
+        }
         // undici's types describe the same WHATWG objects as the DOM lib.
         return (await undiciFetch(
           input as never,

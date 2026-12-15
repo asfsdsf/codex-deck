@@ -327,6 +327,19 @@ test("current home settings edit only translation and proxy in the home file", (
   );
 });
 
+test("No proxy can be set and cleared without copying defaults or leaving an empty table", () => {
+  for (const content of ["", "[proxy]\n# Keep this comment\nother = true\n"]) {
+    const initial = readCodexHomeConfigForm(content);
+    const direct = updateCodexHomeConfigContent(content, {
+      ...initial,
+      proxy: { ...initial.proxy, disabledForHome: true },
+    });
+    assert.equal(readCodexHomeConfigForm(direct).proxy.disabledForHome, true);
+    assert.doesNotMatch(direct, /http_proxy|https_proxy|no_proxy/);
+    assert.equal(updateCodexHomeConfigContent(direct, initial), content);
+  }
+});
+
 test("translation settings round-trip the backend, provider and a multi-line prompt", () => {
   const content = 'port = 13000\ntranslation_command = "cmd $PROMPT"\n';
   const previous = parseCodexDeckConfigContent(content);

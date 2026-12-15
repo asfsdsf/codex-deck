@@ -42,6 +42,12 @@ test("a home sets a setting only with a non-blank value", () => {
   }
 
   assert.equal(isHomeSettingSet("proxy", homeSettings()), false);
+  // No proxy is an override even when every proxy field is empty.
+  for (const disabledForHome of [true, false]) {
+    const home = homeSettings();
+    home.proxy.disabledForHome = disabledForHome;
+    assert.equal(isHomeSettingSet("proxy", home), disabledForHome);
+  }
   assert.equal(
     isHomeSettingSet(
       "proxy",

@@ -24,7 +24,9 @@ function proxyUrl(value: string | undefined): string {
 }
 
 function routeKey(route: ProxyRoute | undefined): string | null {
-  if (route === "direct") return "direct";
+  // A home that opts out passes NO_PROXY=* to Codex. Its in-process model
+  // requests must also bypass any proxy on the global fetch dispatcher.
+  if (route === "direct" || route?.noProxy?.trim() === "*") return "direct";
   const httpProxy = proxyUrl(route?.httpProxy);
   const httpsProxy = proxyUrl(route?.httpsProxy);
   if (!httpProxy && !httpsProxy) return null;

@@ -28,6 +28,8 @@ export interface CodexDeckHomeConfig {
 }
 
 export interface CodexDeckProxyConfig {
+  /** Bypass proxies for this Codex home only. Other homes inherit just the variables. */
+  disabledForHome?: boolean;
   httpProxy?: string;
   httpsProxy?: string;
   noProxy?: string;
@@ -108,7 +110,10 @@ const REMOTE_KEY_MAP: Record<string, keyof CodexDeckRemoteConfig> = {
   pinned_opaque_server_key: "pinnedOpaqueServerKey",
 };
 
-const PROXY_KEY_MAP: Record<string, keyof CodexDeckProxyConfig> = {
+const PROXY_KEY_MAP: Record<
+  string,
+  Exclude<keyof CodexDeckProxyConfig, "disabledForHome">
+> = {
   http_proxy: "httpProxy",
   https_proxy: "httpsProxy",
   no_proxy: "noProxy",
@@ -157,6 +162,11 @@ export function parseConfigToml(content: string): CodexDeckConfig {
         (config.remote ??= {})[mapped] = value;
       }
     } else if (table === "proxy") {
+      if (key === "disabled_for_home") {
+        const value = parseTomlBoolean(rawValue);
+        if (value !== undefined) (config.proxy ??= {}).disabledForHome = value;
+        continue;
+      }
       const mapped = PROXY_KEY_MAP[key];
       if (!mapped) {
         continue;
@@ -477,10 +487,12 @@ export function resolveCodexDeckRuntimeConfig(
   homeConfig: CodexDeckConfig,
 ): Pick<ResolvedCodexDeckOptions, "translationCommand" | "proxy"> {
   const proxy: CodexDeckProxyConfig = {};
-  for (const key of Object.values(PROXY_KEY_MAP)) {
-    const value = homeConfig.proxy?.[key] ?? mainConfig.proxy?.[key];
-    if (value !== undefined) {
-      proxy[key] = value;
+  if (homeConfig.proxy?.disabledForHome) {
+    proxy.disabledForHome = true;
+  } else {
+    for (const key of Object.values(PROXY_KEY_MAP)) {
+      const value = homeConfig.proxy?.[key] ?? mainConfig.proxy?.[key];
+      if (value !== undefined) proxy[key] = value;
     }
   }
   return {

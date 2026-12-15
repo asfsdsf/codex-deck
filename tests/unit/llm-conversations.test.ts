@@ -523,7 +523,11 @@ test("each chat provider reaches its server through its own proxy setting", asyn
   ]);
   t.after(cleanup);
   const store = new LlmConversations(rootDir, {
-    mainProxy: { httpProxy: `http://127.0.0.1:${mainPort}` },
+    // The main Codex home's opt-out leaves the shared proxy available.
+    mainProxy: {
+      httpProxy: `http://127.0.0.1:${mainPort}`,
+      disabledForHome: true,
+    },
   });
   const unreachable = "http://provider.invalid/v1";
   const base = { label: "Provider", model: "test-model", url: unreachable };

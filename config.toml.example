@@ -47,6 +47,9 @@
 # uppercase and lowercase proxy variables inherited from the shell and require
 # restarting codex-deck.
 # [proxy]
+# Set this in a home's own file to bypass saved and shell proxies for that
+# home only. Other Codex homes and chat providers keep their proxy settings.
+# disabled_for_home = true
 # http_proxy = "http://127.0.0.1:7890"
 # https_proxy = "http://127.0.0.1:7890"
 # no_proxy = "localhost,127.0.0.1,::1"

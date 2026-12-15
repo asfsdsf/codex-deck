@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import test from "node:test";
+import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
+import {
+  codexProxyEnvironment,
+  proxyConfigFromEnvironment,
+} from "../../api/codex-proxy";
+import { createProxyFetch } from "../../api/plugins/fetch";
 import { proxiedFetch } from "../../api/proxy-fetch";
 
 const PROXY_VARIABLES = [
@@ -28,6 +34,33 @@ async function recordingServer(name: string, seen: string[]) {
 function close(server: Server) {
   return new Promise<void>((resolve) => server.close(() => resolve()));
 }
+
+test("No proxy bypasses configured and global proxies for model and plugin requests", async (t) => {
+  const seen: string[] = [];
+  const upstream = await recordingServer("upstream", seen);
+  t.after(() => close(upstream.server));
+  const base = "http://127.0.0.1:" + upstream.port;
+  const proxy = { disabledForHome: true, httpProxy: "http://127.0.0.1:9" };
+  const original = getGlobalDispatcher();
+  const blocked = new MockAgent();
+  blocked.disableNetConnect();
+  setGlobalDispatcher(blocked);
+  t.after(async () => {
+    setGlobalDispatcher(original);
+    await blocked.close();
+  });
+
+  const route = proxyConfigFromEnvironment(codexProxyEnvironment(proxy));
+  await (await proxiedFetch(route, base + "/models")).text();
+  const fetchPlugin = createProxyFetch(() => proxy)();
+  await (await fetchPlugin(base + "/plugin")).text();
+  await (await fetchPlugin(new Request(base + "/native"))).text();
+  assert.deepEqual(seen, [
+    "upstream /models",
+    "upstream /plugin",
+    "upstream /native",
+  ]);
+});
 
 test("proxied fetch uses only the route's proxies, never inherited variables", async (t) => {
   const seen: string[] = [];

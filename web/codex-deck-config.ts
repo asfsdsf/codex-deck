@@ -26,6 +26,7 @@ export interface EditableRemoteConfig {
 }
 
 export interface EditableProxyConfig {
+  disabledForHome?: boolean;
   httpProxy: string;
   httpsProxy: string;
   noProxy: string;
@@ -316,6 +317,11 @@ export function parseCodexDeckConfigContent(
     }
 
     if (tableName === "proxy") {
+      if (key === "disabled_for_home") {
+        const value = parseTomlBoolean(rawValue);
+        if (value !== undefined) config.proxy.disabledForHome = value;
+        continue;
+      }
       const property = PROXY_KEYS[key as keyof typeof PROXY_KEYS];
       const value = parseTomlString(rawValue);
       if (property && value !== undefined) {
@@ -474,7 +480,9 @@ export function updateCodexDeckConfigContent(
     translation_prompt: optionalString(config.translationPrompt),
   });
 
-  const proxyValues: Record<string, string | undefined> = {};
+  const proxyValues: Record<string, string | undefined> = {
+    disabled_for_home: config.proxy.disabledForHome?.toString(),
+  };
   for (const [key, property] of Object.entries(PROXY_KEYS)) {
     proxyValues[key] = optionalString(config.proxy[property]);
   }
@@ -484,7 +492,17 @@ export function updateCodexDeckConfigContent(
     sections.push(proxySection);
   }
   if (proxySection) {
+    const hadHomeOverride = proxySection.lines.some((line) =>
+      /^\s*disabled_for_home\s*=/.test(line),
+    );
     updateSectionKeys(proxySection, proxyValues);
+    // Toggling No proxy back off should not leave a new empty table.
+    if (
+      hadHomeOverride &&
+      !proxySection.lines.slice(1).some((line) => line.trim())
+    ) {
+      sections.splice(sections.indexOf(proxySection), 1);
+    }
     for (const section of sections) {
       if (section !== proxySection && section.tableName === "proxy") {
         updateSectionKeys(

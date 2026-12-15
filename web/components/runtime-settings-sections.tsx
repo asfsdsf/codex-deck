@@ -31,7 +31,7 @@ import {
 
 const PROXY_FIELDS: ReadonlyArray<{
   label: string;
-  property: keyof EditableProxyConfig;
+  property: Exclude<keyof EditableProxyConfig, "disabledForHome">;
   placeholder: string;
 }> = [
   {
@@ -385,12 +385,34 @@ export function ProxySettingsSection({
         scopeWarning={scopeWarning}
         badge={<StatusBadge tone="restart">Restart</StatusBadge>}
       />
-      <p className="py-4 text-xs leading-5 text-zinc-500">
-        {isHome
-          ? "These values are passed to this home's Codex app-server as environment variables and used to fetch its models."
-          : "These values are passed to the Codex app-server as environment variables and used to fetch its models. Chat providers set to Main settings use them too."}{" "}
-        Restart codex-deck to apply changes.
-      </p>
+      <div className="py-4">
+        <label className="flex cursor-pointer items-center gap-3 text-sm text-zinc-200">
+          <input
+            type="checkbox"
+            checked={value.disabledForHome ?? false}
+            onChange={(event) =>
+              onChange({
+                ...value,
+                disabledForHome: event.target.checked || undefined,
+              })
+            }
+            disabled={disabled}
+            className="h-4 w-4 shrink-0 accent-cyan-600"
+          />
+          {isHome ? "No proxy for this home" : "No proxy for the main home"}
+        </label>
+        <p className="mt-1.5 text-xs leading-5 text-zinc-400">
+          {value.disabledForHome
+            ? "Codex connects directly, including when refreshing models. It ignores saved and shell proxies."
+            : "Codex uses the proxy settings below, including when refreshing models."}{" "}
+          {isHome
+            ? value.disabledForHome
+              ? "Your values are preserved."
+              : "Empty fields use Main settings."
+            : "Other homes and chat providers can still use these defaults."}{" "}
+          Restart codex-deck to apply changes.
+        </p>
+      </div>
       <div className="grid gap-4 pb-5">
         {PROXY_FIELDS.map(({ label, property, placeholder }) => (
           <Field key={label} label={label}>
@@ -400,7 +422,7 @@ export function ProxySettingsSection({
               onChange={(event) =>
                 onChange({ ...value, [property]: event.target.value })
               }
-              disabled={disabled}
+              disabled={disabled || (isHome && value.disabledForHome)}
               placeholder={placeholders?.[property] ?? placeholder}
               spellCheck={false}
               autoCapitalize="off"

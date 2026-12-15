@@ -426,6 +426,36 @@ test("home runtime config overrides selected values and falls back to main", () 
   });
 });
 
+test("disabling a proxy is local to the home whose file sets it", () => {
+  const main = parseConfigToml(
+    '[proxy]\nhttp_proxy = "http://main:7890"\ndisabled_for_home = true # this home only\n',
+  );
+  const work = parseConfigToml(
+    '[proxy]\ndisabled_for_home = true\nhttps_proxy = "http://work:7890"\n',
+  );
+  assert.deepEqual(resolveCodexDeckOptions({}, main).proxy, {
+    httpProxy: "http://main:7890",
+    disabledForHome: true,
+  });
+  assert.deepEqual(resolveCodexDeckRuntimeConfig(main, {}).proxy, {
+    httpProxy: "http://main:7890",
+  });
+  assert.deepEqual(resolveCodexDeckRuntimeConfig(main, work).proxy, {
+    disabledForHome: true,
+  });
+  const enabled = parseConfigToml(
+    '[proxy]\ndisabled_for_home = false\nhttps_proxy = "http://work:7890"\n',
+  );
+  assert.deepEqual(resolveCodexDeckRuntimeConfig(main, enabled).proxy, {
+    httpProxy: "http://main:7890",
+    httpsProxy: "http://work:7890",
+  });
+  assert.equal(
+    parseConfigToml('[proxy]\ndisabled_for_home = "true"').proxy,
+    undefined,
+  );
+});
+
 test("resolveCodexDeckOptions applies built-in defaults", () => {
   const opts = resolveCodexDeckOptions({}, {}, { CODEX_HOME: "/codex" });
   assert.equal(opts.port, 12001);

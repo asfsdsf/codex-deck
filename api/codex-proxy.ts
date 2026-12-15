@@ -6,13 +6,29 @@ const PROXY_ENV_KEYS = {
   noProxy: "NO_PROXY",
 } as const;
 
+const proxyProperties = Object.keys(PROXY_ENV_KEYS) as Array<
+  keyof typeof PROXY_ENV_KEYS
+>;
+
 export function codexProxyEnvironment(
   proxy?: CodexDeckProxyConfig,
 ): NodeJS.ProcessEnv {
+  if (proxy?.disabledForHome) {
+    // spawn omits undefined values after this is merged over process.env.
+    // NO_PROXY also keeps this home off a shared, possibly proxied server.
+    return {
+      HTTP_PROXY: undefined,
+      http_proxy: undefined,
+      HTTPS_PROXY: undefined,
+      https_proxy: undefined,
+      ALL_PROXY: undefined,
+      all_proxy: undefined,
+      NO_PROXY: "*",
+      no_proxy: "*",
+    };
+  }
   const env: NodeJS.ProcessEnv = {};
-  for (const property of Object.keys(PROXY_ENV_KEYS) as Array<
-    keyof CodexDeckProxyConfig
-  >) {
+  for (const property of proxyProperties) {
     const value = proxy?.[property]?.trim();
     if (!value) continue;
     const key = PROXY_ENV_KEYS[property];
@@ -32,9 +48,7 @@ export function proxyConfigFromEnvironment(
   env?: NodeJS.ProcessEnv,
 ): CodexDeckProxyConfig {
   const proxy: CodexDeckProxyConfig = {};
-  for (const property of Object.keys(PROXY_ENV_KEYS) as Array<
-    keyof CodexDeckProxyConfig
-  >) {
+  for (const property of proxyProperties) {
     const key = PROXY_ENV_KEYS[property];
     const value = env?.[key]?.trim() || env?.[key.toLowerCase()]?.trim();
     if (value) proxy[property] = value;
@@ -53,6 +67,9 @@ export function equalCodexProxyConfig(
   right?: CodexDeckProxyConfig,
 ): boolean {
   return (
-    Object.keys(PROXY_ENV_KEYS) as Array<keyof CodexDeckProxyConfig>
-  ).every((property) => left?.[property]?.trim() === right?.[property]?.trim());
+    !!left?.disabledForHome === !!right?.disabledForHome &&
+    proxyProperties.every(
+      (property) => left?.[property]?.trim() === right?.[property]?.trim(),
+    )
+  );
 }

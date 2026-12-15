@@ -288,6 +288,8 @@ The main Codex home is the first of these that is set: `--dir`, `CODEX_HOME`, `~
 When the same option is set in multiple places, the priority is: command-line arguments > `CODEXDECK_*` environment variables > config file > built-in defaults.
 Proxy values in the `[proxy]` table explicitly override matching proxy environment variables passed to the Codex app-server, including their lowercase spellings. Codex Deck also uses a home's `[proxy]` when it fetches that home's models from the model provider (the refresh button in the model picker). Chat providers use the main config's `[proxy]` unless a provider is set to its own proxy or to none (see below). Agent homes take a proxy only from the environment variables set for the agent.
 
+To connect directly for one Codex home, select that home and check **No proxy for this home** in **Settings → Current home settings → Proxy**. For the main home, check **No proxy for the main home** in **Main settings → Proxy**. Apply changes and restart codex-deck. This sets `disabled_for_home = true` under `[proxy]` in that home's `codex-deck/config.toml`. It bypasses saved and inherited proxies, including shell proxy variables, for that home's Codex app-server, model refreshes and plugin fetches. Other homes and chat providers can still use the main proxy values. Uncheck the option to resume using the saved values and normal inheritance.
+
 ```toml
 port = 12001
 dev = false
