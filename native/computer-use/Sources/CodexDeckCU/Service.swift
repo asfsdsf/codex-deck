@@ -6,7 +6,7 @@ final class Service: NSObject, NSApplicationDelegate {
   static let shared = Service()
 
   private var server: IPCServer?
-  private let runner = ToolRunner()
+  private let runner = NativeOperations()
   private var showPanelOnLaunch = false
 
   static func run(showPanel: Bool) -> Never {
@@ -24,9 +24,9 @@ final class Service: NSObject, NSApplicationDelegate {
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    let server = IPCServer(path: Paths.socket) { [weak self] method, params in
+    let server = IPCServer(path: Paths.socket, disconnected: runner.disconnect) { [weak self] connection, method, params in
       guard let self else { throw HelperError("internal", "The service is stopping.") }
-      return try self.handle(method, params)
+      return try self.handle(connection, method, params)
     }
     do {
       try server.start()
@@ -74,13 +74,16 @@ final class Service: NSObject, NSApplicationDelegate {
     return kind
   }
 
-  private func handle(_ method: String, _ params: JSONObject) throws -> Any {
+  private func handle(_ connection: UUID, _ method: String, _ params: JSONObject) throws -> Any {
     switch method {
     case "ping", "status":
       return status
-    case "tool":
-      let name = try params.requireString("name")
-      return try runner.run(name, params["arguments"] as? JSONObject ?? [:])
+    case "endProgram":
+      runner.endProgram(connection)
+      return ["ok": true]
+    case "cua":
+      let name = try params.requireString("method")
+      return try runner.run(name, params["params"] as? JSONObject ?? [:], connection: connection, deadline: params.double("deadline"))
     case "check":
       return runner.check()
     case "showPanel":

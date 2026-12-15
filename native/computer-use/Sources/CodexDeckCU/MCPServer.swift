@@ -5,7 +5,7 @@ import Foundation
 /// privileged work itself: tool calls go to the service, which holds the
 /// macOS permissions and is started on demand.
 final class MCPServer {
-  private var client: IPCClient?
+  private let program = ProgramSession()
   private let output = FileHandle.standardOutput
   private let writeLock = NSLock()
 
@@ -16,6 +16,7 @@ final class MCPServer {
       if line.isEmpty { continue }
       handle(line)
     }
+    program.reset()
     exit(0)
   }
 
@@ -70,16 +71,18 @@ final class MCPServer {
   }
 
   private func call(_ name: String, _ arguments: JSONObject) throws -> Any {
-    for attempt in 0..<2 {
-      if client == nil { client = try ServiceLauncher.connect(launch: true) }
-      do {
-        return try client!.request("tool", ["name": name, "arguments": arguments])
-      } catch let error as HelperError where error.code == "service-unavailable" && attempt == 0 {
-        client = nil
-        continue
-      }
+    switch name {
+    case "cua_get_api_reference": return ToolCatalog.text(ToolCatalog.reference)
+    case "cua_reset":
+      program.reset()
+      return ToolCatalog.text("Cleared this connection’s variables, observations and app handles.")
+    case "cua_run_code":
+      let code = try arguments.requireString("code")
+      _ = try arguments.requireString("description")
+      let timeout = try arguments.integer("timeoutMs", default: 120_000, range: 1...600_000)
+      return try program.run(code, timeout: timeout)
+    default: throw HelperError("invalid-input", "Unknown tool \(name).")
     }
-    throw HelperError("service-unavailable", "The Computer Use service is not answering.")
   }
 }
 

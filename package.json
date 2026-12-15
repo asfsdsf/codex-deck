@@ -15,6 +15,7 @@
     "scripts/build-computer-use.mjs",
     "native/computer-use/Package.swift",
     "native/computer-use/Sources",
+    "native/computer-use/Tests",
     "browser-control",
     "builtin-plugins/spritecubby/office-plugin"
   ],
@@ -73,6 +74,7 @@
     "remark-math": "^6.0.0",
     "shiki": "^4.0.2",
     "socket.io-client": "^4.8.1",
+    "typescript": "^5.7.3",
     "undici": "^7.30.1",
     "web-push": "^3.6.7",
     "ws": "^8.21.3"
@@ -92,7 +94,6 @@
     "tailwindcss": "^4.0.7",
     "tsup": "^8.3.5",
     "tsx": "^4.19.2",
-    "typescript": "^5.7.3",
     "vite": "^6.0.11"
   },
   "engines": {

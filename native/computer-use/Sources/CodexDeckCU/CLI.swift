@@ -32,6 +32,8 @@ enum CodexDeckCU {
       Service.run(showPanel: false)
     case "mcp":
       MCPServer().run()
+    case "program-worker":
+      ProgramWorker().run()
     case "version", "--version":
       print(HelperInfo.version)
     case "help", "--help", "-h":
@@ -130,11 +132,6 @@ enum CodexDeckCU {
       var params: JSONObject = [:]
       if let raw = arguments.first, let object = JSON.decodeObject(Data(raw.utf8)) { params = object }
       printJSON(try ServiceLauncher.connect(launch: true).request("setSettings", params))
-    case "tool":
-      guard let name = arguments.first else { throw HelperError("invalid-input", "Give a tool name.") }
-      let raw = arguments.count > 1 ? arguments[1] : "{}"
-      let object = JSON.decodeObject(Data(raw.utf8)) ?? [:]
-      printJSON(try ServiceLauncher.connect(launch: true).request("tool", ["name": name, "arguments": object]))
     case "quit":
       if let client = IPCClient.connect() { printJSON(try client.request("quit")) } else {
         printJSON(["quitting": false, "running": false])

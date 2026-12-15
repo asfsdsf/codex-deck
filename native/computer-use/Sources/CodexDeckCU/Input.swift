@@ -56,7 +56,7 @@ enum Input {
     return (key, flags)
   }
 
-  private static func deliver(_ event: CGEvent, pid: pid_t?, foreground: Bool) {
+  static func deliver(_ event: CGEvent, pid: pid_t?, foreground: Bool) {
     if foreground || pid == nil {
       event.post(tap: .cghidEventTap)
     } else {
@@ -117,15 +117,17 @@ enum Input {
   /// Types literal text, one key event per character (many apps read only the
   /// first character of an event). Very long text goes in chunks. New lines
   /// become Return presses.
-  static func type(_ text: String, pid: pid_t?, foreground: Bool = false) throws {
+  static func type(_ text: String, pid: pid_t?, foreground: Bool = false, check: () throws -> Void) throws {
     let source = CGEventSource(stateID: .hidSystemState)
     let chunked = text.count > 400
     for (offset, line) in text.components(separatedBy: "\n").enumerated() {
+      try check()
       if offset > 0 { try pressKey("Return", pid: pid, foreground: foreground) }
       if chunked {
         let units = Array(line.utf16)
         var index = 0
         while index < units.count {
+          try check()
           var end = min(index + 16, units.count)
           // Keep surrogate pairs together.
           if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
@@ -138,6 +140,7 @@ enum Input {
         continue
       }
       for character in line {
+        try check()
         let (code, shift) = key(for: character) ?? (0, false)
         try post(
           units: Array(String(character).utf16), key: code, shift: shift, source: source, pid: pid,
@@ -163,80 +166,28 @@ enum Input {
     }
   }
 
-  private static func tag(_ event: CGEvent, windowID: CGWindowID?) {
+  static func tag(_ event: CGEvent, windowID: CGWindowID?) {
     guard let windowID else { return }
     event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
     event.setIntegerValueField(
       .mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
   }
 
-  /// Clicks at a global screen point. In the foreground the real cursor moves
-  /// and is put back afterwards.
-  static func click(
-    at point: CGPoint, button: CGMouseButton = .left, count: Int = 1, pid: pid_t?,
-    windowID: CGWindowID?, foreground: Bool
-  ) {
-    let source = CGEventSource(stateID: .hidSystemState)
-    let (downType, upType, _) = mouseTypes(button)
-    let restore = foreground ? CGEvent(source: nil)?.location : nil
-    for click in 1...max(1, min(count, 3)) {
-      guard
-        let down = CGEvent(
-          mouseEventSource: source, mouseType: downType, mouseCursorPosition: point,
-          mouseButton: button),
-        let up = CGEvent(
-          mouseEventSource: source, mouseType: upType, mouseCursorPosition: point,
-          mouseButton: button)
-      else { return }
-      down.setIntegerValueField(.mouseEventClickState, value: Int64(click))
-      up.setIntegerValueField(.mouseEventClickState, value: Int64(click))
-      tag(down, windowID: windowID)
-      tag(up, windowID: windowID)
-      deliver(down, pid: pid, foreground: foreground)
-      usleep(35_000)
-      deliver(up, pid: pid, foreground: foreground)
-      usleep(45_000)
-    }
-    if let restore { CGWarpMouseCursorPosition(restore) }
+  static func mouse(_ type: CGEventType, at point: CGPoint, button: CGMouseButton,
+                    windowID: CGWindowID, flags: CGEventFlags, count: Int = 1) throws -> CGEvent {
+    guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+    else { throw HelperError("internal", "Could not create a mouse event.") }
+    event.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+    event.flags = flags
+    tag(event, windowID: windowID)
+    return event
   }
 
-  static func drag(
-    from start: CGPoint, to end: CGPoint, pid: pid_t?, windowID: CGWindowID?, foreground: Bool,
-    steps: Int = 24
-  ) {
-    let source = CGEventSource(stateID: .hidSystemState)
-    let restore = foreground ? CGEvent(source: nil)?.location : nil
-    func post(_ type: CGEventType, _ point: CGPoint) {
-      guard
-        let event = CGEvent(
-          mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
-          mouseButton: .left)
-      else { return }
-      tag(event, windowID: windowID)
-      deliver(event, pid: pid, foreground: foreground)
-    }
-    post(.leftMouseDown, start)
-    usleep(60_000)
-    for step in 1...steps {
-      let t = CGFloat(step) / CGFloat(steps)
-      post(.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
-      usleep(12_000)
-    }
-    post(.leftMouseUp, end)
-    if let restore { CGWarpMouseCursorPosition(restore) }
-  }
-
-  static func scroll(
-    at point: CGPoint, dx: Int32, dy: Int32, pid: pid_t?, windowID: CGWindowID?, foreground: Bool
-  ) {
-    let source = CGEventSource(stateID: .hidSystemState)
-    guard
-      let event = CGEvent(
-        scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx,
-        wheel3: 0)
-    else { return }
+  static func scroll(at point: CGPoint, dx: Int32, dy: Int32, pid: pid_t, windowID: CGWindowID) throws {
+    guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: dy,
+                              wheel2: dx, wheel3: 0) else { throw HelperError("internal", "Could not create a scroll event.") }
     event.location = point
     tag(event, windowID: windowID)
-    deliver(event, pid: pid, foreground: foreground)
+    deliver(event, pid: pid, foreground: false)
   }
 }

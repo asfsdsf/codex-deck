@@ -37,8 +37,8 @@ enum Apps {
 
   static func running(_ query: String) -> NSRunningApplication? {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.lowercased().hasPrefix("pid:"), let pid = Int32(trimmed.dropFirst(4)) {
-      return NSRunningApplication(processIdentifier: pid)
+    if let pid = Int32(trimmed.lowercased().hasPrefix("pid:") ? String(trimmed.dropFirst(4)) : trimmed), pid > 0 {
+      return NSRunningApplication(processIdentifier: pid).flatMap { $0.isTerminated ? nil : $0 }
     }
     let candidates = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
     return candidates.first { $0.activationPolicy == .regular && matches($0, trimmed) }
@@ -100,32 +100,13 @@ enum Apps {
     return nil
   }
 
-  /// The running app, launching it without bringing it to the front when needed.
-  static func resolve(_ query: String, launch: Bool = true) throws -> NSRunningApplication {
-    if let app = running(query) { return app }
-    guard launch, let url = bundleURL(for: query) else {
-      throw HelperError(
-        "not-found",
-        "No app named \"\(query)\" is running or installed. Call list_apps to see app names and bundle identifiers."
-      )
-    }
+  static func launch(_ url: URL, newInstance: Bool = false) throws -> NSRunningApplication {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = false
     configuration.addsToRecentItems = false
-    let app = try blocking {
+    configuration.createsNewApplicationInstance = newInstance
+    return try blocking {
       try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
     }
-    // Give the app a moment to create its first window.
-    let deadline = Date().addingTimeInterval(4)
-    while Date() < deadline {
-      if !app.isFinishedLaunching {
-        Thread.sleep(forTimeInterval: 0.1)
-        continue
-      }
-      let element = AXUIElementCreateApplication(app.processIdentifier)
-      if AX.windows(of: element).isEmpty == false { break }
-      Thread.sleep(forTimeInterval: 0.15)
-    }
-    return app
   }
 }

@@ -3,7 +3,7 @@ import Security
 
 /// Version of the helper; Codex Deck compares it with the source it ships.
 enum HelperInfo {
-  static let version = "1.0.0"
+  static let version = "2.0.0"
   static let bundleIdentifier = "dev.codexdeck.computer-use"
   static let displayName = "Codex Deck Computer Use"
 
@@ -113,7 +113,7 @@ extension Dictionary where Key == String, Value == Any {
   }
   func int(_ key: String) -> Int? {
     if let value = self[key] as? Int { return value }
-    if let value = self[key] as? Double { return Int(value) }
+    if let value = self[key] as? Double { return Int(exactly: value) }
     if let value = self[key] as? NSNumber { return value.intValue }
     if let value = self[key] as? String { return Int(value) }
     return nil
@@ -172,4 +172,14 @@ func blocking<T>(_ operation: @escaping () async throws -> T) throws -> T {
 func onMain<T>(_ work: () -> T) -> T {
   if Thread.isMainThread { return work() }
   return DispatchQueue.main.sync(execute: work)
+}
+
+extension Dictionary where Key == String, Value == Any {
+  func integer(_ key: String, default fallback: Int, range: ClosedRange<Int>) throws -> Int {
+    guard let raw = self[key] else { return fallback }
+    guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+      let value = Int(exactly: number.doubleValue), range.contains(value)
+    else { throw HelperError("invalid-input", "\(key) must be an integer in \(range).") }
+    return value
+  }
 }

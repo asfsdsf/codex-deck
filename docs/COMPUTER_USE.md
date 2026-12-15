@@ -43,17 +43,27 @@ Two built-in plugins set them up, each with a page under **Settings**
   over a Unix socket only this user can open
   (`~/Library/Application Support/Codex Deck/Computer Use/service.sock`) and
   starts the service when needed.
-- **Tools.** `list_apps`, `get_app_state` (an indexed accessibility tree with
-  element centres in screenshot pixels, the menu bar, and a screenshot of the
-  window), `click`, `type_text`, `press_key`, `scroll`, `drag`, `set_value`,
-  `perform_action`, `select_menu_item`, `open_app`. Observations are marked
-  read-only and actions non-destructive, so Codex's default approval mode
-  does not prompt for each step.
-- **Background first.** A click on an element uses its accessibility action
-  (`AXPress`); a click at a point first looks for a pressable element there;
-  keys and text go to the app's process (`postToPid`). Only with
-  `foreground: true` does the helper bring the app forward and use the real
-  mouse, putting the cursor back afterwards.
+- **Programmable tools.** Helper 2 replaces the eleven direct desktop tools
+  with `cua_get_api_reference`, `cua_run_code` and `cua_reset`. Reopen the
+  agent after updating. The API follows DeepSeek Harness's macOS `cua` object
+  model and implements 25 native operations. Each MCP connection runs a
+  separate JavaScriptCore worker with a bundled TypeScript compiler. Programs
+  can use top-level `await`, `inspect(...)` and `console.log`. Imports, Node
+  APIs and top-level `return` are unavailable. Successful top-level bindings
+  persist until reset, timeout or disconnect. Pair key and button down/up in
+  one program. The service releases remaining inputs at program end.
+- **Using the API.** Pass a `description` and `code` to `cua_run_code`.
+  `timeoutMs` defaults to 120000 and may be set up to 600000. For example,
+  `const app = await cua.getApp("Calculator"); inspect(await app.getWindows())`
+  lists windows. Use `await app.getWindow(windowId)` and inspect its
+  `getAccessibilityTree()` and `getScreenshot()` separately. Call
+  `inspect(await cua.getCapabilities())` for permissions and native methods.
+  A failed operation may already have reached the app. Observe again before
+  retrying. Reset drops variables and handles without changing permissions.
+- **Background first.** `invoke` uses AXPress. Keys and pointer events default
+  to process delivery. `useSystemInput: true` requires a frontmost target and
+  sends real mouse or keyboard events. Pixel coordinates refer to the most
+  recent screenshot. Relative coordinates use thousandths from 0 through 999.
 - **What the user sees.** A blue pointer tagged "Codex" glides to each target
   and ripples on clicks, the target is outlined, and a banner says "Codex is
   using Safari · Esc to stop". Esc stops Codex: actions fail for 20 seconds
@@ -243,13 +253,13 @@ Computer use and browser use follow patterns from open source projects, and
 Kimi Computer Use's behaviour (the floating panel, the drag-to-allow guide, the
 in-page pointer and the side panel chat) set the bar for the experience.
 
-| Project                                                                                                                             | What we took                                                                                                                                               |
-| ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Playwright MCP](https://playwright.dev/mcp/snapshots)                                                                              | Text accessibility snapshots with `[ref=eN]` handles instead of screenshots; stale refs fail and ask for a new snapshot                                    |
-| [Browser MCP](https://github.com/browsermcp/mcp), [Chrome MCP Server](https://github.com/hangwin/mcp-chrome)                        | An MCP server plus an extension in the user's own browser, keeping their logins; a local bridge between them                                               |
-| [Open Claude in Chrome](https://github.com/noemica-io/open-claude-in-chrome)                                                        | A side panel chat beside the page, steps shown as they run                                                                                                 |
-| [cua](https://github.com/trycua/cua), [mac-cua](https://github.com/hyprcat/mac-cua), [OpenAra](https://github.com/Aradotso/OpenAra) | Background input to one app without moving the user's pointer; the `get_app_state` → act → verify loop with an indexed accessibility tree and a screenshot |
-| [Macbeth](https://mcpservers.org/servers/wende/macbeth), [Daemon OS](https://github.com/hammadxcm/daemon-os)                        | Accessibility tree first, ScreenCaptureKit screenshots alongside                                                                                           |
+| Project                                                                                                                             | What we took                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| [Playwright MCP](https://playwright.dev/mcp/snapshots)                                                                              | Text accessibility snapshots with `[ref=eN]` handles instead of screenshots; stale refs fail and ask for a new snapshot            |
+| [Browser MCP](https://github.com/browsermcp/mcp), [Chrome MCP Server](https://github.com/hangwin/mcp-chrome)                        | An MCP server plus an extension in the user's own browser, keeping their logins; a local bridge between them                       |
+| [Open Claude in Chrome](https://github.com/noemica-io/open-claude-in-chrome)                                                        | A side panel chat beside the page, steps shown as they run                                                                         |
+| [cua](https://github.com/trycua/cua), [mac-cua](https://github.com/hyprcat/mac-cua), [OpenAra](https://github.com/Aradotso/OpenAra) | Background input to one app without moving the user's pointer; observe, act and verify with an accessibility tree and a screenshot |
+| [Macbeth](https://mcpservers.org/servers/wende/macbeth), [Daemon OS](https://github.com/hammadxcm/daemon-os)                        | Accessibility tree first, ScreenCaptureKit screenshots alongside                                                                   |
 
 What is our own: one native helper app that owns the permissions (so they do
 not depend on which terminal started Codex), a pointer and banner drawn over
@@ -262,7 +272,7 @@ on Codex Deck's session API so chats are ordinary Codex sessions.
 - Computer use is macOS only (14 or later). Browser use works in Chromium
   browsers; its setup buttons and the helper panel are macOS conveniences.
 - Background input works with most native apps; some apps (games, some
-  Electron apps) only react to real input, which `foreground: true` provides.
+  Electron apps) only react to real input, which `useSystemInput: true` provides.
 - Synthetic page events cover forms, links and most web apps; sites that
   require trusted input may not react.
 - Do not hand Codex anything involving money, accounts or publishing; the

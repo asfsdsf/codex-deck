@@ -12,7 +12,9 @@ let package = Package(
   targets: [
     .executableTarget(
       name: "codex-deck-cu",
-      path: "Sources/CodexDeckCU"
-    )
+      path: "Sources/CodexDeckCU",
+      exclude: ["Runtime"]
+    ),
+    .testTarget(name: "ComputerUseTests", dependencies: ["codex-deck-cu"], path: "Tests")
   ]
 )

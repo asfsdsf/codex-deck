@@ -182,7 +182,7 @@ final class AppSnapshot {
     guard index >= 0, index < elements.count else {
       throw HelperError(
         "invalid-input",
-        "element_index \(index) is not in the latest state of \(appName) (0–\(max(elements.count - 1, 0))). Call get_app_state again."
+        "Invalid element ID for \(appName). Read getAccessibilityTree() again."
       )
     }
     return elements[index]

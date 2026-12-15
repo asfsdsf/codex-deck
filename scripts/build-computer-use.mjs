@@ -30,6 +30,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +40,8 @@ const packageDir = join(root, "native", "computer-use");
 export const APP_NAME = "Codex Deck Computer Use";
 export const BUNDLE_ID = "dev.codexdeck.computer-use";
 export const EXECUTABLE = "codex-deck-cu";
-const VERSION = "1.0.0";
+const VERSION = "2.0.0";
+const compiler = createRequire(import.meta.url).resolve("typescript");
 
 function walk(directory) {
   return readdirSync(directory, { withFileTypes: true })
@@ -65,6 +67,7 @@ export function sourceHash() {
     hash.update(readFileSync(file));
     hash.update("\0");
   }
+  hash.update(readFileSync(compiler));
   return hash.digest("hex");
 }
 
@@ -349,6 +352,19 @@ export function build({ out, install } = {}) {
   mkdirSync(join(contents, "MacOS"), { recursive: true });
   mkdirSync(join(contents, "Resources"), { recursive: true });
   cpSync(binary, join(contents, "MacOS", EXECUTABLE));
+  const resources = join(contents, "Resources");
+  cpSync(
+    join(packageDir, "Sources", "CodexDeckCU", "Runtime"),
+    join(resources, "Runtime"),
+    { recursive: true },
+  );
+  cpSync(compiler, join(resources, "typescript.js"));
+  for (const file of ["LICENSE.txt", "ThirdPartyNoticeText.txt"]) {
+    cpSync(
+      join(dirname(compiler), "..", file),
+      join(resources, `TypeScript-${file}`),
+    );
+  }
   writeFileSync(join(contents, "Info.plist"), plist(hash));
   writeFileSync(join(contents, "PkgInfo"), "APPL????");
   buildIcon(join(contents, "MacOS", EXECUTABLE), join(contents, "Resources"));

@@ -15,8 +15,8 @@ node scripts/build-computer-use.mjs --install  # and copy it to ~/Applications
 | `MCPServer.swift`     | The stdio MCP server Codex launches; starts the service through LaunchServices                                                                                                                                                                  |
 | `Service.swift`       | The background app: socket server, windows, overlay                                                                                                                                                                                             |
 | `IPC.swift`           | Newline-delimited JSON over a 0600 Unix socket                                                                                                                                                                                                  |
-| `Tools.swift`         | Tool definitions and their implementation                                                                                                                                                                                                       |
-| `Accessibility.swift` | AX helpers and the indexed tree the model reads                                                                                                                                                                                                 |
+| `Program.swift`       | MCP catalog, persistent TypeScript worker and `Runtime/` object API                                                                                                                                                                             |
+| `Accessibility.swift` | AX helpers and the accessibility tree the model reads                                                                                                                                                                                           |
 | `Capture.swift`       | ScreenCaptureKit window and display screenshots                                                                                                                                                                                                 |
 | `Input.swift`         | Keyboard and mouse events (per process, or foreground)                                                                                                                                                                                          |
 | `Overlay.swift`       | Codex's pointer, ripples, highlights and the "Esc to stop" banner                                                                                                                                                                               |
@@ -29,7 +29,7 @@ Useful while developing:
 ```sh
 APP="$HOME/Applications/Codex Deck Computer Use.app/Contents/MacOS/codex-deck-cu"
 "$APP" status                       # permissions, switches, version
-"$APP" tool get_app_state '{"app":"Calculator"}'
+echo '{"id":1,"method":"tools/list"}' | "$APP" mcp
 "$APP" preview-cursor               # play the pointer animation
 "$APP" drag-helper accessibility    # show the drag-into-System-Settings window
 "$APP" reset-permission accessibility  # drop a stale entry, then add this build
@@ -56,3 +56,10 @@ after a rebuild Accessibility and Screen Recording must be allowed again. If
 System Settings shows the helper switched on but `status` says not allowed,
 the entry belongs to an earlier build: use the guide's **Reset and add again**
 (or `reset-permission`).
+
+Run `swift test --package-path native/computer-use` and
+`node native/computer-use/Tests/mcp.mjs` from the workspace root after
+`pnpm install` and `swift build --package-path native/computer-use`.
+The MCP test uses an isolated socket and fixture app. `NativeOperations.swift`
+dispatches native calls with per-connection state. `NativeInput.swift` and
+`ElementActions.swift` implement the input and accessibility operations.

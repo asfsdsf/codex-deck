@@ -83,15 +83,17 @@ final class LineReader {
 /// The service side. Each connection gets its own thread; replies to one
 /// connection are serialized.
 final class IPCServer {
-  typealias Handler = (_ method: String, _ params: JSONObject) throws -> Any
+  typealias Handler = (_ connection: UUID, _ method: String, _ params: JSONObject) throws -> Any
 
   private let path: String
   private let handler: Handler
+  private let disconnected: (UUID) -> Void
   private var listener: Int32 = -1
 
-  init(path: String, handler: @escaping Handler) {
+  init(path: String, disconnected: @escaping (UUID) -> Void, handler: @escaping Handler) {
     self.path = path
     self.handler = handler
+    self.disconnected = disconnected
   }
 
   func start() throws {
@@ -146,7 +148,8 @@ final class IPCServer {
   }
 
   private func serve(_ fd: Int32) {
-    defer { close(fd) }
+    let connection = UUID()
+    defer { close(fd); disconnected(connection) }
     let reader = LineReader(fd: fd)
     while let line = reader.readLine() {
       if line.isEmpty { continue }
@@ -156,7 +159,7 @@ final class IPCServer {
       let params = request["params"] as? JSONObject ?? [:]
       var reply: JSONObject = ["id": id]
       do {
-        reply["result"] = try handler(method, params)
+        reply["result"] = try handler(connection, method, params)
       } catch let error as HelperError {
         reply["error"] = ["code": error.code, "message": error.message]
       } catch {
