@@ -161,35 +161,6 @@ struct ImageMapping {
   }
 }
 
-/// One observation of an app: the elements behind each `[index]`.
-final class AppSnapshot {
-  let id = UUID().uuidString.prefix(8).lowercased()
-  let pid: pid_t
-  let appName: String
-  let window: AXUIElement?
-  let windowFrame: CGRect?
-  var elements: [AXUIElement] = []
-  var mapping: ImageMapping?
-
-  init(pid: pid_t, appName: String, window: AXUIElement?, windowFrame: CGRect?) {
-    self.pid = pid
-    self.appName = appName
-    self.window = window
-    self.windowFrame = windowFrame
-  }
-
-  func element(_ index: Int) throws -> AXUIElement {
-    guard index >= 0, index < elements.count else {
-      throw HelperError(
-        "invalid-input",
-        "Invalid element ID for \(appName). Read getAccessibilityTree() again."
-      )
-    }
-    return elements[index]
-  }
-}
-
-/// Builds the indexed accessibility tree text the model reads.
 struct TreeWriter {
   static let containerRoles: Set<String> = [
     "AXGroup", "AXSplitGroup", "AXLayoutArea", "AXLayoutItem", "AXUnknown", "AXMatte",
@@ -211,13 +182,15 @@ struct TreeWriter {
     kAXPlaceholderValueAttribute,
   ]
 
-  var maxNodes = 700
-  var maxDepth = 45
+  let snapshot: AppSnapshot
+  let previous: AppSnapshot?
   var deadline = Date().addingTimeInterval(3.0)
+  private var visited = Set<ElementIdentity>()
 
-  private(set) var lines: [String] = []
-  private(set) var truncated = false
-  private(set) var focusedIndex: Int?
+  init(snapshot: AppSnapshot, previous: AppSnapshot?) {
+    self.snapshot = snapshot
+    self.previous = previous
+  }
 
   struct Node {
     var role = ""
@@ -284,10 +257,10 @@ struct TreeWriter {
     return Self.keepRoles.contains(node.role) || labelled
   }
 
-  private func line(_ node: Node, index: Int, element: AXUIElement, mapping: ImageMapping?)
+  private func line(_ node: Node, element: AXUIElement)
     -> String
   {
-    var text = "[\(index)] \(node.role.replacingOccurrences(of: "AX", with: ""))"
+    var text = node.role.replacingOccurrences(of: "AX", with: "")
     if let subrole = node.subrole, !subrole.isEmpty, subrole != "AXUnknown",
       !["AXStandardWindow", "AXTextField"].contains(subrole)
     {
@@ -299,19 +272,15 @@ struct TreeWriter {
       text += node.role == "AXStaticText" && node.title == nil ? " \"\(value)\"" : " = \"\(value)\""
     }
     if node.value == nil, let placeholder = node.placeholder { text += " placeholder=\"\(placeholder)\"" }
-    if let identifier = node.identifier, node.title == nil, node.detail == nil {
+    if let identifier = node.identifier, snapshot.options.details || (node.title == nil && node.detail == nil) {
       text += " #\(identifier)"
     }
-    if let frame = node.frame, frame.width > 0, frame.height > 0 {
-      let rect = mapping?.toImage(frame) ?? frame
-      text += " @\(Int(rect.midX)),\(Int(rect.midY)) \(Int(rect.width))×\(Int(rect.height))"
-    }
-    let hidden: Set<String> = ["AXPress", "AXScrollToVisible", "AXCancel", "AXRaise", "AXConfirm"]
-    var actions = AX.actions(element).filter { !hidden.contains($0) }
-    if node.role != "AXScrollArea" { actions = actions.filter { !$0.hasPrefix("AXScroll") } }
-    if !actions.isEmpty {
-      text +=
-        " actions=[\(actions.prefix(6).map(AX.displayName(ofAction:)).joined(separator: ","))]"
+    if snapshot.options.details {
+      if let frame = node.frame {
+        text += " globalBounds=\(frame.debugDescription)"
+      }
+      let actions = ElementActions.names(element)
+      if !actions.isEmpty { text += " actions=[\(actions.joined(separator: ","))]" }
     }
     var flags: [String] = []
     if node.focused { flags.append("focused") }
@@ -321,52 +290,41 @@ struct TreeWriter {
     return text
   }
 
-  mutating func visit(
-    _ element: AXUIElement, depth: Int, snapshot: AppSnapshot, bounds: CGRect?
-  ) {
-    if snapshot.elements.count >= maxNodes || Date() > deadline {
-      truncated = true
+  mutating func visit(_ element: AXUIElement, depth: Int = 0, parent: String? = nil,
+                      indent: Int = 0, bounds: CGRect? = nil, menu: Bool = false) {
+    guard depth < snapshot.options.maxDepth else { return }
+    if visited.count >= snapshot.options.maxElements || Date() > deadline {
+      snapshot.truncated = true
       return
     }
+    guard visited.insert(ElementIdentity(element: element)).inserted else { return }
     let node = Self.read(element)
     if let frame = node.frame, let bounds, frame.width > 0, frame.height > 0,
-      !frame.intersects(bounds.insetBy(dx: -2, dy: -2))
-    {
-      return
-    }
-    var childDepth = depth
+      !frame.intersects(bounds.insetBy(dx: -2, dy: -2)) { return }
+    var childParent = parent, childIndent = indent
     if shouldPrint(node) {
-      let index = snapshot.elements.count
-      snapshot.elements.append(element)
-      if node.focused { focusedIndex = index }
-      lines.append(
-        String(repeating: "  ", count: min(depth, 20))
-          + line(node, index: index, element: element, mapping: snapshot.mapping))
-      childDepth += 1
+      childParent = snapshot.append(element, body: line(node, element: element), parent: parent,
+                                    depth: indent, previous: previous)
+      childIndent += 1
     }
-    guard depth < maxDepth else { return }
+    guard depth + 1 < snapshot.options.maxDepth, !menu || snapshot.options.includeMenus else { return }
     var children = AX.elements(element, kAXChildrenAttribute)
     if children.count > 150, ["AXTable", "AXOutline", "AXList", "AXBrowser"].contains(node.role) {
       let visible = AX.elements(element, kAXVisibleChildrenAttribute)
       let rows = AX.elements(element, kAXVisibleRowsAttribute)
       if !rows.isEmpty { children = rows } else if !visible.isEmpty { children = visible }
     }
-    for child in children.prefix(300) {
-      visit(child, depth: childDepth, snapshot: snapshot, bounds: bounds)
-      if truncated { return }
+    for child in children {
+      visit(child, depth: depth + 1, parent: childParent, indent: childIndent, bounds: bounds, menu: menu)
+      if snapshot.truncated { return }
     }
   }
 
-  /// Menu bar titles with indices, so the model can open menus.
-  mutating func menuBar(of app: AXUIElement, snapshot: AppSnapshot) -> String? {
-    guard let bar = AX.element(app, kAXMenuBarAttribute) else { return nil }
-    var items: [String] = []
-    for item in AX.elements(bar, kAXChildrenAttribute).prefix(20) {
-      guard let title = AX.string(item, kAXTitleAttribute), !title.isEmpty else { continue }
-      let index = snapshot.elements.count
-      snapshot.elements.append(item)
-      items.append("[\(index)] \(title)")
+  mutating func menuBar(of app: AXUIElement) {
+    guard !snapshot.truncated, let bar = AX.element(app, kAXMenuBarAttribute) else { return }
+    for item in AX.elements(bar, kAXChildrenAttribute) {
+      visit(item, menu: true)
+      if snapshot.truncated { return }
     }
-    return items.isEmpty ? nil : items.joined(separator: "  ")
   }
 }

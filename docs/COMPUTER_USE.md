@@ -60,6 +60,16 @@ Two built-in plugins set them up, each with a page under **Settings**
   `inspect(await cua.getCapabilities())` for permissions and native methods.
   A failed operation may already have reached the app. Observe again before
   retrying. Reset drops variables and handles without changing permissions.
+- **Accessibility observations.** Each row has an opaque string ID that follows
+  the element across comparable observations. Use `win.invoke(id)` or
+  `win.listActions(id)` with the ID inside the brackets. Call
+  `win.getAccessibilityTree({ maxDepth: 8, maxElements: 500, showDiff: true })`
+  to bound traversal and see changes. The root counts as depth 1, including
+  when an unlabelled container is omitted. Defaults are 45 levels and 700
+  visited nodes. `details` adds bounds, identifiers and actions, and
+  `includeMenus` expands menus. `+`, `-`, `~` and `>` mark inserted, removed,
+  updated and moved rows. The first read, changed options and incomplete
+  observations return full trees. Omit `showDiff` for a fresh full view.
 - **Background first.** `invoke` uses AXPress. Keys and pointer events default
   to process delivery. `useSystemInput: true` requires a frontmost target and
   sends real mouse or keyboard events. Pixel coordinates refer to the most

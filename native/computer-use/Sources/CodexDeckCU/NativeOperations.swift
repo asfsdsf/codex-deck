@@ -172,17 +172,15 @@ final class NativeSession {
       }
       return ["dispatched": true, "windowId": window?.id as Any? ?? NSNull(), "foregroundChanged": NSNull()] as JSONObject
     case .getState:
-      let snapshot = AppSnapshot(pid: target.pid, appName: target.name, window: window?.element, windowFrame: window?.frame)
-      if let window {
-        snapshot.mapping = ImageMapping(origin: window.frame.origin, scale: 1, width: Int(window.frame.width),
-                                        height: Int(window.frame.height), windowID: window.number)
-      }
-      var writer = TreeWriter()
-      if let window { writer.visit(window.element, depth: 0, snapshot: snapshot, bounds: window.frame) }
-      let menu = writer.menuBar(of: target.root, snapshot: snapshot)
+      let previous = target.snapshot
+      target.snapshot = nil
+      let snapshot = try AppSnapshot(options: TreeOptions(p), windowID: window?.number)
+      var writer = TreeWriter(snapshot: snapshot, previous: previous?.windowID == window?.number ? previous : nil)
+      if let window { writer.visit(window.element, bounds: window.frame) }
+      writer.menuBar(of: target.root)
       target.snapshot = snapshot
-      let lines = writer.lines + (menu.map { ["Menu bar: " + $0] } ?? [])
-      return ["tree": lines.joined(separator: "\n"), "snapshotId": String(snapshot.id), "truncated": writer.truncated] as JSONObject
+      return ["tree": snapshot.render(previous: previous, showDiff: p.bool("showDiff") == true),
+              "snapshotId": snapshot.id, "truncated": snapshot.truncated] as JSONObject
     case .screenshot:
       try Permissions.require(.screenRecording)
       guard let window, let shot = try blocking({ try await Capture.captureWindow(pid: target.pid, near: window.frame) }),
@@ -209,8 +207,8 @@ final class NativeSession {
   }
 
   func resolveElement(_ p: JSONObject, _ target: AppTarget, _ window: WindowTarget?) throws -> AXUIElement {
-    guard let snapshot = target.snapshot, String(snapshot.id) == p.string("snapshotId"),
-          snapshot.mapping?.windowID == window?.number, let id = p.int("elementId") else {
+    guard let snapshot = target.snapshot, snapshot.id == p.string("snapshotId"),
+          snapshot.windowID == window?.number, let id = p.string("elementId") else {
       throw HelperError("stale", "Read getAccessibilityTree() again on this surface.")
     }
     return try snapshot.element(id)

@@ -15,6 +15,6 @@ let package = Package(
       path: "Sources/CodexDeckCU",
       exclude: ["Runtime"]
     ),
-    .testTarget(name: "ComputerUseTests", dependencies: ["codex-deck-cu"], path: "Tests")
+    .testTarget(name: "ComputerUseTests", dependencies: ["codex-deck-cu"], path: "Tests", exclude: ["mcp.mjs"])
   ]
 )
