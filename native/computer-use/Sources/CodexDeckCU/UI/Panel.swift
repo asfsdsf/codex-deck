@@ -29,6 +29,7 @@ enum BrowserBridge {
 
 enum PanelPage: Equatable {
   case main
+  case idleChecks
   /// The unpacked extension's setup, with the folder to drag.
   case browserSetup
   /// Connecting other agents (Claude Code, ChatGPT, Kimi Code, Antigravity).
@@ -227,6 +228,8 @@ struct PanelView: View {
       case .manualSetup:
         ManualSetupView(model: model)
           .transition(.opacity.combined(with: .move(edge: .trailing)))
+      case .idleChecks:
+        IdleChecksView(model: model)
       case .main:
         section("Control") {
           Card {
@@ -252,6 +255,15 @@ struct PanelView: View {
             permissionRow(.accessibility, symbol: "hand.point.up.left")
             Divider().padding(.leading, 52)
             permissionRow(.screenRecording, symbol: "rectangle.dashed.badge.record")
+          }
+        }
+        section("Desktop activity") {
+          Card {
+            Button { model.page = .idleChecks } label: {
+              row(symbol: "hand.raised", title: "Idle checks", detail: "Wait for a pause before changing focus or using system input.") {
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+              }
+            }.buttonStyle(.plain)
           }
         }
         section("Agents") {

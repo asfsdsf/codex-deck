@@ -70,6 +70,8 @@ struct HelperSettings: Codable, Equatable {
   /// The Codex Deck page to open from the panel's Settings button.
   var deckURL: String?
 
+  var idleChecks: IdleChecks? // Optional for settings written by older helpers.
+
   static func load() -> HelperSettings {
     guard let data = try? Data(contentsOf: Paths.settings),
       let settings = try? JSONDecoder().decode(HelperSettings.self, from: data)
@@ -81,9 +83,7 @@ struct HelperSettings: Codable, Equatable {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     guard let data = try? encoder.encode(self) else { return }
-    let temporary = Paths.settings.appendingPathExtension("tmp")
-    try? data.write(to: temporary, options: .atomic)
-    _ = try? FileManager.default.replaceItemAt(Paths.settings, withItemAt: temporary)
+    try? data.write(to: Paths.settings, options: .atomic)
   }
 }
 

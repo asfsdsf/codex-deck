@@ -110,6 +110,9 @@ final class NativeSession {
     guard let target = apps[try p.requireString("appHandle")], !target.app.isTerminated else {
       throw HelperError("stale", "Unknown or closed app. Call cua.getApp again.")
     }
+    if let policy = (HelperSettings.load().idleChecks ?? IdleChecks()).policy(method, p) {
+      try DesktopActivity.wait(policy, check: checkActive)
+    }
     let success = ["dispatched": true]
     switch method {
     case .launchApp:

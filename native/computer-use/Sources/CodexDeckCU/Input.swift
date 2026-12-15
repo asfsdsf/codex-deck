@@ -58,7 +58,7 @@ enum Input {
 
   static func deliver(_ event: CGEvent, pid: pid_t?, foreground: Bool) {
     if foreground || pid == nil {
-      event.post(tap: .cghidEventTap)
+      DesktopActivity.shared.post(event)
     } else {
       event.postToPid(pid!)
     }

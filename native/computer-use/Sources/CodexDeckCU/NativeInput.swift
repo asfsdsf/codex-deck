@@ -1,6 +1,23 @@
 import AppKit
 
 extension NativeSession {
+  private func checkSystemIdle() throws {
+    var policy = (HelperSettings.load().idleChecks ?? IdleChecks()).systemInput
+    policy.maxWaitMs = 0
+    try DesktopActivity.wait(policy, check: checkActive)
+  }
+
+  private func pause(milliseconds: Double, system: Bool) throws {
+    let until = ProcessInfo.processInfo.systemUptime + milliseconds / 1000
+    while true {
+      let remaining = until - ProcessInfo.processInfo.systemUptime
+      guard remaining > 0 else { break }
+      Thread.sleep(forTimeInterval: min(remaining, 0.05))
+      try checkActive()
+      if system { try checkSystemIdle() }
+    }
+  }
+
   private func toggle(_ id: String, _ direction: String, down: () throws -> Void, up: @escaping () -> Void) throws {
     switch direction {
     case "down" where held[id] == nil:
@@ -20,6 +37,7 @@ extension NativeSession {
       try target.checkKeyboardTarget(window, system: system)
     }
     try check()
+    if system, method != .sendKeyEvent || p.string("direction") != "up" { try checkSystemIdle() }
     if method == .typeText || method == .paste {
       guard let text = p["text"] as? String, text.utf8.count <= 256 * 1024 else {
         throw HelperError("invalid-input", "Expected text up to 256 KiB.")
@@ -136,6 +154,7 @@ extension NativeSession {
       method == .scroll ? .scroll("scroll") : .click(count: count)
     Overlay.shared.show(effect, at: start, highlight: element.flatMap(AX.frame), appName: target.name, enabled: cursor)
     try checkActive()
+    if system, method != .toggleMouse || p.string("direction") != "up" { try checkSystemIdle() }
     try window.validate(target, systemPoint: system ? start : nil)
     func event(_ type: CGEventType, _ point: CGPoint, _ count: Int = 1) throws -> CGEvent {
       try Input.mouse(type, at: point, button: button, windowID: window.number, flags: flags, count: count)
@@ -156,10 +175,11 @@ extension NativeSession {
          AX.actions(element).contains(kAXPressAction) { try AX.perform(element, kAXPressAction); return }
       for index in 1...count {
         try checkActive()
+        if system { try checkSystemIdle(); try window.validate(target, systemPoint: start) }
         let release = try event(up, start, index)
         send(try event(down, start, index))
         defer { send(release) }
-        usleep(UInt32(hold * 1000))
+        try pause(milliseconds: Double(hold), system: system)
       }
     case .drag:
       let steps = try p.integer("steps", default: 24, range: 1...240)
@@ -168,8 +188,7 @@ extension NativeSession {
       send(try event(down, start))
       defer { send(release) }
       for step in 1...steps {
-        usleep(UInt32(duration * 1000 / steps))
-        try checkActive()
+        try pause(milliseconds: Double(duration) / Double(steps), system: system)
         let t = CGFloat(step) / CGFloat(steps)
         let next = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
         try window.validate(target, systemPoint: system ? next : nil)

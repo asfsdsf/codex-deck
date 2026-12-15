@@ -87,7 +87,7 @@ final class Service: NSObject, NSApplicationDelegate {
     case "check":
       return runner.check()
     case "showPanel":
-      updateSettings(params)
+      try updateSettings(params)
       let page = params.string("page")
       DispatchQueue.main.async {
         // The browser guide opens straight on the step with the folder to drag.
@@ -121,7 +121,7 @@ final class Service: NSObject, NSApplicationDelegate {
       DispatchQueue.main.async { DragHelper.shared.show(for: kind) }
       return ["shown": true]
     case "setSettings":
-      updateSettings(params)
+      try updateSettings(params)
       return status
     case "clearStop":
       Overlay.shared.clearStop()
@@ -142,9 +142,13 @@ final class Service: NSObject, NSApplicationDelegate {
     }
   }
 
-  private func updateSettings(_ params: JSONObject) {
+  private func updateSettings(_ params: JSONObject) throws {
     var settings = HelperSettings.load()
     let before = settings
+    if let raw = params["idleChecks"] {
+      guard let policies = raw as? JSONObject else { throw HelperError("invalid-input", "Expected idleChecks object.") }
+      settings.idleChecks = try IdleChecks.parse(policies, updating: settings.idleChecks ?? IdleChecks())
+    }
     if let value = params.bool("computerUse") { settings.computerUse = value }
     if let value = params.bool("browser") { settings.browser = value }
     if let value = params.bool("showCursor") { settings.showCursor = value }

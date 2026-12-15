@@ -86,6 +86,14 @@ Two built-in plugins set them up, each with a page under **Settings**
   to process delivery. `useSystemInput: true` requires a frontmost target and
   sends real mouse or keyboard events. Pixel coordinates refer to the most
   recent screenshot. Relative coordinates use thousandths from 0 through 999.
+- **Idle checks.** In the helper panel, choose **Desktop activity → Idle
+  checks**. Set the event scope, quiet period and maximum wait independently
+  for showing a window (500 ms quiet, 2 s wait, keyboard), activating an app
+  (1 s quiet, 4 s wait, keyboard) and system input (500 ms quiet, 1 s wait,
+  keyboard and pointer). A quiet period of zero disables that check. A zero
+  wait probes once. If the user stays active the operation fails. Release
+  events and background reads can always proceed. The helper CLI also accepts
+  partial updates such as `settings '{"idleChecks":{"show":{"quietForMs":800}}}'`.
 - **What the user sees.** A blue pointer tagged "Codex" glides to each target
   and ripples on clicks, the target is outlined, and a banner says "Codex is
   using Safari · Esc to stop". Esc stops Codex: actions fail for 20 seconds
