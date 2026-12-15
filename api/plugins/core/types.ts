@@ -185,7 +185,11 @@ export interface GuardedSubmitInput {
   text?: string | null;
   /** Caller-chosen idempotency key. */
   requestId: string;
-  /** The failed turn being answered; it must still be the last turn. */
+  /**
+   * The turn being answered; it must still be the last turn. It is a failed
+   * turn or, for a message, the completed compaction that the caller's own
+   * guarded compaction of the failed turn before it started.
+   */
   expectedTurnId: string;
   /** `SessionState.revision` the decision was based on. */
   revision: string;
@@ -239,7 +243,9 @@ export interface SessionsService {
    * with nothing pending or queued, the failed `expectedTurnId` as last turn,
    * a matching revision, the deadline and the veto chain. One intent exists
    * per failed turn; repeating a request (or another request for the same
-   * failed turn) returns the first intent.
+   * failed turn) returns the first intent. A caller whose compaction answered
+   * a failed turn may answer that compaction, once it completed, with one
+   * message (compact, then continue).
    */
   submitGuarded(input: GuardedSubmitInput): Promise<GuardedSubmission>;
   /** The caller's intent, reconciled against history; null when unknown. */

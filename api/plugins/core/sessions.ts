@@ -444,6 +444,31 @@ export class CoreSessions {
     return intent;
   }
 
+  /**
+   * Whether the last turn is a completed compaction that the caller's own
+   * guarded compaction of the failed turn just before it started: the caller
+   * may follow it with one message (compact, then continue).
+   */
+  private async ownCompaction(
+    pluginId: string,
+    threadId: string,
+    turns: SessionTurn[],
+  ): Promise<boolean> {
+    const last = turns.at(-1);
+    const failed = turns.at(-2);
+    if (last?.status !== "completed" || failed?.status !== "failed")
+      return false;
+    const index = await this.ctx.storage.get<{
+      pluginId: string;
+      requestId: string;
+    }>(failedTurnKey(threadId, failed.id));
+    if (index?.value.pluginId !== pluginId) return false;
+    const intent = await this.loadIntent(pluginId, index.value.requestId);
+    if (intent?.action !== "compact") return false;
+    const settled = await this.reconcile(intent);
+    return settled.phase === "accepted" && settled.turnId === last.id;
+  }
+
   async submitGuarded(
     pluginId: string,
     input: unknown,
@@ -533,10 +558,15 @@ export class CoreSessions {
           "The session is running, waiting for the user or has queued messages.",
         );
       const last = state.turns.at(-1);
-      if (last?.id !== expectedTurnId || last.status !== "failed")
+      const answerable =
+        last?.id === expectedTurnId &&
+        (last.status === "failed" ||
+          (action === "message" &&
+            (await this.ownCompaction(pluginId, threadId, state.turns))));
+      if (!answerable)
         throw new PluginError(
           "conflict",
-          "The expected failed turn is no longer the last turn.",
+          "The expected turn is no longer the last turn, or it is neither failed nor the caller's own finished compaction.",
         );
       if (revision !== state.revision)
         throw new PluginError(

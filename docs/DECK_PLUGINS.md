@@ -703,7 +703,7 @@ Git-style diff per file.
 ## Guarded submissions
 
 `sessions.submitGuarded` answers a **failed last turn** of a user session with
-a message or a compaction. It is how automation (for example an auto-recovery
+a message or a compaction (and the caller's own compaction with a message). It is how automation (for example an auto-recovery
 plugin) continues a session safely.
 
 ```js
@@ -732,7 +732,8 @@ The submission is refused unless every guard holds, checked in this order:
 3. **Runner.** This process holds the [runner lease](#the-runner-lease-and-passive-processes) (`not-runner`).
 4. **Idle.** The session is interactive, with no running turn, pending approval
    or question, or queued message (`busy`).
-5. **Expected turn.** `expectedTurnId` is still the last turn and it failed (`conflict`).
+5. **Expected turn.** `expectedTurnId` is still the last turn and it failed,
+   or it is the caller's own finished compaction (see below) (`conflict`).
 6. **Revision.** `revision` equals the current `SessionState.revision`: nothing
    happened since the decision (`conflict`).
 7. **Deadline.** `expiresAt` has not passed (`timeout`).
@@ -745,6 +746,31 @@ effort. The result's `phase` is `accepted` (with `turnId` once known),
 `submission(requestId)` to reconcile it against history, never resend) or,
 after `abandon`, `abandoned`. A submission refused before anything reached
 Codex leaves no intent and throws.
+
+**Compact, then continue.** A compaction does not resume the work by itself.
+When a plugin's guarded compaction answered a failed turn and that compaction
+turn completed, the same plugin may answer the compaction turn with one
+message: pass the compaction's turn id (`submission(requestId).turnId`) as
+`expectedTurnId`, with a fresh `revision`. Every other guard applies as
+before, and only one intent exists per compaction turn. Another plugin's
+compaction, a failed compaction, or a turn that came after it cannot be
+answered this way.
+
+```js
+// After `turn/completed` for the compaction turn:
+const compact = await sessions.submission(`compact:${failedTurnId}`);
+const state = await sessions.state(threadId);
+if (compact?.turnId && state.turns.at(-1)?.id === compact.turnId)
+  await sessions.submitGuarded({
+    threadId,
+    action: "message",
+    text: "continue",
+    requestId: `continue:${compact.turnId}`,
+    expectedTurnId: compact.turnId,
+    revision: state.revision,
+    expiresAt: Date.now() + 60_000,
+  });
+```
 
 Other plugins can refuse submissions:
 

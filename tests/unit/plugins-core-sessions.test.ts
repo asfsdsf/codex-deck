@@ -579,6 +579,95 @@ test("guarded compaction reconciles against a compaction turn", async (t) => {
   assert.equal((await other.sessions.submission("c"))?.phase, "accepted");
 });
 
+test("a caller may continue after its own finished compaction, once", async (t) => {
+  const w = await world(t);
+  const h = await w.boot();
+  const { sessions, request } = await ready(h);
+  await sessions.submitGuarded(
+    request({ action: "compact", requestId: "compact-1" }),
+  );
+  const session = w.sessions.get(THREAD)!;
+  const fresh = async () => (await sessions.state(THREAD)).revision;
+  const follow = async (overrides: Partial<GuardedSubmitInput> = {}) =>
+    sessions.submitGuarded(
+      request({
+        requestId: "continue-1",
+        expectedTurnId: "turn-3",
+        revision: await fresh(),
+        ...overrides,
+      }),
+    );
+
+  // While the compaction runs, the session is busy.
+  await rejectsWith(follow(), "busy");
+  session.activeTurnId = null;
+  session.turns[2].status = "completed";
+  session.turns[2].compaction = true;
+  // A compaction cannot answer a compaction.
+  await rejectsWith(follow({ action: "compact" }), "conflict");
+  // Another plugin cannot continue this plugin's compaction.
+  await h.toggle(THREAD, true, "other.plugin");
+  await h.flush();
+  const other = h.service<SessionsService>("sessions", "other.plugin");
+  await rejectsWith(
+    other.submitGuarded(
+      request({
+        requestId: "other-1",
+        expectedTurnId: "turn-3",
+        revision: await fresh(),
+      }),
+    ),
+    "conflict",
+  );
+
+  const intent = await follow();
+  assert.equal(intent.phase, "accepted");
+  assert.equal(intent.turnId, "turn-4");
+  assert.deepEqual(w.sent, [{ threadId: THREAD, text: "continue" }]);
+  // One intent per compaction turn, whatever the request id.
+  assert.equal(
+    (await follow({ requestId: "continue-2" })).requestId,
+    "continue-1",
+  );
+  assert.equal(w.sent.length, 1);
+});
+
+test("a compaction the caller did not submit cannot be continued", async (t) => {
+  const w = await world(t);
+  const h = await w.boot();
+  const { sessions, request } = await ready(h);
+  const session = w.sessions.get(THREAD)!;
+  // The user compacted the failed session by hand.
+  session.turns.push({
+    id: "turn-3",
+    status: "completed",
+    error: null,
+    userText: "",
+    assistantText: "",
+    compaction: true,
+    completedAt: 3,
+  });
+  const state = await sessions.state(THREAD);
+  await rejectsWith(
+    sessions.submitGuarded(
+      request({ expectedTurnId: "turn-3", revision: state.revision }),
+    ),
+    "conflict",
+  );
+  // A failed compaction is answered as an ordinary failed turn, not as a follow-up.
+  session.turns[2].status = "failed";
+  const latest = await sessions.state(THREAD);
+  assert.equal(
+    (
+      await sessions.submitGuarded(
+        request({ expectedTurnId: "turn-3", revision: latest.revision }),
+      )
+    ).phase,
+    "accepted",
+  );
+  assert.deepEqual(w.sent, [{ threadId: THREAD, text: "continue" }]);
+});
+
 test("abandon needs a newer revision and never reopens the failed turn", async (t) => {
   const w = await world(t);
   const h = await w.boot();
