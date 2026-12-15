@@ -245,6 +245,7 @@ installed at a matching version and enabled.
 | `ref`       | no       | With `git`: the branch, tag or commit to fetch. The default branch when omitted.                |
 | `directory` | no       | With `git`: the package folder inside the repository. The repository root when omitted.         |
 | `path`      | no       | Instead of `git`: a folder on the Codex Deck machine, absolute, `~/…`, or relative (see below). |
+| `toggle`    | no       | `true`: where this plugin's session toggle is on, the dependency's is on too. See below.        |
 
 **Version ranges.** Comparators `>=`, `>`, `<=`, `<` and `=` (a bare version
 means `=`), combined with spaces or commas (all must hold) and `||`
@@ -288,6 +289,16 @@ browser; import such a plugin with **Import from Git or path** instead.
 - **Global plugins.** Each home decides on its own plugins: a global plugin is
   blocked in the homes that lack its dependencies. Import a global plugin's
   dependencies for all homes too.
+- **Session toggles.** With `"toggle": true`, the dependent's
+  [session toggle](#session-toggle-and-status-tip) turns the dependency's on
+  wherever the dependent is on (by the session's choice or by its "every
+  session" default), so turning on one plugin turns on the one it relies on.
+  A session's own choice for the dependency, on or off, still wins, and
+  turning the dependent off again turns the dependency off where nothing else
+  keeps it on. Only an enabled, unblocked dependent counts. For example,
+  Compact and continue declares Auto recovery this way: it compacts a session
+  the provider refuses for its length, and Auto recovery retries other
+  failures on its own schedule.
 
 Dependencies say nothing about services: list the services you use in
 `inject` as before. A dependency makes sure the plugin providing them is
@@ -470,7 +481,7 @@ updates from its server half through `ctx.ui.push`.
 | `session/added`, `session/updated`, `session/removed` | `{ threadIds }`                                                             | server     | The session list                                                                                                                                        |
 | `session/manual-action`                               | `{ threadId, kind }`                                                        | server     | A user acted on the session: `messages`, `interrupt`, `archive`, `compact`, `revert`, `queue…`, `review`, `items`, `delete`, or `plugin-toggle`.        |
 | `subagent/activity`                                   | `{ threadId, agentThreadId, kind }`                                         | server     | Codex app-server                                                                                                                                        |
-| `plugin/toggle-changed`                               | `{ pluginId, threadId, enabled }`                                           | client     | A session toggle changed                                                                                                                                |
+| `plugin/toggle-changed`                               | `{ pluginId, threadId, enabled, via? }`                                     | client     | A session toggle changed; `via` names the [following](#dependencies) plugin whose toggle changed it (the session made no choice for this one)           |
 | `plugin/toggle-default-changed`                       | `{ pluginId, enabled }`                                                     | client     | `ui.toggles.setDefault`: sessions without a choice turned on or off                                                                                     |
 | `plugin/config-changed`                               | `{ pluginId }`                                                              | client     | `PUT /:id/config`                                                                                                                                       |
 | `plugin/state-changed`                                | `{ pluginId, state }`                                                       | client     | A plugin's [lifecycle state](#lifecycle) changed                                                                                                        |
@@ -731,8 +742,8 @@ The submission is refused unless every guard holds, checked in this order:
    exists per failed turn: another request for the same failed turn returns the
    first intent (or `conflict` when another plugin made it).
 2. **Toggle.** The caller's [session toggle](#session-toggle-and-status-tip) is
-   on for the thread, by the session's own choice or the caller's default
-   (`not-permitted`).
+   on for the thread, by the session's own choice, a plugin that follows the
+   caller's toggle, or the caller's default (`not-permitted`).
 3. **Runner.** This process holds the [runner lease](#the-runner-lease-and-passive-processes) (`not-runner`).
 4. **Idle.** The session is interactive, with no running turn, pending approval
    or question, or queued message (`busy`).
@@ -1116,10 +1127,19 @@ it on for every session the user has not switched, and `setDefault(false)`
 turns those off again (clearing their status, as turning a toggle off does).
 A session's own choice, on or off, always wins and outlasts later default
 changes; `ctx.ui.toggles.defaultOn()` reads the default. Changing the default
-is not a manual action on any session. `ui.toggles.list()` returns only the
-sessions turned on by hand, so with the default on, ask `isOn(threadId)`. The
-snapshot's `sessionUi` carries `toggles` (turned on), `off` (turned off) and
-`defaultOn`. While it is on, the row shows
+is not a manual action on any session.
+
+A plugin that depends on this one with `"toggle": true` (see
+[Dependencies](#dependencies)) is a follower: where the session has no choice
+for this plugin, the toggle is also on wherever a follower's is on. Switching
+a follower on or off for a session reports the change for this plugin too, as
+`plugin/toggle-changed` with `via` set to the follower, and clears this
+plugin's status where it turned off. The session's own choice is untouched.
+
+`ui.toggles.list()` returns the sessions turned on by hand, for this plugin or
+a follower, so with a default on (this plugin's or a follower's), ask
+`isOn(threadId)`. The snapshot's `sessionUi` carries `toggles` (turned on),
+`off` (turned off), `defaultOn` and `followers`. While it is on, the row shows
 `icon`: `"trailing"` (default) beside the row's time, `"leading"` in the
 status position while the session is idle, `"none"` nowhere. The row's hover
 card lists the switch and the plugin's status.

@@ -188,6 +188,11 @@ export class PluginHost {
   readonly globalLoader: PackageLoader | null;
   readonly bootId = randomUUID();
   private entries = new Map<string, Entry>();
+  /**
+   * For each plugin, the enabled, unblocked plugins whose session toggle also
+   * turns its toggle on (`dependencies[].toggle`). Rebuilt on reconcile.
+   */
+  private toggleFollowers: ReadonlyMap<string, readonly string[]> = new Map();
   private units = new Map<string, Unit>();
   private pending: Promise<void> = Promise.resolve();
   private scheduled = false;
@@ -247,7 +252,11 @@ export class PluginHost {
           error,
         ),
     );
-    this.ui = new PluginUiStore((id) => this.dataRootOf(id), this.bus);
+    this.ui = new PluginUiStore(
+      (id) => this.dataRootOf(id),
+      this.bus,
+      () => this.toggleFollowers,
+    );
     this.registry = new PluginRegistry(
       join(options.deckDir, "plugin-registry.json"),
     );
@@ -292,6 +301,11 @@ export class PluginHost {
   /** The scope of a known plugin (an unknown id reads as "home"). */
   scopeOf(id: string): PluginScope {
     return this.entries.get(id)?.scope ?? "home";
+  }
+
+  /** Plugins whose session toggle also turns this plugin's on. */
+  followersOf(id: string): readonly string[] {
+    return this.toggleFollowers.get(id) ?? [];
   }
 
   /** `plugin-data` of the plugin's scope. */
@@ -659,6 +673,24 @@ export class PluginHost {
     }));
   }
 
+  /** Which enabled, unblocked plugins follow each plugin's session toggle. */
+  private followersIndex(
+    enabled: Map<string, boolean>,
+    blocked: Set<string>,
+  ): Map<string, string[]> {
+    const index = new Map<string, string[]>();
+    for (const follower of this.entries.values()) {
+      if (!enabled.get(follower.id) || blocked.has(follower.id)) continue;
+      for (const dependency of follower.manifest.dependencies ?? []) {
+        if (dependency.toggle !== true) continue;
+        const target = this.uuidOwner(dependency.uuid);
+        if (!target || target === follower.id) continue;
+        index.set(target, [...(index.get(target) ?? []), follower.id].sort());
+      }
+    }
+    return index;
+  }
+
   /** Browsers refetch on state changes, also for plugins without a unit. */
   private updateBlocked(blocked: Set<string>): void {
     const changed = [
@@ -771,6 +803,7 @@ export class PluginHost {
     const configs = await this.configMap();
     const blocked = blockedPlugins(this.candidates(enabled));
     this.updateBlocked(blocked);
+    this.toggleFollowers = this.followersIndex(enabled, blocked);
     this.announceClientOnly(enabled, blocked);
     for (let round = 0; round < 32; round++) {
       const desired = this.desiredUnits(enabled, blocked);

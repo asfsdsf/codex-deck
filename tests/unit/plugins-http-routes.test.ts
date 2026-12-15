@@ -211,6 +211,7 @@ test("GET / lists plugins with state, runner, cursor and session UI", async (t) 
     toggles: [],
     off: [],
     defaultOn: false,
+    followers: [],
     statuses: {},
   });
 });

@@ -458,8 +458,10 @@ test("session toggles, tips and toasts follow the snapshot and live events; a re
     sessionUi: {
       "acme.recovery": {
         toggles: ["t1"],
+        followers: ["acme.compact"],
         statuses: { t1: { phase: "waiting", reason: "Turn failed" } },
       },
+      "acme.compact": { toggles: ["c1"], off: ["c2"], statuses: {} },
     },
   });
   const registry = new PluginClientRegistry({
@@ -590,6 +592,47 @@ test("session toggles, tips and toasts follow the snapshot and live events; a re
   await assert.rejects(withDefault.set("refused", false), /not permitted/);
   assert.equal(registry.sessionUi.choice("acme.recovery", "refused"), null);
   assert.equal(registry.sessionUi.isOn("acme.recovery", "refused"), true);
+
+  // A follower's toggle turns this one on where the thread has no choice.
+  const [followed] = registry.sessionToggles.getSnapshot();
+  assert.equal(followed.isOn("c1"), true);
+  assert.equal(followed.isOn("c2"), true); // On by its own default.
+  events.onBatch({
+    cursor: "e1:16",
+    reset: false,
+    events: [
+      // Reported for the follower too, with `via`: not a choice of its own.
+      event(15, "plugin/toggle-changed", {
+        pluginId: "acme.recovery",
+        threadId: "c3",
+        enabled: true,
+        via: "acme.compact",
+      }),
+      event(16, "plugin/toggle-default-changed", {
+        pluginId: "acme.recovery",
+        enabled: false,
+      }),
+    ],
+  });
+  assert.equal(registry.sessionUi.choice("acme.recovery", "c3"), null);
+  assert.equal(registry.sessionUi.isOn("acme.recovery", "c3"), false);
+  assert.equal(registry.sessionUi.isOn("acme.recovery", "c2"), false);
+  events.onBatch({
+    cursor: "e1:17",
+    reset: false,
+    events: [
+      event(17, "plugin/toggle-changed", {
+        pluginId: "acme.compact",
+        threadId: "c3",
+        enabled: true,
+      }),
+    ],
+  });
+  assert.equal(registry.sessionUi.isOn("acme.recovery", "c3"), true);
+  // The thread's own choice wins over the follower.
+  await registry.sessionToggles.getSnapshot()[0].set("c1", false);
+  assert.equal(registry.sessionUi.isOn("acme.recovery", "c1"), false);
+  assert.equal(registry.sessionUi.isOn("acme.compact", "c1"), true);
 
   events.onBatch({ events: [], cursor: "e2:0", reset: true });
   await delay(10);

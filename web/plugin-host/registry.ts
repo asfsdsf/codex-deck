@@ -109,7 +109,7 @@ export interface PluginSessionToggleState extends PluginSessionToggleEntry {
   threads: ReadonlySet<string>;
   /** Whether threads without a choice of their own are on. */
   defaultOn: boolean;
-  /** A thread's own choice, else the default. */
+  /** A thread's own choice, else the default or a follower that is on. */
   isOn(threadId: string): boolean;
   /** Optimistic; reverted (and toasted) when the server refuses. */
   set(threadId: string, enabled: boolean): Promise<void>;
@@ -263,7 +263,7 @@ export class PluginClientRegistry {
             threads: state?.toggles ?? EMPTY_THREADS,
             defaultOn: state?.defaultOn ?? false,
             isOn: (threadId: string) =>
-              state ? sessionToggleIsOn(state, threadId) : false,
+              sessionToggleIsOn(ui, entry.pluginId, threadId),
             set: (threadId: string, enabled: boolean) =>
               this.setSessionToggle(entry.pluginId, threadId, enabled),
           };
@@ -645,7 +645,11 @@ export class PluginClientRegistry {
           pluginId: string;
           threadId: string;
           enabled: boolean;
+          via?: string;
         };
+        // Followed through another plugin's toggle, whose own event carries
+        // the change: the session made no choice for this plugin.
+        if (payload.via) return;
         this.sessionUi.setToggle(
           payload.pluginId,
           payload.threadId,

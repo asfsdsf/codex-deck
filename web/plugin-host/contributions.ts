@@ -247,6 +247,8 @@ export interface PluginSessionUiState {
   off: ReadonlySet<string>;
   /** Whether threads without a choice are on. */
   defaultOn: boolean;
+  /** Plugins whose toggle also turns this one's on for threads without a choice. */
+  followers: readonly string[];
   statuses: Readonly<Record<string, PluginSessionStatus>>;
 }
 
@@ -256,17 +258,30 @@ const EMPTY_UI: PluginSessionUiState = {
   toggles: new Set(),
   off: new Set(),
   defaultOn: false,
+  followers: [],
   statuses: {},
 };
 
-/** A thread's own choice wins over the plugin's default. */
+/**
+ * A thread's own choice wins; else the toggle is on by the plugin's default
+ * or where a plugin that follows it is on (as the server decides).
+ */
 export function sessionToggleIsOn(
-  state: PluginSessionUiState,
+  ui: SessionUiSnapshot,
+  pluginId: string,
   threadId: string,
+  seen: ReadonlySet<string> = new Set(),
 ): boolean {
+  const state = ui[pluginId];
+  if (!state) return false;
   if (state.toggles.has(threadId)) return true;
   if (state.off.has(threadId)) return false;
-  return state.defaultOn;
+  if (state.defaultOn) return true;
+  const path = new Set(seen).add(pluginId);
+  return state.followers.some(
+    (follower) =>
+      !path.has(follower) && sessionToggleIsOn(ui, follower, threadId, path),
+  );
 }
 
 /** Toggles and status tips per plugin: the snapshot, then live events. */
@@ -280,7 +295,7 @@ export class SessionUiStore extends ValueStore<SessionUiSnapshot> {
   }
 
   isOn(pluginId: string, threadId: string): boolean {
-    return sessionToggleIsOn(this.of(pluginId), threadId);
+    return sessionToggleIsOn(this.getSnapshot(), pluginId, threadId);
   }
 
   replace(sessionUi: PluginListResponse["sessionUi"] | undefined): void {
@@ -290,6 +305,7 @@ export class SessionUiStore extends ValueStore<SessionUiSnapshot> {
         toggles: new Set(value.toggles ?? []),
         off: new Set(value.off ?? []),
         defaultOn: value.defaultOn === true,
+        followers: [...(value.followers ?? [])],
         statuses: { ...(value.statuses ?? {}) },
       };
     this.set(next);

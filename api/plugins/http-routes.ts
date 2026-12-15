@@ -394,6 +394,7 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
             toggles: toggles.sort(),
             off: off.sort(),
             defaultOn,
+            followers: [...host.followersOf(id)],
             statuses,
           };
         }),

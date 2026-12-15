@@ -72,7 +72,12 @@ test("plugin.json dependencies: ranges, sources and their rules", () => {
           ref: "v1.2.1",
           directory: "./plugins//base/",
         },
-        { uuid: UUID.extra, version: ">2.1 <3.0.0", path: "../extra" },
+        {
+          uuid: UUID.extra,
+          version: ">2.1 <3.0.0",
+          path: "../extra",
+          toggle: true,
+        },
       ],
     }),
   );
@@ -85,8 +90,20 @@ test("plugin.json dependencies: ranges, sources and their rules", () => {
       ref: "v1.2.1",
       directory: "plugins/base",
     },
-    { uuid: UUID.extra, version: ">2.1 <3.0.0", path: "../extra" },
+    {
+      uuid: UUID.extra,
+      version: ">2.1 <3.0.0",
+      path: "../extra",
+      toggle: true,
+    },
   ]);
+  // `toggle: false` is the same as leaving it out.
+  assert.deepEqual(
+    parsePluginManifest(
+      manifest({ dependencies: [{ uuid: UUID.base, toggle: false }] }),
+    ).dependencies,
+    [{ uuid: UUID.base }],
+  );
   const bad: Array<[unknown, RegExp]> = [
     [{ uuid: "x" }, /uuid must be the UUID/],
     [{ uuid: UUID.addon }, /names the plugin itself/],
@@ -101,6 +118,7 @@ test("plugin.json dependencies: ranges, sources and their rules", () => {
     ],
     [{ uuid: UUID.base, git: "https://x/y.git", ref: "--force" }, /ref/],
     [{ uuid: UUID.base, url: "https://x" }, /unknown keys: url/],
+    [{ uuid: UUID.base, toggle: "yes" }, /toggle must be true or false/],
   ];
   for (const [dependency, pattern] of bad)
     assert.throws(
@@ -336,6 +354,103 @@ test("disabling or removing a dependency blocks its dependents; restoring it run
     addon?.dependencies.map((state) => state.status),
     ["missing"],
   );
+});
+
+test("a dependency declared with toggle follows the dependent's session toggle", async (t) => {
+  const s = await setup(t);
+  const events: Array<{ name: string; payload: unknown }> = [];
+  const publish = s.host.bus.publish.bind(s.host.bus);
+  s.host.bus.publish = ((name: string, payload: unknown, meta: unknown) => {
+    events.push({ name, payload });
+    return publish(name as never, payload as never, meta as never);
+  }) as typeof s.host.bus.publish;
+  await s.call("POST", "/install", {
+    files: asUploads(packageFiles("dep-base", "1.3.0")),
+  });
+  await s.call("POST", "/install", {
+    files: asUploads(
+      packageFiles("dep-addon", "1.0.0", [
+        { uuid: testPluginUuid("dep-base"), name: "Base", toggle: true },
+      ]),
+    ),
+  });
+  const list = async () => (await s.call("GET", "")).body as PluginListResponse;
+  assert.deepEqual((await list()).sessionUi["dep-base"].followers, [
+    "dep-addon",
+  ]);
+  assert.deepEqual((await list()).sessionUi["dep-addon"].followers, []);
+  const isOn = (threadId: string) => s.host.ui.isOn("dep-base", threadId);
+  const toggle = (id: string, threadId: string, enabled: boolean) =>
+    s.call("POST", `/${id}/toggle`, { threadId, enabled });
+  const toggleEvents = () =>
+    events
+      .filter((event) => event.name === "plugin/toggle-changed")
+      .map((event) => event.payload);
+
+  // Turning the addon on for a session turns the base on there too.
+  events.length = 0;
+  await toggle("dep-addon", "t1", true);
+  assert.equal(await isOn("t1"), true);
+  assert.equal(await isOn("t2"), false);
+  assert.deepEqual(toggleEvents(), [
+    { pluginId: "dep-addon", threadId: "t1", enabled: true },
+    { pluginId: "dep-base", threadId: "t1", enabled: true, via: "dep-addon" },
+  ]);
+  assert.deepEqual(await s.host.ui.listEffective("dep-base"), ["t1"]);
+  // The base made no choice of its own: the snapshot lists none.
+  assert.deepEqual((await list()).sessionUi["dep-base"].toggles, []);
+
+  // Turning the addon off again turns the base off and clears its tip.
+  await s.host.ui.setStatus("dep-base", "t1", {
+    phase: "waiting",
+    reason: "A",
+  });
+  events.length = 0;
+  await toggle("dep-addon", "t1", false);
+  assert.equal(await isOn("t1"), false);
+  assert.deepEqual(await s.host.ui.statuses("dep-base"), {});
+  assert.deepEqual(toggleEvents().at(-1), {
+    pluginId: "dep-base",
+    threadId: "t1",
+    enabled: false,
+    via: "dep-addon",
+  });
+
+  // The session's own choice for the base wins, both ways.
+  await toggle("dep-base", "t3", false);
+  events.length = 0;
+  await toggle("dep-addon", "t3", true);
+  assert.equal(await isOn("t3"), false);
+  assert.deepEqual(toggleEvents(), [
+    { pluginId: "dep-addon", threadId: "t3", enabled: true },
+  ]);
+  await toggle("dep-base", "t4", true);
+  await toggle("dep-addon", "t4", false);
+  assert.equal(await isOn("t4"), true);
+  assert.deepEqual((await s.host.ui.listEffective("dep-base")).sort(), ["t4"]);
+
+  // The addon's default reaches sessions without a choice for either plugin.
+  await s.host.ui.setToggleDefault("dep-addon", true);
+  assert.equal(await isOn("untouched"), true);
+  assert.equal(await isOn("t3"), false);
+  await s.host.ui.setStatus("dep-base", "untouched", {
+    phase: "waiting",
+    reason: "B",
+  });
+  await s.host.ui.setStatus("dep-base", "t4", {
+    phase: "waiting",
+    reason: "C",
+  });
+  await s.host.ui.setToggleDefault("dep-addon", false);
+  assert.equal(await isOn("untouched"), false);
+  assert.deepEqual(Object.keys(await s.host.ui.statuses("dep-base")), ["t4"]);
+
+  // A disabled addon no longer turns the base on.
+  await toggle("dep-addon", "t5", true);
+  assert.equal(await isOn("t5"), true);
+  await s.call("POST", "/dep-addon/enabled", { enabled: false });
+  assert.equal(await isOn("t5"), false);
+  assert.deepEqual((await list()).sessionUi["dep-base"].followers, []);
 });
 
 test("importing fails when an installed dependency's version is outside the range", async (t) => {

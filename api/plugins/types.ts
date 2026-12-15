@@ -64,6 +64,11 @@ export interface PluginDependency {
    * where the dependent plugin was imported from.
    */
   path?: string;
+  /**
+   * Where this plugin's session toggle is on, the dependency's is on too,
+   * unless the session has a choice of its own for the dependency.
+   */
+  toggle?: boolean;
 }
 
 /** `plugin.json`: package metadata only; every contribution is registered in code. */
@@ -210,6 +215,12 @@ export interface PluginEventMap {
     pluginId: string;
     threadId: string;
     enabled: boolean;
+    /**
+     * Set when the change came through a plugin that follows this one (a
+     * dependent with `toggle: true`): its id. The session's own choice for
+     * this plugin did not change.
+     */
+    via?: string;
   };
   /** A plugin turned its session toggle on or off for sessions without a choice. */
   "plugin/toggle-default-changed": { pluginId: string; enabled: boolean };
@@ -476,12 +487,15 @@ export interface PluginUi {
   toggles: {
     /**
      * Whether this plugin's session toggle is on for the thread: the user's
-     * choice for the session, else the plugin's default.
+     * choice for the session, else on where a plugin that follows it (a
+     * dependent with `toggle: true`) is on, else the plugin's default.
      */
     isOn(threadId: string): Promise<boolean>;
     /**
-     * Threads the user turned on. With the default on, sessions without a
-     * choice are on too; ask `isOn` for one session.
+     * Threads turned on: by the user, or through a plugin that follows this
+     * one and was turned on. With a default on (this plugin's or a
+     * follower's), sessions without a choice can be on too; ask `isOn` for
+     * one session.
      */
     list(): Promise<string[]>;
     /** Whether sessions without a choice are on (initially false). */

@@ -40,6 +40,7 @@ const DEPENDENCY_KEYS = [
   "ref",
   "directory",
   "path",
+  "toggle",
 ] as const;
 
 export const PLUGIN_MAX_DEPENDENCIES = 32;
@@ -292,6 +293,9 @@ function readDependency(
   const ref = readOptionalText(source, "ref", 255, label);
   const directoryText = readOptionalText(source, "directory", 512, label);
   const path = readOptionalText(source, "path", 1024, label);
+  if (source.toggle !== undefined && typeof source.toggle !== "boolean") {
+    throw invalid(`${field}.toggle`, `${label} toggle must be true or false.`);
+  }
   if (git !== undefined && path !== undefined) {
     throw invalid(
       field,
@@ -332,6 +336,7 @@ function readDependency(
     ...(ref === undefined ? {} : { ref }),
     ...(directory === undefined ? {} : { directory }),
     ...(path === undefined ? {} : { path }),
+    ...(source.toggle === true ? { toggle: true } : {}),
   };
 }
 

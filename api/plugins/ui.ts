@@ -47,11 +47,20 @@ function validStatus(status: PluginSessionStatus): PluginSessionStatus {
   };
 }
 
+/** For each plugin, the plugins whose session toggle also turns its toggle on. */
+export type ToggleFollowers = () => ReadonlyMap<string, readonly string[]>;
+
+const NO_FOLLOWERS: ToggleFollowers = () => new Map();
+
 /**
  * Per-plugin UI state shared by every Codex Deck process of a home (of every
  * home, for a global plugin): session toggles and status tips live on disk,
  * while toasts and pushes are events that reach browsers through the plugin
  * stream.
+ *
+ * A session toggle is on by the session's own choice; without one, it is on
+ * where a plugin that follows it (a dependent declared with `toggle: true`)
+ * is on, or by the plugin's default.
  */
 export class PluginUiStore {
   private stores = new Map<string, PluginStorage>();
@@ -60,8 +69,31 @@ export class PluginUiStore {
     /** `plugin-data`, or the `plugin-data` of each plugin's scope. */
     dataRoot: string | ((pluginId: string) => string),
     private bus: PluginEventBus,
+    private followers: ToggleFollowers = NO_FOLLOWERS,
   ) {
     this.dataRootOf = typeof dataRoot === "string" ? () => dataRoot : dataRoot;
+  }
+
+  private followersOf(pluginId: string): readonly string[] {
+    return this.followers().get(pluginId) ?? [];
+  }
+
+  /** Plugins whose toggle follows this one's, directly or through others. */
+  private followedBy(pluginId: string): string[] {
+    const found: string[] = [];
+    const visit = (follower: string) => {
+      for (const [target, followers] of this.followers())
+        if (
+          followers.includes(follower) &&
+          target !== pluginId &&
+          !found.includes(target)
+        ) {
+          found.push(target);
+          visit(target);
+        }
+    };
+    visit(pluginId);
+    return found;
   }
 
   private store(pluginId: string): PluginStorage {
@@ -88,12 +120,39 @@ export class PluginUiStore {
     return typeof value === "boolean" ? value : null;
   }
 
-  /** A session's choice wins over the plugin's default. */
-  async isOn(pluginId: string, threadId: string): Promise<boolean> {
-    return (
-      (await this.choice(pluginId, threadId)) ??
-      (await this.defaultOn(pluginId))
-    );
+  /** A session's choice wins; else a follower that is on, or the default. */
+  async isOn(
+    pluginId: string,
+    threadId: string,
+    seen: ReadonlySet<string> = new Set(),
+  ): Promise<boolean> {
+    const choice = await this.choice(pluginId, threadId);
+    if (choice !== null) return choice;
+    if (await this.defaultOn(pluginId)) return true;
+    const path = new Set(seen).add(pluginId);
+    for (const follower of this.followersOf(pluginId))
+      if (!path.has(follower) && (await this.isOn(follower, threadId, path)))
+        return true;
+    return false;
+  }
+
+  /**
+   * Sessions turned on by the user or through a follower turned on, unless
+   * switched off for this plugin. Sessions on only by a default are not
+   * listed.
+   */
+  async listEffective(
+    pluginId: string,
+    seen: ReadonlySet<string> = new Set(),
+  ): Promise<string[]> {
+    const threads = new Set(await this.listOn(pluginId));
+    const path = new Set(seen).add(pluginId);
+    const off = new Set(await this.listOff(pluginId));
+    for (const follower of this.followersOf(pluginId))
+      if (!path.has(follower))
+        for (const threadId of await this.listEffective(follower, path))
+          if (!off.has(threadId)) threads.add(threadId);
+    return [...threads];
   }
 
   private async listChoice(
@@ -118,12 +177,19 @@ export class PluginUiStore {
     return this.listChoice(pluginId, false);
   }
 
-  /** Record the user's choice for a session; it outlasts default changes. */
+  /**
+   * Record the user's choice for a session; it outlasts default changes.
+   * Plugins this one's toggle turns on follow it, reported with `via`.
+   */
   async setToggle(
     pluginId: string,
     threadId: string,
     enabled: boolean,
   ): Promise<void> {
+    const followed = this.followedBy(pluginId);
+    const before = new Map<string, boolean>();
+    for (const target of followed)
+      before.set(target, await this.isOn(target, threadId));
     await this.store(pluginId).set(TOGGLE + threadId, enabled);
     if (!enabled) await this.setStatus(pluginId, threadId, null);
     this.bus.publish(
@@ -131,6 +197,17 @@ export class PluginUiStore {
       { pluginId, threadId, enabled },
       { threadId, client: true },
     );
+    for (const target of followed) {
+      const now = await this.isOn(target, threadId);
+      if (now === before.get(target)) continue;
+      // As when its own toggle is turned off, the plugin's status goes.
+      if (!now) await this.setStatus(target, threadId, null);
+      this.bus.publish(
+        "plugin/toggle-changed",
+        { pluginId: target, threadId, enabled: now, via: pluginId },
+        { threadId, client: true },
+      );
+    }
   }
 
   /** Turn the toggle on or off for every session without a choice. */
@@ -146,11 +223,13 @@ export class PluginUiStore {
       { pluginId, enabled },
       { client: true },
     );
-    // As when one toggle is turned off, sessions now off lose their status.
+    // As when one toggle is turned off, sessions now off lose their status,
+    // also for the plugins that follow this one's toggle.
     if (!enabled)
-      for (const threadId of Object.keys(await this.statuses(pluginId)))
-        if (!(await this.isOn(pluginId, threadId)))
-          await this.setStatus(pluginId, threadId, null);
+      for (const target of [pluginId, ...this.followedBy(pluginId)])
+        for (const threadId of Object.keys(await this.statuses(target)))
+          if (!(await this.isOn(target, threadId)))
+            await this.setStatus(target, threadId, null);
   }
 
   async statuses(
@@ -223,7 +302,7 @@ export class PluginUiStore {
     return {
       toggles: {
         isOn: (threadId) => this.isOn(pluginId, threadId),
-        list: () => this.listOn(pluginId),
+        list: () => this.listEffective(pluginId),
         defaultOn: () => this.defaultOn(pluginId),
         setDefault: (enabled) => this.setToggleDefault(pluginId, enabled),
       },

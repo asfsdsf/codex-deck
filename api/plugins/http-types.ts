@@ -43,9 +43,17 @@ export interface PluginListResponse {
   sessionUi: Record<
     string,
     {
+      /** Threads turned on by their own choice. */
       toggles: string[];
+      /** Threads turned off by their own choice. */
       off?: string[];
+      /** Whether threads without a choice are on. */
       defaultOn?: boolean;
+      /**
+       * Plugins whose toggle also turns this one's on, for threads without a
+       * choice of their own (dependents declared with `toggle: true`).
+       */
+      followers?: string[];
       statuses: Record<string, PluginSessionStatus>;
     }
   >;
