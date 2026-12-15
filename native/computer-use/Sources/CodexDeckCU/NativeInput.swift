@@ -12,15 +12,20 @@ extension NativeSession {
     }
   }
 
-  func keyboard(_ method: NativeMethod, _ p: JSONObject, _ target: AppTarget) throws {
+  func keyboard(_ method: NativeMethod, _ p: JSONObject, _ target: AppTarget, _ window: WindowTarget?) throws {
     let system = p.bool("useSystemInput") == true
     let pid = target.pid
+    func check() throws {
+      try checkActive()
+      try target.checkKeyboardTarget(window, system: system)
+    }
+    try check()
     if method == .typeText || method == .paste {
       guard let text = p["text"] as? String, text.utf8.count <= 256 * 1024 else {
         throw HelperError("invalid-input", "Expected text up to 256 KiB.")
       }
-      if method == .typeText { try Input.type(text, pid: pid, check: checkActive) }
-      else { try paste(text, format: p.string("format") ?? "text", pid: pid) }
+      if method == .typeText { try Input.type(text, pid: pid, check: check) }
+      else { try paste(text, format: p.string("format") ?? "text", pid: pid, check: check) }
       return
     }
     let key = try p.requireString("key")
@@ -44,7 +49,7 @@ extension NativeSession {
                up: { Input.deliver(up, pid: pid, foreground: system) })
   }
 
-  private func paste(_ text: String, format: String, pid: pid_t) throws {
+  private func paste(_ text: String, format: String, pid: pid_t, check: () throws -> Void) throws {
     guard ["html", "text"].contains(format) else { throw HelperError("invalid-input", "Use text or html.") }
     let board = NSPasteboard.general
     let original = board.changeCount
@@ -72,6 +77,7 @@ extension NativeSession {
       throw HelperError("clipboard", "Could not set paste data.")
     }
     owned = board.changeCount
+    try check()
     try Input.pressKey("cmd+v", pid: pid)
     Thread.sleep(forTimeInterval: 0.3)
   }
@@ -129,6 +135,7 @@ extension NativeSession {
       method == .scroll ? .scroll("scroll") : .click(count: count)
     Overlay.shared.show(effect, at: start, highlight: element.flatMap(AX.frame), appName: target.name, enabled: cursor)
     try checkActive()
+    try window.validate(target, systemPoint: system ? start : nil)
     func event(_ type: CGEventType, _ point: CGPoint, _ count: Int = 1) throws -> CGEvent {
       try Input.mouse(type, at: point, button: button, windowID: window.number, flags: flags, count: count)
     }
@@ -164,6 +171,7 @@ extension NativeSession {
         try checkActive()
         let t = CGFloat(step) / CGFloat(steps)
         let next = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+        try window.validate(target, systemPoint: system ? next : nil)
         send(try event(dragged, next))
         release.location = next
       }

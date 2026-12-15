@@ -33,27 +33,16 @@ enum Capture {
     }
   }
 
-  /// The on-screen window of `pid` closest to `frame` (the AX window), else its largest.
-  static func window(pid: pid_t, near frame: CGRect?, in content: SCShareableContent) -> SCWindow? {
-    let candidates = content.windows.filter {
-      $0.owningApplication?.processID == pid && $0.isOnScreen && $0.windowLayer == 0
-        && $0.frame.width > 40 && $0.frame.height > 40
-    }
-    if let frame {
-      return candidates.min {
-        distance($0.frame, frame) < distance($1.frame, frame)
-      }
-    }
-    return candidates.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
-  }
-
-  private static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
-    abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height)
-  }
-
-  static func captureWindow(pid: pid_t, near frame: CGRect?) async throws -> Shot? {
+  static func window(pid: pid_t, number: CGWindowID) async throws -> SCWindow {
     let content = try await shareable()
-    guard let window = window(pid: pid, near: frame, in: content) else { return nil }
+    guard let window = content.windows.first(where: {
+      $0.owningApplication?.processID == pid && $0.windowID == number && $0.isOnScreen
+    }) else { throw HelperError("stale", "Selected window is closed or off screen. Try show() and getWindows().") }
+    return window
+  }
+
+  static func captureWindow(pid: pid_t, number: CGWindowID) async throws -> Shot {
+    let window = try await window(pid: pid, number: number)
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let configuration = SCStreamConfiguration()
     let scale = scaleFactor(for: window.frame)

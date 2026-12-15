@@ -105,17 +105,6 @@ enum AX {
     return AXUIElementGetPid(element, &pid) == .success ? pid : nil
   }
 
-  /// The window the user would consider "the app's window".
-  static func mainWindow(of app: AXUIElement) -> AXUIElement? {
-    if let focused = element(app, kAXFocusedWindowAttribute) { return focused }
-    if let main = element(app, kAXMainWindowAttribute) { return main }
-    let windows = windows(of: app).filter {
-      (string($0, kAXSubroleAttribute) ?? "") != "AXUnknown"
-        && (frame($0).map { $0.width > 40 && $0.height > 40 } ?? false)
-    }
-    return windows.first
-  }
-
   /// Display text for an AX value of any type.
   static func describeValue(_ value: CFTypeRef?) -> String? {
     guard let value else { return nil }
@@ -152,12 +141,6 @@ struct ImageMapping {
 
   func toScreen(_ x: Double, _ y: Double) -> CGPoint {
     CGPoint(x: origin.x + CGFloat(x) / scale, y: origin.y + CGFloat(y) / scale)
-  }
-
-  func toImage(_ rect: CGRect) -> CGRect {
-    CGRect(
-      x: (rect.minX - origin.x) * scale, y: (rect.minY - origin.y) * scale,
-      width: rect.width * scale, height: rect.height * scale)
   }
 }
 

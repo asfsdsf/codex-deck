@@ -60,6 +60,12 @@ Two built-in plugins set them up, each with a page under **Settings**
   `inspect(await cua.getCapabilities())` for permissions and native methods.
   A failed operation may already have reached the app. Observe again before
   retrying. Reset drops variables and handles without changing permissions.
+- **Window selection.** `app.getWindows()` lists window IDs, titles, bounds,
+  focus and minimized status. Pass the exact ID to `app.getWindow(id)`.
+  Screenshots match both the owning process and WindowServer number. A stale
+  selection fails. Use `win.show()` to restore and raise a window, then
+  verify focus before keyboard input. `app.pressKey()` uses the app's current
+  focus. A window-specific key or paste fails if another window has focus.
 - **Accessibility observations.** Each row has an opaque string ID that follows
   the element across comparable observations. Use `win.invoke(id)` or
   `win.listActions(id)` with the ID inside the brackets. Call

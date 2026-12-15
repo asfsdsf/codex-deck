@@ -52,37 +52,6 @@ final class AppTarget {
   init(_ app: NSRunningApplication) { self.app = app }
 }
 
-struct WindowTarget {
-  let element: AXUIElement
-  let frame: CGRect
-  let number: CGWindowID
-  var id: String { String(number) }
-
-  // Resolve the actual WindowServer number. Matching by size or position alone
-  // can silently pick another document with the same geometry.
-  private typealias WindowNumber = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
-  private static let windowNumber: WindowNumber? = {
-    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
-    return unsafeBitCast(symbol, to: WindowNumber.self)
-  }()
-
-  init?(_ element: AXUIElement) {
-    var number: CGWindowID = 0
-    guard Self.windowNumber?(element, &number) == .success, number != 0,
-          let frame = AX.frame(element), !frame.isEmpty else { return nil }
-    self.element = element
-    self.frame = frame
-    self.number = number
-  }
-
-  func info(_ app: AppTarget) -> JSONObject {
-    ["windowId": id, "appName": app.name, "title": AX.string(element, kAXTitleAttribute) ?? "",
-     "bounds": ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height],
-     "isOnScreen": !app.app.isHidden && (AX.copy(element, kAXMinimizedAttribute) as? Bool) != true,
-     "onCurrentSpace": NSNull()]
-  }
-}
-
 final class NativeSession {
   private var apps = [String: AppTarget]()
   var deadline: Double = .infinity
@@ -152,25 +121,25 @@ final class NativeSession {
     case .activate: return ["dispatched": target.app.activate()]
     default: break
     }
-    let window = AX.mainWindow(of: target.root).flatMap(WindowTarget.init)
-    if method == .listWindows { return window.map { [$0.info(target)] } ?? [] }
-    if let id = p.string("windowId"), id != window?.id {
-      throw HelperError("stale", "Window changed. Read getWindows() again.")
-    }
+    let windows = target.windows()
+    if method == .listWindows { return windows.map { $0.info(target) } }
+    let window = try WindowTarget.select(p.string("windowId"), from: windows)
     if p.bool("useSystemInput") == true && !target.app.isActive {
       throw HelperError("conflict", "System input requires the target to be frontmost.")
     }
     Overlay.shared.observing(appName: target.name, enabled: cursor)
     switch method {
     case .show:
+      let wasActive = target.app.isActive
       target.app.unhide()
       if let window {
         if AX.copy(window.element, kAXMinimizedAttribute) as? Bool == true {
           try AX.set(window.element, kAXMinimizedAttribute, kCFBooleanFalse)
         }
         try AX.perform(window.element, kAXRaiseAction)
+        if AX.isSettable(window.element, kAXMainAttribute) { try AX.set(window.element, kAXMainAttribute, kCFBooleanTrue) }
       }
-      return ["dispatched": true, "windowId": window?.id as Any? ?? NSNull(), "foregroundChanged": NSNull()] as JSONObject
+      return ["dispatched": true, "windowId": window?.id as Any? ?? NSNull(), "foregroundChanged": target.app.isActive != wasActive] as JSONObject
     case .getState:
       let previous = target.snapshot
       target.snapshot = nil
@@ -183,8 +152,10 @@ final class NativeSession {
               "snapshotId": snapshot.id, "truncated": snapshot.truncated] as JSONObject
     case .screenshot:
       try Permissions.require(.screenRecording)
-      guard let window, let shot = try blocking({ try await Capture.captureWindow(pid: target.pid, near: window.frame) }),
-            shot.mapping.windowID == window.number else { throw HelperError("stale", "Selected window is unavailable for capture.") }
+      target.image = nil
+      guard let window else { throw HelperError("invalid-input", "Choose a window before capture.") }
+      let shot = try blocking { try await Capture.captureWindow(pid: target.pid, number: window.number) }
+      try window.validate(target)
       target.image = shot.mapping
       return ["mimeType": "image/jpeg", "data": shot.jpeg.base64EncodedString(), "width": shot.mapping.width,
               "height": shot.mapping.height] as JSONObject
@@ -193,7 +164,7 @@ final class NativeSession {
       if method == .listActions { return ElementActions.names(element) }
       try ElementActions.perform(method, element, p)
     case .pressKey, .sendKeyEvent, .typeText, .paste:
-      try keyboard(method, p, target)
+      try keyboard(method, p, target, window)
     case .click, .mouseMove, .toggleMouse, .drag, .scroll:
       guard let window else { throw HelperError("not-found", "Choose a window first.") }
       try pointer(method, p, target, window)
@@ -211,6 +182,13 @@ final class NativeSession {
           snapshot.windowID == window?.number, let id = p.string("elementId") else {
       throw HelperError("stale", "Read getAccessibilityTree() again on this surface.")
     }
-    return try snapshot.element(id)
+    let element = try snapshot.element(id)
+    guard AX.pid(element) == target.pid, AX.string(element, kAXRoleAttribute) != nil else {
+      throw HelperError("stale", "Element is no longer available. Observe again.")
+    }
+    if let window, let owner = AX.element(element, kAXWindowAttribute), !CFEqual(owner, window.element) {
+      throw HelperError("stale", "Element belongs to a different window.")
+    }
+    return element
   }
 }
