@@ -21,7 +21,10 @@ final class NativeOperations {
   func disconnect(_ connection: UUID) {
     lock.lock()
     defer { lock.unlock() }
-    sessions.removeValue(forKey: connection)?.releaseInputs()
+    if let session = sessions.removeValue(forKey: connection) {
+      session.releaseInputs()
+      DispatchQueue.main.async { WindowPreviews.shared.disconnect(connection) }
+    }
   }
 
   func run(_ name: String, _ params: JSONObject, connection: UUID, deadline: Double?) throws -> Any {
@@ -36,7 +39,7 @@ final class NativeOperations {
       throw HelperError("busy", "Another program is holding a key or mouse button.")
     }
     Log.write("cua \(name)")
-    return try session.run(method, params)
+    return try session.run(method, params, connection: connection)
   }
 }
 
@@ -85,7 +88,7 @@ final class NativeSession {
     return rows.filter { row in ["displayName", "id", "identity"].contains { row.string($0)?.localizedCaseInsensitiveContains(query) == true } }
   }
 
-  func run(_ method: NativeMethod, _ p: JSONObject) throws -> Any {
+  func run(_ method: NativeMethod, _ p: JSONObject, connection: UUID) throws -> Any {
     switch method {
     case .getCapabilities:
       return ["platform": "macos", "permissions": Permissions.snapshot, "appLevelAccessibility": true,
@@ -129,6 +132,13 @@ final class NativeSession {
     let surface = target.surfaces.state(window)
     if p.bool("useSystemInput") == true && !target.app.isActive {
       throw HelperError("conflict", "System input requires the target to be frontmost.")
+    }
+    if let window, HelperSettings.load().previewsEnabled {
+      let key = PreviewKey(connection: connection, surface: surface.id)
+      let title = [target.name, AX.string(window.element, kAXTitleAttribute)].compactMap { $0 }.joined(separator: " — ")
+      DispatchQueue.main.async {
+        WindowPreviews.shared.observe(key, pid: target.pid, number: window.number, frame: window.frame, title: title)
+      }
     }
     Overlay.shared.observing(appName: target.name, enabled: cursor)
     switch method {

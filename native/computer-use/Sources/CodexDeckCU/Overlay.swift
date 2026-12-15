@@ -63,6 +63,7 @@ final class Overlay {
     stopLock.lock()
     stoppedAt = Date()
     stopLock.unlock()
+    WindowPreviews.shared.clear()
     Log.write("user pressed Esc")
     banner?.show(text: "Stopped", detail: "Codex will ask before continuing", tone: .stopped)
     scheduleHide(after: 1.6)

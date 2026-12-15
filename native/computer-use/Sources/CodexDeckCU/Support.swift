@@ -70,6 +70,8 @@ struct HelperSettings: Codable, Equatable {
   /// The Codex Deck page to open from the panel's Settings button.
   var deckURL: String?
 
+  var livePreviews: Bool?
+  var previewsEnabled: Bool { computerUse && livePreviews != false }
   var idleChecks: IdleChecks? // Optional for settings written by older helpers.
 
   static func load() -> HelperSettings {

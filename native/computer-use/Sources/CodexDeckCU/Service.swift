@@ -50,11 +50,14 @@ final class Service: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    WindowPreviews.shared.clear()
     server?.stop()
   }
 
   var status: JSONObject {
-    [
+    var settings = HelperSettings.load()
+    settings.livePreviews = settings.livePreviews ?? true
+    return [
       "running": true,
       "version": HelperInfo.version,
       "signing": HelperInfo.signing,
@@ -62,7 +65,7 @@ final class Service: NSObject, NSApplicationDelegate {
       "bundlePath": Bundle.main.bundleURL.path,
       "permissions": Permissions.snapshot,
       "settings": (try? JSONSerialization.jsonObject(
-        with: JSONEncoder().encode(HelperSettings.load()))) ?? [:],
+        with: JSONEncoder().encode(settings))) ?? [:],
       "stopped": Overlay.shared.isStopped,
     ]
   }
@@ -151,12 +154,16 @@ final class Service: NSObject, NSApplicationDelegate {
     }
     if let value = params.bool("computerUse") { settings.computerUse = value }
     if let value = params.bool("browser") { settings.browser = value }
+    if let value = params.bool("livePreviews") { settings.livePreviews = value }
     if let value = params.bool("showCursor") { settings.showCursor = value }
     if let value = params.string("extensionDirectory") { settings.extensionDirectory = value }
     if let value = params.string("deckURL") { settings.deckURL = value }
     if settings != before {
       settings.save()
-      DispatchQueue.main.async { PanelModel.shared.reload() }
+      DispatchQueue.main.async {
+        PanelModel.shared.reload()
+        if !PanelModel.shared.settings.previewsEnabled { WindowPreviews.shared.clear() }
+      }
     }
   }
 

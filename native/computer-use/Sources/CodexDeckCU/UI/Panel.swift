@@ -84,6 +84,7 @@ final class PanelModel: ObservableObject {
     change(&next)
     next.save()
     settings = next
+    if !next.previewsEnabled { WindowPreviews.shared.clear() }
   }
 
   /// The extension folder: the one the user's own Codex Deck publishes first,
@@ -231,44 +232,55 @@ struct PanelView: View {
       case .idleChecks:
         IdleChecksView(model: model)
       case .main:
-        section("Control") {
-          Card {
-            toggleRow(
-              symbol: "cursorarrow.click.2", title: "Computer apps",
-              detail: "Allow Codex to read the screen, click, and type in apps.",
-              isOn: Binding(
-                get: { model.settings.computerUse },
-                set: { value in model.update { $0.computerUse = value } }))
-            Divider().padding(.leading, 52)
-            browserRow
-            Divider().padding(.leading, 52)
-            toggleRow(
-              symbol: "cursorarrow.rays", title: "Show Codex's pointer",
-              detail: "Animate a pointer and highlight what Codex is working on.",
-              isOn: Binding(
-                get: { model.settings.showCursor },
-                set: { value in model.update { $0.showCursor = value } }))
-          }
-        }
-        section("Permissions") {
-          Card {
-            permissionRow(.accessibility, symbol: "hand.point.up.left")
-            Divider().padding(.leading, 52)
-            permissionRow(.screenRecording, symbol: "rectangle.dashed.badge.record")
-          }
-        }
-        section("Desktop activity") {
-          Card {
-            Button { model.page = .idleChecks } label: {
-              row(symbol: "hand.raised", title: "Idle checks", detail: "Wait for a pause before changing focus or using system input.") {
-                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 14) {
+            section("Control") {
+              Card {
+                toggleRow(
+                  symbol: "cursorarrow.click.2", title: "Computer apps",
+                  detail: "Allow Codex to read the screen, click, and type in apps.",
+                  isOn: Binding(
+                    get: { model.settings.computerUse },
+                    set: { value in model.update { $0.computerUse = value } }))
+                Divider().padding(.leading, 52)
+                browserRow
+                Divider().padding(.leading, 52)
+                toggleRow(
+                  symbol: "cursorarrow.rays", title: "Show Codex's pointer",
+                  detail: "Animate a pointer and highlight what Codex is working on.",
+                  isOn: Binding(
+                    get: { model.settings.showCursor },
+                    set: { value in model.update { $0.showCursor = value } }))
               }
-            }.buttonStyle(.plain)
-          }
-        }
-        section("Agents") {
-          Card { agentsRow }
-        }
+            }
+            section("Permissions") {
+              Card {
+                permissionRow(.accessibility, symbol: "hand.point.up.left")
+                Divider().padding(.leading, 52)
+                permissionRow(.screenRecording, symbol: "rectangle.dashed.badge.record")
+              }
+            }
+            section("Desktop activity") {
+              Card {
+                toggleRow(
+                  symbol: "rectangle.on.rectangle", title: "Live window previews",
+                  detail: "Float a local preview of each window Codex uses. Requires Screen Recording.",
+                  isOn: Binding(
+                    get: { model.settings.livePreviews ?? true },
+                    set: { value in model.update { $0.livePreviews = value } }))
+                Divider().padding(.leading, 52)
+                Button { model.page = .idleChecks } label: {
+                  row(symbol: "hand.raised", title: "Idle checks", detail: "Wait for a pause before changing focus or using system input.") {
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                  }
+                }.buttonStyle(.plain)
+              }
+            }
+            section("Agents") {
+              Card { agentsRow }
+            }
+          }.padding(.horizontal, 1)
+        }.frame(height: min(552, (NSScreen.main?.visibleFrame.height ?? 768) - 205))
       }
 
       Divider()

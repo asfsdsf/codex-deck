@@ -88,6 +88,7 @@ function fakeSystem(options: FakeOptions = {}) {
       },
     ),
     'codex-deck-cu settings {"showCursor":false}': '{"running":true}',
+    'codex-deck-cu settings {"livePreviews":false}': '{"running":true}',
     "codex-deck-cu check":
       '{"ok":true,"message":"Computer use is ready.","items":[{"id":"accessibility","label":"Accessibility permission","ok":true}]}',
     "codex-deck-cu guide": '{"shown":true}',
@@ -271,6 +272,11 @@ test("Computer use installs, connects and controls the open source helper", asyn
     value: false,
   });
   assert.ok(runs.includes('codex-deck-cu settings {"showCursor":false}'));
+  await harness.callExposed(COMPUTER_USE_PLUGIN_ID, "setSwitch", {
+    name: "livePreviews",
+    value: false,
+  });
+  assert.ok(runs.includes('codex-deck-cu settings {"livePreviews":false}'));
   await assert.rejects(
     harness.callExposed(COMPUTER_USE_PLUGIN_ID, "setSwitch", {
       name: "danger",

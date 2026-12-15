@@ -361,6 +361,25 @@ function SwitchesSection({
           }
         />
       </Row>
+      {switches?.livePreviews !== undefined && (
+        <Row
+          icon={AppWindow}
+          title="Live window previews"
+          description="Show floating previews on the Mac running the helper. Requires Screen Recording. Open the helper panel to adjust idle checks."
+        >
+          <Toggle
+            label="Live window previews"
+            checked={switches.livePreviews}
+            disabled={disabled}
+            onChange={(value) =>
+              void actions.run("switch", "setSwitch", {
+                name: "livePreviews",
+                value,
+              })
+            }
+          />
+        </Row>
+      )}
     </Section>
   );
 }

@@ -24,6 +24,7 @@ const SWITCHES: ReadonlyArray<keyof HelperSwitches> = [
   "computerUse",
   "browser",
   "showCursor",
+  "livePreviews",
 ];
 
 export function permissionKind(params: unknown): PermissionKind {

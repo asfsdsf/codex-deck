@@ -328,6 +328,9 @@ export class ComputerUseHelper {
           computerUse: json.settings?.computerUse !== false,
           browser: json.settings?.browser !== false,
           showCursor: json.settings?.showCursor !== false,
+          ...(typeof json.settings?.livePreviews === "boolean"
+            ? { livePreviews: json.settings.livePreviews }
+            : {}),
         };
       } else {
         service.error =

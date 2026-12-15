@@ -44,6 +44,8 @@ export interface HelperSwitches {
   computerUse: boolean;
   browser: boolean;
   showCursor: boolean;
+  /** Absent on helpers released before 2.0. */
+  livePreviews?: boolean;
 }
 
 export interface ComputerUseStatus {
