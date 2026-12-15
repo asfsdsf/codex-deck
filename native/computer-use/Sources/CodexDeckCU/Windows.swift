@@ -21,7 +21,6 @@ struct WindowTarget {
   let element: AXUIElement
   let frame: CGRect
   let number: CGWindowID
-  var id: String { String(number) }
 
   // Resolve the actual WindowServer number. Matching by size or position alone
   // can silently pick another document with the same geometry.
@@ -30,6 +29,12 @@ struct WindowTarget {
     guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
     return unsafeBitCast(symbol, to: WindowNumber.self)
   }()
+
+  init(element: AXUIElement, frame: CGRect, number: CGWindowID) {
+    self.element = element
+    self.frame = frame
+    self.number = number
+  }
 
   init?(_ element: AXUIElement) {
     var number: CGWindowID = 0
@@ -41,21 +46,12 @@ struct WindowTarget {
   }
 
   func info(_ app: AppTarget) -> JSONObject {
-    ["windowId": id, "appName": app.name, "title": AX.string(element, kAXTitleAttribute) ?? "",
+    ["windowId": app.surfaces.state(self).id, "appName": app.name, "title": AX.string(element, kAXTitleAttribute) ?? "",
      "bounds": ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height],
      "isFocused": AX.element(app.root, kAXFocusedWindowAttribute).map { CFEqual(element, $0) } ?? false,
      "isMinimized": AX.copy(element, kAXMinimizedAttribute) as? Bool ?? false,
      "isOnScreen": !app.app.isHidden && (AX.copy(element, kAXMinimizedAttribute) as? Bool) != true,
      "onCurrentSpace": NSNull()]
-  }
-
-  static func select(_ id: String?, from windows: [WindowTarget]) throws -> WindowTarget? {
-    guard let id else { return nil }
-    let matches = windows.filter { $0.id == id }
-    guard matches.count == 1 else {
-      throw HelperError("stale", "Unknown, closed or ambiguous window. Choose a windowId from getWindows().")
-    }
-    return matches[0]
   }
 
   func validate(_ target: AppTarget, systemPoint: CGPoint? = nil) throws {
@@ -73,5 +69,57 @@ struct WindowTarget {
         throw HelperError("conflict", "System pointer target is obscured or no longer active.")
       }
     }
+  }
+}
+
+/// One app-wide surface and independent observations for each live window.
+/// A newly created window reusing a WindowServer number gets a fresh handle.
+final class SurfaceState {
+  let id = UUID().uuidString
+  let element: AXUIElement?
+  var snapshot: AppSnapshot?
+  var image: ImageMapping?
+  var pointer: CGPoint?
+  var frame: CGRect?
+
+  init(_ window: WindowTarget? = nil) {
+    element = window?.element
+    frame = window?.frame
+  }
+}
+
+final class SurfaceStore {
+  private let app = SurfaceState()
+  private var windows = [CGWindowID: SurfaceState]()
+
+  func refresh(_ live: [WindowTarget]) {
+    var next = [CGWindowID: SurfaceState]()
+    for window in live {
+      if let existing = windows[window.number], let element = existing.element,
+         CFEqual(element, window.element) {
+        if existing.frame != window.frame {
+          existing.frame = window.frame
+          existing.image = nil
+          existing.pointer = nil
+        }
+        next[window.number] = existing
+      } else { next[window.number] = SurfaceState(window) }
+    }
+    windows = next
+  }
+
+  func state(_ window: WindowTarget?) -> SurfaceState {
+    guard let window else { return app }
+    // Every operation enumerates live windows before resolving a target.
+    return windows[window.number]!
+  }
+
+  func select(_ id: String?, from live: [WindowTarget]) throws -> WindowTarget? {
+    guard let id else { return nil }
+    let matches = live.filter { windows[$0.number]?.id == id }
+    guard matches.count == 1 else {
+      throw HelperError("stale", "Unknown, closed or ambiguous window. Choose a windowId from getWindows().")
+    }
+    return matches[0]
   }
 }

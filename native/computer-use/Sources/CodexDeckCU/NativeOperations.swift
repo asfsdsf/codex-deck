@@ -46,9 +46,7 @@ final class AppTarget {
   var pid: pid_t { app.processIdentifier }
   var name: String { app.localizedName ?? "App \(pid)" }
   var root: AXUIElement { AXUIElementCreateApplication(pid) }
-  var snapshot: AppSnapshot?
-  var image: ImageMapping?
-  var pointer: CGPoint?
+  let surfaces = SurfaceStore()
   init(_ app: NSRunningApplication) { self.app = app }
 }
 
@@ -122,8 +120,10 @@ final class NativeSession {
     default: break
     }
     let windows = target.windows()
+    target.surfaces.refresh(windows)
     if method == .listWindows { return windows.map { $0.info(target) } }
-    let window = try WindowTarget.select(p.string("windowId"), from: windows)
+    let window = try target.surfaces.select(p.string("windowId"), from: windows)
+    let surface = target.surfaces.state(window)
     if p.bool("useSystemInput") == true && !target.app.isActive {
       throw HelperError("conflict", "System input requires the target to be frontmost.")
     }
@@ -139,24 +139,27 @@ final class NativeSession {
         try AX.perform(window.element, kAXRaiseAction)
         if AX.isSettable(window.element, kAXMainAttribute) { try AX.set(window.element, kAXMainAttribute, kCFBooleanTrue) }
       }
-      return ["dispatched": true, "windowId": window?.id as Any? ?? NSNull(), "foregroundChanged": target.app.isActive != wasActive] as JSONObject
+      return ["dispatched": true, "windowId": window == nil ? NSNull() as Any : surface.id, "foregroundChanged": target.app.isActive != wasActive] as JSONObject
     case .getState:
-      let previous = target.snapshot
-      target.snapshot = nil
+      let previous = surface.snapshot
+      surface.snapshot = nil
       let snapshot = try AppSnapshot(options: TreeOptions(p), windowID: window?.number)
       var writer = TreeWriter(snapshot: snapshot, previous: previous?.windowID == window?.number ? previous : nil)
-      if let window { writer.visit(window.element, bounds: window.frame) }
+      for item in window.map({ [$0] }) ?? windows {
+        writer.visit(item.element, bounds: item.frame)
+        if snapshot.truncated { break }
+      }
       writer.menuBar(of: target.root)
-      target.snapshot = snapshot
+      surface.snapshot = snapshot
       return ["tree": snapshot.render(previous: previous, showDiff: p.bool("showDiff") == true),
               "snapshotId": snapshot.id, "truncated": snapshot.truncated] as JSONObject
     case .screenshot:
       try Permissions.require(.screenRecording)
-      target.image = nil
+      surface.image = nil
       guard let window else { throw HelperError("invalid-input", "Choose a window before capture.") }
       let shot = try blocking { try await Capture.captureWindow(pid: target.pid, number: window.number) }
       try window.validate(target)
-      target.image = shot.mapping
+      surface.image = shot.mapping
       return ["mimeType": "image/jpeg", "data": shot.jpeg.base64EncodedString(), "width": shot.mapping.width,
               "height": shot.mapping.height] as JSONObject
     case .listActions, .performAction, .invoke, .selectText, .setValue:
@@ -178,7 +181,7 @@ final class NativeSession {
   }
 
   func resolveElement(_ p: JSONObject, _ target: AppTarget, _ window: WindowTarget?) throws -> AXUIElement {
-    guard let snapshot = target.snapshot, snapshot.id == p.string("snapshotId"),
+    guard let snapshot = target.surfaces.state(window).snapshot, snapshot.id == p.string("snapshotId"),
           snapshot.windowID == window?.number, let id = p.string("elementId") else {
       throw HelperError("stale", "Read getAccessibilityTree() again on this surface.")
     }

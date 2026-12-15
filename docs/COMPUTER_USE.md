@@ -66,6 +66,12 @@ Two built-in plugins set them up, each with a page under **Settings**
   selection fails. Use `win.show()` to restore and raise a window, then
   verify focus before keyboard input. `app.pressKey()` uses the app's current
   focus. A window-specific key or paste fails if another window has focus.
+- **Multiple documents.** Keep one object per window. Each retains its own
+  elements, diff baseline, last screenshot and pointer. Reordering windows
+  preserves their handles. Closing a window or resetting the connection
+  invalidates its handle. `app.getAccessibilityTree()` covers all windows
+  and the menu bar with its own set of IDs. Window keyboard input still
+  requires focus, so check `isFocused` when switching documents.
 - **Accessibility observations.** Each row has an opaque string ID that follows
   the element across comparable observations. Use `win.invoke(id)` or
   `win.listActions(id)` with the ID inside the brackets. Call

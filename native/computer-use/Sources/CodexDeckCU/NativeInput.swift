@@ -101,11 +101,12 @@ extension NativeSession {
   func pointer(_ method: NativeMethod, _ p: JSONObject, _ target: AppTarget, _ window: WindowTarget) throws {
     let system = p.bool("useSystemInput") == true
     let pid = target.pid
+    let surface = target.surfaces.state(window)
     let buttonName = p.string("mouseButton") ?? "left"
     guard ["left", "right", "middle"].contains(buttonName) else { throw HelperError("invalid-input", "Invalid mouseButton.") }
     let button = Input.button(buttonName)
     let (down, up, dragged) = Input.mouseTypes(button)
-    let key = "mouse/\(pid)/\(window.id)/\(buttonName)/\(system)"
+    let key = "mouse/\(pid)/\(surface.id)/\(buttonName)/\(system)"
     let count = try p.integer("clickCount", default: 1, range: 1...2)
     let hold = try p.integer("holdMs", default: 35, range: 0...5000)
     var flags: CGEventFlags = []
@@ -116,12 +117,12 @@ extension NativeSession {
     func point(_ xKey: String, _ yKey: String) throws -> CGPoint {
       guard let x = p.double(xKey), let y = p.double(yKey) else { throw HelperError("invalid-input", "Missing point.") }
       return try Self.point(x: x, y: y, relative: p.bool("relative") == true, frame: window.frame,
-                            image: target.image, number: window.number)
+                            image: surface.image, number: window.number)
     }
     let start: CGPoint
     var element: AXUIElement?
     if method == .toggleMouse {
-      guard let point = target.pointer else { throw HelperError("invalid-input", "Call mouseMove first.") }
+      guard let point = surface.pointer else { throw HelperError("invalid-input", "Call mouseMove first.") }
       start = point
     } else if method == .drag { start = try point("fromX", "fromY") }
     else if p["elementId"] != nil {
@@ -143,11 +144,11 @@ extension NativeSession {
     switch method {
     case .mouseMove:
       send(try event(held[key] == nil ? .mouseMoved : dragged, start))
-      target.pointer = start
+      surface.pointer = start
     case .toggleMouse:
       let release = try event(up, start)
       try toggle(key, p.requireString("direction"), down: { send(try event(down, start)) }, up: {
-        release.location = target.pointer ?? start
+        release.location = surface.pointer ?? start
         send(release)
       })
     case .click:

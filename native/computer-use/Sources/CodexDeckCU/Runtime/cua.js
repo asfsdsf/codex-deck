@@ -21,10 +21,12 @@
         );
     }
   };
+  const snapshots = new Map();
   function surface(target) {
-    let snapshotId;
+    const key = target.windowId ?? target.appHandle;
     const send = (method, args = {}) => call(method, { ...args, ...target });
     function element(elementId) {
+      const snapshotId = snapshots.get(key);
       if (!snapshotId)
         throw Error("Read getAccessibilityTree() on this surface first.");
       if (typeof elementId !== "string" || !elementId)
@@ -39,9 +41,9 @@
       ...target,
       show: () => send("show"),
       async getAccessibilityTree(options) {
-        snapshotId = undefined;
+        snapshots.delete(key);
         const state = await send("getState", options);
-        snapshotId = state.snapshotId;
+        snapshots.set(key, state.snapshotId);
         return state.tree;
       },
       listActions: (id) => send("listActions", element(id)),

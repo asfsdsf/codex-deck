@@ -100,6 +100,20 @@ try {
     elementId: "a",
     snapshotId: "state-7",
   });
+  const multi = await run(`
+    const other = await app.getWindow('8'); await other.getAccessibilityTree();
+    await app.getAccessibilityTree(); await other.invoke('a'); await w.invoke('a');
+    const again = await app.getWindow('7'); await again.invoke('a');
+  `);
+  assert.equal(multi.isError, undefined, JSON.stringify(multi));
+  assert.deepEqual(
+    calls.slice(-3).map((c) => [c.params.windowId, c.params.snapshotId]),
+    [
+      ["8", "state-8"],
+      ["7", "state-7"],
+      ["7", "state-7"],
+    ],
+  );
   assert.equal((await run(`await w.typeText('drop')`)).isError, true);
   assert.equal(calls.filter((c) => c.params.text === "drop").length, 1);
   await request("cua_reset");
