@@ -383,7 +383,7 @@ export function ProxySettingsSection({
       <SectionHeader
         title="Proxy"
         scopeWarning={scopeWarning}
-        badge={<StatusBadge tone="restart">Restart</StatusBadge>}
+        badge={<StatusBadge tone="live">Applies now</StatusBadge>}
       />
       <div className="py-4">
         <label className="flex cursor-pointer items-center gap-3 text-sm text-zinc-200">
@@ -409,8 +409,12 @@ export function ProxySettingsSection({
             ? value.disabledForHome
               ? "Your values are preserved."
               : "Empty fields use Main settings."
-            : "Other homes and chat providers can still use these defaults."}{" "}
-          Restart codex-deck to apply changes.
+            : "Other homes, chat providers and agent homes can still use these defaults."}{" "}
+          No restart is needed: Codex picks up a change when a session starts or
+          sends a message, once no turn is running in this home.
+          {isHome
+            ? ""
+            : " Chat providers and agent homes left on Main settings follow it too."}
         </p>
       </div>
       <div className="grid gap-4 pb-5">

@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { __TEST_ONLY__ } from "../../api/codex-app-server";
 
 test(
@@ -376,3 +376,59 @@ test(
     assert.equal(first.length, 9);
   },
 );
+
+test("a proxy set later moves the client off the shared daemon once idle", async () => {
+  let proxy: { httpProxy?: string } | undefined;
+  const client = new __TEST_ONLY__.CodexAppServerClient({
+    sharedSocketPath: "/tmp/codex-deck-shared-app-server.sock",
+    env: { CODEX_HOME: "/tmp/codex-deck-proxy-home" },
+    proxy: () => proxy,
+  });
+  let sharedConnections = 0;
+  let starts = 0;
+  const methods: string[] = [];
+  const internals = client as unknown as {
+    sharedSocket: unknown;
+    process: unknown;
+    heldThreads: Map<string, string>;
+    connectSharedAppServer: () => Promise<void>;
+    ensureStarted: () => void;
+    ensureInitialized: () => Promise<void>;
+    requestRaw: (method: string) => Promise<unknown>;
+    reloadProxyIfChanged: () => Promise<void>;
+  };
+  internals.connectSharedAppServer = async () => {
+    sharedConnections += 1;
+    internals.sharedSocket = { readyState: WebSocket.OPEN, close() {} };
+  };
+  internals.ensureStarted = () => {
+    starts += 1;
+    internals.process = { kill() {} };
+  };
+  internals.ensureInitialized = async () => {};
+  internals.requestRaw = async (method) => {
+    methods.push(method);
+    if (method === "thread/read")
+      return { thread: { id: "thread-1", status: { type: "idle" } } };
+    return {};
+  };
+
+  try {
+    await client.getThreadSummary("thread-1");
+    assert.equal(sharedConnections, 1);
+    internals.heldThreads.set("thread-1", "idle");
+
+    proxy = { httpProxy: "http://127.0.0.1:7890" };
+    methods.length = 0;
+    await internals.reloadProxyIfChanged();
+    // Only this client's sessions count, and it lets go of them.
+    assert.deepEqual(methods, ["thread/read", "thread/unsubscribe"]);
+    assert.equal(internals.sharedSocket, null);
+
+    await client.getThreadSummary("thread-1");
+    assert.equal(sharedConnections, 1);
+    assert.equal(starts, 1);
+  } finally {
+    await client.close();
+  }
+});

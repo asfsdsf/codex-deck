@@ -7,6 +7,7 @@ import type {
 import { join } from "node:path";
 import { AgentHomeStore } from "./home-store";
 import { AgentsRuntime } from "./runtime";
+import type { MainProxySource } from "../server";
 import type { CodexHomeDescriptor } from "../../api/storage";
 import {
   AGENTS_PLUGIN_ID,
@@ -124,7 +125,11 @@ async function homeStore(
  * running whichever Codex home a page shows.
  */
 export function agentsServer(
-  options: { version?: string; agentsDir?: string } = {},
+  options: {
+    version?: string;
+    agentsDir?: string;
+    mainProxy?: MainProxySource;
+  } = {},
 ): PluginDefinition {
   return {
     provides: [AGENTS_PLUGIN_ID],
@@ -133,6 +138,7 @@ export function agentsServer(
       const readSettings = () => store.read();
       const runtime = new AgentsRuntime({
         settings: readSettings,
+        mainProxy: () => options.mainProxy?.read(),
         clientVersion: options.version,
         log: (level, message) => ctx.logger[level](message),
         // Remember the sign-in method that worked; it applies on every start.
@@ -162,10 +168,26 @@ export function agentsServer(
           throw error;
         }
       };
-      // The agent processes stop with the plugin.
-      ctx.signal.addEventListener("abort", () => runtime.dispose(), {
-        once: true,
+      // Agent homes on Main settings' proxy restart with a saved change
+      // once no turn runs (a hand edit applies at the next start).
+      const stopProxyWatch = options.mainProxy?.subscribe(() => {
+        void runtime
+          .settingsChanged()
+          .catch((error: unknown) =>
+            ctx.logger.warn(
+              `Applying the proxy to agents failed: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
       });
+      // The agent processes stop with the plugin.
+      ctx.signal.addEventListener(
+        "abort",
+        () => {
+          stopProxyWatch?.();
+          runtime.dispose();
+        },
+        { once: true },
+      );
 
       const state = async (): Promise<AgentsState> => ({
         settings: await readSettings(),

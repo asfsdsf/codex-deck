@@ -257,8 +257,10 @@ import {
 import {
   loadCodexDeckConfig,
   loadCodexDeckHomeConfig,
+  readCodexHomeProxy,
   type CodexDeckConfig,
   type CodexDeckMainHomeSource,
+  type CodexDeckProxyConfig,
 } from "../config";
 import { resolveTranslationSettings } from "../translation-settings";
 import { equalCodexProxyConfig } from "../codex-proxy";
@@ -2119,13 +2121,6 @@ export interface ServerOptions {
   remotePinnedRealmId?: string;
   remotePinnedOpaqueServerPublicKey?: string;
   remoteProxyAccessToken?: string;
-  /** This home's proxy: its own `[proxy]` over Main settings'. */
-  proxy?: CodexDeckConfig["proxy"];
-  /**
-   * Main settings' `[proxy]`, for chat providers left on it; defaults to
-   * `proxy`, which is the same in the main home.
-   */
-  mainProxy?: CodexDeckConfig["proxy"];
   daemonUpdater?: DaemonUpdater;
 }
 
@@ -2232,13 +2227,23 @@ export function createServer(options: ServerOptions) {
     remotePinnedRealmId,
     remotePinnedOpaqueServerPublicKey,
     remoteProxyAccessToken,
-    proxy,
-    mainProxy = proxy,
     daemonUpdater: configuredDaemonUpdater,
   } = options;
 
   initStorage(codexDir);
-  configureCodexAppServerClient({ codexHome: getCodexDir(), proxy });
+  // Proxies are read from the config files on each use, so an edit applies
+  // without restarting Codex Deck. Main settings' `[proxy]` is the main
+  // home's proxy and the one chat providers and agent homes use by default;
+  // a home runtime layers its own file's `[proxy]` over it.
+  const mainCodexHome = options.conversationHoverCodexHome ?? getCodexDir();
+  const readMainProxy = (): CodexDeckProxyConfig | undefined =>
+    readCodexHomeProxy(mainCodexHome);
+  const readProxy = (): CodexDeckProxyConfig | undefined =>
+    options.conversationHoverCodexHome
+      ? readCodexHomeProxy(mainCodexHome, getCodexDir())
+      : readMainProxy();
+  const mainProxyListeners = new Set<() => void>();
+  configureCodexAppServerClient({ codexHome: getCodexDir(), proxy: readProxy });
   initWatcher(getCodexDir());
 
   const allCodexHomes: ResolvedCodexHome[] = [
@@ -2249,7 +2254,6 @@ export function createServer(options: ServerOptions) {
       isMain: true,
       available: true,
       unavailableReason: null,
-      proxy,
     },
     ...additionalCodexHomes,
   ];
@@ -2264,7 +2268,6 @@ export function createServer(options: ServerOptions) {
   // restarting anything. A home runtime layers its own file's translation_*
   // keys over the main config.
   const getTranslationSettings = () => {
-    const mainCodexHome = options.conversationHoverCodexHome ?? getCodexDir();
     const mainConfig = loadCodexDeckConfig(mainCodexHome).config;
     return resolveTranslationSettings(
       mainConfig,
@@ -2313,9 +2316,9 @@ export function createServer(options: ServerOptions) {
 
   const llm = registerLlmRoutes(
     app,
-    options.conversationHoverCodexHome ?? getCodexDir(),
+    mainCodexHome,
     (listener) => hoverSettingsRoutes.subscribe(listener),
-    mainProxy,
+    readMainProxy,
   );
   // The Agents built-in's agents and homes, while it runs in the main home
   // (a disabled plugin offers none).
@@ -2372,11 +2375,14 @@ export function createServer(options: ServerOptions) {
       : allCodexHomes;
   const pluginServerDefinitions = builtinServerDefinitions({
     appVersion,
-    agentsDir: join(
-      options.conversationHoverCodexHome ?? getCodexDir(),
-      "codex-deck",
-      "agents",
-    ),
+    agentsDir: join(mainCodexHome, "codex-deck", "agents"),
+    mainProxy: {
+      read: readMainProxy,
+      subscribe: (listener) => {
+        mainProxyListeners.add(listener);
+        return () => mainProxyListeners.delete(listener);
+      },
+    },
     subscribe: () => ensureAppServerEventSourceSubscribed(),
     getTranslationSettings,
     // Chat providers live in the main home, so every home's runtime can use them.
@@ -2561,7 +2567,7 @@ export function createServer(options: ServerOptions) {
       getSessionSearchFileEntries().find(
         (entry) => entry.sessionId === threadId,
       )?.filePath ?? null,
-    cli: { env: () => codexProxyEnvironment(proxy) },
+    cli: { env: () => codexProxyEnvironment(readProxy()) },
     ...hostDeps(() => pluginHost),
     homes: pluginCodexHomes,
     codexClientForHome: (home) =>
@@ -2569,10 +2575,12 @@ export function createServer(options: ServerOptions) {
         new CodexAppServerClient({
           cwd: home.path,
           readOnly: true,
-          env: {
-            CODEX_HOME: home.path,
-            ...codexProxyEnvironment(home.proxy),
-          },
+          env: { CODEX_HOME: home.path },
+          proxy: () =>
+            readCodexHomeProxy(
+              mainCodexHome,
+              home.isMain ? undefined : home.path,
+            ),
         }),
       ),
     llm: {
@@ -2609,7 +2617,7 @@ export function createServer(options: ServerOptions) {
       })),
     ],
     runnerLock: { port },
-    proxy: () => proxy,
+    proxy: readProxy,
   });
   const pluginFirstMessage = new FirstMessageJobs(pluginHost);
   const pluginIngest = createPluginIngest(pluginHost);
@@ -3181,16 +3189,8 @@ export function createServer(options: ServerOptions) {
   const rebuildCodexHomes = async (mainConfig: CodexDeckConfig) => {
     const registry = buildCodexHomeRegistry({
       mainCodexHome: getCodexDir(),
-      mainConfig: { ...mainConfig, proxy },
+      mainConfig,
     });
-    // Proxy edits are saved for the next daemon start. Keep the running
-    // homes' startup values even when live settings rebuild the catalog.
-    for (const home of registry) {
-      const runningHome = allCodexHomes.find(
-        (current) => current.id === home.id && current.path === home.path,
-      );
-      if (runningHome) home.proxy = runningHome.proxy;
-    }
     const nextAdditionalHomes = registry.filter((home) => !home.isMain);
     await homeRuntimeManager?.updateHomes(nextAdditionalHomes);
     allCodexHomes.splice(0, allCodexHomes.length, ...registry);
@@ -3203,14 +3203,14 @@ export function createServer(options: ServerOptions) {
         allCodexHomes.find((home) => home.id === homeId && !home.isMain) ??
         null,
       apply: async (_homeId, previousConfig, nextConfig) => {
-        // The home's runtime reads translation_* on each use.
+        // The home's runtime reads translation_* and [proxy] on each use.
         const changedKeys = getChangedConfigKeys(
           previousConfig,
           nextConfig,
         ).filter((key) => isTranslationConfigKey(key) || key === "proxy");
         return {
-          appliedKeys: changedKeys.filter(isTranslationConfigKey),
-          restartRequiredKeys: changedKeys.filter((key) => key === "proxy"),
+          appliedKeys: changedKeys,
+          restartRequiredKeys: [],
           homes: await listOrigins(),
           mainHomeId: MAIN_CODEX_HOME_ID,
         };
@@ -3231,6 +3231,13 @@ export function createServer(options: ServerOptions) {
       if (changedKeys.includes("codex_homes")) {
         await rebuildCodexHomes(nextConfig);
         appliedKeys.push("codex_homes");
+      }
+
+      // Every runtime reads [proxy] on each use; agent homes on Main
+      // settings restart with it once idle.
+      if (changedKeys.includes("proxy")) {
+        appliedKeys.push("proxy");
+        for (const listener of [...mainProxyListeners]) listener();
       }
 
       return {

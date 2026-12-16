@@ -22,9 +22,23 @@
  *   answers end_turn, and runs next (as Antigravity does)
  * - MOCK_ACP_NEW_FAIL_FILE: while this file exists, session/new takes 300 ms
  *   and fails with "Internal error", the file's text as `data.details`
+ * - MOCK_ACP_ENV_FILE: on start, the process id and proxy variables it got
+ *   are written here
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+if (process.env.MOCK_ACP_ENV_FILE)
+  writeFileSync(
+    process.env.MOCK_ACP_ENV_FILE,
+    JSON.stringify({
+      pid: process.pid,
+      HTTP_PROXY: process.env.HTTP_PROXY ?? null,
+      HTTPS_PROXY: process.env.HTTPS_PROXY ?? null,
+      NO_PROXY: process.env.NO_PROXY ?? null,
+      ALL_PROXY: process.env.ALL_PROXY ?? null,
+    }),
+  );
 
 const home = process.env.MOCK_ACP_HOME || null;
 const storeFile = home ? join(home, "sessions.json") : null;

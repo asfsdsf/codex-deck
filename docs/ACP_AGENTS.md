@@ -31,10 +31,24 @@ selected (`AgentIdleSettings`). It is saved as `idleMinutes` (whole minutes,
 0 to 10080); 0 keeps the process running, and a home without it uses ten
 minutes.
 
+Every agent home chooses its proxy: Settings › Current agent home › Proxy
+(`AgentProxySettings`). **Main settings** (the default, saved as no
+`proxyMode`) starts the agent with Main settings' `HTTP_PROXY`, `HTTPS_PROXY`
+and `NO_PROXY` values, read when the agent starts (none when they are empty,
+leaving Codex Deck's own environment; Main's "No proxy for the main home"
+does not apply). **Custom** (`proxyMode: "custom"`, `proxyUrl`) sets
+`HTTP_PROXY` and `HTTPS_PROXY` to its URL; **No proxy** (`proxyMode: "off"`)
+removes `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`. The proxy variables are
+part of the launch fingerprint (`agentProxyEnvironment` in
+`builtin-plugins/agents/runtime.ts`), so a change restarts the agent once no
+turn runs: saving the home calls `settingsChanged()`, and so does saving a
+change to Main settings' proxy (create-server notifies the built-in through
+`mainProxy.subscribe`); a hand edit applies at the next start.
+
 Every agent home may add environment variables: Settings › Current agent
 home › Environment, while that home is selected (`AgentEnvironmentSettings`).
-`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` set there are the home's proxy;
-agent homes have no proxy setting of their own. Commands are looked up on
+A proxy variable set there, in either case, wins over the Proxy choice.
+Commands are looked up on
 PATH plus the usual install folders (`~/.local/bin`, `/opt/homebrew/bin`,
 ...).
 

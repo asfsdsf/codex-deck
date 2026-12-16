@@ -1,8 +1,10 @@
+import type { ProxyMode } from "./proxy-url";
+
 /**
  * Where a chat provider's requests go: through the proxy in Main settings
  * (the default), through the provider's own proxy, or directly.
  */
-export type LlmProviderProxyMode = "main" | "custom" | "off";
+export type LlmProviderProxyMode = ProxyMode;
 
 export interface LlmProviderInput {
   label: string;

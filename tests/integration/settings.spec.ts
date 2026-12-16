@@ -166,7 +166,7 @@ test("No proxy affects only the selected Codex home and keeps its saved proxy", 
   await expect(http).toBeDisabled();
   await expect(https).toBeDisabled();
   await apply.click();
-  await expect(settings.getByText("Restart: proxy")).toBeVisible();
+  await expect(settings.getByText("Applied now: proxy")).toBeVisible();
   expect(await readFile(workFile, "utf8")).toContain(
     "disabled_for_home = true",
   );
@@ -180,7 +180,7 @@ test("No proxy affects only the selected Codex home and keeps its saved proxy", 
   await expect(https).toBeEnabled();
   await expect(https).toHaveValue("http://work:7890");
   await apply.click();
-  await expect(settings.getByText("Restart: proxy")).toBeVisible();
+  await expect(settings.getByText("Applied now: proxy")).toBeVisible();
   expect(await readFile(workFile, "utf8")).toBe(
     '[proxy]\nhttps_proxy = "http://work:7890"\n',
   );

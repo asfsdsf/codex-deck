@@ -1,17 +1,13 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import type { CodexHomeDescriptor } from "./storage";
-import {
-  loadCodexDeckHomeConfig,
-  resolveCodexDeckRuntimeConfig,
-  type CodexDeckConfig,
-} from "./config";
+import type { CodexDeckConfig } from "./config";
 
 export const MAIN_CODEX_HOME_ID = "main";
 
+/** A Codex home's proxy is read when used (`readCodexHomeProxy`). */
 export interface ResolvedCodexHome extends CodexHomeDescriptor {
   path: string;
-  proxy?: CodexDeckConfig["proxy"];
 }
 
 function canonicalPath(path: string): string {
@@ -63,7 +59,6 @@ export function buildCodexHomeRegistry(input: {
       isMain: true,
       available: true,
       unavailableReason: null,
-      proxy: input.mainConfig.proxy,
     },
   ];
   const claimedPaths = new Set([mainPath]);
@@ -99,11 +94,6 @@ export function buildCodexHomeRegistry(input: {
       claimedPaths.add(path);
     }
 
-    const homeConfig = path ? loadCodexDeckHomeConfig(path) : {};
-    const runtimeConfig = resolveCodexDeckRuntimeConfig(
-      input.mainConfig,
-      homeConfig,
-    );
     homes.push({
       id,
       label: label || basename(path) || id,
@@ -111,7 +101,6 @@ export function buildCodexHomeRegistry(input: {
       isMain: false,
       available: availability.available,
       unavailableReason: availability.unavailableReason,
-      proxy: runtimeConfig.proxy,
     });
   }
 

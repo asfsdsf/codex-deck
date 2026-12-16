@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveDefaultCodexHome } from "./codex-home";
@@ -500,6 +500,55 @@ export function resolveCodexDeckRuntimeConfig(
       homeConfig.translationCommand ?? mainConfig.translationCommand,
     ...(Object.keys(proxy).length > 0 ? { proxy } : {}),
   };
+}
+
+/** Each config file's `[proxy]` as last read, until the file changes. */
+const proxyFileCache = new Map<
+  string,
+  { version: string; proxy: CodexDeckProxyConfig | undefined }
+>();
+
+function readProxyFile(codexHome: string): CodexDeckProxyConfig | undefined {
+  const path = getCodexDeckHomeConfigPath(codexHome);
+  let version: string;
+  try {
+    const stat = statSync(path);
+    // Saves replace the file, so the inode changes even within one mtime.
+    version = `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    proxyFileCache.delete(path);
+    return undefined;
+  }
+  const cached = proxyFileCache.get(path);
+  if (cached?.version === version) return cached.proxy;
+  let proxy: CodexDeckProxyConfig | undefined;
+  try {
+    proxy = parseConfigToml(readFileSync(path, "utf-8")).proxy;
+  } catch (error) {
+    // A file that cannot be read now keeps the proxy it last had.
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`Failed to read config file ${path}: ${message}`);
+    proxy = cached?.proxy;
+  }
+  proxyFileCache.set(path, { version, proxy });
+  return proxy;
+}
+
+/**
+ * A Codex home's proxy as the config files set it now: Main settings'
+ * `[proxy]` for the main home, and for an additional home its own `[proxy]`
+ * over Main settings' values (as `resolveCodexDeckRuntimeConfig`). Read on
+ * each use, so an edit applies without restarting Codex Deck.
+ */
+export function readCodexHomeProxy(
+  mainCodexHome: string,
+  additionalCodexHome?: string,
+): CodexDeckProxyConfig | undefined {
+  const mainProxy = readProxyFile(mainCodexHome);
+  if (!additionalCodexHome) return mainProxy;
+  return resolveCodexDeckRuntimeConfig(mainProxy ? { proxy: mainProxy } : {}, {
+    proxy: readProxyFile(additionalCodexHome),
+  }).proxy;
 }
 
 /**

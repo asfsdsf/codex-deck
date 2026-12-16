@@ -44,11 +44,13 @@
 # translation_prompt = "Translate the user's text into English."
 
 # Proxy environment for the Codex app-server. These values override matching
-# uppercase and lowercase proxy variables inherited from the shell and require
-# restarting codex-deck.
+# uppercase and lowercase proxy variables inherited from the shell. Edits apply
+# without restarting codex-deck: a home's app-server restarts with them before
+# its next turn, once no turn is running there.
 # [proxy]
 # Set this in a home's own file to bypass saved and shell proxies for that
-# home only. Other Codex homes and chat providers keep their proxy settings.
+# home only. Other Codex homes, chat providers and agent homes keep their
+# proxy settings.
 # disabled_for_home = true
 # http_proxy = "http://127.0.0.1:7890"
 # https_proxy = "http://127.0.0.1:7890"

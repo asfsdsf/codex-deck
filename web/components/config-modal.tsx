@@ -5,6 +5,7 @@ import {
 import {
   AgentEnvironmentSettings,
   AgentIdleSettings,
+  AgentProxySettings,
   AgentSettings,
 } from "../../builtin-plugins/agents/agent-settings";
 import {
@@ -141,6 +142,7 @@ type ConfigSection =
   | "home-proxy"
   | "provider-proxy"
   | "agent-general"
+  | "agent-proxy"
   | "agent-env"
   | `plugin:${string}`;
 
@@ -375,6 +377,7 @@ export default function ConfigModal(props: ConfigModalProps) {
     : agentHome
       ? [
           { id: "agent-general", label: "General", icon: ServerCog },
+          { id: "agent-proxy", label: "Proxy", icon: Network },
           { id: "agent-env", label: "Environment", icon: SlidersHorizontal },
         ]
       : homeHasOverrides
@@ -1244,6 +1247,16 @@ export default function ConfigModal(props: ConfigModalProps) {
                 {activeSection === "agent-general" && agentHome ? (
                   <div>
                     <AgentIdleSettings
+                      key={agentHome.id}
+                      agentId={agentHome.agentId!}
+                      onSaved={props.onAgentsSaved}
+                    />
+                  </div>
+                ) : null}
+
+                {activeSection === "agent-proxy" && agentHome ? (
+                  <div>
+                    <AgentProxySettings
                       key={agentHome.id}
                       agentId={agentHome.agentId!}
                       onSaved={props.onAgentsSaved}

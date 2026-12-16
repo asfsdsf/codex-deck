@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import type { CodexDeckProxyConfig } from "../api/config";
 import type { PluginContext, PluginDefinition } from "../api/plugins/types";
 import type { CodexFacadeService } from "../api/plugins/core/types";
 import { notificationsServer } from "./notifications/server";
@@ -39,6 +40,8 @@ export interface BuiltinServerOptions {
   appVersion?: string;
   /** `<main home>/codex-deck/agents`: one folder per agent home. */
   agentsDir?: string;
+  /** Main settings' proxy, for agent homes left on it. */
+  mainProxy?: MainProxySource;
   /** Subscribe the server to app-server events before a route reads live state. */
   subscribe?: () => void;
   getTranslationCommand?: () => string | undefined;
@@ -58,6 +61,12 @@ export interface BuiltinServerOptions {
   codexHomes?: () => BridgeHome[];
   /** The sessions this home's Codex app-server holds, with Start and Stop. */
   sessionProcesses?: SessionProcessDeps;
+}
+
+/** Main settings' proxy as it is now, and word when a save changes it. */
+export interface MainProxySource {
+  read(): CodexDeckProxyConfig | undefined;
+  subscribe(listener: () => void): () => void;
 }
 
 /** The core `codex` facade of a plugin context. */
@@ -122,6 +131,7 @@ export function builtinServerDefinitions(
     "codex-deck.agents": agentsServer({
       version: options.appVersion,
       agentsDir: options.agentsDir,
+      mainProxy: options.mainProxy,
     }),
     "codex-deck.spritecubby": spritecubbyServer({
       drive: options.codexDrive,

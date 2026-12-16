@@ -12,6 +12,8 @@ import {
   StatusBadge,
 } from "../../web/components/settings-fields";
 import { useUnsavedChangesGuard } from "../../web/hooks/use-unsaved-changes";
+import { ProxyChoice } from "../../web/components/proxy-choice";
+import type { ProxyMode } from "../../api/proxy-url";
 import { AGENT_CATALOG, catalogEntry } from "./catalog";
 import { loadAgentsState, saveAgentsSettings } from "./store";
 import {
@@ -139,6 +141,9 @@ function AgentHomeForm({
       ...(existing?.idleMinutes !== undefined
         ? { idleMinutes: existing.idleMinutes }
         : {}),
+      // Set in Settings › Current agent home › Proxy.
+      ...(existing?.proxyMode ? { proxyMode: existing.proxyMode } : {}),
+      ...(existing?.proxyUrl ? { proxyUrl: existing.proxyUrl } : {}),
     };
     try {
       await onSave((settings) => ({
@@ -567,10 +572,157 @@ export function AgentIdleSettings({
   );
 }
 
+/** What each proxy choice does for an agent home. */
+const AGENT_PROXY_DESCRIPTIONS: Record<ProxyMode, string> = {
+  main: "Starts the agent with the HTTP_PROXY, HTTPS_PROXY and NO_PROXY in Main settings → Proxy (none when they are empty), including later changes to them.",
+  custom:
+    "Starts the agent with HTTP_PROXY and HTTPS_PROXY set to the proxy below: HTTP, HTTPS or SOCKS5, as the agent supports.",
+  off: "Starts the agent without HTTP_PROXY, HTTPS_PROXY or ALL_PROXY, even when Main settings or Codex Deck's own environment set them.",
+};
+
+/**
+ * Settings › Current agent home › Proxy: Main settings' proxy (the
+ * default), the home's own, or none. A change restarts the agent once no
+ * turn runs; its open sessions open again.
+ */
+export function AgentProxySettings({
+  agentId,
+  onSaved,
+}: {
+  agentId: string;
+  onSaved?: () => void;
+}) {
+  const [home, setHome] = useState<AgentHomeSetting | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [mode, setMode] = useState<ProxyMode>("main");
+  const [url, setUrl] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const show = (found: AgentHomeSetting | null) => {
+    setHome(found);
+    setMode(found?.proxyMode ?? "main");
+    setUrl(found?.proxyUrl ?? "");
+  };
+  useEffect(() => {
+    let active = true;
+    loadAgentsState().then(
+      (loaded) => {
+        if (!active) return;
+        const found =
+          loaded.settings.homes.find((item) => item.id === agentId) ?? null;
+        show(found);
+        if (!found) setLoadError("This agent home is no longer saved.");
+      },
+      (failure: unknown) => {
+        if (active) setLoadError(errorText(failure));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [agentId]);
+  const savedMode = home?.proxyMode ?? "main";
+  const changed =
+    !!home &&
+    (mode !== savedMode ||
+      (mode === "custom" && url.trim() !== (home.proxyUrl ?? "")));
+  const unsaved = useUnsavedChangesGuard(!saving && changed);
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setSaved(false);
+    try {
+      const current = (await loadAgentsState()).settings;
+      if (!current.homes.some((item) => item.id === agentId))
+        throw new Error("This agent home is no longer saved.");
+      const next = await saveAgentsSettings({
+        homes: current.homes.map((item) => {
+          if (item.id !== agentId) return item;
+          const { proxyMode: _mode, proxyUrl: _url, ...rest } = item;
+          return mode === "main"
+            ? rest
+            : mode === "off"
+              ? { ...rest, proxyMode: "off" }
+              : { ...rest, proxyMode: "custom", proxyUrl: url.trim() };
+        }),
+      });
+      show(next.settings.homes.find((item) => item.id === agentId) ?? null);
+      setSaved(true);
+      onSaved?.();
+    } catch (saveError) {
+      setError(errorText(saveError));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <>
+      <SectionHeader
+        title="Proxy"
+        badge={<StatusBadge tone="live">Applies now</StatusBadge>}
+      />
+      {!home ? (
+        <p className="py-5 text-xs text-zinc-400">
+          {loadError ?? "Loading the agent home…"}
+        </p>
+      ) : (
+        <form onSubmit={save} className="space-y-3 py-5">
+          <fieldset
+            disabled={saving}
+            className="grid min-w-0 gap-3 sm:grid-cols-2"
+          >
+            <ProxyChoice
+              mode={mode}
+              url={url}
+              descriptions={AGENT_PROXY_DESCRIPTIONS}
+              onModeChange={(next) => {
+                setMode(next);
+                setSaved(false);
+              }}
+              onUrlChange={(next) => {
+                setUrl(next);
+                setSaved(false);
+              }}
+            />
+          </fieldset>
+          <p className="text-xs leading-5 text-zinc-500">
+            {home.label} restarts with a change once no turn is running; its
+            open sessions open again. Proxy variables in Environment win over
+            this setting.
+          </p>
+          {error && (
+            <p role="alert" className="text-xs text-red-300">
+              {error}
+            </p>
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={saving || !changed}
+              className={`${SETTINGS_BUTTON} inline-flex items-center gap-1.5`}
+            >
+              <Save size={14} />
+              {saving ? "Saving..." : "Save proxy"}
+            </button>
+            {saved && (
+              <span role="status" className="text-xs text-zinc-400">
+                Saved.
+              </span>
+            )}
+          </div>
+          {unsaved.dialog}
+        </form>
+      )}
+    </>
+  );
+}
+
 /**
  * Settings › Current agent home › Environment: the variables the agent
- * starts with. An agent home has no proxy setting of its own; HTTP_PROXY,
- * HTTPS_PROXY and NO_PROXY here are its proxy.
+ * starts with. HTTP_PROXY, HTTPS_PROXY and NO_PROXY here win over the
+ * home's Proxy setting.
  */
 export function AgentEnvironmentSettings({
   agentId,
@@ -661,9 +813,9 @@ export function AgentEnvironmentSettings({
               />
             </Field>
             <p className="mt-2 text-xs leading-5 text-zinc-500">
-              {home.label} starts with these variables. An agent home has no
-              proxy setting: set HTTP_PROXY, HTTPS_PROXY and NO_PROXY here. A
-              running agent keeps the old values until it starts again.
+              {home.label} starts with these variables. HTTP_PROXY, HTTPS_PROXY
+              and NO_PROXY here win over its Proxy setting. A running agent
+              keeps the old values until it starts again.
             </p>
           </fieldset>
           {error && (

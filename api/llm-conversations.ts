@@ -15,7 +15,6 @@ import type { CodexHomeDescriptor } from "./storage";
 import type {
   LlmConversation,
   LlmProviderInput,
-  LlmProviderProxyMode,
   LlmProviderSettings,
   LlmTurn,
 } from "./llm-types";
@@ -24,6 +23,7 @@ import { readChatCompletion } from "./llm-completion";
 import { normalizeProviderModels } from "./codex-app-server";
 import type { CodexDeckProxyConfig } from "./config";
 import { proxiedFetch, type ProxyRoute } from "./proxy-fetch";
+import { normalizeProxyUrl, PROXY_MODES, PROXY_URL_HINT } from "./proxy-url";
 import { withDirectoryLock } from "./plugins/fs-lock";
 
 type StoredProvider = LlmProviderInput & { revision?: string };
@@ -316,9 +316,6 @@ function reasoningEffort(value: unknown): string | undefined {
   return value;
 }
 
-const PROXY_MODES: readonly LlmProviderProxyMode[] = ["main", "custom", "off"];
-const PROXY_PROTOCOLS = ["http:", "https:", "socks:", "socks5:"];
-
 /** The proxy fields to save: none for "main", the default. */
 function providerProxy(
   input: Partial<LlmProviderInput>,
@@ -328,20 +325,10 @@ function providerProxy(
     throw new HTTPException(400, { message: "Invalid proxy setting." });
   if (mode === "main") return {};
   if (mode === "off") return { proxyMode: "off" };
-  const raw = typeof input.proxyUrl === "string" ? input.proxyUrl.trim() : "";
-  // A proxy written without a scheme, such as 127.0.0.1:7890, is HTTP.
-  const proxyUrl = raw && !raw.includes("://") ? "http://" + raw : raw;
-  let url: URL | null = null;
-  try {
-    url = proxyUrl && !/\s/.test(proxyUrl) ? new URL(proxyUrl) : null;
-  } catch {
-    url = null;
-  }
-  if (!url || !PROXY_PROTOCOLS.includes(url.protocol) || !url.hostname)
-    throw new HTTPException(400, {
-      message:
-        "Enter a proxy URL such as http://127.0.0.1:7890 (HTTP, HTTPS or SOCKS5).",
-    });
+  const proxyUrl = normalizeProxyUrl(
+    typeof input.proxyUrl === "string" ? input.proxyUrl : "",
+  );
+  if (!proxyUrl) throw new HTTPException(400, { message: PROXY_URL_HINT });
   return { proxyMode: "custom", proxyUrl };
 }
 
@@ -388,19 +375,19 @@ export class LlmConversations {
   private readonly turnEndListeners = new Set<(event: LlmTurnEnded) => void>();
   private readonly deckDir: string;
   private readonly providersDir: string;
-  private readonly mainProxy: CodexDeckProxyConfig | undefined;
+  private readonly mainProxy: () => CodexDeckProxyConfig | undefined;
   private layout: Promise<void> | null = null;
   /**
-   * `mainProxy` is Main settings' proxy as this process started with it:
-   * providers left on "main" use it, in every home's runtime.
+   * `mainProxy` reads Main settings' proxy as it is now: providers left on
+   * "main" use it, in every home's runtime, from their next request.
    */
   constructor(
     codexHome: string,
-    options: { mainProxy?: CodexDeckProxyConfig } = {},
+    options: { mainProxy?: () => CodexDeckProxyConfig | undefined } = {},
   ) {
     this.deckDir = join(codexHome, "codex-deck");
     this.providersDir = join(this.deckDir, "providers");
-    this.mainProxy = options.mainProxy;
+    this.mainProxy = options.mainProxy ?? (() => undefined);
   }
 
   /** Each provider's folder holds its settings and its conversations. */
@@ -434,7 +421,7 @@ export class LlmConversations {
     if (provider.proxyMode === "off") return "direct";
     if (provider.proxyMode === "custom" && provider.proxyUrl)
       return { httpProxy: provider.proxyUrl, httpsProxy: provider.proxyUrl };
-    return this.mainProxy;
+    return this.mainProxy();
   }
 
   private async provider(id: string): Promise<StoredProvider> {

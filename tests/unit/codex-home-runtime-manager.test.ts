@@ -165,7 +165,6 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
       '        : "",',
       "      codexHome: process.env.CODEX_HOME,",
       "      mainCodexHome: process.env.CODEXDECK_RUNTIME_MAIN_CODEX_HOME,",
-      '      proxy: JSON.parse(process.env.CODEXDECK_RUNTIME_PROXY_CONFIG || "{}"),',
       "      pid: process.pid,",
       '      transport: "ipc",',
       "  });",
@@ -199,10 +198,6 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
     isMain: false,
     available: true,
     unavailableReason: null,
-    proxy: {
-      httpProxy: "http://main-proxy:7890",
-      httpsProxy: "http://work-proxy:7890",
-    },
   };
   const mainCodexHome = join(root, "main-home");
   const manager = new CodexHomeRuntimeManager([home], entryPath, mainCodexHome);
@@ -223,68 +218,20 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
       body: "payload",
       codexHome: home.path,
       mainCodexHome,
-      proxy: home.proxy,
       pid: initial.pid,
       transport: "ipc",
     });
 
-    const updatedProxy = {
-      httpProxy: "http://main-proxy:7890",
-      httpsProxy: "http://work-updated:7890",
-    };
-    await manager.updateHomes([{ ...home, proxy: updatedProxy }]);
-    // updateHomes() resolves only after the replaced runtime has exited.
-    assert.equal(isProcessAlive(initial.pid), false);
-    const updatedResponse = await manager.fetch(
-      "work",
-      new Request("http://codex-deck.test/api/echo?codexHome=work"),
-    );
-    assert.equal(updatedResponse.status, 200);
-    const updated = await updatedResponse.json();
-    assert.notEqual(updated.pid, initial.pid);
-    assert.deepEqual(updated, {
-      url: "/api/echo",
-      method: "GET",
-      body: "",
-      codexHome: home.path,
-      mainCodexHome,
-      proxy: updatedProxy,
-      pid: updated.pid,
-      transport: "ipc",
-    });
-
-    // Table ordering does not change the effective proxy or restart a home.
-    await manager.updateHomes([
-      {
-        ...home,
-        proxy: {
-          httpsProxy: updatedProxy.httpsProxy,
-          httpProxy: updatedProxy.httpProxy,
-        },
-      },
-    ]);
-    const reordered = await (
+    // A relabelled home keeps its runtime; the runtime reads its proxy from
+    // the config files, so proxy edits never restart it either.
+    await manager.updateHomes([{ ...home, label: "Renamed" }]);
+    const kept = await (
       await manager.fetch(
         "work",
-        new Request("http://codex-deck.test/api/echo"),
+        new Request("http://codex-deck.test/api/echo?codexHome=work"),
       )
     ).json();
-    assert.equal(reordered.pid, updated.pid);
-
-    await manager.updateHomes([
-      {
-        ...home,
-        proxy: { httpsProxy: "http://new-proxy:7890" },
-      },
-    ]);
-    const changed = await (
-      await manager.fetch(
-        "work",
-        new Request("http://codex-deck.test/api/echo"),
-      )
-    ).json();
-    assert.notEqual(changed.pid, updated.pid);
-    assert.deepEqual(changed.proxy, { httpsProxy: "http://new-proxy:7890" });
+    assert.equal(kept.pid, initial.pid);
 
     const streamResponse = await manager.fetch(
       "work",
@@ -459,9 +406,8 @@ test("updateHomes SIGKILLs a replaced runtime that ignores SIGTERM", async (t) =
   });
 
   pids.push(await fetchRuntimePid(manager));
-  await manager.updateHomes([
-    { ...home, proxy: { httpProxy: "http://changed:7890" } },
-  ]);
+  await manager.updateHomes([{ ...home, available: false }]);
+  await manager.updateHomes([home]);
   assert.equal(isProcessAlive(pids[0]!), false);
   pids.push(await fetchRuntimePid(manager));
   assert.notEqual(pids[1], pids[0]);

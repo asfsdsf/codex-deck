@@ -1020,6 +1020,12 @@ interface CodexAppServerClientOptions {
   userAgent?: string;
   /** null disables discovery; a path overrides the selected home's socket. */
   sharedSocketPath?: string | null;
+  /**
+   * The home's proxy as the settings have it now, read on each use. Unlike
+   * proxy variables in `env`, a change applies without a new client: the
+   * app-server restarts before the next turn once no turn runs.
+   */
+  proxy?: () => CodexDeckProxyConfig | undefined;
   readOnly?: boolean;
   /** Called whenever the sessions this app-server holds change. */
   onHeldThreadsChanged?: () => void;
@@ -1032,9 +1038,12 @@ export class CodexAppServerClient {
   private readonly requestTimeoutMs: number;
   private readonly userAgent: string;
   private readonly sharedSocketPath: string | null | undefined;
+  private readonly readProxy: (() => CodexDeckProxyConfig | undefined) | null;
   private readonly readOnly: boolean;
 
   private process: ChildProcessWithoutNullStreams | null = null;
+  /** The proxy variables the running app-server (or shared socket) got. */
+  private connectedProxyKey: string | null = null;
   private sharedSocket: WebSocket | null = null;
   private connectionInFlight: Promise<void> | null = null;
   private readonly sharedThreadSubscriptions = new Set<string>();
@@ -1100,6 +1109,9 @@ export class CodexAppServerClient {
   private lastKnownProviderId: string | null = null;
   private lastKnownProviderBaseUrl: string | null = null;
   private providerReloadInFlight: Promise<void> | null = null;
+  private proxyReloadInFlight: Promise<void> | null = null;
+  /** A proxy change whose restart already waits for a turn, logged once. */
+  private deferredProxyKey: string | null = null;
   private appServerRestartInFlight: Promise<boolean> | null = null;
   // Client-provided dynamic tools (`codex_deck` namespace); see api/codex-dynamic-tools.ts.
   private readonly dynamicTools = new CodexDeckDynamicToolHost({
@@ -1118,6 +1130,7 @@ export class CodexAppServerClient {
       options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.userAgent = options.userAgent ?? "codex-deck/0.2.4";
     this.sharedSocketPath = options.sharedSocketPath;
+    this.readProxy = options.proxy ?? null;
     if (options.onHeldThreadsChanged)
       this.heldThreadListeners.add(options.onHeldThreadsChanged);
   }
@@ -1828,7 +1841,7 @@ export class CodexAppServerClient {
     // Discovery runs in this process, so it goes through the proxy this
     // home gives its app-server.
     const response = await proxiedFetch(
-      proxyConfigFromEnvironment(this.env),
+      proxyConfigFromEnvironment(this.appServerEnvironment()),
       url,
       {
         method: "GET",
@@ -2243,6 +2256,7 @@ export class CodexAppServerClient {
       throw new Error("cwd is required");
     }
 
+    await this.reloadProxyIfChanged();
     await this.reloadAuthIfChanged();
 
     const params: Record<string, unknown> = {
@@ -2735,6 +2749,7 @@ export class CodexAppServerClient {
     const queue = await this.listThreadQueue(threadId).catch(() => null);
     if (!queue?.supported || queue.items.length > 0) return null;
 
+    await this.reloadProxyIfChanged();
     await this.reloadAuthIfChanged();
     const params: Record<string, unknown> = {};
     if (typeof input.cwd === "string" && input.cwd.trim()) {
@@ -3065,6 +3080,8 @@ export class CodexAppServerClient {
     if (!id) {
       throw new Error("threadId is required");
     }
+    // Start is where a session picks up a changed proxy.
+    await this.reloadProxyIfChanged();
     try {
       await this.resumeThread(id);
     } catch (error) {
@@ -3319,6 +3336,7 @@ export class CodexAppServerClient {
       throw new Error("threadId is required");
     }
 
+    await this.reloadProxyIfChanged();
     await this.reloadAuthIfChanged();
 
     const normalizedInput: SendCodexInputItem[] = [];
@@ -4716,6 +4734,7 @@ export class CodexAppServerClient {
     }
 
     this.process = null;
+    this.connectedProxyKey = null;
     this.initialized = false;
     this.initializeInFlight = null;
     this.clearHeldThreads();
@@ -4835,22 +4854,11 @@ export class CodexAppServerClient {
       return;
     }
 
-    try {
-      const loadedThreadIds = await this.listLoadedThreadIds();
-      for (const threadId of loadedThreadIds) {
-        const status = extractThreadStatusFromReadResult(
-          await this.request("thread/read", { threadId, includeTurns: false }),
-        );
-        if (status === "active") {
-          console.warn(
-            "[codex-deck] auth.json changed but a thread is actively generating; deferring app-server restart",
-          );
-          return;
-        }
-      }
-    } catch {
-      // Fail safe: if the busy check cannot complete, keep the old baseline
-      // so a later call retries the restart.
+    // Keep the old baseline while a turn runs, so a later call retries.
+    if (await this.anyTurnRunning()) {
+      console.warn(
+        "[codex-deck] auth.json changed but a thread is actively generating; deferring app-server restart",
+      );
       return;
     }
 
@@ -4911,25 +4919,11 @@ export class CodexAppServerClient {
       return;
     }
 
-    try {
-      const loadedThreadIds = await this.listLoadedThreadIds();
-      for (const threadId of loadedThreadIds) {
-        const status = extractThreadStatusFromReadResult(
-          await this.request("thread/read", {
-            threadId,
-            includeTurns: false,
-          }),
-        );
-        if (status === "active") {
-          console.warn(
-            "[codex-deck] model provider config changed but a thread is actively generating; deferring app-server restart",
-          );
-          return;
-        }
-      }
-    } catch {
-      // Fail safe: if the busy check cannot complete, keep the old baseline
-      // so a later call retries the restart.
+    // Keep the old baseline while a turn runs, so a later call retries.
+    if (await this.anyTurnRunning()) {
+      console.warn(
+        "[codex-deck] model provider config changed but a thread is actively generating; deferring app-server restart",
+      );
       return;
     }
 
@@ -4938,6 +4932,91 @@ export class CodexAppServerClient {
         ? "[codex-deck] model provider changed; restarting codex app-server"
         : "[codex-deck] model provider base_url changed; restarting codex app-server",
     );
+    await this.close();
+    this.readCoalescer.clearMatching(() => true);
+    this.lastKnownProviderId = null;
+    this.lastKnownProviderBaseUrl = null;
+  }
+
+  /** The proxy variables the app-server should run with now. */
+  private proxyEnvironment(): NodeJS.ProcessEnv {
+    return this.readProxy ? codexProxyEnvironment(this.readProxy()) : {};
+  }
+
+  /** `env` with the current proxy, as a new app-server would get it. */
+  private appServerEnvironment(): NodeJS.ProcessEnv {
+    return { ...this.env, ...this.proxyEnvironment() };
+  }
+
+  /**
+   * Whether a turn runs in a session this app-server holds; true when that
+   * cannot be checked, so a restart waits. A standalone app-server holds
+   * every session loaded in it; on Codex's shared daemon only the ones this
+   * client opened are its own.
+   */
+  private async anyTurnRunning(): Promise<boolean> {
+    try {
+      const threadIds = this.sharedSocket
+        ? [...this.heldThreads.keys()]
+        : await this.listLoadedThreadIds();
+      for (const threadId of threadIds) {
+        const status = extractThreadStatusFromReadResult(
+          await this.request("thread/read", { threadId, includeTurns: false }),
+        );
+        if (status === "active") return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * The app-server keeps the proxy variables it started with. When the
+   * proxy settings changed since, restart it (or leave Codex's shared
+   * daemon, which has its own) so the next turn goes through the new proxy.
+   * Skipped while a turn runs; the next call retries.
+   */
+  private async reloadProxyIfChanged(): Promise<void> {
+    if (!this.readProxy) return;
+    const existing = this.proxyReloadInFlight;
+    if (existing) {
+      await existing;
+      return;
+    }
+    const reload = this.reloadProxyIfChangedInner();
+    this.proxyReloadInFlight = reload;
+    try {
+      await reload;
+    } finally {
+      this.proxyReloadInFlight = null;
+    }
+  }
+
+  private async reloadProxyIfChangedInner(): Promise<void> {
+    if (!this.process && !this.sharedSocket) return;
+    const next = JSON.stringify(this.proxyEnvironment());
+    if (this.connectedProxyKey === null || next === this.connectedProxyKey)
+      return;
+    if (await this.anyTurnRunning()) {
+      if (this.deferredProxyKey !== next) {
+        this.deferredProxyKey = next;
+        console.warn(
+          "[codex-deck] proxy settings changed but a thread is actively generating; deferring app-server restart",
+        );
+      }
+      return;
+    }
+    this.deferredProxyKey = null;
+    console.warn(
+      "[codex-deck] proxy settings changed; restarting codex app-server",
+    );
+    if (this.sharedSocket) {
+      // Let the daemon unload this client's sessions, so the app-server
+      // that replaces it can open them.
+      for (const threadId of [...this.heldThreads.keys()])
+        await this.request("thread/unsubscribe", { threadId }).catch(() => {});
+    }
     await this.close();
     this.readCoalescer.clearMatching(() => true);
     this.lastKnownProviderId = null;
@@ -4954,11 +5033,13 @@ export class CodexAppServerClient {
     // the child is starting, the next pre-turn check must see the difference
     // instead of incorrectly treating the new file as already loaded.
     const authFileFingerprint = this.readAuthFileFingerprint();
+    const proxyEnvironment = this.proxyEnvironment();
     const child = spawn(spawnSpec.command, spawnSpec.args, {
       cwd: this.cwd,
       env: {
         ...process.env,
         ...this.env,
+        ...proxyEnvironment,
         CODEX_USER_AGENT: this.userAgent,
         CODEX_CLIENT_ID: `codex-deck-${randomUUID()}`,
       },
@@ -4966,6 +5047,7 @@ export class CodexAppServerClient {
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.authFileFingerprint = authFileFingerprint;
+    this.connectedProxyKey = JSON.stringify(proxyEnvironment);
 
     child.on("exit", (code, signal) => {
       if (this.process !== child) {
@@ -5015,7 +5097,11 @@ export class CodexAppServerClient {
         this.env?.CODEX_HOME?.trim() ||
         process.env.CODEX_HOME?.trim() ||
         join(homedir(), ".codex");
-      const socketPath = hasCodexProxyEnvironment(this.env)
+      const proxyEnvironment = this.proxyEnvironment();
+      const socketPath = hasCodexProxyEnvironment({
+        ...this.env,
+        ...proxyEnvironment,
+      })
         ? null
         : this.sharedSocketPath === undefined
           ? findSharedAppServerSocket(codexHome)
@@ -5023,6 +5109,7 @@ export class CodexAppServerClient {
       if (socketPath) {
         try {
           await this.connectSharedAppServer(socketPath);
+          this.connectedProxyKey = JSON.stringify(proxyEnvironment);
           return;
         } catch {
           // Older installations and stale daemon sockets still use the
@@ -8107,6 +8194,8 @@ function isCommandAvailable(command: string): boolean {
 let client: CodexAppServerClient | null = null;
 let clientOverride: CodexAppServerClientFacade | null = null;
 let configuredAppServerEnv: NodeJS.ProcessEnv = {};
+let configuredAppServerProxy: (() => CodexDeckProxyConfig | undefined) | null =
+  null;
 
 export interface CodexAppServerClientFacade {
   listWorktrees?: (
@@ -8388,6 +8477,8 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
   if (!client) {
     client = new CodexAppServerClient({
       env: configuredAppServerEnv,
+      // Through the module setting, so configuring again reaches this client.
+      proxy: () => configuredAppServerProxy?.(),
       onHeldThreadsChanged: notifyHeldThreadListeners,
     });
   }
@@ -8580,15 +8671,19 @@ export function setCodexAppServerClientForTests(
   clientOverride = override;
 }
 
+/**
+ * `proxy` is read before each turn: when it changed, the app-server restarts
+ * once no turn runs (see `reloadProxyIfChanged`).
+ */
 export function configureCodexAppServerClient(input: {
   codexHome?: string | null;
-  proxy?: CodexDeckProxyConfig;
+  proxy?: () => CodexDeckProxyConfig | undefined;
 }): void {
+  configuredAppServerProxy = input.proxy ?? null;
   const nextCodexHome = input.codexHome?.trim() || null;
-  const nextEnv: NodeJS.ProcessEnv = {
-    ...(nextCodexHome ? { CODEX_HOME: nextCodexHome } : {}),
-    ...codexProxyEnvironment(input.proxy),
-  };
+  const nextEnv: NodeJS.ProcessEnv = nextCodexHome
+    ? { CODEX_HOME: nextCodexHome }
+    : {};
   if (JSON.stringify(configuredAppServerEnv) === JSON.stringify(nextEnv))
     return;
   configuredAppServerEnv = nextEnv;

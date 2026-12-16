@@ -7,6 +7,7 @@ import {
   buildCodexHomeRegistry,
   toCodexHomeDescriptor,
 } from "../../api/codex-home-registry";
+import { readCodexHomeProxy } from "../../api/config";
 
 test("Codex home registry validates paths and resolves runtime fallback", async () => {
   const root = await mkdtemp(join(tmpdir(), "codex-deck-homes-"));
@@ -14,8 +15,12 @@ test("Codex home registry validates paths and resolves runtime fallback", async 
   const workHome = join(root, "work");
   const fallbackHome = join(root, "fallback");
   await mkdir(join(workHome, "codex-deck"), { recursive: true });
-  await mkdir(mainHome, { recursive: true });
+  await mkdir(join(mainHome, "codex-deck"), { recursive: true });
   await mkdir(fallbackHome, { recursive: true });
+  await writeFile(
+    join(mainHome, "codex-deck", "config.toml"),
+    '[proxy]\nhttp_proxy = "http://main-proxy:7890"\ndisabled_for_home = true\n',
+  );
   await writeFile(
     join(workHome, "codex-deck", "config.toml"),
     '[proxy]\nhttps_proxy = "http://work-proxy:7890"\n',
@@ -51,11 +56,19 @@ test("Codex home registry validates paths and resolves runtime fallback", async 
         { id: "noPath", available: false },
       ],
     );
-    assert.deepEqual(homes[1]?.proxy, {
+    // A home's proxy is its own [proxy] over Main settings' values; Main's
+    // opt-out is the main home's alone.
+    assert.deepEqual(readCodexHomeProxy(mainHome), {
+      httpProxy: "http://main-proxy:7890",
+      disabledForHome: true,
+    });
+    assert.deepEqual(readCodexHomeProxy(mainHome, homes[1]!.path), {
       httpProxy: "http://main-proxy:7890",
       httpsProxy: "http://work-proxy:7890",
     });
-    assert.deepEqual(homes[2]?.proxy, { httpProxy: "http://main-proxy:7890" });
+    assert.deepEqual(readCodexHomeProxy(mainHome, homes[2]!.path), {
+      httpProxy: "http://main-proxy:7890",
+    });
     assert.match(homes[3]?.unavailableReason ?? "", /another Codex home/i);
     assert.match(homes[4]?.unavailableReason ?? "", /does not exist/i);
     assert.match(homes[5]?.unavailableReason ?? "", /reserved/i);

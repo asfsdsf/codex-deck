@@ -47,7 +47,8 @@ export function registerLlmRoutes(
   app: Hono,
   codexHome: string,
   subscribeHoverSettings: SubscribeHoverSettings,
-  mainProxy?: CodexDeckProxyConfig,
+  /** Main settings' proxy as it is now, for providers left on it. */
+  mainProxy?: () => CodexDeckProxyConfig | undefined,
 ) {
   const store = new LlmConversations(codexHome, { mainProxy });
   const routes = new Hono();

@@ -2730,3 +2730,82 @@ test("app-server broadcasts native image lifecycle items to every subscriber", a
     await client.close();
   }
 });
+
+test("a proxy change restarts the app-server once no turn runs", async () => {
+  let proxy: { httpProxy?: string } | undefined = {
+    httpProxy: "http://old-proxy:7890",
+  };
+  const client = new __TEST_ONLY__.CodexAppServerClient({
+    proxy: () => proxy,
+  });
+  const methods: string[] = [];
+  let closeCount = 0;
+  let status = "active";
+  const internals = client as unknown as {
+    process: unknown;
+    connectedProxyKey: string | null;
+    close: () => Promise<void>;
+    request: (method: string) => Promise<unknown>;
+    reloadProxyIfChanged: () => Promise<void>;
+    proxyEnvironment: () => NodeJS.ProcessEnv;
+    appServerEnvironment: () => NodeJS.ProcessEnv;
+  };
+  internals.process = { stub: true };
+  internals.connectedProxyKey = JSON.stringify(internals.proxyEnvironment());
+  internals.close = async () => {
+    closeCount += 1;
+    internals.process = null;
+  };
+  internals.request = async (method) => {
+    methods.push(method);
+    if (method === "thread/loaded/list") return { data: ["thread-1"] };
+    if (method === "thread/read")
+      return { thread: { id: "thread-1", status: { type: status } } };
+    throw new Error(`unexpected method: ${method}`);
+  };
+
+  // Unchanged settings ask nothing.
+  await internals.reloadProxyIfChanged();
+  assert.deepEqual(methods, []);
+
+  // A new proxy waits for the running turn; the next call retries.
+  proxy = { httpProxy: "http://new-proxy:7890" };
+  assert.equal(
+    internals.appServerEnvironment().HTTP_PROXY,
+    "http://new-proxy:7890",
+  );
+  await internals.reloadProxyIfChanged();
+  assert.equal(closeCount, 0);
+  assert.deepEqual(methods, ["thread/loaded/list", "thread/read"]);
+
+  status = "idle";
+  await internals.reloadProxyIfChanged();
+  assert.equal(closeCount, 1);
+
+  await client.close();
+});
+
+test("a client given proxy variables in env keeps them", async () => {
+  const client = new __TEST_ONLY__.CodexAppServerClient({
+    env: { HTTP_PROXY: "http://fixed:7890" },
+  });
+  const internals = client as unknown as {
+    process: unknown;
+    connectedProxyKey: string | null;
+    close: () => Promise<void>;
+    reloadProxyIfChanged: () => Promise<void>;
+    appServerEnvironment: () => NodeJS.ProcessEnv;
+  };
+  let closed = false;
+  internals.process = { stub: true };
+  internals.connectedProxyKey = "{}";
+  internals.close = async () => {
+    closed = true;
+  };
+  await internals.reloadProxyIfChanged();
+  assert.equal(closed, false);
+  assert.equal(
+    internals.appServerEnvironment().HTTP_PROXY,
+    "http://fixed:7890",
+  );
+});

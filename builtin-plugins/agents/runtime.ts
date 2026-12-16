@@ -16,6 +16,8 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
+import type { CodexDeckProxyConfig } from "../../api/config";
+import { codexProxyEnvironment } from "../../api/codex-proxy";
 import { PluginError } from "../../api/plugins/errors";
 import type { ConversationMessage } from "../../api/storage";
 import { AcpConnection, AcpError } from "./acp-connection";
@@ -58,12 +60,18 @@ import {
   type AgentSessionSummary,
   type AgentSessionView,
   type AgentSessionsWatch,
+  type AgentLaunchSpec,
   type AgentsSettings,
   DEFAULT_AGENT_IDLE_MINUTES,
 } from "./types";
 
 export interface AgentsRuntimeOptions {
   settings: () => Promise<AgentsSettings>;
+  /**
+   * Main settings' proxy as it is now, for agent homes left on it. Read at
+   * each start; a change restarts those agents once no turn runs.
+   */
+  mainProxy?: () => CodexDeckProxyConfig | undefined;
   /** A sign-in method worked for an agent home: keep it for next time. */
   onAuthenticated?: (agentId: string, methodId: string) => Promise<void> | void;
   /** Codex Deck's version, sent in `initialize`. */
@@ -91,6 +99,45 @@ export interface AgentTurnEnd {
 }
 
 type AcpImage = { data: string; mimeType: string };
+
+/**
+ * The proxy variables an agent home starts with, over Codex Deck's own
+ * environment: Main settings' values (none when Main sets none, so the
+ * inherited ones stay; "No proxy for the main home" is the main Codex
+ * home's alone), the home's own proxy, or none at all. A variable the
+ * home's Environment sets, in either case, is left to it.
+ */
+export function agentProxyEnvironment(
+  spec: Pick<AgentLaunchSpec, "proxyMode" | "proxyUrl" | "env">,
+  mainProxy: CodexDeckProxyConfig | undefined,
+): NodeJS.ProcessEnv {
+  let proxyEnv: NodeJS.ProcessEnv;
+  if (spec.proxyMode === "off")
+    // spawn omits undefined values, so inherited proxies are dropped.
+    proxyEnv = {
+      HTTP_PROXY: undefined,
+      http_proxy: undefined,
+      HTTPS_PROXY: undefined,
+      https_proxy: undefined,
+      ALL_PROXY: undefined,
+      all_proxy: undefined,
+    };
+  else if (spec.proxyMode === "custom")
+    proxyEnv = codexProxyEnvironment({
+      httpProxy: spec.proxyUrl ?? undefined,
+      httpsProxy: spec.proxyUrl ?? undefined,
+    });
+  else
+    proxyEnv = codexProxyEnvironment({
+      httpProxy: mainProxy?.httpProxy,
+      httpsProxy: mainProxy?.httpsProxy,
+      noProxy: mainProxy?.noProxy,
+    });
+  const own = new Set(Object.keys(spec.env).map((name) => name.toUpperCase()));
+  return Object.fromEntries(
+    Object.entries(proxyEnv).filter(([name]) => !own.has(name.toUpperCase())),
+  );
+}
 
 const DEFAULT_IDLE_MS = DEFAULT_AGENT_IDLE_MINUTES * 60_000;
 // Listed sessions whose folder is remembered for the Files and Git panes.
@@ -779,7 +826,13 @@ export class AgentsRuntime {
       throw invalid(
         `${spec.command} is not installed (not found on PATH).${spec.install ? ` ${spec.install}` : ""}`,
       );
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: path, ...spec.env };
+    const proxyEnv = agentProxyEnvironment(spec, this.options.mainProxy?.());
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: path,
+      ...proxyEnv,
+      ...spec.env,
+    };
     if (spec.homeEnv && homePath) env[spec.homeEnv] = homePath;
     return {
       agentId,
@@ -794,6 +847,8 @@ export class AgentsRuntime {
         spec.env,
         spec.homeEnv,
         homePath,
+        // Undefined (dropped) variables still differ from none.
+        Object.entries(proxyEnv),
       ]),
       idleMs: this.idleLimit(spec.idleMinutes),
     };

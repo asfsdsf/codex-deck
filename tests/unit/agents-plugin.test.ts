@@ -12,7 +12,11 @@ import { after, before, describe, test } from "node:test";
 import { createTestHarness } from "../../api/plugins/testing";
 import type { ContentBlock, ConversationMessage } from "../../api/storage";
 import { AGENT_CATALOG } from "../../builtin-plugins/agents/catalog";
-import { AgentsRuntime } from "../../builtin-plugins/agents/runtime";
+import {
+  AgentsRuntime,
+  agentProxyEnvironment,
+} from "../../builtin-plugins/agents/runtime";
+import type { CodexDeckProxyConfig } from "../../api/config";
 import { agentsServer } from "../../builtin-plugins/agents/server";
 import { mergeMessages, mergeView } from "../../builtin-plugins/agents/store";
 import {
@@ -112,6 +116,122 @@ describe("Agents settings", () => {
           homes: [{ id: "x", type: "claude", path: "relative/path" }],
         }),
       /absolute path/,
+    );
+  });
+
+  test("an agent home keeps a proxy choice only when it is not Main settings'", () => {
+    const settings = parseAgentsSettings({
+      homes: [
+        { id: "a", type: "claude", proxyMode: "main", proxyUrl: "x:1" },
+        { id: "b", type: "claude", proxyMode: "off", proxyUrl: "x:1" },
+        {
+          id: "c",
+          type: "claude",
+          proxyMode: "custom",
+          proxyUrl: "127.0.0.1:7890",
+        },
+      ],
+    });
+    assert.deepEqual(
+      settings.homes.map(({ id, proxyMode, proxyUrl }) => [
+        id,
+        proxyMode,
+        proxyUrl,
+      ]),
+      [
+        ["a", undefined, undefined],
+        ["b", "off", undefined],
+        ["c", "custom", "http://127.0.0.1:7890"],
+      ],
+    );
+    assert.deepEqual(
+      agentLaunchSpecs(settings).map(({ proxyMode, proxyUrl }) => [
+        proxyMode,
+        proxyUrl,
+      ]),
+      [
+        ["main", null],
+        ["off", null],
+        ["custom", "http://127.0.0.1:7890"],
+      ],
+    );
+    assert.throws(
+      () =>
+        parseAgentsSettings({
+          homes: [
+            {
+              id: "d",
+              type: "claude",
+              proxyMode: "custom",
+              proxyUrl: "not a url",
+            },
+          ],
+        }),
+      /Enter a proxy URL/,
+    );
+    assert.throws(
+      () =>
+        parseAgentsSettings({
+          homes: [{ id: "e", type: "claude", proxyMode: "on" }],
+        }),
+      /the proxy is "main", "custom" or "off"/,
+    );
+  });
+
+  test("an agent's proxy variables come from its choice, its Environment winning", () => {
+    const main: CodexDeckProxyConfig = {
+      httpProxy: "http://main:1",
+      httpsProxy: "http://main:2",
+      noProxy: "localhost",
+      // The main Codex home's opt-out does not reach agent homes.
+      disabledForHome: true,
+    };
+    const spec = (
+      proxyMode: "main" | "custom" | "off",
+      env: Record<string, string> = {},
+    ) => ({
+      proxyMode,
+      proxyUrl: proxyMode === "custom" ? "http://own:3" : null,
+      env,
+    });
+    assert.deepEqual(agentProxyEnvironment(spec("main"), main), {
+      HTTP_PROXY: "http://main:1",
+      http_proxy: "http://main:1",
+      HTTPS_PROXY: "http://main:2",
+      https_proxy: "http://main:2",
+      NO_PROXY: "localhost",
+      no_proxy: "localhost",
+    });
+    // Main settings without a proxy leave Codex Deck's own variables.
+    assert.deepEqual(agentProxyEnvironment(spec("main"), undefined), {});
+    assert.deepEqual(agentProxyEnvironment(spec("custom"), main), {
+      HTTP_PROXY: "http://own:3",
+      http_proxy: "http://own:3",
+      HTTPS_PROXY: "http://own:3",
+      https_proxy: "http://own:3",
+    });
+    const none = agentProxyEnvironment(spec("off"), main);
+    assert.deepEqual(Object.keys(none).sort(), [
+      "ALL_PROXY",
+      "HTTPS_PROXY",
+      "HTTP_PROXY",
+      "all_proxy",
+      "http_proxy",
+      "https_proxy",
+    ]);
+    assert.ok(Object.values(none).every((value) => value === undefined));
+    // A variable the Environment sets, in either case, is its own.
+    assert.deepEqual(
+      agentProxyEnvironment(
+        spec("main", { https_proxy: "http://env:4" }),
+        main,
+      ),
+      {
+        HTTP_PROXY: "http://main:1",
+        http_proxy: "http://main:1",
+        NO_PROXY: "localhost",
+        no_proxy: "localhost",
+      },
     );
   });
 
@@ -605,6 +725,63 @@ describe("Agents runtime with a mock ACP agent", () => {
     own = { homes: [home("default"), home("longer"), home("never", 0)] };
     await waitFor(() => state("longer") === "down");
     assert.equal(state("never"), "up");
+    runtime.dispose();
+  });
+
+  test("agents start with their proxy and follow a change to Main settings' proxy", async () => {
+    const envFile = (id: string) => join(root, `${id}-env.json`);
+    const home = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      label: id,
+      type: "custom",
+      path: "",
+      env: { MOCK_ACP_ENV_FILE: envFile(id) },
+      command: process.execPath,
+      args: [MOCK_AGENT],
+      homeEnv: "",
+      ...extra,
+    });
+    const own = parseAgentsSettings({
+      homes: [
+        home("on-main"),
+        home("own-proxy", { proxyMode: "custom", proxyUrl: "127.0.0.1:9" }),
+        home("no-proxy", { proxyMode: "off" }),
+      ],
+    });
+    let mainProxy: CodexDeckProxyConfig | undefined = {
+      httpsProxy: "http://main:1",
+    };
+    const runtime = new AgentsRuntime({
+      settings: async () => own,
+      mainProxy: () => mainProxy,
+      clientVersion: "test",
+      startTimeoutMs: 15_000,
+    });
+    runtimes.push(runtime);
+    const started = (id: string) =>
+      JSON.parse(readFileSync(envFile(id), "utf8")) as {
+        pid: number;
+        HTTPS_PROXY: string | null;
+        ALL_PROXY: string | null;
+      };
+    await Promise.all(
+      ["on-main", "own-proxy", "no-proxy"].map((id) => runtime.connect(id)),
+    );
+    assert.equal(started("on-main").HTTPS_PROXY, "http://main:1");
+    assert.equal(started("own-proxy").HTTPS_PROXY, "http://127.0.0.1:9");
+    assert.equal(started("no-proxy").HTTPS_PROXY, null);
+    const before = started("on-main").pid;
+    const ownPid = started("own-proxy").pid;
+
+    // A saved change restarts the agents left on Main settings only.
+    mainProxy = { httpsProxy: "http://main:2" };
+    await runtime.settingsChanged();
+    assert.equal(runtime.runStatus("on-main").state, "down");
+    assert.equal(runtime.runStatus("own-proxy").state, "up");
+    await runtime.connect("on-main");
+    assert.equal(started("on-main").HTTPS_PROXY, "http://main:2");
+    assert.notEqual(started("on-main").pid, before);
+    assert.equal(started("own-proxy").pid, ownPid);
     runtime.dispose();
   });
 

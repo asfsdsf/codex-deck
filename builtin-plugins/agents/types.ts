@@ -12,6 +12,12 @@ import type {
   CodexHomeDescriptor,
   ConversationMessage,
 } from "../../api/storage";
+import {
+  normalizeProxyUrl,
+  PROXY_MODES,
+  PROXY_URL_HINT,
+  type ProxyMode,
+} from "../../api/proxy-url";
 import { AGENT_CATALOG, catalogEntry } from "./catalog";
 
 export const AGENTS_PLUGIN_ID = "codex-deck.agents";
@@ -61,6 +67,14 @@ export interface AgentHomeSetting {
    * `DEFAULT_AGENT_IDLE_MINUTES`.
    */
   idleMinutes?: number;
+  /**
+   * The proxy the agent starts with: Main settings' (the default; saved
+   * unset), the home's own (`proxyUrl`), or none. The home's environment
+   * variables win over it.
+   */
+  proxyMode?: ProxyMode;
+  /** The home's own proxy URL, kept only when `proxyMode` is "custom". */
+  proxyUrl?: string;
 }
 
 export interface AgentsSettings {
@@ -402,6 +416,23 @@ function parseHomeEnv(value: unknown, what: string): string {
   return name;
 }
 
+/** The proxy fields to keep: none for "main", the default. */
+function parseProxy(
+  value: Record<string, unknown>,
+  label: string,
+): Pick<AgentHomeSetting, "proxyMode" | "proxyUrl"> {
+  const mode = value.proxyMode ?? "main";
+  if (!PROXY_MODES.includes(mode as ProxyMode))
+    fail(`${label}: the proxy is "main", "custom" or "off".`);
+  if (mode === "main") return {};
+  if (mode === "off") return { proxyMode: "off" };
+  const proxyUrl = normalizeProxyUrl(
+    typeof value.proxyUrl === "string" ? value.proxyUrl : "",
+  );
+  if (!proxyUrl) fail(`${label}: ${PROXY_URL_HINT}`);
+  return { proxyMode: "custom", proxyUrl };
+}
+
 function parseIdleMinutes(value: unknown, label: string): number | undefined {
   if (value === undefined || value === null) return undefined;
   if (
@@ -469,6 +500,7 @@ export function parseAgentsSettings(input: unknown): AgentsSettings {
       homeEnv: custom ? homeEnv : "",
       ...(authMethod ? { authMethod } : {}),
       ...(idleMinutes !== undefined ? { idleMinutes } : {}),
+      ...parseProxy(value, label),
     };
   });
   return { homes };
@@ -491,6 +523,9 @@ export interface AgentLaunchSpec {
   authMethod: string | null;
   /** The home's idle time; null when it sets none (the default applies). */
   idleMinutes: number | null;
+  proxyMode: ProxyMode;
+  /** The home's own proxy ("custom"); null otherwise. */
+  proxyUrl: string | null;
 }
 
 /** Every agent home with its type's command filled in. */
@@ -514,6 +549,8 @@ export function agentLaunchSpecs(settings: AgentsSettings): AgentLaunchSpec[] {
       install: entry?.install ?? null,
       authMethod: home.authMethod || null,
       idleMinutes: home.idleMinutes ?? null,
+      proxyMode: home.proxyMode ?? "main",
+      proxyUrl: home.proxyMode === "custom" ? (home.proxyUrl ?? null) : null,
     };
   });
 }

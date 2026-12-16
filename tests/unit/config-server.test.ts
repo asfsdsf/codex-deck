@@ -281,8 +281,9 @@ test("config routes save the main home file and apply runtime settings", async (
     assert.deepEqual(applied.appliedKeys, [
       "translation_command",
       "codex_homes",
+      "proxy",
     ]);
-    assert.deepEqual(applied.restartRequiredKeys, ["proxy"]);
+    assert.deepEqual(applied.restartRequiredKeys, []);
     assert.deepEqual(
       applied.homes
         // Agents (the Agents built-in) depend on what is installed here.
@@ -364,18 +365,14 @@ test("config routes save the main home file and apply runtime settings", async (
   }
 });
 
-test("proxy edits wait for restart across the main and additional runtimes", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "codex-deck-proxy-restart-"));
+test("proxy edits apply without restarting the main or additional runtimes", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-proxy-live-"));
   const mainHome = join(root, "main");
   const workHome = join(root, "work");
   await mkdir(join(mainHome, "codex-deck"), { recursive: true });
   await mkdir(join(workHome, "codex-deck"), { recursive: true });
-  const proxy = { httpProxy: "http://startup-proxy:7890" };
-  const config = {
-    proxy,
-    codexHomes: { work: { path: workHome, label: "Work" } },
-  };
-  const content = `[proxy]\nhttp_proxy = "${proxy.httpProxy}"\n[codex_homes.work]\npath = ${JSON.stringify(workHome)}\nlabel = "Work"\n`;
+  const config = { codexHomes: { work: { path: workHome, label: "Work" } } };
+  const content = `[proxy]\nhttp_proxy = "http://startup-proxy:7890"\n[codex_homes.work]\npath = ${JSON.stringify(workHome)}\nlabel = "Work"\n`;
   await writeFile(join(mainHome, "codex-deck", "config.toml"), content);
   await writeFile(
     join(workHome, "codex-deck", "config.toml"),
@@ -388,18 +385,19 @@ test("proxy edits wait for restart across the main and additional runtimes", asy
     process.on("message", (message) => {
       if (message.type !== "codex-home-runtime-request") return;
       process.send({ type: "codex-home-runtime-response-start", requestId: message.requestId, status: 200, statusText: "OK", headers: [], hasBody: true });
-      process.send({ type: "codex-home-runtime-response-chunk", requestId: message.requestId, chunkBase64: Buffer.from(JSON.stringify({ pid: process.pid, proxy: JSON.parse(process.env.CODEXDECK_RUNTIME_PROXY_CONFIG) })).toString("base64") });
+      process.send({ type: "codex-home-runtime-response-chunk", requestId: message.requestId, chunkBase64: Buffer.from(JSON.stringify({ pid: process.pid })).toString("base64") });
       process.send({ type: "codex-home-runtime-response-end", requestId: message.requestId });
     });
     process.send({ type: "codex-home-runtime-ready" });
   `,
   );
+  // The environment a new app-server of the main home would start with.
   const mainEnvironments: NodeJS.ProcessEnv[] = [];
   t.mock.method(
     APP_SERVER_TEST_ONLY.CodexAppServerClient.prototype,
     "listModels",
-    async function (this: { env: NodeJS.ProcessEnv }) {
-      mainEnvironments.push({ ...this.env });
+    async function (this: { appServerEnvironment(): NodeJS.ProcessEnv }) {
+      mainEnvironments.push(this.appServerEnvironment());
       return [];
     },
   );
@@ -407,7 +405,6 @@ test("proxy edits wait for restart across the main and additional runtimes", asy
     port: 0,
     codexDir: mainHome,
     open: false,
-    proxy,
     runtimeEntryPath: entryPath,
     additionalCodexHomes: buildCodexHomeRegistry({
       mainCodexHome: mainHome,
@@ -416,8 +413,8 @@ test("proxy edits wait for restart across the main and additional runtimes", asy
   });
   const readWork = async () =>
     (await server.app.request("/api/projects?codexHome=work")).json();
-  const save = async (nextContent: string, revision: string) => {
-    const response = await server.app.request("/api/codex-deck/config", {
+  const save = async (path: string, nextContent: string, revision: string) => {
+    const response = await server.app.request(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: nextContent, revision }),
@@ -430,33 +427,40 @@ test("proxy edits wait for restart across the main and additional runtimes", asy
       await server.app.request("/api/codex-deck/config")
     ).json()) as CodexDeckConfigFileResponse;
     assert.equal((await server.app.request("/api/codex/models")).status, 200);
+    assert.equal(mainEnvironments[0]?.HTTP_PROXY, "http://startup-proxy:7890");
     const work = await readWork();
-    assert.deepEqual(work.proxy, {
-      ...proxy,
-      httpsProxy: "http://work-proxy:7890",
-    });
-    const edited = content.replace("startup-proxy", "saved-proxy");
-    const saved = await save(edited, initial.revision);
-    assert.deepEqual(saved.appliedKeys, []);
-    assert.deepEqual(saved.restartRequiredKeys, ["proxy"]);
-    assert.deepEqual(await readWork(), work);
-    await server.app.request("/api/codex/models");
-    assert.deepEqual(mainEnvironments[1], mainEnvironments[0]);
-    assert.equal(mainEnvironments[1].HTTP_PROXY, proxy.httpProxy);
 
-    // A later live catalog edit must not activate a pending proxy edit.
-    const renamedContent = edited.replace(
-      'label = "Work"',
-      'label = "Renamed"',
+    const edited = content.replace("startup-proxy", "saved-proxy");
+    const saved = await save(
+      "/api/codex-deck/config",
+      edited,
+      initial.revision,
     );
-    const renamed = await save(renamedContent, saved.revision);
-    assert.deepEqual(renamed.appliedKeys, ["codex_homes"]);
+    assert.deepEqual(saved.appliedKeys, ["proxy"]);
+    assert.deepEqual(saved.restartRequiredKeys, []);
+    await server.app.request("/api/codex/models");
+    assert.equal(mainEnvironments[1]?.HTTP_PROXY, "http://saved-proxy:7890");
+    // The work runtime keeps running; it reads its proxy on each use.
+    assert.deepEqual(await readWork(), work);
+
+    // A home's own [proxy] applies the same way.
+    const homeFile = (await (
+      await server.app.request("/api/codex-deck/config/homes/work")
+    ).json()) as CodexHomeConfigFileResponse;
+    const homeSaved = (await save(
+      "/api/codex-deck/config/homes/work",
+      "[proxy]\ndisabled_for_home = true\n",
+      homeFile.revision,
+    )) as unknown as CodexHomeConfigWriteResponse;
+    assert.deepEqual(homeSaved.appliedKeys, ["proxy"]);
+    assert.deepEqual(homeSaved.restartRequiredKeys, []);
     assert.deepEqual(await readWork(), work);
 
     // Runtimes read translation_command on each use: no restart.
     const translated = await save(
-      `translation_command = "printf main"\n${renamedContent}`,
-      renamed.revision,
+      "/api/codex-deck/config",
+      `translation_command = "printf main"\n${edited}`,
+      saved.revision,
     );
     assert.deepEqual(translated.appliedKeys, ["translation_command"]);
     assert.deepEqual(await readWork(), work);

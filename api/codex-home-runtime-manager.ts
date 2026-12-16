@@ -2,13 +2,11 @@ import { fork, type ChildProcess } from "node:child_process";
 import { access, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ResolvedCodexHome } from "./codex-home-registry";
-import { equalCodexProxyConfig } from "./codex-proxy";
 import { PLUGIN_MANIFEST_FILE } from "./plugins/manifest";
 import { globalPluginDeckDir } from "./plugins/paths";
 import {
   CODEX_HOME_RUNTIME_CHILD_ENV,
   CODEX_HOME_RUNTIME_MAIN_HOME_ENV,
-  CODEX_HOME_RUNTIME_PROXY_ENV,
   isCodexHomeRuntimeChildMessage,
   type CodexHomeRuntimeAbortMessage,
   type CodexHomeRuntimeParentMessage,
@@ -21,7 +19,6 @@ import {
 export {
   CODEX_HOME_RUNTIME_CHILD_ENV,
   CODEX_HOME_RUNTIME_MAIN_HOME_ENV,
-  CODEX_HOME_RUNTIME_PROXY_ENV,
 } from "./codex-home-runtime-ipc";
 
 interface PendingRuntimeRequest {
@@ -235,8 +232,7 @@ export class CodexHomeRuntimeManager {
       if (
         !next ||
         current.path !== next.path ||
-        current.available !== next.available ||
-        !equalCodexProxyConfig(current.proxy, next.proxy)
+        current.available !== next.available
       ) {
         changedHomeIds.add(homeId);
       }
@@ -608,7 +604,6 @@ export class CodexHomeRuntimeManager {
         ...process.env,
         CODEX_HOME: home.path,
         [CODEX_HOME_RUNTIME_CHILD_ENV]: "1",
-        [CODEX_HOME_RUNTIME_PROXY_ENV]: JSON.stringify(home.proxy ?? {}),
       };
       if (this.mainCodexHome) {
         env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV] = this.mainCodexHome;

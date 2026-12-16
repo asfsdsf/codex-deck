@@ -12,6 +12,7 @@ import {
   providerHttpRequest,
 } from "../../api/llm-conversations";
 import { readChatCompletion } from "../../api/llm-completion";
+import type { CodexDeckProxyConfig } from "../../api/config";
 import { createTempCodexDir } from "./test-utils";
 
 test("chat completions keep visible thinking separate from the answer", async () => {
@@ -522,13 +523,12 @@ test("each chat provider reaches its server through its own proxy setting", asyn
     serve("upstream"),
   ]);
   t.after(cleanup);
-  const store = new LlmConversations(rootDir, {
-    // The main Codex home's opt-out leaves the shared proxy available.
-    mainProxy: {
-      httpProxy: `http://127.0.0.1:${mainPort}`,
-      disabledForHome: true,
-    },
-  });
+  // The main Codex home's opt-out leaves the shared proxy available.
+  let mainProxy: CodexDeckProxyConfig = {
+    httpProxy: `http://127.0.0.1:${mainPort}`,
+    disabledForHome: true,
+  };
+  const store = new LlmConversations(rootDir, { mainProxy: () => mainProxy });
   const unreachable = "http://provider.invalid/v1";
   const base = { label: "Provider", model: "test-model", url: unreachable };
   const viaMain = await store.addProvider(base);
@@ -602,6 +602,15 @@ test("each chat provider reaches its server through its own proxy setting", asyn
       ...[...paths, "/chat/completions"].map((path) => `upstream /v1${path}`),
     ].sort(),
   );
+
+  // A change to Main settings' proxy applies from the next request.
+  mainProxy = { httpProxy: `http://127.0.0.1:${upstreamPort}` };
+  seen.length = 0;
+  assert.deepEqual(
+    (await store.listModels(viaMain.id.slice(4))).map((model) => model.id),
+    ["upstream-model"],
+  );
+  assert.deepEqual(seen, [`upstream ${unreachable}/models`]);
 
   const customId = viaCustom.id.slice(4);
   const custom = await store.settings(customId);

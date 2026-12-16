@@ -18,7 +18,6 @@ import {
 import {
   CODEX_HOME_RUNTIME_CHILD_ENV,
   CODEX_HOME_RUNTIME_MAIN_HOME_ENV,
-  CODEX_HOME_RUNTIME_PROXY_ENV,
 } from "./codex-home-runtime-manager";
 import { startCodexHomeRuntimeWorker } from "./codex-home-runtime-worker";
 import { buildCodexHomeRegistry } from "./codex-home-registry";
@@ -253,11 +252,6 @@ const server = createServer({
   remotePinnedOpaqueServerPublicKey: isRuntimeChild
     ? undefined
     : opts.remotePinnedOpaqueServerKey,
-  proxy: isRuntimeChild
-    ? JSON.parse(process.env[CODEX_HOME_RUNTIME_PROXY_ENV] || "{}")
-    : opts.proxy,
-  // A runtime child reads the main config too, so this is Main settings'.
-  mainProxy: opts.proxy,
 });
 
 // A runtime child gets the same grace period its parent waits before sending

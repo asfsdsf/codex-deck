@@ -17,6 +17,7 @@ import {
   loadCodexDeckStartupConfig,
   parseConfigToml,
   readCodexDeckHomeConfigFile,
+  readCodexHomeProxy,
   resolveCodexDeckRuntimeConfig,
   resolveCodexDeckOptions,
   resolveMainCodexHome,
@@ -454,6 +455,45 @@ test("disabling a proxy is local to the home whose file sets it", () => {
     parseConfigToml('[proxy]\ndisabled_for_home = "true"').proxy,
     undefined,
   );
+});
+
+test("readCodexHomeProxy follows edits to the config files", async () => {
+  const mainHome = makeTempDir();
+  const workHome = makeTempDir();
+  assert.equal(readCodexHomeProxy(mainHome), undefined);
+  await writeCodexDeckHomeConfigFile(
+    mainHome,
+    '[proxy]\nhttp_proxy = "http://first:7890"\n',
+  );
+  assert.deepEqual(readCodexHomeProxy(mainHome), {
+    httpProxy: "http://first:7890",
+  });
+  assert.deepEqual(readCodexHomeProxy(mainHome, workHome), {
+    httpProxy: "http://first:7890",
+  });
+  // A save replaces the file; the next read sees it without a restart.
+  await writeCodexDeckHomeConfigFile(
+    mainHome,
+    '[proxy]\nhttp_proxy = "http://second:7890"\n',
+  );
+  await writeCodexDeckHomeConfigFile(
+    workHome,
+    "[proxy]\ndisabled_for_home = true\n",
+  );
+  assert.deepEqual(readCodexHomeProxy(mainHome), {
+    httpProxy: "http://second:7890",
+  });
+  assert.deepEqual(readCodexHomeProxy(mainHome, workHome), {
+    disabledForHome: true,
+  });
+  // An edit in place (same inode) is seen too.
+  const mainPath = join(mainHome, "codex-deck", "config.toml");
+  writeFileSync(mainPath, '[proxy]\nhttps_proxy = "http://third:7890"\n');
+  assert.deepEqual(readCodexHomeProxy(mainHome), {
+    httpsProxy: "http://third:7890",
+  });
+  writeFileSync(mainPath, "");
+  assert.equal(readCodexHomeProxy(mainHome), undefined);
 });
 
 test("resolveCodexDeckOptions applies built-in defaults", () => {
