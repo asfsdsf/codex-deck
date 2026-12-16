@@ -5037,17 +5037,33 @@ export default function CodexDeckApp() {
     [workflows],
   );
 
-  useEffect(() => {
-    if (sessionIds.length === 0) {
-      setThreadNameOverrides({});
+  const sessionIdsRef = useRef(sessionIds);
+  sessionIdsRef.current = sessionIds;
+  // One summaries request at a time per home: a long list arrives in pages,
+  // and each page would otherwise ask again for every thread so far. A change
+  // during a request asks once more, with the ids current by then.
+  const threadSummariesFetchRef = useRef({
+    token: 0,
+    generation: -1,
+    inFlight: false,
+    again: false,
+  });
+  const fetchThreadSummaries = useCallback(() => {
+    const state = threadSummariesFetchRef.current;
+    const generation = codexHomeGenerationRef.current;
+    if (state.inFlight && state.generation === generation) {
+      state.again = true;
       return;
     }
-
-    let cancelled = false;
-    const generation = codexHomeGenerationRef.current;
-    getCodexThreadSummaries({ threadIds: sessionIds })
+    const threadIds = sessionIdsRef.current;
+    if (threadIds.length === 0) return;
+    const token = ++state.token;
+    state.generation = generation;
+    state.inFlight = true;
+    state.again = false;
+    getCodexThreadSummaries({ threadIds })
       .then((payload) => {
-        if (cancelled || codexHomeGenerationRef.current !== generation) {
+        if (codexHomeGenerationRef.current !== generation) {
           return;
         }
 
@@ -5070,7 +5086,7 @@ export default function CodexDeckApp() {
 
         setThreadNameOverrides((current) => {
           const next: Record<string, string> = {};
-          for (const id of sessionIds) {
+          for (const id of sessionIdsRef.current) {
             const name = namesById.get(id) ?? current[id];
             if (name) {
               next[id] = name;
@@ -5081,12 +5097,21 @@ export default function CodexDeckApp() {
       })
       .catch(() => {
         // Ignore summary refresh failures; session list still works without names.
+      })
+      .finally(() => {
+        if (state.token !== token) return;
+        state.inFlight = false;
+        if (state.again) fetchThreadSummaries();
       });
+  }, []);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionIdsKey]);
+  useEffect(() => {
+    if (sessionIds.length === 0) {
+      setThreadNameOverrides({});
+      return;
+    }
+    fetchThreadSummaries();
+  }, [sessionIdsKey, fetchThreadSummaries]);
 
   useEffect(() => {
     if (sessionIdsKey.length === 0 || workflows.length === 0) {

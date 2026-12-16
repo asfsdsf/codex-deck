@@ -721,3 +721,51 @@ test("after a home switch, lists another subscriber's connection received reach 
     restoreEventSource();
   }
 });
+
+test("a shared stream that stalls after its first heartbeat is reopened without an error", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const restoreEventSource = installMockEventSource();
+  const transport = createLocalTransport();
+  let errors = 0;
+  const lists: string[][] = [];
+  const unsubscribe = transport.subscribeSessionsStream({
+    onSessions: (sessions) => lists.push(sessions.map((session) => session.id)),
+    onSessionsUpdate: () => {},
+    onSessionsRemoved: () => {},
+    onError: () => {
+      errors++;
+    },
+  });
+  try {
+    const first = MockEventSource.instances[0]!;
+    // Not watched before its first heartbeat: an older server sends the
+    // whole list first, which may take long on a slow connection.
+    t.mock.timers.tick(120_000);
+    assert.equal(MockEventSource.instances.length, 1);
+
+    first.emit("heartbeat", { timestamp: 0 });
+    first.emit("sessions", [sessionNamed("a", 1)]);
+    // Pages and heartbeats keep it open.
+    t.mock.timers.tick(40_000);
+    first.emit("sessionsUpdate", [sessionNamed("b", 2)]);
+    t.mock.timers.tick(40_000);
+    first.emit("heartbeat", { timestamp: 1 });
+    t.mock.timers.tick(44_000);
+    assert.equal(MockEventSource.instances.length, 1);
+    assert.equal(first.closed, false);
+
+    // Silent for the stale period: a fresh connection, not an error.
+    t.mock.timers.tick(1_000);
+    assert.equal(first.closed, true);
+    assert.equal(MockEventSource.instances.length, 2);
+    assert.equal(errors, 0);
+    const second = MockEventSource.instances[1]!;
+    assert.equal(second.url, "/api/sessions/stream?pluginsSince=");
+    second.emit("sessions", [sessionNamed("a", 3)]);
+    assert.deepEqual(lists, [["a"], ["a"]]);
+  } finally {
+    unsubscribe();
+    t.mock.timers.tick(1_000);
+    restoreEventSource();
+  }
+});

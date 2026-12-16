@@ -39,6 +39,7 @@ import {
 } from "../../builtin-plugins/panes/routes";
 import { subscribeLocalConversation } from "./local-conversation";
 import type { ConversationHoverSettings } from "../../api/conversation-hover-settings";
+import { SESSIONS_STREAM_STALE_MS } from "../../api/sessions-stream";
 import {
   PLUGIN_API_BASE,
   PLUGIN_SSE_EVENT,
@@ -59,6 +60,23 @@ interface PluginEventsSubscriber {
  * connection, and the session list it may still be downloading.
  */
 const SHARED_STREAM_IDLE_CLOSE_MS = 1_000;
+
+/** Events of the shared stream that show its connection is alive. */
+const SHARED_STREAM_EVENTS = [
+  "heartbeat",
+  "sessions",
+  "sessionsUpdate",
+  "sessionsRemoved",
+  "skillsChanged",
+  "diffGuides",
+  "hoverSettings",
+  "codexAppServerEvent",
+  "terminals",
+  "workflows",
+  "workflowsUpdate",
+  "workflowsRemoved",
+  PLUGIN_SSE_EVENT,
+] as const;
 
 /**
  * The earliest of several `epoch:seq` cursors, so every subscriber of one
@@ -286,6 +304,11 @@ export function createLocalTransport(): WebTransport {
     // Keep a single local EventSource for global realtime state so two visible
     // pages do not exhaust the browser's per-origin connection budget.
     unsubscribeSharedRealtimeStream = createReconnectingEventSource({
+      liveness: {
+        armEvent: "heartbeat",
+        events: SHARED_STREAM_EVENTS,
+        staleAfterMs: SESSIONS_STREAM_STALE_MS,
+      },
       // Plugin events resume from the subscribers' cursor on every reconnect.
       createUrl: () => {
         const since = pluginSinceFor(homeId);

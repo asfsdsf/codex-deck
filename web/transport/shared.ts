@@ -12,6 +12,17 @@ interface ReconnectingEventSourceOptions {
   onDisconnect?: () => void;
   baseDelayMs?: number;
   maxDelayMs?: number;
+  /**
+   * Reopen a connection that delivered none of `events` for `staleAfterMs`:
+   * on a lossy network a connection can stall or die without an error. The
+   * watch starts at the connection's first `armEvent`, so a server that
+   * never sends it early is not cut off in the middle of a long first event.
+   */
+  liveness?: {
+    armEvent: string;
+    events: readonly string[];
+    staleAfterMs: number;
+  };
 }
 
 export interface WakeablePollingSubscription {
@@ -168,6 +179,9 @@ export function createReconnectingEventSource(
   let retryCount = 0;
   let eventSource: EventSource | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // The open connection's liveness, watched once it sent `armEvent`.
+  let lastActivityAt = 0;
+  let staleTimer: ReturnType<typeof setTimeout> | null = null;
 
   const clearTimer = () => {
     if (timer !== null) {
@@ -177,6 +191,10 @@ export function createReconnectingEventSource(
   };
 
   const closeEventSource = () => {
+    if (staleTimer !== null) {
+      clearTimeout(staleTimer);
+      staleTimer = null;
+    }
     if (eventSource) {
       eventSource.close();
       eventSource = null;
@@ -194,6 +212,23 @@ export function createReconnectingEventSource(
     }, delay);
   };
 
+  /** Reopen the connection unless it delivers an event within `ms`. */
+  const watchForStall = (ms: number, staleAfterMs: number) => {
+    staleTimer = setTimeout(() => {
+      staleTimer = null;
+      if (cancelled || !eventSource) return;
+      const idleMs = Date.now() - lastActivityAt;
+      if (idleMs < staleAfterMs) {
+        watchForStall(staleAfterMs - idleMs, staleAfterMs);
+        return;
+      }
+      // A fresh connection, not an error: the subscribers keep what they
+      // have and the server sends its lists again.
+      retryCount = 0;
+      connect();
+    }, ms);
+  };
+
   const connect = () => {
     if (cancelled) {
       return;
@@ -204,10 +239,25 @@ export function createReconnectingEventSource(
 
     const current = new EventSource(options.createUrl());
     eventSource = current;
+    lastActivityAt = Date.now();
     current.onopen = () => {
       retryCount = 0;
+      lastActivityAt = Date.now();
       options.onOpen?.();
     };
+    const liveness = options.liveness;
+    if (liveness) {
+      const markAlive = () => {
+        if (eventSource !== current) return;
+        lastActivityAt = Date.now();
+      };
+      current.addEventListener(liveness.armEvent, () => {
+        if (eventSource === current && staleTimer === null)
+          watchForStall(liveness.staleAfterMs, liveness.staleAfterMs);
+      });
+      for (const name of new Set([liveness.armEvent, ...liveness.events]))
+        current.addEventListener(name, markAlive);
+    }
     options.configure(current);
     current.onerror = () => {
       if (cancelled) {

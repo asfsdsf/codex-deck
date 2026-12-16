@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -797,6 +798,85 @@ test("sessions stream carries sessions, terminals, and workflows snapshots", asy
     assert.deepEqual(workflows, []);
   } finally {
     setLocalTerminalManagerForTests(null);
+    await server.stop();
+    await cleanup();
+  }
+});
+
+test("sessions stream sends a heartbeat first, then a long list in pages, newest first", async () => {
+  const { rootDir, sessionsDir, cleanup } = await createTempCodexDir(
+    "server-paged-stream",
+  );
+  const server = createServer({ port: 13192, codexDir: rootDir, open: false });
+  const count = 350;
+  const base = Date.parse("2026-06-01T00:00:00.000Z");
+  const idAt = (index: number) =>
+    `12345678-1234-1234-1234-${String(index).padStart(12, "0")}`;
+  try {
+    for (let index = 0; index < count; index++) {
+      const at = base + index * 60_000;
+      await writeSessionFile(sessionsDir, `${idAt(index)}.jsonl`, [
+        sessionMetaLine(idAt(index), "/repo/app", at),
+        responseItemMessageLine(
+          "user",
+          `task ${index}`,
+          new Date(at).toISOString(),
+        ),
+      ]);
+    }
+    await loadStorage();
+
+    const response = await server.app.request("/api/sessions/stream");
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    const events: Array<{ event: string; data: string }> = [];
+    let buffer = "";
+    // The oldest session comes in the last page.
+    let sawOldest = false;
+    const deadline = Date.now() + 10_000;
+    while (!sawOldest && Date.now() < deadline) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let split = buffer.indexOf("\n\n");
+      while (split >= 0) {
+        const raw = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        const event = /^event: ?(.*)$/m.exec(raw)?.[1] ?? "message";
+        const data = raw
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        events.push({ event, data });
+        if (event === "sessionsUpdate" && data.includes(idAt(0)))
+          sawOldest = true;
+        split = buffer.indexOf("\n\n");
+      }
+    }
+    await reader.cancel();
+
+    assert.equal(events[0]?.event, "heartbeat");
+    const newestFirst = Array.from({ length: count }, (_, index) =>
+      idAt(count - 1 - index),
+    );
+    const idsOf = (data: string) =>
+      (JSON.parse(data) as Array<{ id: string }>).map((session) => session.id);
+    const sessionsEvents = events.filter((event) => event.event === "sessions");
+    assert.equal(sessionsEvents.length, 1);
+    assert.deepEqual(idsOf(sessionsEvents[0]!.data), newestFirst.slice(0, 100));
+    // The rest follows the small lists in pages (live updates may come too).
+    const updateIndex = (ids: string[]) =>
+      events.findIndex(
+        (event) =>
+          event.event === "sessionsUpdate" &&
+          isDeepStrictEqual(idsOf(event.data), ids),
+      );
+    const second = updateIndex(newestFirst.slice(100, 300));
+    const third = updateIndex(newestFirst.slice(300));
+    const workflows = events.findIndex((event) => event.event === "workflows");
+    assert.ok(workflows >= 0 && second > workflows && third > second);
+  } finally {
     await server.stop();
     await cleanup();
   }

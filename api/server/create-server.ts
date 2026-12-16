@@ -176,6 +176,11 @@ import {
   SessionSearchCommandUnavailableError,
 } from "../session-content-search";
 import {
+  SESSIONS_STREAM_FIRST_PAGE_SIZE,
+  SESSIONS_STREAM_HEARTBEAT_MS,
+  SESSIONS_STREAM_PAGE_SIZE,
+} from "../sessions-stream";
+import {
   initWatcher,
   startWatcher,
   stopWatcher,
@@ -3499,16 +3504,50 @@ export function createServer(options: ServerOptions) {
       stream.onAbort(cleanup);
       c.req.raw.signal.addEventListener("abort", cleanup, { once: true });
 
+      // From the start, so a browser knows the connection works (and watches
+      // it for stalls) while the session list is still being read and sent.
+      const heartbeats = (async () => {
+        while (isConnected) {
+          await stream.writeSSE({
+            event: "heartbeat",
+            data: JSON.stringify({ timestamp: Date.now() }),
+          });
+          await waitForAbortableTimeout(
+            SESSIONS_STREAM_HEARTBEAT_MS,
+            disconnectController.signal,
+          );
+        }
+      })().catch(cleanup);
+
       try {
         const sessions = await getSessions();
         for (const s of sessions) {
           knownSessions.set(s.id, JSON.stringify(s));
         }
+        // A long list goes out in pages, the newest sessions first, so a
+        // slow or lossy connection shows the top of the list early and keeps
+        // delivering events. Later pages are taken from `knownSessions`, so a
+        // session updated meanwhile is not sent older than its update.
+        const pageIds = sessions
+          .map((session) => ({
+            id: session.id,
+            at: session.lastUserMessageAt ?? session.timestamp,
+          }))
+          .sort((left, right) => right.at - left.at)
+          .map((entry) => entry.id);
+        const writeSessionsPage = (event: string, ids: string[]) => {
+          const page: string[] = [];
+          for (const id of ids) {
+            const json = knownSessions.get(id);
+            if (json !== undefined) page.push(json);
+          }
+          return stream.writeSSE({ event, data: `[${page.join(",")}]` });
+        };
 
-        await stream.writeSSE({
-          event: "sessions",
-          data: JSON.stringify(sessions),
-        });
+        await writeSessionsPage(
+          "sessions",
+          pageIds.slice(0, SESSIONS_STREAM_FIRST_PAGE_SIZE),
+        );
         if (pluginsSince !== undefined && isConnected) {
           // Replay from the page's cursor, then follow without a gap: the
           // watcher starts from the replayed batch's cursor.
@@ -3540,14 +3579,17 @@ export function createServer(options: ServerOptions) {
         });
         await writeTerminals();
         await writeWorkflows();
-
-        while (isConnected) {
-          await stream.writeSSE({
-            event: "heartbeat",
-            data: JSON.stringify({ timestamp: Date.now() }),
-          });
-          await waitForAbortableTimeout(30000, disconnectController.signal);
+        for (
+          let start = SESSIONS_STREAM_FIRST_PAGE_SIZE;
+          start < pageIds.length && isConnected;
+          start += SESSIONS_STREAM_PAGE_SIZE
+        ) {
+          await writeSessionsPage(
+            "sessionsUpdate",
+            pageIds.slice(start, start + SESSIONS_STREAM_PAGE_SIZE),
+          );
         }
+        await heartbeats;
       } catch {
         // Connection closed
       } finally {
