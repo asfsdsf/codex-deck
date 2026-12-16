@@ -2174,7 +2174,8 @@ test("subscribeConversationStream emits an initial remote snapshot before later 
   }
 });
 
-test("subscribeSessionsStream maps local SSE events including skillsChanged", async () => {
+test("subscribeSessionsStream maps local SSE events including skillsChanged", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const restoreEventSource = installMockEventSource();
 
   const sessionsPayloads: string[][] = [];
@@ -2200,7 +2201,7 @@ test("subscribeSessionsStream maps local SSE events including skillsChanged", as
 
     const eventSource = MockEventSource.instances[0];
     assert.ok(eventSource);
-    assert.equal(eventSource.url, "/api/sessions/stream");
+    assert.equal(eventSource.url, "/api/sessions/stream?pluginsSince=");
 
     eventSource.emit("sessions", [{ id: "session-a" }]);
     eventSource.emit("sessionsUpdate", [{ id: "session-b" }]);
@@ -2213,6 +2214,8 @@ test("subscribeSessionsStream maps local SSE events including skillsChanged", as
     assert.deepEqual(skillsPayloads, ["session-d"]);
 
     unsubscribe();
+    // The stream closes after a short grace for a returning subscriber.
+    t.mock.timers.tick(1_000);
     assert.equal(eventSource.closed, true);
   } finally {
     restoreEventSource();
@@ -2386,7 +2389,8 @@ test("remote session deltas deliver app-server events to matching conversations"
   }
 });
 
-test("subscribeWorkflowsStream maps local SSE workflow updates and removals", async () => {
+test("subscribeWorkflowsStream maps local SSE workflow updates and removals", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const restoreEventSource = installMockEventSource();
   const snapshots: string[][] = [];
 
@@ -2410,7 +2414,7 @@ test("subscribeWorkflowsStream maps local SSE workflow updates and removals", as
 
     const eventSource = MockEventSource.instances[0];
     assert.ok(eventSource);
-    assert.equal(eventSource.url, "/api/sessions/stream");
+    assert.equal(eventSource.url, "/api/sessions/stream?pluginsSince=");
 
     eventSource.emit("workflows", [workflowB]);
     eventSource.emit("workflowsUpdate", [workflowA]);
@@ -2423,13 +2427,16 @@ test("subscribeWorkflowsStream maps local SSE workflow updates and removals", as
     ]);
 
     unsubscribe();
+    // The stream closes after a short grace for a returning subscriber.
+    t.mock.timers.tick(1_000);
     assert.equal(eventSource.closed, true);
   } finally {
     restoreEventSource();
   }
 });
 
-test("subscribeWorkflowsStream ignores duplicate local SSE payloads", async () => {
+test("subscribeWorkflowsStream ignores duplicate local SSE payloads", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const restoreEventSource = installMockEventSource();
   const snapshots: string[][] = [];
 
@@ -2443,7 +2450,7 @@ test("subscribeWorkflowsStream ignores duplicate local SSE payloads", async () =
     });
 
     const eventSource = MockEventSource.instances.find(
-      (instance) => instance.url === "/api/sessions/stream",
+      (instance) => instance.url === "/api/sessions/stream?pluginsSince=",
     );
     assert.ok(eventSource);
 
@@ -2454,6 +2461,8 @@ test("subscribeWorkflowsStream ignores duplicate local SSE payloads", async () =
     assert.deepEqual(snapshots, [["workflow-key"]]);
 
     unsubscribe();
+    // The stream closes after a short grace for a returning subscriber.
+    t.mock.timers.tick(1_000);
   } finally {
     restoreEventSource();
   }
@@ -2520,7 +2529,7 @@ test("local workflow list updates wake the selected workflow detail subscription
     assert.equal(timerController.minPendingDelay(), 3000);
 
     const eventSource = MockEventSource.instances.find(
-      (instance) => instance.url === "/api/sessions/stream",
+      (instance) => instance.url === "/api/sessions/stream?pluginsSince=",
     );
     assert.ok(eventSource);
     eventSource.emit("workflowsUpdate", [updatedSummary]);

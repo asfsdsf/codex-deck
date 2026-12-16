@@ -101,6 +101,7 @@ class FakeEventSource extends EventTarget {
 }
 
 test("local SSE fans plugin status changes to every subscriber and delivers reconnect snapshots", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const previous = globalThis.EventSource;
   globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
   t.after(() => {
@@ -125,6 +126,7 @@ test("local SSE fans plugin status changes to every subscriber and delivers reco
   assert.deepEqual(seen, [[event], [event]]);
   assert.equal(snapshots, 2);
   for (const stop of subs) stop();
+  t.mock.timers.tick(1_000);
   assert.equal(source.closed, true);
 });
 

@@ -281,7 +281,7 @@ class FakeEventSource extends EventTarget {
   }
 }
 
-test("local mode carries plugin batches on the shared realtime stream and resumes from the cursor", (t) => {
+test("local mode carries plugin batches on the shared realtime stream and resumes from the cursor", async (t) => {
   const previous = globalThis.EventSource;
   globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
   FakeEventSource.sources = [];
@@ -290,14 +290,26 @@ test("local mode carries plugin batches on the shared realtime stream and resume
   t.after(() => {
     globalThis.EventSource = previous;
   });
+  const fetches: string[] = [];
+  let answerFetch: (body: unknown) => void = () => {};
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    fetches.push(input);
+    const body = await new Promise<unknown>((resolve) => {
+      answerFetch = resolve;
+    });
+    return new Response(JSON.stringify(body), { status: 200 });
+  });
   const transport = createLocalTransport();
   const stopSessions = transport.subscribeSessionsStream({
     onSessions: () => {},
     onSessionsUpdate: () => {},
     onSessionsRemoved: () => {},
   });
+  // Plugin events always ride along, from the server's position.
   assert.equal(FakeEventSource.sources.length, 1);
-  assert.equal(FakeEventSource.sources[0].url, "/api/sessions/stream");
+  const source = FakeEventSource.sources[0];
+  assert.equal(source.url, "/api/sessions/stream?pluginsSince=");
+  source.send("plugins", { events: [], cursor: "e1:6", reset: false });
 
   let cursor = "e1:4";
   const batches: PluginEventsResponse[] = [];
@@ -310,36 +322,116 @@ test("local mode carries plugin batches on the shared realtime stream and resume
     },
     onError: (error) => errors.push(error),
   });
-  // The open stream lacked the cursor, so it reconnects with it.
-  assert.equal(FakeEventSource.sources.length, 2);
-  assert.equal(FakeEventSource.sources[0].closed, true);
-  const source = FakeEventSource.sources[1];
-  assert.equal(source.url, "/api/sessions/stream?pluginsSince=e1%3A4");
+  // The open stream is past the cursor: the gap is fetched once and the
+  // stream (with the session list it carries) stays open.
+  assert.equal(FakeEventSource.sources.length, 1);
+  assert.equal(source.closed, false);
+  assert.deepEqual(fetches, ["/api/plugins/events?since=e1%3A4&waitMs=0"]);
 
-  const batch = { events: [event(5)], cursor: "e1:5", reset: false };
+  // Stream batches wait for the gap, then follow it.
+  const live = { events: [event(7)], cursor: "e1:7", reset: false };
+  source.send("plugins", live);
+  assert.deepEqual(batches, []);
+  const gap = { events: [event(5), event(6)], cursor: "e1:6", reset: false };
+  answerFetch(gap);
+  await setImmediate();
+  assert.deepEqual(batches, [gap, live]);
+
+  const batch = { events: [event(8)], cursor: "e1:8", reset: false };
   source.send("plugins", batch);
-  assert.deepEqual(batches, [batch]);
+  assert.deepEqual(batches, [gap, live, batch]);
 
-  // A resubscription at the stream's position does not reconnect.
+  // A resubscription at the stream's position fetches nothing.
   stopPlugins();
   const stopAgain = transport.subscribePluginEvents({
     since: () => cursor,
     onBatch: (value) => batches.push(value),
   });
-  assert.equal(FakeEventSource.sources.length, 2);
+  assert.equal(FakeEventSource.sources.length, 1);
+  assert.equal(fetches.length, 1);
 
   source.onerror?.();
   assert.equal(errors.length, 0);
   t.mock.timers.tick(1_000);
-  assert.equal(FakeEventSource.sources.length, 3);
+  assert.equal(FakeEventSource.sources.length, 2);
   assert.equal(
-    FakeEventSource.sources[2].url,
-    "/api/sessions/stream?pluginsSince=e1%3A5",
+    FakeEventSource.sources[1].url,
+    "/api/sessions/stream?pluginsSince=e1%3A8",
   );
 
+  // The last subscriber leaving closes the stream after a short grace.
   stopAgain();
   stopSessions();
-  assert.equal(FakeEventSource.sources[2].closed, true);
+  assert.equal(FakeEventSource.sources[1].closed, false);
+  t.mock.timers.tick(1_000);
+  assert.equal(FakeEventSource.sources[1].closed, true);
+});
+
+test("local mode reconnects from the cursor when a plugin gap cannot be fetched", async (t) => {
+  const previous = globalThis.EventSource;
+  globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  FakeEventSource.sources = [];
+  setActiveCodexHomeId("main");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => {
+    globalThis.EventSource = previous;
+  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response("{}", { status: 503 }),
+  );
+  const transport = createLocalTransport();
+  const stopSessions = transport.subscribeSessionsStream({
+    onSessions: () => {},
+    onSessionsUpdate: () => {},
+    onSessionsRemoved: () => {},
+  });
+  FakeEventSource.sources[0].send("plugins", {
+    events: [],
+    cursor: "e1:6",
+    reset: false,
+  });
+  const stopPlugins = transport.subscribePluginEvents({
+    since: () => "e1:4",
+    onBatch: () => {},
+  });
+  assert.equal(FakeEventSource.sources.length, 1);
+  await setImmediate();
+  assert.equal(FakeEventSource.sources.length, 2);
+  assert.equal(FakeEventSource.sources[0].closed, true);
+  assert.equal(
+    FakeEventSource.sources[1].url,
+    "/api/sessions/stream?pluginsSince=e1%3A4",
+  );
+  stopPlugins();
+  stopSessions();
+});
+
+test("a stream subscriber that leaves and returns at once keeps the open stream", (t) => {
+  const previous = globalThis.EventSource;
+  globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  FakeEventSource.sources = [];
+  setActiveCodexHomeId("main");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => {
+    globalThis.EventSource = previous;
+  });
+  const transport = createLocalTransport();
+  const handlers = {
+    onSessions: () => {},
+    onSessionsUpdate: () => {},
+    onSessionsRemoved: () => {},
+  };
+  // An effect re-running: cleanup, then the same subscription again.
+  transport.subscribeSessionsStream(handlers)();
+  const stop = transport.subscribeSessionsStream(handlers);
+  t.mock.timers.tick(5_000);
+  assert.equal(FakeEventSource.sources.length, 1);
+  assert.equal(FakeEventSource.sources[0].closed, false);
+  stop();
+  t.mock.timers.tick(1_000);
+  assert.equal(FakeEventSource.sources[0].closed, true);
 });
 
 test("local plugin batches go only to subscribers of the stream's Codex home", (t) => {
@@ -347,6 +439,7 @@ test("local plugin batches go only to subscribers of the stream's Codex home", (
   globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
   FakeEventSource.sources = [];
   setActiveCodexHomeId("work");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   t.after(() => {
     globalThis.EventSource = previous;
     setActiveCodexHomeId("main");
@@ -371,6 +464,7 @@ test("local plugin batches go only to subscribers of the stream's Codex home", (
   assert.deepEqual(received, ["work"]);
   stopMain();
   stopWork();
+  t.mock.timers.tick(1_000);
   assert.equal(source.closed, true);
 });
 

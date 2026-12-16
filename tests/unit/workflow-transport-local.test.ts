@@ -359,7 +359,7 @@ test("local workflow summary updates wake selected workflow detail immediately",
 
     const eventSource = MockEventSource.instances[0];
     assert.ok(eventSource);
-    assert.equal(eventSource.url, "/api/sessions/stream");
+    assert.equal(eventSource.url, "/api/sessions/stream?pluginsSince=");
     eventSource.emit("workflowsUpdate", [updatedSummary]);
 
     await flushAsyncWork();
@@ -431,7 +431,7 @@ test("local transport shares one global EventSource for sessions, terminals, and
     assert.equal(MockEventSource.instances.length, 1);
     const eventSource = MockEventSource.instances[0];
     assert.ok(eventSource);
-    assert.equal(eventSource.url, "/api/sessions/stream");
+    assert.equal(eventSource.url, "/api/sessions/stream?pluginsSince=");
 
     eventSource.emit("sessions", sessionsPayload);
     eventSource.emit("terminals", terminalsPayload);
@@ -451,7 +451,8 @@ test("local transport shares one global EventSource for sessions, terminals, and
   }
 });
 
-test("floating tip preferences reuse the shared stream and survive home switches", () => {
+test("floating tip preferences reuse the shared stream and survive home switches", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const restoreEventSource = installMockEventSource();
   const transport = createLocalTransport();
   const seen: ConversationHoverSettings[] = [];
@@ -470,7 +471,7 @@ test("floating tip preferences reuse the shared stream and survive home switches
     });
     assert.equal(MockEventSource.instances.length, 1);
     const source = MockEventSource.instances[0]!;
-    assert.equal(source.url, "/api/sessions/stream");
+    assert.equal(source.url, "/api/sessions/stream?pluginsSince=");
     source.emit("hoverSettings", DEFAULT_CONVERSATION_HOVER_SETTINGS);
     unsubscribeLateSettings = transport.subscribeConversationHoverSettings({
       onSettings: (settings) => lateSeen.push(settings),
@@ -488,7 +489,10 @@ test("floating tip preferences reuse the shared stream and survive home switches
     assert.equal(source.closed, true);
     assert.equal(MockEventSource.instances.length, 2);
     const workSource = MockEventSource.instances[1]!;
-    assert.equal(workSource.url, "/api/sessions/stream?codexHome=work");
+    assert.equal(
+      workSource.url,
+      "/api/sessions/stream?codexHome=work&pluginsSince=",
+    );
     const changed = {
       ...DEFAULT_CONVERSATION_HOVER_SETTINGS,
       timestamp: false,
@@ -500,6 +504,8 @@ test("floating tip preferences reuse the shared stream and survive home switches
     unsubscribeLateSettings();
     assert.equal(workSource.closed, false);
     unsubscribeSettings();
+    assert.equal(workSource.closed, false);
+    t.mock.timers.tick(1_000);
     assert.equal(workSource.closed, true);
   } finally {
     unsubscribeSessions();
@@ -677,7 +683,7 @@ test("after a home switch, lists another subscriber's connection received reach 
     );
     assert.equal(MockEventSource.instances.length, 2);
     const work = MockEventSource.instances[1]!;
-    assert.equal(work.url, "/api/sessions/stream?codexHome=work");
+    assert.equal(work.url, "/api/sessions/stream?codexHome=work&pluginsSince=");
     work.emit("sessions", [sessionNamed("w", 1)]);
     work.emit("terminals", []);
     assert.deepEqual(stale, [["w"]]);

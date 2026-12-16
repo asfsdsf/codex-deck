@@ -377,8 +377,13 @@ context and system prompt once, for its own thread.
 
 - **Transport.** `web/transport/` keeps local and remote mode aligned: locally
   plugin events arrive on `/api/sessions/stream` (`pluginsSince=<cursor>`,
-  SSE event `plugins`), remotely through encrypted long polls of
-  `/api/plugins/events`. The plugin API client (`web/deck-plugins-api.ts`)
+  empty before any subscriber has one; SSE event `plugins`), remotely through
+  encrypted long polls of `/api/plugins/events`. A local subscriber that joins
+  the open stream at another cursor fetches its gap once from
+  `/api/plugins/events` (stream batches wait meanwhile) instead of
+  reconnecting, since every connection resends the whole session list. The
+  stream closes a second after its last subscriber leaves, so a view that
+  resubscribes at once keeps it. The plugin API client (`web/deck-plugins-api.ts`)
   always names its Codex home, so a home switch cannot redirect a request.
 - **Event hub** (`events.ts`). One per home: follows the cursor, drops
   duplicates, delivers owner-only events only to their plugin, disconnects
