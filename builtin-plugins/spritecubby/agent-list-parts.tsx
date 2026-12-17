@@ -416,8 +416,8 @@ export const AgentRow = memo(function AgentRow({
         {canOpenSession ? (
           <button
             type="button"
-            aria-label={`Open ${agent.name}'s session in the Codex pane`}
-            title="Open its session in the Codex pane"
+            aria-label={`Open ${agent.name}'s session`}
+            title="Open its session"
             onClick={(event) => {
               event.stopPropagation();
               onOpenSession(agentKey);

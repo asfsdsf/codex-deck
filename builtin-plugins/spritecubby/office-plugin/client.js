@@ -1,9 +1,12 @@
 // Codex Deck bridge — the page half.
 //
-// While the office is shown inside Codex Deck (a verified embed host), a
-// Codex agent gets an "Open in Codex Deck" button above its name tag and in
-// its settings window. Pressing it asks Codex Deck to open that agent's
-// session in its Codex pane. Outside Codex Deck nothing is shown.
+// While the office is shown inside Codex Deck (a verified embed host), an
+// agent whose session Codex Deck has gets an "Open in Codex Deck" button
+// above its name tag and in its settings window: a Codex agent (its session
+// is shared with Codex Deck's Codex pane), or another agent whose provider's
+// sessions one of Codex Deck's agent homes keeps (DeepSeek harness,
+// Antigravity, …). Pressing it asks Codex Deck to open that session. Outside
+// Codex Deck nothing is shown.
 
 const TEXT = {
   en: {
@@ -12,6 +15,9 @@ const TEXT = {
     linked: "Shared with Codex Deck",
     detail:
       "This agent's Codex session is the same session as in Codex Deck's Codex pane. Messages from either side go to one Codex app-server.",
+    agentLinked: "Also in Codex Deck",
+    agentDetail: (label) =>
+      `Codex Deck's "${label}" agent home has this agent's session. While Codex Deck has it open, the office's next turn may have to wait for it.`,
   },
   zh: {
     open: "在 Codex Deck 中打开",
@@ -19,6 +25,9 @@ const TEXT = {
     linked: "与 Codex Deck 共享",
     detail:
       "这个智能体的 Codex 会话就是 Codex Deck 的 Codex 面板中的同一个会话。两边发送的消息都进入同一个 Codex app-server。",
+    agentLinked: "也在 Codex Deck 中",
+    agentDetail: (label) =>
+      `Codex Deck 的“${label}”智能体主目录中也有这个智能体的会话。Codex Deck 打开它期间，办公室的下一轮可能需要等它。`,
   },
 };
 
@@ -86,53 +95,67 @@ export default {
     const isDeck = (host) =>
       Boolean(host && host.features?.includes("codex-deck"));
 
-    /** Ask Codex Deck to open the agent's session in its Codex pane. */
+    /** Ask Codex Deck to open the agent's session (in its Codex pane, or its agent home). */
     const open = (character) =>
       ctx.embed.post("codex-deck/open-session", {
         threadId: character.sessionId,
         characterId: character.id,
         name: character.name,
         cwd: character.cwd,
+        provider: character.provider,
       });
 
     const shareable = (subject) =>
       subject?.kind === "agent" &&
-      subject.provider === "codex" &&
+      typeof subject.provider === "string" &&
       typeof subject.sessionId === "string" &&
+      subject.sessionId !== "" &&
       !subject.sessionId.startsWith("pending-");
-    // An agent in a Codex home Codex Deck does not have (the office's Codex
-    // home plugin) runs on its own: its session is not in Codex Deck.
-    const homeOf = (subject) => {
+    // What to ask the office half (`shared`): a Codex agent in a Codex home
+    // Codex Deck may not have (the office's Codex home plugin), or another
+    // agent, whose session only an agent home for its provider has. A Codex
+    // agent without a home of its own runs in Codex Deck's: nothing to ask.
+    const CODEX_SHARED = { kind: "codex" };
+    const queryOf = (subject) => {
+      if (subject?.provider !== "codex")
+        return { provider: String(subject?.provider ?? "") };
       const path = subject?.pluginData?.["office-codex-home"]?.path;
-      return typeof path === "string" ? path : "";
+      return typeof path === "string" && path
+        ? { provider: "codex", path }
+        : null;
     };
-    const sharedHomes = new Map();
+    const known = new Map();
+    /** Where Codex Deck has the subject's session (`{ kind, label? }`), or null. */
     function useInDeck(subject) {
-      const path = homeOf(subject);
-      const [known, setKnown] = ctx.react.useState(() =>
-        path ? (sharedHomes.get(path) ?? null) : true,
+      const query = queryOf(subject);
+      const key = query ? `${query.provider}\n${query.path ?? ""}` : "";
+      const [shared, setShared] = ctx.react.useState(() =>
+        query ? (known.get(key) ?? null) : CODEX_SHARED,
       );
       ctx.react.useEffect(() => {
-        if (!path) {
-          setKnown(true);
+        if (!key) {
+          setShared(CODEX_SHARED);
           return undefined;
         }
         let live = true;
-        setKnown(sharedHomes.get(path) ?? null);
-        Promise.resolve(ctx.host?.call?.("shared", { path }))
+        setShared(known.get(key) ?? null);
+        Promise.resolve(ctx.host?.call?.("shared", queryOf(subject)))
           .then(
-            (shared) => shared === true,
-            () => false,
+            (answer) =>
+              answer && typeof answer === "object" && answer.kind
+                ? answer
+                : null,
+            () => null,
           )
-          .then((shared) => {
-            sharedHomes.set(path, shared);
-            if (live) setKnown(shared);
+          .then((answer) => {
+            known.set(key, answer);
+            if (live) setShared(answer);
           });
         return () => {
           live = false;
         };
-      }, [path]);
-      return known === true;
+      }, [key]);
+      return shared;
     }
 
     // Only the selected agent shows the button, beside its settings button.
@@ -169,14 +192,23 @@ export default {
       const inDeck = useInDeck(character);
       if (!isDeck(host) || !shareable(character) || !inDeck) return null;
       const t = text();
+      const agent = inDeck.kind === "agent";
       return h(
         "div",
         { className: "cdb-card" },
         h(
           "div",
           { className: "cdb-card-text" },
-          h("div", { className: "cdb-card-title" }, t.linked),
-          h("div", { className: "cdb-card-detail" }, t.detail),
+          h(
+            "div",
+            { className: "cdb-card-title" },
+            agent ? t.agentLinked : t.linked,
+          ),
+          h(
+            "div",
+            { className: "cdb-card-detail" },
+            agent ? t.agentDetail(inDeck.label ?? "") : t.detail,
+          ),
         ),
         h(
           "button",

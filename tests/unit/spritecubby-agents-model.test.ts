@@ -3,10 +3,12 @@ import test from "node:test";
 import {
   AGENT_LIST_VIEW_STORAGE_KEY,
   DEFAULT_AGENT_LIST_VIEW_OPTIONS,
+  agentSessionTarget,
   agentSubtitle,
   buildAgentListGroups,
   collectAgentLabels,
   countAgentStatuses,
+  findSessionAgent,
   labelHue,
   matchesAgentLabel,
   matchesAgentQuery,
@@ -397,4 +399,74 @@ test("agents filter and search by label, ignoring case, and a label keeps one co
   assert.equal(labelHue("Review"), 145);
   assert.equal(labelHue("Ticket lead"), 241);
   assert.equal(labelHue("Super Agents"), 162);
+});
+
+test("an agent's session opens as a Codex thread in its Codex home, or by its key in its agent home", () => {
+  assert.deepEqual(
+    agentSessionTarget(agent({ id: "ada", sessionId: "thread-1" })),
+    { threadId: "thread-1", homeId: "main", agentId: null },
+  );
+  assert.deepEqual(
+    agentSessionTarget(
+      agent({
+        id: "dee",
+        provider: "dsh",
+        sessionId: "session-1",
+        homeId: "agent:my dsh",
+      }),
+    ),
+    {
+      threadId: "my%20dsh/session-1",
+      homeId: "agent:my dsh",
+      agentId: "my dsh",
+    },
+  );
+  assert.equal(
+    agentSessionTarget(agent({ id: "new", sessionId: "pending-1" })),
+    null,
+    "no session yet",
+  );
+  assert.equal(
+    agentSessionTarget(agent({ id: "away", provider: "dsh", homeId: null })),
+    null,
+    "none of Codex Deck's homes has it",
+  );
+});
+
+test("the agent a page shows is matched by thread and Codex home, or by session key and agent home", () => {
+  const agents = [
+    agent({ id: "ada", sessionId: "same", homeId: "main" }),
+    agent({ id: "bob", sessionId: "same", homeId: "work" }),
+    agent({
+      id: "dee",
+      provider: "dsh",
+      sessionId: "session-1",
+      homeId: "agent:ds",
+    }),
+  ];
+  assert.equal(
+    findSessionAgent(agents, { threadId: "same", homeId: "work" })?.id,
+    "bob",
+  );
+  assert.equal(
+    findSessionAgent(agents, {
+      threadId: "ds/session-1",
+      homeId: "main",
+      origin: "agent:ds",
+    })?.id,
+    "dee",
+  );
+  assert.equal(
+    findSessionAgent(agents, { threadId: "session-1", homeId: "main" }),
+    null,
+    "an agent home's session is not a Codex thread",
+  );
+  assert.equal(
+    findSessionAgent(agents, {
+      threadId: "other/session-1",
+      origin: "agent:other",
+    }),
+    null,
+  );
+  assert.equal(findSessionAgent(agents, { threadId: null }), null);
 });

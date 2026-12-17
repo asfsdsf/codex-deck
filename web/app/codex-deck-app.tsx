@@ -198,6 +198,7 @@ import CodexHomeSelector, {
 } from "../components/codex-home-selector";
 import { LlmWorkspace } from "../components/llm-workspace";
 import { AgentWorkspace } from "../../builtin-plugins/agents/workspace";
+import { parseSessionKey } from "../../builtin-plugins/agents/types";
 import { useAgentRunStatus } from "../../builtin-plugins/agents/run-status";
 import {
   FullscreenToggleButton,
@@ -1659,6 +1660,14 @@ export default function CodexDeckApp() {
   // and Git panes show its project folder.
   const [agentPaneSession, setAgentPaneSession] =
     useState<AgentPaneSession | null>(null);
+  // A session a plugin asked to open in an agent home (`ctx.navigate.session`
+  // with `agent:<id>`): handed to that home's workspace, which opens it once.
+  const [agentOpenRequest, setAgentOpenRequest] = useState<{
+    originId: string;
+    sessionId: string;
+    cwd: string;
+    id: number;
+  } | null>(null);
   const agentPaneSessionForOrigin =
     selectedAgentOrigin && agentPaneSession?.originId === selectedAgentOrigin.id
       ? agentPaneSession
@@ -10518,13 +10527,44 @@ export default function CodexDeckApp() {
       closePluginDialog();
       // Opening a session leaves a plugin's center view for the conversation.
       if (pluginMainEntry) setLeftPluginKey(null);
-      // A global plugin's session can live in another Codex home.
+      // An agent session (`<agent home>/<session>`) opens in its agent home:
+      // the one `homeId` names, else the agent home the page shows.
       const homeId = options?.homeId;
+      const key = parseSessionKey(threadId);
+      const agentHome = homeId
+        ? codexHomes.find((item) => item.id === homeId && item.kind === "agent")
+        : key && key.agentId === selectedAgentOrigin?.agentId
+          ? selectedAgentOrigin
+          : undefined;
+      if (agentHome) {
+        if (!key || key.agentId !== agentHome.agentId) {
+          setInteractionError(
+            `"${threadId}" is not a session of the agent home ${agentHome.label}.`,
+          );
+          return;
+        }
+        if (!agentHome.available) {
+          setInteractionError(
+            `The agent home of this session (${agentHome.label}) is unavailable.`,
+          );
+          return;
+        }
+        setAgentOpenRequest({
+          originId: agentHome.id,
+          sessionId: key.sessionId,
+          cwd: options?.cwd ?? "",
+          id: Date.now(),
+        });
+        if (agentHome.id !== selectedCodexHomeId)
+          handleSelectCodexHome(agentHome.id);
+        return;
+      }
+      // A global plugin's session can live in another Codex home.
       if (homeId && homeId !== selectedCodexHomeId) {
         const home = codexHomes.find((item) => item.id === homeId);
         if (!home?.available) {
           setInteractionError(
-            `The Codex home of this session (${home?.label ?? homeId}) is unavailable.`,
+            `The ${homeId.startsWith("agent:") ? "agent" : "Codex"} home of this session (${home?.label ?? homeId}) is unavailable.`,
           );
           return;
         }
@@ -12932,6 +12972,14 @@ export default function CodexDeckApp() {
         setAgentPaneSession(
           session ? { ...session, originId: selectedAgentOrigin.id } : null,
         )
+      }
+      openRequest={
+        agentOpenRequest?.originId === selectedAgentOrigin.id
+          ? agentOpenRequest
+          : null
+      }
+      onOpenRequestHandled={(id) =>
+        setAgentOpenRequest((current) => (current?.id === id ? null : current))
       }
       onFilePathLinkClick={handleFilePathLinkClick}
       pluginCommands={agentPluginCommands}

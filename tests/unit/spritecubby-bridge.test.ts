@@ -611,6 +611,79 @@ test("an office agent's Codex Deck home follows its Codex home setting", () => {
   }
 });
 
+test("another office agent's Codex Deck home is the agent home of its provider", () => {
+  const agentHomes = new Map([
+    ["dsh", { homeId: "agent:ds", agentId: "ds", label: "DeepSeek" }],
+  ]);
+  assert.equal(
+    agentHomeId({ provider: "dsh" }, "main", [], agentHomes),
+    "agent:ds",
+  );
+  assert.equal(
+    agentHomeId({ provider: "antigravity" }, "main", [], agentHomes),
+    null,
+    "no agent home keeps its sessions",
+  );
+  assert.equal(agentHomeId({ provider: "dsh" }, "main", []), null);
+  assert.equal(
+    agentHomeId({ provider: "codex" }, "main", [], agentHomes),
+    "main",
+  );
+});
+
+test("the office half learns from the hello which agent homes keep its other agents' sessions", async () => {
+  const home = fakeHome();
+  const routes = new Hono();
+  let failing = false;
+  registerBridgeRoutes(routes, {
+    deps: home.deps,
+    events: home.events,
+    token: async () => TOKEN,
+    seen: () => undefined,
+    homeId: "main",
+    codexHome: "/tmp/codex-home",
+    agentHomes: async () => {
+      if (failing) throw new Error("Agents is restarting");
+      return new Map([
+        ["dsh", { homeId: "agent:ds", agentId: "ds", label: "DeepSeek" }],
+      ]);
+    },
+  });
+  const app = new Hono();
+  app.route("/api/plugins/codex-deck.spritecubby/routes", routes);
+  const server = await listen(app);
+  try {
+    const module = await import(
+      pathToFileURL(
+        join(
+          process.cwd(),
+          "builtin-plugins/spritecubby/office-plugin/host.js",
+        ),
+      ).href
+    );
+    const bridge = new module.BridgeClient(() => ({
+      deckUrl: server.url,
+      token: TOKEN,
+      bridgeCodex: true,
+    }));
+    assert.equal(await bridge.ready(), true);
+    assert.deepEqual(bridge.agentHomes, {
+      dsh: { homeId: "agent:ds", label: "DeepSeek" },
+    });
+    // A failing lookup never costs the hello (Codex turns depend on it).
+    failing = true;
+    const fresh = new module.BridgeClient(() => ({
+      deckUrl: server.url,
+      token: TOKEN,
+      bridgeCodex: true,
+    }));
+    assert.equal(await fresh.ready(), true);
+    assert.deepEqual(fresh.agentHomes, {});
+  } finally {
+    await server.close();
+  }
+});
+
 test("a refused send keeps the office's message; a send that may have arrived is never repeated", async () => {
   const codexDeck = await deck();
   const routed = await routedProvider(codexDeck.url, fakeBase());

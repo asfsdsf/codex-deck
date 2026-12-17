@@ -316,6 +316,11 @@ export interface AgentsServerService {
   /** Each agent home as an entry of the home picker. */
   origins(): Promise<CodexHomeDescriptor[]>;
   /**
+   * Each agent home with its type and folder, for built-ins that find which
+   * home keeps another app's sessions (SpriteCubby's office agents).
+   */
+  homes(): Promise<AgentDescriptor[]>;
+  /**
    * The project folder of an agent session (`<home>/<session>` key) that is
    * open or was listed; undefined for any other ID.
    */

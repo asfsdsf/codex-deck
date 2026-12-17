@@ -42,6 +42,7 @@ import {
   AGENT_LIST_COLLAPSED_STORAGE_KEY,
   AGENT_PINS_STORAGE_KEY,
   agentKey,
+  agentSessionTarget,
   agentSortTime,
   buildAgentListGroups,
   countAgentStatuses,
@@ -63,12 +64,12 @@ import type { SpriteCubbyStore } from "./store";
 import type { OfficeAgent } from "./types";
 import { AgentDot, Button, SpriteIcon, useFrame, useStore } from "./ui-parts";
 
-/** A Codex agent whose session Codex Deck can open: it started, in one of Codex Deck's homes. */
-export const hasCodexSession = (agent: OfficeAgent) =>
-  agent.provider === "codex" &&
-  agent.homeId !== null &&
-  Boolean(agent.sessionId) &&
-  !agent.sessionId.startsWith("pending-");
+/**
+ * An agent whose session Codex Deck can open: it started, and one of Codex
+ * Deck's homes has it (a Codex home, or the agent home of its provider).
+ */
+export const hasDeckSession = (agent: OfficeAgent) =>
+  agentSessionTarget(agent) !== null;
 
 const HOVER_CARD_DELAY_MS = 700;
 const HOVER_CARD_CLOSE_MS = 120;
@@ -373,10 +374,10 @@ export function createAgentsPane(store: SpriteCubbyStore) {
               store.showAgent(agent);
             }}
           />
-          {hasCodexSession(agent) ? (
+          {hasDeckSession(agent) ? (
             <MenuItem
               icon={MessageSquare}
-              label="Open session in Codex"
+              label="Open session"
               onSelect={() => {
                 closeMenu();
                 store.openSession(agent);
@@ -674,7 +675,7 @@ export function createAgentsPane(store: SpriteCubbyStore) {
                               menuOpen={
                                 menu?.kind === "agent" && menu.key === key
                               }
-                              canOpenSession={hasCodexSession(agent)}
+                              canOpenSession={hasDeckSession(agent)}
                               onSelect={selectAgent}
                               onOpenSession={openSession}
                               onOpenMenu={openAgentMenu}
@@ -724,7 +725,7 @@ export function createSessionChip(store: SpriteCubbyStore) {
     context,
   }: SlotProps<"session.toolbar">) {
     useStore(store);
-    const agent = store.agentFor(context.threadId, context.homeId);
+    const agent = store.agentFor(context);
     if (!agent) return null;
     return (
       <div className="flex min-w-0 items-center gap-2 border-b border-violet-500/20 bg-violet-500/[0.06] px-4 py-1.5 text-xs text-zinc-400">

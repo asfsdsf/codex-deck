@@ -268,6 +268,8 @@ export function AgentWorkspace({
   onFilePathLinkClick,
   pluginCommands = [],
   plugins,
+  openRequest = null,
+  onOpenRequestHandled,
 }: {
   origin: CodexHomeDescriptor;
   leftPane: Pick<
@@ -325,6 +327,14 @@ export function AgentWorkspace({
   })[];
   /** Plugin left panes and center views that serve agent homes. */
   plugins?: WorkspacePlugins | null;
+  /**
+   * A session to open, asked for elsewhere (a plugin's `navigate.session`,
+   * such as an office agent's in SpriteCubby). It replaces the newest
+   * session shown on arrival; `cwd` is used when the list does not have it.
+   */
+  openRequest?: { sessionId: string; cwd: string; id: number } | null;
+  /** The request `id` was opened (it is not opened again). */
+  onOpenRequestHandled?: (id: number) => void;
 }) {
   const agentId = origin.agentId ?? "";
   const store = useMemo(() => new AgentsStore(agentId), [agentId]);
@@ -427,6 +437,32 @@ export function AgentWorkspace({
   // once, when the list first loads and nothing was opened meanwhile.
   const listLoaded = !!list;
   const autoOpened = useRef(false);
+  // A requested session opens instead (declared first, so the newest is not
+  // opened in the same pass), with the folder the list knows for it; without
+  // a folder it waits for the list.
+  const handledRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!openRequest || handledRequest.current === openRequest.id) return;
+    const listed = sessions.find(
+      (item) => item.sessionId === openRequest.sessionId,
+    );
+    const cwd = listed?.cwd || openRequest.cwd;
+    if (!cwd && !listLoaded) return;
+    handledRequest.current = openRequest.id;
+    autoOpened.current = true;
+    setById(false);
+    reset();
+    // The open session again: only to retry one that failed, as in the list.
+    if (
+      open?.sessionId !== openRequest.sessionId ||
+      open.error ||
+      !open.view ||
+      open.view.status === "closed"
+    )
+      void store.openSession({ sessionId: openRequest.sessionId, cwd });
+    onOpenRequestHandled?.(openRequest.id);
+    // `open` is read as it is when the request arrives.
+  }, [openRequest, sessions, listLoaded, store, onOpenRequestHandled]);
   useEffect(() => {
     if (autoOpened.current || !listLoaded) return;
     autoOpened.current = true;

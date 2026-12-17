@@ -15,6 +15,7 @@ import {
   parseAgentsSettings,
   parseSessionKey,
   type AgentConnectionInfo,
+  type AgentDescriptor,
   type AgentHistoryResult,
   type AgentRunStatus,
   type AgentSessionList,
@@ -207,6 +208,9 @@ export function agentsServer(
             available: agent.available,
             unavailableReason: agent.unavailableReason,
           }));
+        },
+        async homes(): Promise<AgentDescriptor[]> {
+          return runtime.describeAgents();
         },
         async sessionCwd(key: string): Promise<string | undefined> {
           return typeof key === "string" ? runtime.sessionCwd(key) : undefined;

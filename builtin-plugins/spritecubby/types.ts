@@ -237,9 +237,12 @@ export interface OfficeAgent {
   /** The provider's display name, for example "Codex CLI". */
   providerName: string;
   /**
-   * The Codex Deck home whose Codex has the agent's session: the office's own
-   * home, or the one the agent's Codex home setting names. Null for an agent
-   * that is not a Codex agent, or whose home is not one of Codex Deck's.
+   * The Codex Deck home that has the agent's session, by its picker id. A
+   * Codex agent's is a Codex home: the office's own, or the one the agent's
+   * Codex home setting names. Another agent's is the agent home
+   * (`agent:<id>`) of its provider's agent type on the same folder (for
+   * example DeepSeek harness on `~/.dsh`). Null when none of Codex Deck's
+   * homes has it.
    */
   homeId: string | null;
   /** The room (project folder) the agent sits in; empty when unknown. */

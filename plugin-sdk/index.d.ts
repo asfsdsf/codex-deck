@@ -475,14 +475,24 @@ export interface ToastInput {
   durationMs?: number;
 }
 
-/** Where `ctx.navigate.session` opens a session. */
+/**
+ * Where `ctx.navigate.session` opens a session. An agent home's session is
+ * named by its key (`<agent home>/<session>`, as `DeckContext.threadId`
+ * names it) with the agent home's picker id (`agent:<agent home>`) as
+ * `homeId`.
+ */
 export interface NavigateSessionOptions {
   /**
-   * The Codex home the session belongs to, when it may not be the page's
-   * (a global plugin's work can live in another home). The page switches to
-   * that home first.
+   * The home the session belongs to, when it may not be the page's (a
+   * global plugin's work can live in another home): a Codex home's id, or
+   * an agent home's `agent:<id>`. The page switches to that home first.
    */
   homeId?: string;
+  /**
+   * An agent session's folder, used when the agent home has not listed the
+   * session (agents need it to load one). Ignored for Codex threads.
+   */
+  cwd?: string;
 }
 
 export interface ClientNavigate {

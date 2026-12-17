@@ -8,7 +8,9 @@ it in Codex Deck, next to Terminal, Codex and Workflow in the left pane.
 
 The office's Codex agents share their sessions with the Codex pane: either
 side can send, steer or stop, and you can jump from an agent to its
-conversation and back.
+conversation and back. Other agents (DeepSeek harness, Antigravity, …) open
+in the [agent home](ACP_AGENTS.md) that keeps their sessions, when Codex
+Deck has one.
 
 SpriteCubby is a [global](DECK_PLUGINS.md#global-plugins) built-in: one office,
 with one set of settings, for every Codex home. Every home shows the same
@@ -58,12 +60,13 @@ shows an update-and-restart notice until it supports the browser prefix.
   working, waiting or failed agents, one town or one label, and switch
   between compact and comfortable rows; this browser remembers them, the pins and the collapsed
   groups. Choosing an agent shows it in the office (switching towns when
-  needed); its message button opens its Codex session in the Codex pane, and
-  its menu (… or right-click) also pins it and copies its session ID or
-  folder. A town's menu shows the town in the office or filters to it.
-- **In the office**, a selected Codex agent has a **Codex Deck** button above
-  its name tag, and its settings window says the session is shared. Both open
-  the session in the Codex pane.
+  needed); its message button (and **Open session** in its menu) opens its
+  session where Codex Deck has it, and its menu (… or right-click) also pins
+  it and copies its session ID or folder. A town's menu shows the town in
+  the office or filters to it.
+- **In the office**, a selected agent whose session Codex Deck has gets a
+  **Codex Deck** button above its name tag, and its settings window says so.
+  Both open the session in Codex Deck.
 - **In the Codex pane**, a conversation that belongs to an office agent shows
   a bar with the agent's name, town and activity, and **Show in office**.
 - **From another Codex home**, the office and its agents look the same. An
@@ -78,6 +81,37 @@ shows an update-and-restart notice until it supports the browser prefix.
   not one of Codex Deck's homes runs with the office's own `codex exec`, and
   Codex Deck cannot open its session: the office shows no **Codex Deck**
   button or shared card for it, and the left pane no message button.
+- **Other agents' sessions.** The office runs other agents with their own
+  CLIs, which keep their sessions in the agent's home folder under the
+  agent's own session IDs. An agent home of the same agent type on the same
+  folder lists those sessions under the same IDs, so an office agent of that
+  provider opens there (the page switches to that agent home and opens the
+  session):
+
+  | Office provider | Agent home type  | Folder variable     |
+  | --------------- | ---------------- | ------------------- |
+  | `claude`        | Claude Code      | `CLAUDE_CONFIG_DIR` |
+  | `antigravity`   | Antigravity CLI  | `GEMINI_HOME`       |
+  | `dsh`           | DeepSeek harness | `DSH_HOME`          |
+  | `kimi`          | Kimi Code        | `KIMI_CODE_HOME`    |
+  | `gemini`        | Gemini CLI       | `GEMINI_CLI_HOME`   |
+  | `opencode`      | OpenCode         |                     |
+  | `copilot`       | GitHub Copilot   |                     |
+  | `codebuddy`     | CodeBuddy        |                     |
+
+  The office runs with Codex Deck's environment, so its agents use the
+  folder that variable has there, else the agent's default; an agent home
+  matches when its own folder (chosen, set in its environment, or the same
+  default) is that one, symlinks resolved. A home of the provider's own type
+  comes first; a custom home matches only through the same folder variable
+  on the same folder. Homes whose command is missing, and agents of other
+  providers (Hermes, Super Agents' DSH, Reclaude CLI, …), get no button.
+  These agents keep running with the office's own providers: opening one's
+  session in Codex Deck loads it in that agent home's process too, and some
+  agents (DeepSeek harness, Antigravity) let one process hold a session at a
+  time, so the office's next turn may wait until Codex Deck lets it go (the
+  agent home stops when idle).
+
 - `/spritecubby` opens the office.
 
 The office keeps running while Codex Deck restarts (a daemon update, a dev
@@ -214,7 +248,15 @@ Codex Deck server                           SpriteCubby server (child process)
   bridge token. The events are the app-server's turn, item, status and
   interaction events, reduced to what an office shows. A failure that cannot
   have reached Codex answers 4xx (the office keeps the message); one that may
-  have (5xx, or no answer) is never resent.
+  have (5xx, or no answer) is never resent. The `hello` also names the agent
+  home that keeps each other provider's sessions (`agentHomes`, from the
+  Agents built-in's server-only `homes()`), which the page half asks about
+  through the plugin's `shared` RPC before it shows its button.
+- **Opening a session.** Each listed agent carries `homeId`, the home that
+  has its session (a Codex home's id, or `agent:<id>`). The page opens it with
+  `ctx.navigate.session`: a Codex thread by its id, an agent session by its
+  key (`<agent home>/<session>`) with the agent's folder (`cwd`), which the
+  agent home's workspace opens in place of its newest session.
 - **Generic pieces.** The center view uses the plugin API's left-pane
   `main` view ([plugin guide](DECK_PLUGINS.md#registrations)), and
   `createThread` accepts `approvalPolicy`, `sandbox` and

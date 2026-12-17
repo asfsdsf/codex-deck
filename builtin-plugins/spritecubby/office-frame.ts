@@ -39,9 +39,16 @@ export interface FrameSnapshot {
   error: string | null;
 }
 
+/** What the office says about a session it asks Codex Deck to open. */
+export interface OpenSessionDetails {
+  /** The agent's provider (`codex`, `dsh`, …); null from an older office plugin. */
+  provider: string | null;
+  cwd: string | null;
+}
+
 export interface OfficeFrameEvents {
-  /** The office asked Codex Deck to open a Codex session. */
-  openSession(threadId: string): void;
+  /** The office asked Codex Deck to open an agent's session. */
+  openSession(threadId: string, details: OpenSessionDetails): void;
 }
 
 type Listener = () => void;
@@ -195,11 +202,16 @@ export class OfficeFrame {
       }
       case "message": {
         const payload = (data.payload ?? {}) as Record<string, unknown>;
+        const text = (value: unknown) =>
+          typeof value === "string" && value ? value : null;
         if (
           data.topic === "codex-deck/open-session" &&
           typeof payload.threadId === "string"
         )
-          this.events.openSession(payload.threadId);
+          this.events.openSession(payload.threadId, {
+            provider: text(payload.provider),
+            cwd: text(payload.cwd),
+          });
         return;
       }
       default:
