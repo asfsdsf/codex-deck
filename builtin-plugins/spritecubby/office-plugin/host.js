@@ -19,6 +19,11 @@
 // `?codexHome=<id>`, which Codex Deck forwards to that home's process. The
 // office's Codex home field lists Codex Deck's homes.
 //
+// Agents of other providers (DeepSeek harness, Antigravity, …) keep running
+// with the office's own providers. Codex Deck's hello names the agent home
+// that keeps each such provider's sessions (`agentHomes`), and the page half
+// offers to open those sessions there.
+//
 // When Codex Deck cannot be reached, a session it does not know, an agent in
 // a home Codex Deck does not have, or a turn the built-in provider is already
 // running, goes to the built-in provider unchanged. Plain JavaScript, no
@@ -97,6 +102,25 @@ function readHomes(value) {
     }));
 }
 
+/**
+ * Codex Deck's agent homes from its hello, by the office provider whose
+ * sessions each keeps: `{ [provider]: { homeId, label } }`.
+ */
+function readAgentHomes(value) {
+  const homes = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return homes;
+  for (const [provider, home] of Object.entries(value)) {
+    if (
+      home &&
+      typeof home.homeId === "string" &&
+      home.homeId &&
+      typeof home.label === "string"
+    )
+      homes[provider] = { homeId: home.homeId, label: home.label };
+  }
+  return homes;
+}
+
 /** An error the office reads as a delivery outcome (`deliveryKind`). */
 function deliveryError(kind, message) {
   return Object.assign(new Error(message), { deliveryKind: kind });
@@ -116,6 +140,8 @@ class BridgeClient {
     this.homePath = null;
     /** Every Codex home Codex Deck has, from the connection's hello. */
     this.homes = [];
+    /** The agent home that keeps each other provider's sessions, from the same hello. */
+    this.agentHomes = {};
   }
 
   connection() {
@@ -201,6 +227,7 @@ class BridgeClient {
         this.homePath =
           typeof hello.codexHome === "string" ? hello.codexHome : null;
         this.homes = readHomes(hello.homes);
+        this.agentHomes = readAgentHomes(hello.agentHomes);
       }
       return true;
     } catch {
@@ -785,12 +812,22 @@ export default {
       "codex",
       (base) => new RoutedCodex(base, bridge, (message) => ctx.log(message)),
     );
-    // Whether Codex Deck has an agent's Codex home, so the page half offers
-    // "Open in Codex Deck" only for sessions it can open.
+    // Where Codex Deck has an agent's session, so the page half offers
+    // "Open in Codex Deck" only for sessions it can open: a Codex agent's in
+    // the Codex home with its folder, another agent's in the agent home that
+    // keeps its provider's sessions. Null when Codex Deck has none.
     ctx.rpc?.handle?.("shared", async (args) => {
+      const provider =
+        typeof args?.provider === "string" ? args.provider : "codex";
+      if (!(await bridge.ready())) return null;
+      if (provider !== "codex") {
+        const home = bridge.agentHomes[provider];
+        return home ? { kind: "agent", label: home.label } : null;
+      }
       const path = typeof args?.path === "string" ? args.path : "";
-      if (!(await bridge.ready())) return false;
-      return bridge.homeFor(path ? { CODEX_HOME: path } : {}) !== null;
+      return bridge.homeFor(path ? { CODEX_HOME: path } : {}) !== null
+        ? { kind: "codex" }
+        : null;
     });
     // The office's Codex home field offers Codex Deck's homes; an agent in
     // one of them runs through that home.

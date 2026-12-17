@@ -5,6 +5,7 @@ import type { CodexFacadeService } from "../api/plugins/core/types";
 import { notificationsServer } from "./notifications/server";
 import { deepSearchServer } from "./deep-search/server";
 import { agentsServer } from "./agents/server";
+import type { AgentDescriptor } from "./agents/types";
 import { browserUseServer } from "./browser-use/server";
 import { computerUseServer } from "./computer-use/server";
 import { registerFeatureRoutes as daybreak } from "./daybreak/server";
@@ -59,6 +60,8 @@ export interface BuiltinServerOptions {
   bindHost?: () => string;
   /** This Codex Deck's available Codex homes, which office agents may run in. */
   codexHomes?: () => BridgeHome[];
+  /** The Agents built-in's agent homes, which may keep office agents' sessions. */
+  agentHomes?: () => Promise<AgentDescriptor[]>;
   /** The sessions this home's Codex app-server holds, with Start and Stop. */
   sessionProcesses?: SessionProcessDeps;
 }
@@ -138,6 +141,7 @@ export function builtinServerDefinitions(
       deckUrl: options.deckUrl ?? (() => null),
       bindHost: options.bindHost ?? (() => "127.0.0.1"),
       codexHomes: options.codexHomes,
+      agentHomes: options.agentHomes,
     }),
     ...(options.panes ? paneServerDefinitions(options.panes) : {}),
   };

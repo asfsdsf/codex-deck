@@ -3,6 +3,7 @@ import type { Context, Hono } from "hono";
 import { CodexAppServerRpcError } from "../../api/codex-app-server";
 import { CodexInputError } from "../../api/codex-input-error";
 import type { Json, PluginContext } from "../../api/plugins/types";
+import type { OfficeAgentHome } from "./agent-homes";
 import { BRIDGE_PROTOCOL_VERSION } from "./types";
 
 /**
@@ -297,6 +298,12 @@ export interface BridgeRouteOptions {
    * is one of them is routed there with `?codexHome=<id>`.
    */
   homes?: () => BridgeHome[];
+  /**
+   * The agent home that keeps each office provider's sessions (`dsh`,
+   * `antigravity`, …), so the office offers to open those agents' sessions
+   * in Codex Deck too.
+   */
+  agentHomes?: () => Promise<ReadonlyMap<string, OfficeAgentHome>>;
 }
 
 /** Mount the bridge under `/bridge` on the plugin's routes. */
@@ -338,12 +345,20 @@ export function registerBridgeRoutes(
     guard(async (c) => {
       options.seen(null);
       deps.subscribe?.();
+      // Never a reason to refuse the hello: Codex turns depend on it.
+      const agentHomes = await options.agentHomes?.().catch(() => null);
       return c.json({
         ok: true,
         version: BRIDGE_PROTOCOL_VERSION,
         homeId: options.homeId,
         codexHome: options.codexHome,
         homes: options.homes?.() ?? [],
+        agentHomes: Object.fromEntries(
+          [...(agentHomes ?? [])].map(([provider, home]) => [
+            provider,
+            { homeId: home.homeId, label: home.label },
+          ]),
+        ),
         cursor: events.cursor(),
       });
     }),

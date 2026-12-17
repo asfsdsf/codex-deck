@@ -1,5 +1,6 @@
 import type { ClientContext } from "../../plugin-sdk";
-import { OfficeFrame } from "./office-frame";
+import { agentSessionTarget, findSessionAgent } from "./agents-model";
+import { OfficeFrame, type OpenSessionDetails } from "./office-frame";
 import type {
   OfficeAction,
   OfficeAgent,
@@ -46,7 +47,8 @@ export class SpriteCubbyStore {
 
   constructor(private readonly ctx: ClientContext) {
     this.frame = new OfficeFrame({
-      openSession: (threadId) => this.openThread(threadId),
+      openSession: (threadId, details) =>
+        void this.openThread(threadId, details),
     });
     // Registrations through ctx end with this client instance.
     ctx.events.onPush<OfficeStatus>("status", (status) =>
@@ -173,19 +175,16 @@ export class SpriteCubbyStore {
   }
 
   /**
-   * The office agent whose session is `threadId`, if any; with `homeId`, only
-   * one whose session is in that Codex home (a copied home can hold the same
-   * thread id).
+   * The office agent whose session a page shows: a Codex thread in the Codex
+   * home `homeId`, or an agent session (`<agent home>/<session>`) in the
+   * agent home `origin`.
    */
-  agentFor(threadId: string | null, homeId?: string): OfficeAgent | null {
-    if (!threadId) return null;
-    return (
-      this.snapshot.agents.find(
-        (agent) =>
-          agent.sessionId === threadId &&
-          (homeId === undefined || agent.homeId === homeId),
-      ) ?? null
-    );
+  agentFor(shown: {
+    threadId: string | null;
+    homeId?: string;
+    origin?: string;
+  }): OfficeAgent | null {
+    return findSessionAgent(this.snapshot.agents, shown);
   }
 
   /** Open the office and show `agent` there. */
@@ -218,29 +217,63 @@ export class SpriteCubbyStore {
     );
   }
 
-  /** Open the agent's session in the Codex pane, in the Codex home it is in. */
+  /**
+   * Open the agent's session where Codex Deck has it: a Codex agent's in the
+   * Codex pane of its Codex home, another agent's in the agent home that
+   * keeps its provider's sessions.
+   */
   openSession(agent: OfficeAgent): void {
-    if (agent.homeId === null) {
-      this.ctx.notify.toast({
-        tone: "warning",
-        title: `${agent.name}'s session is not in Codex Deck`,
-        message:
-          "Its Codex home is not one of Codex Deck's Codex homes. Add that folder as a Codex home in Codex Deck's settings to open it here.",
+    const target = agentSessionTarget(agent);
+    if (target) {
+      this.ctx.navigate.session(target.threadId, {
+        homeId: target.homeId,
+        // The folder an agent needs to load a session it has not listed.
+        ...(target.agentId && agent.cwd ? { cwd: agent.cwd } : {}),
       });
       return;
     }
-    this.ctx.navigate.session(agent.sessionId, { homeId: agent.homeId });
+    this.notInDeck(agent.name, agent.provider, agent.providerName);
+  }
+
+  private notInDeck(name: string, provider: string, providerName: string) {
+    this.ctx.notify.toast({
+      tone: "warning",
+      title: `${name}'s session is not in Codex Deck`,
+      message:
+        provider === "codex"
+          ? "Its Codex home is not one of Codex Deck's Codex homes. Add that folder as a Codex home in Codex Deck's settings to open it here."
+          : `None of Codex Deck's agent homes keeps ${providerName || provider} sessions in the folder the office uses. Add an agent home of that type (Settings › Codex homes › Agent homes) to open it here.`,
+    });
   }
 
   /**
-   * The office is shared by every Codex home. An agent's session lives in the
-   * home the office runs in, unless the agent has a Codex home of its own:
-   * open it there.
+   * The office asked for an agent's session. The office is shared by every
+   * Codex home: a Codex agent's session lives in the home the office runs in,
+   * unless the agent has a Codex home of its own, and another agent's in the
+   * agent home of its provider. An agent the list does not have yet is
+   * looked up again first.
    */
-  private openThread(threadId: string): void {
-    const agent = this.agentFor(threadId);
+  private async openThread(
+    threadId: string,
+    details: OpenSessionDetails,
+  ): Promise<void> {
+    const find = () =>
+      this.snapshot.agents.find(
+        (agent) =>
+          agent.sessionId === threadId &&
+          (!details.provider || agent.provider === details.provider),
+      );
+    let agent = find();
+    if (!agent) {
+      await this.refresh();
+      agent = find();
+    }
     if (agent) {
       this.openSession(agent);
+      return;
+    }
+    if (details.provider && details.provider !== "codex") {
+      this.notInDeck("This agent", details.provider, details.provider);
       return;
     }
     const homeId = this.snapshot.state?.status.homeId ?? undefined;

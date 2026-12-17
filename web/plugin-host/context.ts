@@ -46,8 +46,12 @@ import type { ToastStore, ValueStore } from "./store";
 
 /** App actions behind `ctx.navigate`, keyed by registry keys. */
 export interface DeckNavigator {
-  /** `homeId`: switch to that Codex home first when it is not the page's. */
-  session(threadId: string, options?: { homeId?: string }): void;
+  /**
+   * `homeId`: switch to that home (a Codex home, or an agent home's
+   * `agent:<id>`) first when it is not the page's. `cwd`: an agent session's
+   * folder.
+   */
+  session(threadId: string, options?: { homeId?: string; cwd?: string }): void;
   pane(side: PaneSide, key: string): boolean;
   view(key: string, args?: string): void;
   settings(id: string): void;
@@ -558,16 +562,17 @@ export function createClientContext(
 
     navigate: {
       session(threadId, options) {
-        const homeId =
-          typeof options?.homeId === "string" && options.homeId.trim()
-            ? options.homeId.trim()
-            : undefined;
-        host
-          .navigator()
-          .session(
-            requireText(threadId, "threadId"),
-            homeId && homeId !== host.homeId ? { homeId } : undefined,
-          );
+        const text = (value: unknown) =>
+          typeof value === "string" && value.trim() ? value.trim() : undefined;
+        const homeId = text(options?.homeId);
+        const cwd = text(options?.cwd);
+        // The home goes along even when it is the registry's own: an agent
+        // home or a chat provider shows its own workspace over the main
+        // home's registry, and the app knows which one the page shows.
+        host.navigator().session(requireText(threadId, "threadId"), {
+          ...(homeId ? { homeId } : {}),
+          ...(cwd ? { cwd } : {}),
+        });
       },
       pane(side, id) {
         const entries = host.stores.panes[side]?.getSnapshot() ?? [];

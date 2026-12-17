@@ -2395,6 +2395,8 @@ export function createServer(options: ServerOptions) {
       pluginCodexHomes()
         .filter((home) => home.kind !== "llm" && home.available)
         .map((home) => ({ id: home.id, label: home.label, path: home.path })),
+    // Agent homes, which may keep the sessions of the office's other agents.
+    agentHomes: async () => (await agentsService()?.homes()) ?? [],
     // SpriteCubby's office drives Codex sessions through this Codex Deck, the
     // same way the Codex pane does (create-server owns the app-server).
     codexDrive: {

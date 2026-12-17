@@ -118,7 +118,13 @@ for an agent; settings that try are refused.
   slots get `DeckContext.homeKind: "agent"`, `origin: "agent:<id>"` and the
   session key as `threadId`; the core [`bridge`](DECK_PLUGINS.md#bridge)
   reads the open session's messages and turns, and Agents publishes each turn
-  end (`codex-deck.agents/turn-ended`, relayed as `bridge/turn-ended`).
+  end (`codex-deck.agents/turn-ended`, relayed as `bridge/turn-ended`). Any
+  plugin can open an agent session from any home:
+  `ctx.navigate.session("<agent home>/<session>", { homeId: "agent:<id>", cwd })`
+  switches to that agent home, whose workspace opens the session in place of
+  its newest one (SpriteCubby does this for office agents whose sessions an
+  agent home keeps; it reads the homes' types and folders through the
+  server-only `homes()`).
 - **Left pane.** Plugin views that serve agent homes (Screen, SpriteCubby)
   join the list switcher; Terminal and Workflow belong to a Codex home.
 - **Right pane.** The Files, Git and Changes panes serve the open session,

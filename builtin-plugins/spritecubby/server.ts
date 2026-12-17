@@ -8,7 +8,9 @@ import type {
   PluginDefinition,
   ServiceObject,
 } from "../../api/plugins/types";
+import type { AgentDescriptor } from "../agents/types";
 import { packageRoot } from "../own/package-root";
+import { officeAgentHomes, type OfficeAgentHome } from "./agent-homes";
 import {
   BridgeEvents,
   registerBridgeRoutes,
@@ -79,6 +81,11 @@ export interface SpriteCubbyServerOptions {
   bindHost: () => string;
   /** Codex Deck's available Codex homes, for agents that run in another one. */
   codexHomes?: () => BridgeHome[];
+  /**
+   * Codex Deck's agent homes (the Agents built-in's), for office agents whose
+   * sessions one of them keeps; none while that built-in is off.
+   */
+  agentHomes?: () => Promise<AgentDescriptor[]>;
 }
 
 /** Features an office needs for Codex Deck to embed it and share Codex. */
@@ -214,16 +221,22 @@ function canonicalPath(path: string): string {
 }
 
 /**
- * The Codex Deck home an office agent's Codex session is in (see
- * `OfficeAgent.homeId`): the office's own, unless SpriteCubby's Codex home
- * plugin gave the agent another folder.
+ * The Codex Deck home an office agent's session is in (see
+ * `OfficeAgent.homeId`). A Codex agent's is the office's own home, unless
+ * SpriteCubby's Codex home plugin gave the agent another folder; another
+ * agent's is the agent home that keeps its provider's sessions, if any
+ * (`agentHomes`, from `officeAgentHomes`).
  */
 export function agentHomeId(
   raw: Record<string, unknown>,
   officeHomeId: string | null,
   homes: Array<{ id: string; path: string }>,
+  agentHomes?: ReadonlyMap<string, OfficeAgentHome>,
 ): string | null {
-  if (raw.provider !== "codex") return null;
+  if (raw.provider !== "codex")
+    return typeof raw.provider === "string"
+      ? (agentHomes?.get(raw.provider)?.homeId ?? null)
+      : null;
   const data =
     raw.pluginData && typeof raw.pluginData === "object"
       ? (raw.pluginData as Record<string, unknown>)
@@ -945,6 +958,12 @@ export function spritecubbyServer(
         at: null,
         sessions: 0,
       };
+      // Which agent home keeps each office provider's sessions; none while
+      // the Agents built-in is off or cannot answer.
+      const readAgentHomes = async (): Promise<Map<string, OfficeAgentHome>> =>
+        officeAgentHomes(
+          (await options.agentHomes?.().catch(() => undefined)) ?? [],
+        );
 
       if (options.drive)
         registerBridgeRoutes(ctx.routes, {
@@ -958,6 +977,7 @@ export function spritecubbyServer(
           homeId: ctx.home.id,
           codexHome: ctx.home.path,
           homes: options.codexHomes,
+          agentHomes: readAgentHomes,
         });
 
       let agentsCache: { at: number; value: OfficeAgentsResponse } | null =
@@ -1113,8 +1133,9 @@ export function spritecubbyServer(
             token: await ensureSecret(ctx, "office-token"),
           });
           const homes = options.codexHomes?.() ?? [];
+          const agentHomes = await readAgentHomes();
           const value = await listAgents(client, (raw) =>
-            agentHomeId(raw, status.homeId, homes),
+            agentHomeId(raw, status.homeId, homes, agentHomes),
           ).then(
             (agents) => ({ agents, error: null }),
             (error: unknown) => ({

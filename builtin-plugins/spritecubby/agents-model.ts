@@ -1,3 +1,4 @@
+import { parseSessionKey, sessionKey } from "../agents/types";
 import type { OfficeAgent } from "./types";
 
 /**
@@ -62,6 +63,67 @@ const STATUS_RANK = new Map(
 
 export function agentStatusRank(status: AgentStatus): number {
   return STATUS_RANK.get(status) ?? AGENT_STATUS_ORDER.length;
+}
+
+const AGENT_HOME_PREFIX = "agent:";
+
+/** Where Codex Deck opens an office agent's session (see `OfficeAgent.homeId`). */
+export interface AgentSessionTarget {
+  /** A Codex thread id, or an agent session's key (`<agent home>/<session>`). */
+  threadId: string;
+  /** The home's picker id: a Codex home's id, or `agent:<agent home>`. */
+  homeId: string;
+  /** The agent home's id for an agent session; null for a Codex thread. */
+  agentId: string | null;
+}
+
+/**
+ * Where Codex Deck opens the agent's session, as `ctx.navigate.session`
+ * takes it; null before the agent has a session, or when none of Codex
+ * Deck's homes has it.
+ */
+export function agentSessionTarget(
+  agent: Pick<OfficeAgent, "homeId" | "sessionId">,
+): AgentSessionTarget | null {
+  const { homeId, sessionId } = agent;
+  if (!homeId || !sessionId || sessionId.startsWith("pending-")) return null;
+  if (!homeId.startsWith(AGENT_HOME_PREFIX))
+    return { threadId: sessionId, homeId, agentId: null };
+  const agentId = homeId.slice(AGENT_HOME_PREFIX.length);
+  return agentId
+    ? { threadId: sessionKey(agentId, sessionId), homeId, agentId }
+    : null;
+}
+
+/**
+ * The office agent whose session a page shows: a Codex thread in the Codex
+ * home `homeId` (a copied home can hold the same thread id), or an agent
+ * session's key in the agent home `origin` (`agent:<id>`).
+ */
+export function findSessionAgent(
+  agents: readonly OfficeAgent[],
+  shown: { threadId: string | null; homeId?: string; origin?: string },
+): OfficeAgent | null {
+  const { threadId } = shown;
+  if (!threadId) return null;
+  if (shown.origin?.startsWith(AGENT_HOME_PREFIX)) {
+    const key = parseSessionKey(threadId);
+    if (!key) return null;
+    return (
+      agents.find(
+        (agent) =>
+          agent.homeId === shown.origin && agent.sessionId === key.sessionId,
+      ) ?? null
+    );
+  }
+  return (
+    agents.find(
+      (agent) =>
+        agent.sessionId === threadId &&
+        !agent.homeId?.startsWith(AGENT_HOME_PREFIX) &&
+        (shown.homeId === undefined || agent.homeId === shown.homeId),
+    ) ?? null
+  );
 }
 
 /** An agent's identity across towns (agent ids are unique only in a town). */
