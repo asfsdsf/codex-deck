@@ -10,6 +10,7 @@ import { browserUseServer } from "./browser-use/server";
 import { computerUseServer } from "./computer-use/server";
 import { registerFeatureRoutes as daybreak } from "./daybreak/server";
 import { registerFeatureRoutes as diagnostics } from "./diagnostics/server";
+import { dshAdditionServer } from "./dsh-addition/server";
 import { registerFeatureRoutes as warnings } from "./warnings/server";
 import { registerFeatureRoutes as experimental } from "./experimental/server";
 import { filesServer } from "./files/server";
@@ -136,6 +137,7 @@ export function builtinServerDefinitions(
       agentsDir: options.agentsDir,
       mainProxy: options.mainProxy,
     }),
+    "codex-deck.dsh-addition": dshAdditionServer(),
     "codex-deck.spritecubby": spritecubbyServer({
       drive: options.codexDrive,
       deckUrl: options.deckUrl ?? (() => null),

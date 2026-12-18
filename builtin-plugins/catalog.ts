@@ -8,6 +8,7 @@ import { daybreakPlugin } from "./daybreak/manifest";
 import { deepSearchPlugin } from "./deep-search/manifest";
 import { diagnosticsPlugin } from "./diagnostics/manifest";
 import { draftsPlugin } from "./drafts/manifest";
+import { dshAdditionPlugin } from "./dsh-addition/manifest";
 import { experimentalPlugin } from "./experimental/manifest";
 import { exportPlugin } from "./export/manifest";
 import { htmlPreviewPlugin } from "./html-preview/manifest";
@@ -53,6 +54,7 @@ export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   computerUsePlugin,
   browserUsePlugin,
   agentsPlugin,
+  dshAdditionPlugin,
   spritecubbyPlugin,
 ];
 

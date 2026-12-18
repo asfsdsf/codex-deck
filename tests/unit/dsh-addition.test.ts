@@ -1,0 +1,504 @@
+import assert from "node:assert/strict";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { after, before, describe, test } from "node:test";
+import * as zlib from "node:zlib";
+import { createTestHarness } from "../../api/plugins/testing";
+import type { ConversationMessage } from "../../api/storage";
+import type { AgentHistoryEntry } from "../../builtin-plugins/agents/extensions";
+import { agentsServer } from "../../builtin-plugins/agents/server";
+import {
+  AGENTS_PLUGIN_ID,
+  type AgentSessionView,
+} from "../../builtin-plugins/agents/types";
+import { DECK_BUILTIN_PLUGINS } from "../../builtin-plugins/catalog";
+import {
+  DshHistoryBuilder,
+  encodeSegment,
+  findSessionFile,
+  projectKey,
+  readDshHistory,
+} from "../../builtin-plugins/dsh-addition/history";
+import { DSH_ADDITION_PLUGIN_ID } from "../../builtin-plugins/dsh-addition/manifest";
+import { dshAdditionServer } from "../../builtin-plugins/dsh-addition/server";
+
+const MOCK_AGENT = resolve("tests/helpers/mock-acp-agent.mjs");
+const compress = (zlib as { zstdCompressSync?: (input: Buffer) => Buffer })
+  .zstdCompressSync;
+const skip = typeof compress !== "function" && "needs Node's zstd";
+
+const T0 = 1_797_000_000_000;
+
+/** A dsh event line. */
+function event(
+  seq: number,
+  type: string,
+  data: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+): string {
+  return JSON.stringify({ type, seq, time: T0 + seq * 1000, data, ...extra });
+}
+
+/** The events of one turn as dsh logs them, context and rewrites included. */
+function turnEvents(): string[] {
+  return [
+    event(0, "permission/preset", { preset: "workspace-write" }),
+    event(1, "turn/start", { turn: 1 }),
+    event(
+      2,
+      "user/message",
+      {
+        id: "ctx",
+        role: "user",
+        content: [{ type: "text", text: "<time>now</time>" }],
+        source: { kind: "time-context" },
+      },
+      { surfaceOp: "append" },
+    ),
+    event(
+      3,
+      "user/message",
+      {
+        id: "u1",
+        role: "user",
+        content: [
+          { type: "text", text: "List the files" },
+          {
+            type: "image",
+            attachment: {
+              attachmentId: `sha256:${"a".repeat(64)}`,
+              mediaType: "image/png",
+              bytes: 4,
+            },
+          },
+        ],
+        source: { kind: "user" },
+      },
+      { surfaceOp: "append" },
+    ),
+    event(4, "session/title", { title: "Files", messageSeqs: [3] }),
+    event(
+      5,
+      "assistant/message",
+      {
+        turn: 1,
+        step: 1,
+        message: {
+          id: "m1",
+          role: "assistant",
+          content: [
+            { type: "reasoning", text: "I should run ls." },
+            { type: "text", text: "Listing." },
+            { type: "tool-call", id: "c1", name: "bash", arguments: "{}" },
+          ],
+        },
+        stream: [],
+      },
+      { surfaceOp: "append" },
+    ),
+    event(6, "tool/call", {
+      turn: 1,
+      step: 1,
+      callId: "c1|x",
+      name: "bash",
+      arguments: '{"command":"ls"}',
+    }),
+    event(
+      7,
+      "tool/result",
+      {
+        turn: 1,
+        step: 1,
+        message: {
+          role: "tool",
+          toolCallId: "c1|x",
+          content: [{ type: "text", text: "a.txt\nb.txt" }],
+        },
+      },
+      { surfaceOp: "append", sourceEventSeqs: [6] },
+    ),
+    // Pruning restates the result for the model: not a second result.
+    event(8, "compaction/prune", { shadowedSeqs: [7] }),
+    event(
+      9,
+      "tool/result",
+      {
+        turn: 1,
+        step: 1,
+        message: {
+          role: "tool",
+          toolCallId: "c1|x",
+          content: [{ type: "text", text: "[pruned]" }],
+        },
+      },
+      { surfaceOp: { op: "replace", startSeq: 7, endSeq: 7 } },
+    ),
+    event(10, "tool/call", {
+      turn: 1,
+      step: 2,
+      callId: "c2",
+      name: "read",
+      arguments: "not json",
+    }),
+    event(11, "turn/end", {
+      turn: 1,
+      reason: { kind: "aborted", reason: { kind: "user" } },
+    }),
+    event(12, "turn/start", { turn: 2 }),
+    event(
+      13,
+      "user/message",
+      {
+        id: "u2",
+        role: "user",
+        content: [{ type: "text", text: "Try again" }],
+        source: { kind: "user", rpcId: "r" },
+      },
+      { surfaceOp: "append" },
+    ),
+    event(14, "turn/end", {
+      turn: 2,
+      reason: { kind: "error", error: { message: "Rate limited", code: "X" } },
+    }),
+  ];
+}
+
+function header(id: string, cwd: string): string {
+  return JSON.stringify({
+    type: "session",
+    version: 4,
+    id,
+    createdAt: T0,
+    cwd,
+    isSeeded: false,
+    delegationDepth: 0,
+  });
+}
+
+/** A session log as dsh writes it: a frame per batch, each ending in a newline. */
+function writeLog(
+  home: string,
+  cwd: string,
+  id: string,
+  batches: string[][],
+): string {
+  const folder = join(home, "sessions", projectKey(cwd), encodeSegment(id));
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, "session.v4.jsonl.zstd");
+  writeFileSync(
+    path,
+    Buffer.concat(
+      [[header(id, cwd)], ...batches].map((lines) =>
+        compress!(Buffer.from(`${lines.join("\n")}\n`)),
+      ),
+    ),
+  );
+  return path;
+}
+
+function kinds(entries: AgentHistoryEntry[]): string[] {
+  return entries.map((entry) =>
+    "update" in entry
+      ? entry.update.sessionUpdate
+      : "turnEnd" in entry
+        ? `end:${entry.turnEnd}`
+        : `notice:${entry.notice.title}`,
+  );
+}
+
+describe("DeepSeek harness addition", () => {
+  let root: string;
+
+  before(() => {
+    root = mkdtempSync(join(tmpdir(), "codex-deck-dsh-"));
+  });
+  after(() => rmSync(root, { recursive: true, force: true }));
+
+  test("names folders as dsh does", () => {
+    assert.equal(
+      projectKey("/Users/zky/Programming/Web/Project/codex-deck"),
+      "--Users-zky-Programming-Web-Project-codex-deck--",
+    );
+    assert.equal(projectKey("/work/C++//x"), "--work-C~002B~002B-x--");
+    assert.equal(projectKey("/"), "--root--");
+    assert.equal(encodeSegment("session-1a"), "session-1a");
+    assert.equal(encodeSegment("a/b~"), "a~002Fb~007E");
+    assert.equal(encodeSegment(".."), "~002E~002E");
+  });
+
+  test("turns a session log into what dsh's ACP bridge sends", () => {
+    const builder = new DshHistoryBuilder(null);
+    for (const line of turnEvents()) builder.add(JSON.parse(line));
+    assert.deepEqual(kinds(builder.entries), [
+      "user_message_chunk",
+      "user_message_chunk",
+      "session_info_update",
+      "agent_thought_chunk",
+      "agent_message_chunk",
+      "tool_call",
+      "tool_call_update",
+      "tool_call",
+      "tool_call_update",
+      "end:cancelled",
+      "user_message_chunk",
+      "notice:Error",
+      "end:end_turn",
+    ]);
+    const [prompt, image] = builder.entries as {
+      update: { content: unknown; messageId: string };
+      at: number;
+    }[];
+    assert.deepEqual(prompt!.update.content, {
+      type: "text",
+      text: "List the files",
+    });
+    assert.equal(prompt!.update.messageId, "u1");
+    assert.equal(prompt!.at, T0 + 3000);
+    // No attachment store here: the image shows as a placeholder.
+    assert.deepEqual(image!.update.content, { type: "text", text: "[Image]" });
+    const call = builder.entries[5] as { update: Record<string, unknown> };
+    assert.deepEqual(call.update, {
+      sessionUpdate: "tool_call",
+      toolCallId: "c1|x",
+      title: "bash",
+      kind: "other",
+      status: "in_progress",
+      rawInput: { command: "ls" },
+    });
+    const result = builder.entries[6] as { update: Record<string, unknown> };
+    assert.deepEqual(result.update.content, [
+      { type: "content", content: { type: "text", text: "a.txt\nb.txt" } },
+    ]);
+    // The call the aborted turn never answered ends with it.
+    const unanswered = builder.entries[8] as {
+      update: Record<string, unknown>;
+    };
+    assert.equal(unanswered.update.toolCallId, "c2");
+    assert.equal(unanswered.update.status, "failed");
+    assert.equal(
+      (builder.entries[7] as { update: { rawInput: unknown } }).update.rawInput,
+      "not json",
+    );
+    assert.deepEqual(builder.entries[11], {
+      notice: { title: "Error", text: "Rate limited" },
+      at: T0 + 14_000,
+    });
+  });
+
+  test(
+    "reads a session's file, its images, and a tail still being written",
+    {
+      skip,
+    },
+    async () => {
+      const home = join(root, "read-home");
+      const project = join(root, "project");
+      mkdirSync(project, { recursive: true });
+      const sha = "a".repeat(64);
+      mkdirSync(join(home, "attachments", "v1", "objects", "aa"), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(home, "attachments", "v1", "objects", "aa", sha),
+        Buffer.from([1, 2, 3, 4]),
+      );
+      const events = turnEvents();
+      const path = writeLog(home, project, "session-read", [
+        events.slice(0, 5),
+        events.slice(5),
+      ]);
+      const request = {
+        agentId: "dsh",
+        agentType: "dsh",
+        sessionId: "session-read",
+        cwd: project,
+        homePath: home,
+        homeEnv: "DSH_HOME",
+      };
+      const signal = new AbortController().signal;
+      const whole = await readDshHistory(request, { signal });
+      assert.equal(whole?.note, null);
+      assert.equal(whole?.entries.length, 13);
+      assert.deepEqual(
+        (whole?.entries[1] as { update: { content: unknown } }).update.content,
+        { type: "image", data: "AQIDBA==", mimeType: "image/png" },
+      );
+
+      // A batch cut short while dsh writes it: the complete ones are shown.
+      const next = compress!(
+        Buffer.from(
+          `${event(15, "turn/start", { turn: 3 })}\n${event(16, "turn/end", { turn: 3, reason: { kind: "completed" } })}\n`,
+        ),
+      );
+      appendFileSync(path, next.subarray(0, next.length - 5));
+      const torn = await readDshHistory(request, { signal });
+      assert.equal(torn?.entries.length, 13);
+      assert.match(torn?.note ?? "", /still being written/);
+
+      // Not a dsh log at all: an error, not a cut-short file.
+      const other = join(home, "sessions", projectKey(project), "not-dsh");
+      mkdirSync(other, { recursive: true });
+      writeFileSync(
+        join(other, "session.v4.jsonl.zstd"),
+        compress!(Buffer.from('{"type":"other"}\n')),
+      );
+      await assert.rejects(
+        readDshHistory({ ...request, sessionId: "not-dsh" }, { signal }),
+        /not a DeepSeek harness session log/,
+      );
+
+      // No folder known for the home: nothing to read.
+      assert.equal(
+        await readDshHistory({ ...request, homePath: null }, { signal }),
+        null,
+      );
+    },
+  );
+
+  test(
+    "finds a session filed under another folder, and says when it is too old",
+    {
+      skip,
+    },
+    async () => {
+      const home = join(root, "find-home");
+      writeLog(home, "/elsewhere/project", "moved", [turnEvents().slice(0, 4)]);
+      assert.match(
+        findSessionFile(home, "moved", join(root, "project")).path ?? "",
+        /--elsewhere-project--\/moved\/session\.v4\.jsonl\.zstd$/,
+      );
+      const old = join(home, "sessions", "--old--", "aged");
+      mkdirSync(old, { recursive: true });
+      writeFileSync(join(old, "session.v3.jsonl.zstd"), "");
+      assert.deepEqual(findSessionFile(home, "aged", "/old"), {
+        path: null,
+        olderOnly: true,
+      });
+      const signal = new AbortController().signal;
+      const request = {
+        agentId: "dsh",
+        agentType: "dsh",
+        cwd: "/old",
+        homePath: home,
+        homeEnv: "DSH_HOME",
+      };
+      await assert.rejects(
+        readDshHistory({ ...request, sessionId: "aged" }, { signal }),
+        /older format/,
+      );
+      await assert.rejects(
+        readDshHistory({ ...request, sessionId: "never" }, { signal }),
+        /no session file/,
+      );
+    },
+  );
+
+  test("is a global built-in that needs Agents", () => {
+    const meta = DECK_BUILTIN_PLUGINS.find(
+      (plugin) => plugin.manifest.id === DSH_ADDITION_PLUGIN_ID,
+    );
+    assert.ok(meta);
+    assert.equal(meta.scope, "global");
+    assert.equal(meta.canDisable, true);
+    assert.deepEqual(meta.dependsOn, [AGENTS_PLUGIN_ID]);
+    const agents = DECK_BUILTIN_PLUGINS.find(
+      (plugin) => plugin.manifest.id === AGENTS_PLUGIN_ID,
+    );
+    assert.deepEqual(
+      meta.manifest.dependencies?.map((dependency) => dependency.uuid),
+      [agents?.manifest.uuid],
+    );
+  });
+
+  test(
+    "opens a DeepSeek harness session with its history through the plugin host",
+    {
+      skip,
+    },
+    async (t) => {
+      // A `dsh` that is the mock agent without session/load, as dsh's ACP
+      // profile is.
+      const bin = join(root, "bin");
+      const home = join(root, "agent-home");
+      const project = join(root, "agent-project");
+      for (const dir of [bin, home, project])
+        mkdirSync(dir, { recursive: true });
+      const script = join(bin, "dsh");
+      writeFileSync(
+        script,
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(MOCK_AGENT)} "$@"\n`,
+      );
+      chmodSync(script, 0o755);
+      const path = process.env.PATH;
+      process.env.PATH = `${bin}${delimiter}${path ?? ""}`;
+      const harness = await createTestHarness(dshAdditionServer(), {
+        id: DSH_ADDITION_PLUGIN_ID,
+        builtin: true,
+        plugins: [
+          {
+            id: AGENTS_PLUGIN_ID,
+            definition: agentsServer({ agentsDir: join(root, "agents") }),
+          },
+        ],
+      });
+      t.after(async () => {
+        await harness.dispose();
+        process.env.PATH = path;
+      });
+      await harness.callExposed(AGENTS_PLUGIN_ID, "saveSettings", {
+        settings: {
+          homes: [
+            {
+              id: "deepseek",
+              label: "DeepSeek",
+              type: "dsh",
+              path: home,
+              env: { MOCK_ACP_NO_LOAD: "1" },
+            },
+          ],
+        },
+      });
+      const created = (await harness.callExposed(
+        AGENTS_PLUGIN_ID,
+        "newSession",
+        { agentId: "deepseek", cwd: project },
+      )) as AgentSessionView;
+      writeLog(home, project, created.sessionId, [turnEvents()]);
+      await harness.callExposed(AGENTS_PLUGIN_ID, "closeSession", {
+        key: created.key,
+      });
+      const opened = (await harness.callExposed(
+        AGENTS_PLUGIN_ID,
+        "openSession",
+        { agentId: "deepseek", sessionId: created.sessionId, cwd: project },
+      )) as AgentSessionView;
+      assert.equal(opened.historyNote, null);
+      assert.equal(opened.title, "Files");
+      const types = opened.messages.map(
+        (message: ConversationMessage) => message.type,
+      );
+      assert.deepEqual(types, [
+        "user",
+        "reasoning",
+        "assistant",
+        "assistant",
+        "assistant",
+        "turn_aborted",
+        "user",
+        "system_error",
+      ]);
+      assert.equal(
+        opened.messages[0]?.timestamp,
+        new Date(T0 + 3000).toISOString(),
+      );
+    },
+  );
+});
