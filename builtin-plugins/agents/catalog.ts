@@ -104,7 +104,7 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
     id: "dsh",
     name: "DeepSeek harness",
     description:
-      "DeepSeek's harness (dsh) with its built-in ACP profile. It can continue earlier sessions but does not send their messages again.",
+      "DeepSeek's harness (dsh) with its built-in ACP profile. It continues earlier sessions without sending their messages again; the DeepSeek harness addition plugin reads them from dsh's session files.",
     command: "dsh",
     args: ["--profile", "acp"],
     homeEnv: "DSH_HOME",

@@ -33,6 +33,7 @@ test("the built-ins form a sound dependency graph without loops", () => {
       "codex-deck.workflow",
     ],
     "codex-deck.html-preview": ["codex-deck.files"],
+    "codex-deck.dsh-addition": ["codex-deck.agents"],
   });
   // The catalog writes them into the manifests by UUID, as packages declare theirs.
   for (const plugin of DECK_BUILTIN_PLUGINS)

@@ -5,6 +5,7 @@ import type {
   PluginDefinition,
 } from "../../api/plugins/types";
 import { join } from "node:path";
+import type { AgentExtension, AgentExtendOptions } from "./extensions";
 import { AgentHomeStore } from "./home-store";
 import { AgentsRuntime } from "./runtime";
 import type { MainProxySource } from "../server";
@@ -424,7 +425,26 @@ export function agentsServer(
           return { ok: true };
         },
       };
-      ctx.provide(AGENTS_PLUGIN_ID, service, { expose: EXPOSED });
+      // Bound to each caller, so an addition is known by its plugin.
+      ctx.provide(
+        AGENTS_PLUGIN_ID,
+        (caller) => ({
+          ...service,
+          /**
+           * Server-only: register what a plugin adds for some agent types
+           * (`AgentExtension`); the returned function or `options.signal`
+           * (the plugin's `ctx.signal`) removes it.
+           */
+          extend(extension: AgentExtension, options?: AgentExtendOptions) {
+            return runtime.extend(
+              extension,
+              caller.pluginId,
+              options && typeof options === "object" ? options : {},
+            );
+          },
+        }),
+        { expose: EXPOSED },
+      );
     },
   };
 }

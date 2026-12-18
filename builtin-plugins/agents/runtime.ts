@@ -44,6 +44,13 @@ import {
   folderProblem,
   resolveCommand,
 } from "./executable";
+import {
+  AgentExtensionRegistry,
+  type AgentExtension,
+  type AgentExtendOptions,
+  type AgentHistoryEntry,
+  type AgentHistoryReplay,
+} from "./extensions";
 import { AcpTranscript } from "./transcript";
 import {
   agentLaunchSpecs,
@@ -157,6 +164,15 @@ const MAX_BUFFERED_UPDATES = 500;
 interface Launch {
   agentId: string;
   name: string;
+  /** The home's type: a catalog id, or `custom`. */
+  type: string;
+  /** The variable that selects the agent's home, or null. */
+  homeEnv: string | null;
+  /**
+   * The folder the agent keeps its data in (its home), absolute, for
+   * additions that read the agent's own files; null when unknown.
+   */
+  dataHome: string | null;
   /** Sign in with this method right after `initialize`, when offered. */
   authMethod: string | null;
   command: string;
@@ -173,6 +189,16 @@ interface Launch {
 /** Open here: loading, idle or running, not closed (Stop, or its agent stopped). */
 function isHeld(session: LiveSession): boolean {
   return session.status !== "closed" && session.status !== "error";
+}
+
+/** An addition's time (ISO text or epoch ms) as ISO text; null if unreadable. */
+function timeText(value: string | number | null | undefined): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  const time =
+    typeof value === "number" ? value : Date.parse(String(value).trim());
+  if (!Number.isFinite(time)) return null;
+  const date = new Date(time);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 /** "10 minutes", "1 minute", or seconds below a minute (tests). */
@@ -342,13 +368,19 @@ class LiveSession {
   private waiters = new Set<() => void>();
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /** While history is replayed: when the entry being applied happened. */
+  private clock: string | null = null;
+
   constructor(
     readonly process: AgentProcess,
     readonly sessionId: string,
     public cwd: string,
   ) {
     this.key = sessionKey(process.launch.agentId, sessionId);
-    this.transcript = new AcpTranscript(this.key);
+    this.transcript = new AcpTranscript(
+      this.key,
+      () => this.clock ?? new Date().toISOString(),
+    );
   }
 
   /** Set by the runtime: a change the session list may show. */
@@ -400,7 +432,30 @@ class LiveSession {
     if (setup.configOptions) this.configOptions = setup.configOptions;
   }
 
-  applyUpdate(update: AcpSessionUpdate): void {
+  /**
+   * History an addition read (the agent resumes without sending it), with
+   * the times it happened; one change for the whole of it.
+   */
+  replayHistory(entries: readonly AgentHistoryEntry[]): void {
+    try {
+      for (const entry of entries) {
+        this.clock = timeText(entry.at);
+        if ("turnEnd" in entry) this.transcript.endTurn(entry.turnEnd);
+        else if ("notice" in entry)
+          this.transcript.addNotice(
+            String(entry.notice?.title ?? "Notice"),
+            String(entry.notice?.text ?? ""),
+          );
+        else if (entry.update) this.applyUpdate(entry.update, false);
+      }
+      this.transcript.endTurn(null);
+    } finally {
+      this.clock = null;
+    }
+    this.changed();
+  }
+
+  applyUpdate(update: AcpSessionUpdate, notify = true): void {
     let touched = this.transcript.apply(update, {
       ignoreUserEcho: this.prompting,
     });
@@ -440,7 +495,7 @@ class LiveSession {
         break;
       }
     }
-    if (touched) this.changed();
+    if (touched && notify) this.changed();
   }
 
   /**
@@ -748,6 +803,8 @@ export class AgentsRuntime {
       waiters: Set<() => void>;
     }
   >();
+  /** What other plugins add for the agent types they know. */
+  readonly extensions = new AgentExtensionRegistry();
   private readonly reaper: ReturnType<typeof setInterval>;
   private reaping = false;
   private disposed = false;
@@ -834,9 +891,20 @@ export class AgentsRuntime {
       ...spec.env,
     };
     if (spec.homeEnv && homePath) env[spec.homeEnv] = homePath;
+    const homeValue = spec.homeEnv ? env[spec.homeEnv]?.trim() : undefined;
+    const dataHome = spec.homeEnv
+      ? homeValue
+        ? expandHome(homeValue)
+        : spec.defaultHome
+          ? expandHome(spec.defaultHome)
+          : null
+      : null;
     return {
       agentId,
       name: spec.label,
+      type: spec.type,
+      homeEnv: spec.homeEnv,
+      dataHome: dataHome && isAbsolute(dataHome) ? dataHome : null,
       authMethod: spec.authMethod,
       command,
       args: spec.args,
@@ -1300,6 +1368,92 @@ export class AgentsRuntime {
     return session.view(-1, session.process.images);
   }
 
+  /**
+   * Register what a plugin adds for some agent types (`extensions.ts`); the
+   * returned function, or the plugin's signal, removes it.
+   */
+  extend(
+    extension: AgentExtension,
+    pluginId: string | null = null,
+    options: AgentExtendOptions = {},
+  ): () => void {
+    if (this.disposed)
+      throw new PluginError("service-unavailable", "Agents are stopping.");
+    try {
+      return this.extensions.add(extension, pluginId, options);
+    } catch (error) {
+      throw invalid(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /**
+   * The earlier messages of a session its agent resumes without them, from
+   * the first addition for its type that has them. Never throws: a failure
+   * is a sentence for the conversation's note.
+   */
+  private async additionHistory(
+    agent: AgentProcess,
+    sessionId: string,
+    cwd: string,
+  ): Promise<{ replay: AgentHistoryReplay | null; problem: string | null }> {
+    const { launch } = agent;
+    for (const { extension, pluginId } of this.extensions.forType(
+      launch.type,
+    )) {
+      if (!extension.loadHistory) continue;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const answer = await Promise.race([
+          Promise.resolve(
+            extension.loadHistory(
+              {
+                agentId: launch.agentId,
+                agentType: launch.type,
+                sessionId,
+                cwd,
+                homePath: launch.dataHome,
+                homeEnv: launch.homeEnv,
+              },
+              { signal: controller.signal },
+            ),
+          ),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `it took longer than ${Math.round(this.openTimeoutMs / 1000)} s`,
+                  ),
+                ),
+              this.openTimeoutMs,
+            );
+          }),
+        ]);
+        if (!answer) continue;
+        if (!Array.isArray(answer.entries))
+          throw new Error("it answered without entries");
+        return { replay: answer, problem: null };
+      } catch (error) {
+        controller.abort();
+        const reason = (
+          error instanceof Error ? error.message : String(error)
+        ).replace(/[.\s]+$/, "");
+        this.options.log?.(
+          "warn",
+          `${extension.name}${pluginId ? ` (${pluginId})` : ""} could not read session ${sessionId} of ${launch.name}: ${reason}`,
+        );
+        return {
+          replay: null,
+          problem: `${extension.name} could not read them: ${reason}.`,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return { replay: null, problem: null };
+  }
+
   private async load(
     agentId: string,
     sessionId: string,
@@ -1336,7 +1490,16 @@ export class AgentsRuntime {
             ),
           ),
         );
-        session.historyNote = `${agent.launch.name} continues this session without sending its earlier messages, so only new ones appear here.`;
+        // An addition may read the history the agent does not send, now that
+        // the agent has the session (an older log is migrated, a crashed
+        // turn closed). Resuming sends no messages, so it still comes first.
+        const history = await this.openingSession(agent, () =>
+          this.additionHistory(agent, sessionId, folder),
+        );
+        if (history.replay) session.replayHistory(history.replay.entries);
+        session.historyNote = history.replay
+          ? (history.replay.note ?? null)
+          : `${agent.launch.name} continues this session without sending its earlier messages, so only new ones appear here.${history.problem ? ` ${history.problem}` : ""}`;
       }
     } catch (error) {
       this.forget(session);
@@ -1965,6 +2128,7 @@ export class AgentsRuntime {
 
   dispose(): void {
     this.disposed = true;
+    this.extensions.clear();
     clearInterval(this.reaper);
     for (const agent of [...this.processes.values()])
       this.stopProcess(agent, "Codex Deck stopped it.");

@@ -111,7 +111,8 @@ for an agent; settings that try are refused.
   as DeepSeek harness) keep their own order (`listOrder`). A session the
   agent leaves untitled is named by its first message, as Codex names a
   thread (kept in memory; an agent that cannot replay a session leaves it
-  untitled until a message is sent).
+  untitled until a message is sent, unless an [addition](#agent-additions)
+  reads its history).
 - **Plugins.** Agent homes use the main Codex home's plugins that serve
   agent homes (manifest `homes` includes `agent`, and the user did not turn
   it off in the Plugins window's "Works in" card). Their panes, commands and
@@ -181,9 +182,12 @@ writes (`<main home>/codex-deck/global/plugin-data/codex-deck.agents/`).
   agent without it lists only the sessions open in this process, and the
   list offers opening a session by its ID.
 - Opening a session calls `session/load`, which replays its history as
-  `session/update`s, or `session/resume` (no replay; the conversation says
-  earlier messages are missing). ACP replays carry no original times, so
-  replayed messages show when they were replayed.
+  `session/update`s, or `session/resume` (no replay). After a resume, an
+  [agent addition](#agent-additions) for the home's type may read the
+  history from the agent's own files; without one (or when it fails) the
+  conversation says earlier messages are missing, with the addition's
+  reason. ACP replays carry no original times, so replayed messages show
+  when they were replayed; an addition's history keeps the times it gives.
 - `transcript.ts` turns updates into Codex messages: text and thoughts
   stream into one message each; a tool call is one message holding its
   `tool_use` and `tool_result`, named for Codex's renderers (`bash`, `read`,
@@ -198,6 +202,88 @@ writes (`<main home>/codex-deck/global/plugin-data/codex-deck.agents/`).
   in the background until it reaches the first message. The agent itself
   still replays the whole session to Codex Deck on `session/load`; ACP has
   no partial load.
+
+## Agent additions
+
+ACP leaves gaps some agents never fill, and the plugins that know such an
+agent fill them. The Agents built-in is the base; an **addition** is what
+another plugin adds for some agent types (`builtin-plugins/agents/extensions.ts`).
+A plugin injects `codex-deck.agents` and calls its server-only `extend`:
+
+```ts
+// definition: { inject: ["codex-deck.agents"], apply(ctx) { ... } }
+ctx.use("codex-deck.agents").extend(
+  {
+    name: "My agent addition",
+    agentTypes: ["dsh"], // catalog ids, or "custom"
+    async loadHistory(request, { signal }) {
+      // request: agentId, agentType, sessionId, cwd, homePath, homeEnv
+      return {
+        entries: [
+          { update, at },
+          { turnEnd: "cancelled", at },
+        ],
+        note: null,
+      };
+    },
+  },
+  { signal: ctx.signal }, // removed when the plugin stops
+);
+```
+
+- `extend` returns a function that removes the addition; passing the
+  plugin's `ctx.signal` removes it when the plugin stops. The service is
+  bound to its caller, so logs name the plugin. When Agents restarts, the
+  host restarts the plugins that inject it, and they register again.
+- A built-in addition names `codex-deck.agents` in `dependsOn`; a package
+  names the Agents UUID (`71b7a99a-117e-4446-9a2a-6454eb4b6826`) in
+  `plugin.json` `dependencies` and injects the service the same way. Make
+  it global (`scope`) so it registers in every home's host, as Agents runs
+  in each.
+- **`loadHistory`** is asked when a session of its type is opened from an
+  agent that offers `session/resume` and no `session/load`, once the agent
+  has resumed it (so its files are current) and before the session is shown.
+  It answers entries in order: an ACP `session/update` (what `session/load`
+  would replay, rendered by `transcript.ts` as live ones are), a turn end
+  (`turnEnd`, an ACP stop reason: `cancelled` leaves "The turn was
+  stopped."), or a red card (`notice`). Each may carry `at` (epoch ms or ISO
+  text), the time the message shows. `note` appears above the conversation.
+  Null means it has nothing for that session; a throw or a run longer than
+  the open timeout leaves the reason in the note and the session opens
+  without history. The first addition for the type with the hook is used.
+- `homePath` is the agent's home folder: the home's directory, else its
+  variable as the agent starts with it (Environment included), else the
+  type's default home.
+
+### DeepSeek harness addition
+
+`codex-deck.dsh-addition` (`builtin-plugins/dsh-addition/`, global, on by
+default, needs Agents) gives DeepSeek harness homes their history; dsh's
+ACP profile resumes sessions without sending it. `history.ts` reads dsh's
+own log, `<home>/sessions/<project key>/<session id>/session.v4.jsonl.zstd`
+(the folder names as dsh's `projectKey` and `encodeSegment` make them,
+else found under any project's folder; plain `.jsonl` when dsh compresses
+nothing), streaming it through Node's zstd (Node 22.15 or later, else the
+`zstd` command) without the session's lock, as dsh's own readers do. It
+turns events into what dsh's ACP bridge sends live (`@deepseek-ai/dsh-acp`,
+`updates.ts`), with the times dsh logged:
+
+- `user/message` whose source is the user (not the context dsh injects as
+  user messages: instructions, times, skills, goals, compaction
+  checkpoints), with images from `<home>/attachments/v1/objects/` (up to
+  8 MB each) and files by name;
+- `assistant/message`: thinking and text; `tool/call` and its first
+  `tool/result` (a call a turn never answered fails with it);
+- `turn/end`: aborted or interrupted turns leave "The turn was stopped.",
+  failed ones an Error card, `max-tokens` its notice; `session/title`
+  names the session.
+
+Events whose `surfaceOp` replaces earlier ones (compaction and pruning
+restating them for the model) are skipped. Forked sessions show their
+inherited history, which dsh copies into the child's file; subagents keep
+their own files. A last frame still being written is left out, with a
+note. A session dsh keeps only in an older format (v0 or v3, upgraded the
+next time dsh writes to it) opens without history and says so.
 
 ## Runtime
 

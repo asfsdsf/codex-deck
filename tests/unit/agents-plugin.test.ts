@@ -18,6 +18,10 @@ import {
 } from "../../builtin-plugins/agents/runtime";
 import type { CodexDeckProxyConfig } from "../../api/config";
 import { agentsServer } from "../../builtin-plugins/agents/server";
+import type {
+  AgentExtension,
+  AgentHistoryRequest,
+} from "../../builtin-plugins/agents/extensions";
 import { mergeMessages, mergeView } from "../../builtin-plugins/agents/store";
 import {
   agentSlashCommands,
@@ -1238,6 +1242,165 @@ describe("Agents runtime with a mock ACP agent", () => {
     assert.match(reopened.historyNote ?? "", /only new ones appear/);
   });
 
+  test("an addition gives the history an agent that can only resume does not send", async () => {
+    const first = runtimeFor();
+    const created = await first.newSession("resume-only", project);
+    first.dispose();
+
+    const second = runtimeFor();
+    const asked: AgentHistoryRequest[] = [];
+    const controller = new AbortController();
+    // Additions for other types are never asked.
+    second.extend({
+      name: "Other addition",
+      agentTypes: ["dsh"],
+      loadHistory: () => {
+        throw new Error("not this type");
+      },
+    });
+    second.extend(
+      {
+        name: "Mock addition",
+        agentTypes: ["custom"],
+        loadHistory: async (request) => {
+          asked.push(request);
+          return {
+            entries: [
+              {
+                update: {
+                  sessionUpdate: "user_message_chunk",
+                  content: { type: "text", text: "earlier question" },
+                  messageId: "u1",
+                },
+                at: 1_700_000_000_000,
+              },
+              {
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "earlier answer" },
+                  messageId: "a1",
+                },
+                at: "2023-11-14T22:13:21.000Z",
+              },
+              {
+                update: {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "t1",
+                  title: "bash",
+                  kind: "execute",
+                  status: "in_progress",
+                  rawInput: { command: "ls" },
+                },
+                at: 1_700_000_002_000,
+              },
+              {
+                update: {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: "t1",
+                  status: "completed",
+                  content: [
+                    {
+                      type: "content",
+                      content: { type: "text", text: "a.txt" },
+                    },
+                  ],
+                },
+                at: 1_700_000_003_000,
+              },
+              { turnEnd: "end_turn", at: 1_700_000_003_000 },
+              {
+                notice: { title: "Error", text: "The model failed." },
+                at: 1_700_000_004_000,
+              },
+              { turnEnd: "cancelled", at: 1_700_000_005_000 },
+            ],
+            note: null,
+          };
+        },
+      },
+      "test.addition",
+      { signal: controller.signal },
+    );
+    const reopened = await second.openSession(
+      "resume-only",
+      created.sessionId,
+      project,
+    );
+    assert.equal(asked.length, 1);
+    assert.deepEqual(asked[0], {
+      agentId: "resume-only",
+      agentType: "custom",
+      sessionId: created.sessionId,
+      cwd: project,
+      homePath: homeA,
+      homeEnv: "MOCK_ACP_HOME",
+    });
+    assert.equal(reopened.historyNote, null);
+    assert.equal(reopened.status, "idle");
+    assert.equal(reopened.title, "earlier question");
+    assert.deepEqual(
+      reopened.messages.map((message) => message.type),
+      ["user", "assistant", "assistant", "system_error", "turn_aborted"],
+    );
+    const [question, answer, tool] = reopened.messages;
+    assert.equal(textOf(question), "earlier question");
+    assert.equal(question?.timestamp, "2023-11-14T22:13:20.000Z");
+    assert.equal(textOf(answer), "earlier answer");
+    assert.equal(answer?.timestamp, "2023-11-14T22:13:21.000Z");
+    assert.equal(answer?.streaming, false);
+    assert.equal(blocks(tool)[0]?.type, "tool_use");
+    assert.equal(blocks(tool)[1]?.type, "tool_result");
+    assert.equal(blocks(tool)[1]?.timestamp, "2023-11-14T22:13:23.000Z");
+    assert.equal(reopened.messages[4]?.timestamp, "2023-11-14T22:13:25.000Z");
+
+    // Gone with its plugin: the session opens as before.
+    controller.abort();
+    await second.closeSession(reopened.key);
+    const again = await second.openSession(
+      "resume-only",
+      created.sessionId,
+      project,
+    );
+    assert.equal(asked.length, 1);
+    assert.deepEqual(again.messages, []);
+    assert.match(again.historyNote ?? "", /only new ones appear/);
+  });
+
+  test("an addition that fails leaves the reason in the note", async () => {
+    const first = runtimeFor();
+    const created = await first.newSession("resume-only", project);
+    first.dispose();
+    const second = runtimeFor();
+    const remove = second.extend({
+      name: "Broken addition",
+      agentTypes: ["custom"],
+      loadHistory: async () => {
+        throw new Error("no such file.");
+      },
+    });
+    const reopened = await second.openSession(
+      "resume-only",
+      created.sessionId,
+      project,
+    );
+    assert.equal(reopened.status, "idle");
+    assert.deepEqual(reopened.messages, []);
+    assert.match(
+      reopened.historyNote ?? "",
+      /only new ones appear here\. Broken addition could not read them: no such file\.$/,
+    );
+    remove();
+    assert.throws(
+      () =>
+        second.extend({ name: "", agentTypes: ["custom"] } as AgentExtension),
+      /needs a name/,
+    );
+    assert.throws(
+      () => second.extend({ name: "x", agentTypes: [] }),
+      /at least one agent type/,
+    );
+  });
+
   test("an agent that needs a sign-in asks for it", async () => {
     const runtime = runtimeFor();
     await assert.rejects(
@@ -1567,6 +1730,95 @@ describe("Agents service", () => {
       reloaded.messages.map((message) => message.sequence),
       [3],
     );
+  });
+
+  test("a package plugin adds history for agent homes through the service", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codex-deck-agents-addition-"));
+    const home = join(root, "home");
+    const project = join(root, "project");
+    mkdirSync(home);
+    mkdirSync(project);
+    const asked: string[] = [];
+    // Package rules: it may inject Agents' service like any other.
+    const harness = await createTestHarness(
+      {
+        inject: [AGENTS_PLUGIN_ID],
+        apply(ctx) {
+          const agents = ctx.use(AGENTS_PLUGIN_ID) as unknown as {
+            extend(extension: unknown, options?: object): () => void;
+          };
+          agents.extend(
+            {
+              name: "Package addition",
+              agentTypes: ["custom"],
+              loadHistory: ({ sessionId }: { sessionId: string }) => {
+                asked.push(sessionId);
+                return {
+                  entries: [
+                    {
+                      update: {
+                        sessionUpdate: "user_message_chunk",
+                        content: { type: "text", text: "from the package" },
+                      },
+                    },
+                  ],
+                };
+              },
+            },
+            { signal: ctx.signal },
+          );
+        },
+      },
+      {
+        id: "acme-addition",
+        plugins: [
+          {
+            id: AGENTS_PLUGIN_ID,
+            definition: agentsServer({ agentsDir: join(root, "agents") }),
+          },
+        ],
+      },
+    );
+    t.after(async () => {
+      await harness.dispose();
+      rmSync(root, { recursive: true, force: true });
+    });
+    await harness.callExposed(AGENTS_PLUGIN_ID, "saveSettings", {
+      settings: {
+        homes: [
+          {
+            id: "resume-only",
+            label: "Resume only",
+            type: "custom",
+            command: process.execPath,
+            args: [MOCK_AGENT],
+            homeEnv: "MOCK_ACP_HOME",
+            path: home,
+            env: { MOCK_ACP_NO_LOAD: "1" },
+          },
+        ],
+      },
+    });
+    await assert.rejects(
+      harness.callExposed(AGENTS_PLUGIN_ID, "extend", {}),
+      /does not expose extend/,
+      "browsers cannot register additions",
+    );
+    const created = (await harness.callExposed(AGENTS_PLUGIN_ID, "newSession", {
+      agentId: "resume-only",
+      cwd: project,
+    })) as AgentSessionView;
+    await harness.callExposed(AGENTS_PLUGIN_ID, "closeSession", {
+      key: created.key,
+    });
+    const opened = (await harness.callExposed(AGENTS_PLUGIN_ID, "openSession", {
+      agentId: "resume-only",
+      sessionId: created.sessionId,
+      cwd: project,
+    })) as AgentSessionView;
+    assert.deepEqual(asked, [created.sessionId]);
+    assert.equal(textOf(opened.messages[0]), "from the package");
+    assert.equal(opened.historyNote, null);
   });
 });
 
