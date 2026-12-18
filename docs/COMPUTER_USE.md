@@ -95,9 +95,17 @@ Two built-in plugins set them up, each with a page under **Settings**
   events and background reads can always proceed. The helper CLI also accepts
   partial updates such as `settings '{"idleChecks":{"show":{"quietForMs":800}}}'`.
 - **Live window previews.** With Screen Recording allowed, accessing an
-  explicit window opens a movable, resizable floating preview on the helper
-  Mac. ScreenCaptureKit delivers up to 15 frames per second directly to a
-  local display layer. Video stays on that Mac. The three most recently used
+  explicit window opens a floating preview on the helper Mac. It has no title
+  bar: pointing at it shows a close ✕ at the top left and enlarge/shrink at the
+  top right, as bare glyphs. Drag anywhere else to move it, double-click to
+  enlarge or shrink it, or drag an edge to resize it. Clicking it leaves the
+  keyboard with the app in front. ScreenCaptureKit delivers up to 15 frames
+  per second directly to a local display layer, sized for the display's
+  pixels per point. Video stays on that Mac. ScreenCaptureKit never scales a
+  window up to fill its stream (after the window shrinks, or on a display
+  with fewer pixels per point) and fills the rest with black, so the preview
+  shows only the window's part of each frame, then resizes the stream and the
+  panel to the window's new shape. The three most recently used
   windows are shown. Closing a preview hides it for that connection. Idle
   previews expire after 60 seconds. Disconnect, reset and Esc close them.
   The switch defaults to on and is available in Deck's Computer use settings
