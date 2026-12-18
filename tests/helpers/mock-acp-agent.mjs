@@ -26,6 +26,8 @@
  *   are written here
  * - MOCK_ACP_MODEL_GROUPS=1: models listed by provider, as DeepSeek harness
  *   lists them (two providers serving one model of the same name)
+ * - MOCK_ACP_LIST_BARE=1: session/list gives only ids and folders, as
+ *   DeepSeek harness lists them (no titles or times)
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -46,6 +48,7 @@ const home = process.env.MOCK_ACP_HOME || null;
 const storeFile = home ? join(home, "sessions.json") : null;
 const canLoad = process.env.MOCK_ACP_NO_LOAD !== "1";
 const canList = process.env.MOCK_ACP_NO_LIST !== "1";
+const bareList = process.env.MOCK_ACP_LIST_BARE === "1";
 let authed = process.env.MOCK_ACP_AUTH !== "1";
 
 /** sessionId -> { sessionId, cwd, title, updatedAt, history: update[] , mode, model } */
@@ -393,12 +396,11 @@ const handlers = {
     const start = cursor ? Number(cursor) : 0;
     const page = all.slice(start, start + 50);
     return {
-      sessions: page.map(({ sessionId, cwd: folder, title, updatedAt }) => ({
-        sessionId,
-        cwd: folder,
-        title,
-        updatedAt,
-      })),
+      sessions: page.map(({ sessionId, cwd: folder, title, updatedAt }) =>
+        bareList
+          ? { sessionId, cwd: folder }
+          : { sessionId, cwd: folder, title, updatedAt },
+      ),
       nextCursor: start + 50 < all.length ? String(start + 50) : null,
     };
   },
