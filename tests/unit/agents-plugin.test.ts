@@ -19,7 +19,9 @@ import {
 import type { CodexDeckProxyConfig } from "../../api/config";
 import { agentsServer } from "../../builtin-plugins/agents/server";
 import type {
+  AgentChoiceContext,
   AgentExtension,
+  AgentSelectOption,
   AgentHistoryRequest,
 } from "../../builtin-plugins/agents/extensions";
 import { mergeMessages, mergeView } from "../../builtin-plugins/agents/store";
@@ -550,12 +552,15 @@ describe("Agents runtime with a mock ACP agent", () => {
   let settings: AgentsSettings;
   const runtimes: AgentsRuntime[] = [];
 
-  const runtimeFor = () => {
+  const runtimeFor = (
+    log?: (level: "info" | "warn" | "error", message: string) => void,
+  ) => {
     const runtime = new AgentsRuntime({
       settings: async () => settings,
       clientVersion: "test",
       startTimeoutMs: 15_000,
       openTimeoutMs: 15_000,
+      ...(log ? { log } : {}),
     });
     runtimes.push(runtime);
     return runtime;
@@ -1398,6 +1403,107 @@ describe("Agents runtime with a mock ACP agent", () => {
     assert.throws(
       () => second.extend({ name: "x", agentTypes: [] }),
       /at least one agent type/,
+    );
+  });
+
+  test("an addition names an agent's choices; the values stay the agent's", async () => {
+    const logs: string[] = [];
+    const runtime = runtimeFor((level, message) =>
+      logs.push(`${level}: ${message}`),
+    );
+    const asked: { option: AgentSelectOption; context: AgentChoiceContext }[] =
+      [];
+    const broken = runtime.extend({
+      name: "Broken labels",
+      agentTypes: ["custom"],
+      labelChoices() {
+        throw new Error("no names");
+      },
+    });
+    runtime.extend({
+      name: "Late labels",
+      agentTypes: ["custom"],
+      labelChoices: (() => Promise.resolve({})) as never,
+    });
+    const remove = runtime.extend({
+      name: "Labels",
+      agentTypes: ["custom"],
+      labelChoices(option, context) {
+        asked.push({ option, context });
+        if (option.id !== "model") return null;
+        // A copy: changing it changes nothing the agent is sent.
+        option.currentValue = "smart";
+        return {
+          fast: { name: "Fast (cheap)", description: "Quick answers" },
+          smart: { name: "  ", description: null },
+          unknown: { name: "Nothing" },
+        };
+      },
+    });
+    const modelOf = (view: AgentSessionView) =>
+      view.configOptions.find((option) => option.id === "model");
+    const created = await runtime.newSession("mock-a", project);
+    assert.equal(modelOf(created)?.value, "fast");
+    assert.deepEqual(modelOf(created)?.options, [
+      { id: "fast", name: "Fast (cheap)", description: "Quick answers" },
+      { id: "smart", name: "Smart", description: null },
+    ]);
+    assert.deepEqual(
+      created.configOptions
+        .find((option) => option.id === "effort")
+        ?.options.map((choice) => choice.name),
+      ["low", "medium", "high"],
+    );
+    assert.deepEqual(asked[0]?.context, {
+      agentId: "mock-a",
+      agentType: "custom",
+      sessionId: created.sessionId,
+      cwd: created.cwd,
+    });
+    assert.match(
+      logs.join("\n"),
+      /warn: Broken labels could not name the choices of Model in session .*: no names/,
+    );
+    assert.match(
+      logs.join("\n"),
+      /warn: Late labels could not name the choices of Model .*: it must answer at once/,
+    );
+    // Worked out once per list the agent sends, not for every view.
+    const count = asked.length;
+    const again = await runtime.openSession(
+      "mock-a",
+      created.sessionId,
+      project,
+    );
+    assert.equal(asked.length, count);
+    assert.equal(modelOf(again)?.options[0]?.name, "Fast (cheap)");
+    const changed = await runtime.setConfigOption(
+      created.key,
+      "model",
+      "smart",
+    );
+    assert.equal(modelOf(changed)?.value, "smart");
+    assert.equal(modelOf(changed)?.options[0]?.name, "Fast (cheap)");
+    // Without the addition the agent's own names come back.
+    remove();
+    broken();
+    const plain = await runtime.openSession(
+      "mock-a",
+      created.sessionId,
+      project,
+    );
+    assert.deepEqual(
+      modelOf(plain)?.options.map((choice) => choice.name),
+      ["Fast", "Smart"],
+    );
+    assert.throws(
+      () =>
+        runtime.extend({
+          name: "x",
+          agentTypes: ["custom"],
+          labelChoices: "names",
+        } as unknown as AgentExtension),
+      /labelChoices must be a function/,
     );
   });
 

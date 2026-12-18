@@ -24,6 +24,8 @@
  *   and fails with "Internal error", the file's text as `data.details`
  * - MOCK_ACP_ENV_FILE: on start, the process id and proxy variables it got
  *   are written here
+ * - MOCK_ACP_MODEL_GROUPS=1: models listed by provider, as DeepSeek harness
+ *   lists them (two providers serving one model of the same name)
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -92,6 +94,20 @@ function modes(session) {
   };
 }
 
+// DeepSeek harness's model option: groups by provider, values naming both.
+const modelGroups =
+  process.env.MOCK_ACP_MODEL_GROUPS === "1"
+    ? [
+        ["zhanlu", "glm-5.3"],
+        ["pxy", "deepseek-v4.1-flash"],
+        ["zky", "deepseek-v4.1-flash"],
+      ].map(([provider, model]) => ({
+        group: provider,
+        name: provider,
+        options: [{ value: JSON.stringify([provider, model]), name: model }],
+      }))
+    : null;
+
 function configOptions(session) {
   return [
     {
@@ -99,7 +115,7 @@ function configOptions(session) {
       name: "Model",
       type: "select",
       currentValue: session.model,
-      options: [
+      options: modelGroups ?? [
         { value: "fast", name: "Fast" },
         { value: "smart", name: "Smart" },
       ],
@@ -343,7 +359,7 @@ const handlers = {
       updatedAt: new Date().toISOString(),
       history: [],
       mode: "default",
-      model: "fast",
+      model: modelGroups ? modelGroups[1].options[0].value : "fast",
     };
     sessions.set(sessionId, session);
     save();
