@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +21,7 @@ import type {
 import { agentsServer } from "../../builtin-plugins/agents/server";
 import {
   AGENTS_PLUGIN_ID,
+  type AgentSessionList,
   type AgentSessionView,
 } from "../../builtin-plugins/agents/types";
 import { DECK_BUILTIN_PLUGINS } from "../../builtin-plugins/catalog";
@@ -32,6 +34,10 @@ import {
 } from "../../builtin-plugins/dsh-addition/history";
 import { DSH_ADDITION_PLUGIN_ID } from "../../builtin-plugins/dsh-addition/manifest";
 import { dshChoiceLabels } from "../../builtin-plugins/dsh-addition/models";
+import {
+  describeDshSessions,
+  sessionCacheFolder,
+} from "../../builtin-plugins/dsh-addition/sessions";
 import { dshAdditionServer } from "../../builtin-plugins/dsh-addition/server";
 
 const MOCK_AGENT = resolve("tests/helpers/mock-acp-agent.mjs");
@@ -206,6 +212,46 @@ function writeLog(
     ),
   );
   return path;
+}
+
+/** A session's projection cache record, as dsh writes it. */
+function writeCacheRecord(
+  home: string,
+  id: string,
+  record: {
+    cwd: string;
+    createdAt: number;
+    title?: string | null;
+    lastPromptAt?: number | null;
+    version?: number;
+  },
+): void {
+  const folder = sessionCacheFolder(home);
+  mkdirSync(folder, { recursive: true });
+  const row = (val: unknown) => ({ ver: 1, seq: 9, val });
+  writeFileSync(
+    join(folder, `${id}.json`),
+    `${JSON.stringify({
+      version: record.version ?? 7,
+      record: {
+        identity: {
+          formatVersion: 4,
+          createdAt: record.createdAt,
+          cwd: record.cwd,
+          isSeeded: false,
+          inheritedEventCount: 0,
+        },
+        rows: {
+          title: row(record.title ?? null),
+          sessionListMetadata: row({
+            blank: record.lastPromptAt == null,
+            lastPromptAt: record.lastPromptAt ?? null,
+          }),
+          plan: row({ active: false }),
+        },
+      },
+    })}\n`,
+  );
 }
 
 function kinds(entries: AgentHistoryEntry[]): string[] {
@@ -405,6 +451,87 @@ describe("DeepSeek harness addition", () => {
     },
   );
 
+  test("lists sessions with the titles and times dsh keeps in its cache", async () => {
+    const home = join(root, "list-home");
+    const cwd = join(root, "list-project");
+    const request = (
+      sessions: { sessionId: string; title?: string; updatedAt?: string }[],
+    ) => ({
+      agentId: "deepseek",
+      agentType: "dsh",
+      homePath: home,
+      homeEnv: "DSH_HOME",
+      sessions: sessions.map((session) => ({
+        cwd,
+        title: null,
+        updatedAt: null,
+        ...session,
+      })),
+    });
+    writeCacheRecord(home, "titled", {
+      cwd,
+      createdAt: T0,
+      title: "Fix the build",
+      lastPromptAt: T0 + 60_000,
+    });
+    writeCacheRecord(home, "blank", { cwd, createdAt: T0 + 5000 });
+    writeCacheRecord(home, "moved", {
+      cwd: join(root, "old-project"),
+      createdAt: T0,
+      title: "Another lifecycle",
+    });
+    writeCacheRecord(home, "newer-format", {
+      cwd,
+      createdAt: T0,
+      title: "Unknown version",
+      version: 99,
+    });
+    // A session without a record is timed by its log's last change.
+    const log = join(home, "sessions", projectKey(cwd), "moved");
+    mkdirSync(log, { recursive: true });
+    writeFileSync(join(log, "session.v4.jsonl"), `${header("moved", cwd)}\n`);
+    utimesSync(
+      join(log, "session.v4.jsonl"),
+      (T0 + 90_000) / 1000,
+      (T0 + 90_000) / 1000,
+    );
+    const answer = await describeDshSessions(
+      request([
+        { sessionId: "titled" },
+        { sessionId: "blank" },
+        { sessionId: "moved" },
+        { sessionId: "newer-format" },
+        { sessionId: "missing" },
+        { sessionId: "../titled" },
+        {
+          sessionId: "own",
+          title: "The agent's",
+          updatedAt: new Date(T0).toISOString(),
+        },
+      ]),
+    );
+    assert.deepEqual(answer, {
+      titled: { title: "Fix the build", updatedAt: T0 + 60_000 },
+      blank: { updatedAt: T0 + 5000 },
+      moved: { updatedAt: T0 + 90_000 },
+    });
+    // A record is read again once it changes.
+    writeCacheRecord(home, "titled", {
+      cwd,
+      createdAt: T0,
+      title: "Fix the build and its tests",
+      lastPromptAt: T0 + 120_000,
+    });
+    assert.deepEqual(
+      (await describeDshSessions(request([{ sessionId: "titled" }])))?.titled,
+      { title: "Fix the build and its tests", updatedAt: T0 + 120_000 },
+    );
+    assert.equal(
+      await describeDshSessions({ ...request([]), homePath: null }),
+      null,
+    );
+  });
+
   test("names a model several providers serve with its provider", () => {
     const route = (provider: string, model: string) =>
       JSON.stringify([provider, model]);
@@ -526,7 +653,11 @@ describe("DeepSeek harness addition", () => {
               label: "DeepSeek",
               type: "dsh",
               path: home,
-              env: { MOCK_ACP_NO_LOAD: "1", MOCK_ACP_MODEL_GROUPS: "1" },
+              env: {
+                MOCK_ACP_NO_LOAD: "1",
+                MOCK_ACP_MODEL_GROUPS: "1",
+                MOCK_ACP_LIST_BARE: "1",
+              },
             },
           ],
         },
@@ -550,6 +681,23 @@ describe("DeepSeek harness addition", () => {
       await harness.callExposed(AGENTS_PLUGIN_ID, "closeSession", {
         key: created.key,
       });
+      // dsh lists only ids and folders; the title and time come from its cache.
+      writeCacheRecord(home, created.sessionId, {
+        cwd: project,
+        createdAt: T0,
+        title: "Files",
+        lastPromptAt: T0 + 13_000,
+      });
+      const list = (await harness.callExposed(
+        AGENTS_PLUGIN_ID,
+        "listSessions",
+        { agentId: "deepseek" },
+      )) as AgentSessionList;
+      const row = list.sessions.find(
+        (session) => session.sessionId === created.sessionId,
+      );
+      assert.equal(row?.title, "Files");
+      assert.equal(row?.updatedAt, new Date(T0 + 13_000).toISOString());
       const opened = (await harness.callExposed(
         AGENTS_PLUGIN_ID,
         "openSession",

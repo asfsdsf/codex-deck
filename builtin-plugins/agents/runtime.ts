@@ -28,6 +28,7 @@ import {
   type AcpConfigOption,
   type AcpInitializeResponse,
   type AcpListSessionsResponse,
+  type AcpSessionInfo,
   type AcpModeState,
   type AcpModelState,
   type AcpNewSessionResponse,
@@ -52,6 +53,7 @@ import {
   type AgentHistoryEntry,
   type AgentHistoryReplay,
   type AgentSelectOption,
+  type AgentSessionsRequest,
 } from "./extensions";
 import { AcpTranscript } from "./transcript";
 import {
@@ -154,6 +156,8 @@ const MAX_LISTED_CWDS = 5000;
 const DEFAULT_START_TIMEOUT_MS = 120_000;
 const DEFAULT_OPEN_TIMEOUT_MS = 180_000;
 const QUICK_TIMEOUT_MS = 60_000;
+/** How long a list page waits for the additions' titles and times. */
+const DETAILS_TIMEOUT_MS = 3_000;
 const AUTH_TIMEOUT_MS = 10 * 60_000;
 const MAX_WAIT_MS = 20_000;
 // A steer the agent has not refused by then is taken as accepted (agents
@@ -1281,22 +1285,29 @@ export class AgentsRuntime {
       },
       QUICK_TIMEOUT_MS,
     );
-    const listed = (response?.sessions ?? []).map(
-      (info): AgentSessionSummary => {
-        const key = sessionKey(agentId, info.sessionId);
-        const live = this.sessions.get(key);
-        return {
-          key,
-          sessionId: info.sessionId,
-          cwd: info.cwd,
-          title: live?.title || info.title || this.knownTitles.get(key) || null,
-          updatedAt: info.updatedAt ?? live?.updatedAt ?? null,
-          open: !!live && isHeld(live),
-          running: live?.status === "running",
-          ...(live && isHeld(live) ? { waiting: live.permissions.size } : {}),
-        };
-      },
-    );
+    const rows = response?.sessions ?? [];
+    const details = await this.sessionDetails(agent, rows);
+    const listed = rows.map((info): AgentSessionSummary => {
+      const key = sessionKey(agentId, info.sessionId);
+      const live = this.sessions.get(key);
+      const known = details.get(info.sessionId);
+      return {
+        key,
+        sessionId: info.sessionId,
+        cwd: info.cwd,
+        title:
+          live?.title ||
+          info.title ||
+          known?.title ||
+          this.knownTitles.get(key) ||
+          null,
+        updatedAt:
+          info.updatedAt ?? known?.updatedAt ?? live?.updatedAt ?? null,
+        open: !!live && isHeld(live),
+        running: live?.status === "running",
+        ...(live && isHeld(live) ? { waiting: live.permissions.size } : {}),
+      };
+    });
     for (const item of listed) {
       if (!item.cwd) continue;
       this.listed.delete(item.key);
@@ -1420,6 +1431,91 @@ export class AgentsRuntime {
     } catch (error) {
       throw invalid(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /**
+   * Titles and times for a list page, from the first addition for the
+   * agent's type that answers. Never throws and waits at most
+   * `DETAILS_TIMEOUT_MS`: a failure is logged and the page shows as the
+   * agent listed it.
+   */
+  private async sessionDetails(
+    agent: AgentProcess,
+    rows: readonly AcpSessionInfo[],
+  ): Promise<Map<string, { title: string | null; updatedAt: string | null }>> {
+    const details = new Map<
+      string,
+      { title: string | null; updatedAt: string | null }
+    >();
+    if (rows.length === 0) return details;
+    const { launch } = agent;
+    const request: AgentSessionsRequest = {
+      agentId: launch.agentId,
+      agentType: launch.type,
+      homePath: launch.dataHome,
+      homeEnv: launch.homeEnv,
+      sessions: rows.map((row) => ({
+        sessionId: row.sessionId,
+        cwd: row.cwd,
+        title: row.title ?? null,
+        updatedAt: row.updatedAt ?? null,
+      })),
+    };
+    for (const { extension, pluginId } of this.extensions.forType(
+      launch.type,
+    )) {
+      if (!extension.describeSessions) continue;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const answer: unknown = await Promise.race([
+          Promise.resolve(
+            extension.describeSessions(structuredClone(request), {
+              signal: controller.signal,
+            }),
+          ),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `it took longer than ${DETAILS_TIMEOUT_MS / 1000} s`,
+                  ),
+                ),
+              DETAILS_TIMEOUT_MS,
+            );
+          }),
+        ]);
+        if (answer === null || answer === undefined) continue;
+        if (typeof answer !== "object" || Array.isArray(answer))
+          throw new Error("it answered without details by session id");
+        for (const row of rows) {
+          if (!Object.hasOwn(answer, row.sessionId)) continue;
+          const item = (answer as Record<string, unknown>)[row.sessionId];
+          if (!item || typeof item !== "object") continue;
+          const { title, updatedAt } = item as Record<string, unknown>;
+          const named =
+            typeof title === "string" && title.trim() ? title.trim() : null;
+          const time =
+            typeof updatedAt === "string" || typeof updatedAt === "number"
+              ? timeText(updatedAt)
+              : null;
+          if (named || time)
+            details.set(row.sessionId, { title: named, updatedAt: time });
+        }
+        return details;
+      } catch (error) {
+        controller.abort();
+        this.options.log?.(
+          "warn",
+          `${extension.name}${pluginId ? ` (${pluginId})` : ""} could not describe the sessions of ${launch.name}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return details;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return details;
   }
 
   /**

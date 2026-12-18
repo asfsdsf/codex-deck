@@ -65,6 +65,35 @@ export interface AgentHistoryRequest {
   homeEnv: string | null;
 }
 
+/** A page of an agent's session list, and where the agent keeps its data. */
+export interface AgentSessionsRequest {
+  /** The agent home's id (`agent:<id>` in the home picker). */
+  agentId: string;
+  /** Its type: a catalog id such as `dsh`, or `custom`. */
+  agentType: string;
+  /** As in {@link AgentHistoryRequest}: the agent's data folder, or null. */
+  homePath: string | null;
+  /** The home variable (`DSH_HOME`, ...), or null. */
+  homeEnv: string | null;
+  /** The page's sessions as the agent listed them (`session/list`). */
+  sessions: {
+    sessionId: string;
+    cwd: string;
+    title: string | null;
+    updatedAt: string | null;
+  }[];
+}
+
+/**
+ * What an addition knows of a listed session. A field left out (or null)
+ * adds nothing; what the agent itself sent wins.
+ */
+export interface AgentSessionDetails {
+  title?: string | null;
+  /** Its last activity: ISO text or epoch ms. */
+  updatedAt?: string | number | null;
+}
+
 /** One of an agent's select options, as the agent sent it (groups kept). */
 export type AgentSelectOption = Extract<AcpConfigOption, { type: "select" }>;
 
@@ -107,6 +136,22 @@ export interface AgentExtension {
     request: AgentHistoryRequest,
     options: { signal: AbortSignal },
   ): Promise<AgentHistoryReplay | null> | AgentHistoryReplay | null;
+  /**
+   * Titles and times for the sessions of a list page the agent leaves
+   * without them (DeepSeek harness lists only ids and folders), by session
+   * id. Asked for each page `session/list` answers, before the page is
+   * shown, so it must be quick: read what the agent already keeps, never
+   * open sessions. A run longer than a few seconds, or a throw, is logged
+   * and the page is shown as the agent sent it. Null leaves the page to the
+   * next addition.
+   */
+  describeSessions?(
+    request: AgentSessionsRequest,
+    options: { signal: AbortSignal },
+  ):
+    | Promise<Record<string, AgentSessionDetails> | null>
+    | Record<string, AgentSessionDetails>
+    | null;
   /**
    * Names for the choices of one of a session's select options (model,
    * mode, reasoning effort, ...), keyed by choice value, for agents whose
@@ -155,6 +200,13 @@ export function checkExtension(value: unknown): AgentExtension {
     typeof extension.loadHistory !== "function"
   )
     throw new TypeError(`${extension.name}: loadHistory must be a function.`);
+  if (
+    extension.describeSessions !== undefined &&
+    typeof extension.describeSessions !== "function"
+  )
+    throw new TypeError(
+      `${extension.name}: describeSessions must be a function.`,
+    );
   if (
     extension.labelChoices !== undefined &&
     typeof extension.labelChoices !== "function"

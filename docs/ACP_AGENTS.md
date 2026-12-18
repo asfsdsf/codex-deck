@@ -107,12 +107,13 @@ for an agent; settings that try are refused.
   API is missing or refuses. Rename, archive and delete are not offered:
   ACP has no such calls. A full `session/list` runs again when the page returns after a
   while away. The list loads every page of `session/list` on its own (up
-  to 20), as Codex lists every session; agents that give no times (such
-  as DeepSeek harness) keep their own order (`listOrder`). A session the
-  agent leaves untitled is named by its first message, as Codex names a
+  to 20), as Codex lists every session; agents that give no times keep
+  their own order (`listOrder`). An [addition](#agent-additions) may give
+  the titles and times an agent's list leaves out (`describeSessions`; the
+  DeepSeek harness addition reads them from dsh's cache). A session still
+  untitled is named by its first message once it is open, as Codex names a
   thread (kept in memory; an agent that cannot replay a session leaves it
-  untitled until a message is sent, unless an [addition](#agent-additions)
-  reads its history).
+  untitled until a message is sent, unless an addition reads its history).
 - **Plugins.** Agent homes use the main Codex home's plugins that serve
   agent homes (manifest `homes` includes `agent`, and the user did not turn
   it off in the Plugins window's "Works in" card). Their panes, commands and
@@ -226,6 +227,10 @@ ctx.use("codex-deck.agents").extend(
         note: null,
       };
     },
+    async describeSessions(request, { signal }) {
+      // request: agentId, agentType, homePath, homeEnv, sessions (a list page)
+      return { [sessionId]: { title, updatedAt } };
+    },
     labelChoices(option, context) {
       // option: a select option as the agent sent it, groups kept
       // context: agentId, agentType, sessionId, cwd
@@ -259,6 +264,15 @@ ctx.use("codex-deck.agents").extend(
 - `homePath` is the agent's home folder: the home's directory, else its
   variable as the agent starts with it (Environment included), else the
   type's default home.
+- **`describeSessions`** gives the titles and times a page of the agent's
+  `session/list` leaves out, by session id (`updatedAt` as epoch ms or ISO
+  text). It is asked for every page, with the page's sessions as the agent
+  listed them, before the page is shown, so it must be quick: read what the
+  agent already keeps and never open sessions. What the agent sent wins; a
+  live session's title wins over both. A throw or a run longer than 3 s is
+  logged and the page is shown as the agent listed it. Null passes the page
+  to the next addition. A session opened from the list keeps the title it
+  gave.
 - **`labelChoices`** names the choices of a session's select options (model,
   mode, reasoning effort, ...) where the agent's own names do not tell them
   apart: Codex Deck's pickers list an option's choices without the groups
@@ -300,6 +314,22 @@ inherited history, which dsh copies into the child's file; subagents keep
 their own files. A last frame still being written is left out, with a
 note. A session dsh keeps only in an older format (v0 or v3, upgraded the
 next time dsh writes to it) opens without history and says so.
+
+`sessions.ts` gives dsh's session list its titles and times. dsh's
+`session/list` sends only ids and folders; dsh's own list
+(`@deepseek-ai/dsh-api-session-controller`, `list.ts`) reads a session that
+is not open from its projection cache instead of its log, and so does this:
+`<home>/storages/session_projcache/sessions/<id>.json`
+(`@deepseek-ai/dsh-session-projection-cache`, record versions 3 to 7),
+rewritten at each turn's end. Its `title` row is the title and its
+`sessionListMetadata.lastPromptAt` the user's last message; the time is the
+later of that and the record's `createdAt`, as dsh lists it. As dsh does, a
+record written for another folder is another session's and is not used;
+then, and without a record, the time is the log file's last change and the
+session stays untitled (as it does for sessions with no prompt yet).
+Records are kept parsed in memory by file and read again only when they
+change, so a list page costs a `stat` per session (about 40 ms the first
+time for 181 sessions, 2 ms after).
 
 `models.ts` names dsh's models. dsh's ACP bridge offers every provider of
 its profile in one Model option, a group per provider (named with its

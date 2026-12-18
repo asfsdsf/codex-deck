@@ -22,6 +22,7 @@ import type {
   AgentChoiceContext,
   AgentExtension,
   AgentSelectOption,
+  AgentSessionsRequest,
   AgentHistoryRequest,
 } from "../../builtin-plugins/agents/extensions";
 import { mergeMessages, mergeView } from "../../builtin-plugins/agents/store";
@@ -549,6 +550,7 @@ describe("Agents runtime with a mock ACP agent", () => {
   let project: string;
   let homeA: string;
   let homeB: string;
+  let homeC: string;
   let settings: AgentsSettings;
   const runtimes: AgentsRuntime[] = [];
 
@@ -605,7 +607,8 @@ describe("Agents runtime with a mock ACP agent", () => {
     project = join(root, "project");
     homeA = join(root, "home-a");
     homeB = join(root, "home-b");
-    for (const dir of [project, homeA, homeB]) mkdirSync(dir);
+    homeC = join(root, "home-c");
+    for (const dir of [project, homeA, homeB, homeC]) mkdirSync(dir);
     const mock = (
       id: string,
       path: string,
@@ -625,6 +628,7 @@ describe("Agents runtime with a mock ACP agent", () => {
         mock("mock-a", homeA),
         mock("mock-b", homeB),
         mock("resume-only", homeA, { MOCK_ACP_NO_LOAD: "1" }),
+        mock("bare-list", homeC, { MOCK_ACP_LIST_BARE: "1" }),
         mock("locked", "", { MOCK_ACP_AUTH: "1" }),
         mock("missing", join(root, "missing")),
         mock("busy", "", { MOCK_ACP_STEER: "reject" }),
@@ -652,6 +656,7 @@ describe("Agents runtime with a mock ACP agent", () => {
         ["mock-a", true, true],
         ["mock-b", true, true],
         ["resume-only", true, true],
+        ["bare-list", true, true],
         ["locked", true, false],
         ["missing", false, true],
         ["busy", true, false],
@@ -1403,6 +1408,101 @@ describe("Agents runtime with a mock ACP agent", () => {
     assert.throws(
       () => second.extend({ name: "x", agentTypes: [] }),
       /at least one agent type/,
+    );
+  });
+
+  test("an addition gives the titles and times an agent's list leaves out", async () => {
+    const logs: string[] = [];
+    const runtime = runtimeFor((level, message) =>
+      logs.push(`${level}: ${message}`),
+    );
+    const first = await runtime.newSession("bare-list", project);
+    const second = await runtime.newSession("bare-list", project);
+    await runtime.closeSession(first.key);
+    await runtime.closeSession(second.key);
+    const rowOf = (list: AgentSessionList, sessionId: string) =>
+      list.sessions.find((session) => session.sessionId === sessionId);
+    const plain = await runtime.listSessions("bare-list");
+    assert.equal(rowOf(plain, first.sessionId)?.title, null);
+    assert.equal(rowOf(plain, first.sessionId)?.updatedAt, null);
+    const requests: AgentSessionsRequest[] = [];
+    runtime.extend({
+      name: "Nothing to say",
+      agentTypes: ["custom"],
+      describeSessions: () => null,
+    });
+    const remove = runtime.extend({
+      name: "Titles",
+      agentTypes: ["custom"],
+      describeSessions(request) {
+        requests.push(request);
+        return {
+          [first.sessionId]: {
+            title: "  First  ",
+            updatedAt: 1_797_000_000_000,
+          },
+          [second.sessionId]: { title: " ", updatedAt: "not a time" },
+          unknown: { title: "Nobody" },
+        };
+      },
+    });
+    const listed = await runtime.listSessions("bare-list");
+    assert.deepEqual(
+      {
+        title: rowOf(listed, first.sessionId)?.title,
+        updatedAt: rowOf(listed, first.sessionId)?.updatedAt,
+      },
+      { title: "First", updatedAt: new Date(1_797_000_000_000).toISOString() },
+    );
+    assert.equal(rowOf(listed, second.sessionId)?.title, null);
+    assert.equal(rowOf(listed, second.sessionId)?.updatedAt, null);
+    assert.equal(listed.sessions.length, plain.sessions.length);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]?.agentId, "bare-list");
+    assert.equal(requests[0]?.agentType, "custom");
+    assert.equal(requests[0]?.homePath, homeC);
+    assert.equal(requests[0]?.homeEnv, "MOCK_ACP_HOME");
+    assert.deepEqual(
+      requests[0]?.sessions.find(
+        (session) => session.sessionId === first.sessionId,
+      ),
+      {
+        sessionId: first.sessionId,
+        cwd: project,
+        title: null,
+        updatedAt: null,
+      },
+    );
+    // A session opened from the list keeps the title the list gave it.
+    const opened = await runtime.openSession(
+      "bare-list",
+      first.sessionId,
+      project,
+    );
+    assert.equal(opened.title, "First");
+    remove();
+    runtime.extend({
+      name: "Broken titles",
+      agentTypes: ["custom"],
+      describeSessions: async () => {
+        throw new Error("no cache");
+      },
+    });
+    const again = await runtime.listSessions("bare-list");
+    assert.equal(rowOf(again, second.sessionId)?.title, null);
+    assert.equal(rowOf(again, first.sessionId)?.title, "First");
+    assert.match(
+      logs.join("\n"),
+      /warn: Broken titles could not describe the sessions of .*: no cache/,
+    );
+    assert.throws(
+      () =>
+        runtime.extend({
+          name: "x",
+          agentTypes: ["custom"],
+          describeSessions: "titles",
+        } as unknown as AgentExtension),
+      /describeSessions must be a function/,
     );
   });
 
