@@ -13,7 +13,10 @@ import { after, before, describe, test } from "node:test";
 import * as zlib from "node:zlib";
 import { createTestHarness } from "../../api/plugins/testing";
 import type { ConversationMessage } from "../../api/storage";
-import type { AgentHistoryEntry } from "../../builtin-plugins/agents/extensions";
+import type {
+  AgentHistoryEntry,
+  AgentSelectOption,
+} from "../../builtin-plugins/agents/extensions";
 import { agentsServer } from "../../builtin-plugins/agents/server";
 import {
   AGENTS_PLUGIN_ID,
@@ -28,6 +31,7 @@ import {
   readDshHistory,
 } from "../../builtin-plugins/dsh-addition/history";
 import { DSH_ADDITION_PLUGIN_ID } from "../../builtin-plugins/dsh-addition/manifest";
+import { dshChoiceLabels } from "../../builtin-plugins/dsh-addition/models";
 import { dshAdditionServer } from "../../builtin-plugins/dsh-addition/server";
 
 const MOCK_AGENT = resolve("tests/helpers/mock-acp-agent.mjs");
@@ -401,6 +405,67 @@ describe("DeepSeek harness addition", () => {
     },
   );
 
+  test("names a model several providers serve with its provider", () => {
+    const route = (provider: string, model: string) =>
+      JSON.stringify([provider, model]);
+    const group = (provider: string, name: string, models: string[]) => ({
+      group: provider,
+      name,
+      options: models.map((model) => ({
+        value: route(provider, model),
+        name: model,
+      })),
+    });
+    // As dsh's ACP bridge lists models: a group per provider.
+    const option: AgentSelectOption = {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: route("pxy", "deepseek-v4.1-flash"),
+      options: [
+        group("zhanlu", "zhanlu", ["zhanlu/glm-5.3"]),
+        group("jimizhou", "jimizhou", ["qwen3.8-27b", "deepseek-v4.1-flash"]),
+        group("pxy", "PXY Proxy", ["deepseek-v4.1-flash"]),
+        group("zky", "", ["DeepSeek-V4.1-Flash "]),
+      ],
+    };
+    assert.deepEqual(dshChoiceLabels(option), {
+      [route("jimizhou", "deepseek-v4.1-flash")]: {
+        name: "deepseek-v4.1-flash (jimizhou)",
+      },
+      [route("pxy", "deepseek-v4.1-flash")]: {
+        name: "deepseek-v4.1-flash (PXY Proxy)",
+      },
+      [route("zky", "DeepSeek-V4.1-Flash ")]: {
+        name: "DeepSeek-V4.1-Flash (zky)",
+      },
+    });
+    // Nothing repeats, another option, or a list without providers.
+    assert.equal(
+      dshChoiceLabels({ ...option, options: option.options.slice(0, 2) }),
+      null,
+    );
+    assert.equal(
+      dshChoiceLabels({
+        ...option,
+        id: "reasoning_effort",
+        category: "thought_level",
+      }),
+      null,
+    );
+    assert.equal(
+      dshChoiceLabels({
+        ...option,
+        options: [
+          { value: "a", name: "deepseek-v4.1-flash" },
+          { value: "b", name: "deepseek-v4.1-flash" },
+        ],
+      }),
+      null,
+    );
+  });
+
   test("is a global built-in that needs Agents", () => {
     const meta = DECK_BUILTIN_PLUGINS.find(
       (plugin) => plugin.manifest.id === DSH_ADDITION_PLUGIN_ID,
@@ -461,7 +526,7 @@ describe("DeepSeek harness addition", () => {
               label: "DeepSeek",
               type: "dsh",
               path: home,
-              env: { MOCK_ACP_NO_LOAD: "1" },
+              env: { MOCK_ACP_NO_LOAD: "1", MOCK_ACP_MODEL_GROUPS: "1" },
             },
           ],
         },
@@ -471,6 +536,16 @@ describe("DeepSeek harness addition", () => {
         "newSession",
         { agentId: "deepseek", cwd: project },
       )) as AgentSessionView;
+      const models = (view: AgentSessionView) =>
+        view.configOptions
+          .find((option) => option.id === "model")
+          ?.options.map((choice) => choice.name);
+      const named = [
+        "glm-5.3",
+        "deepseek-v4.1-flash (pxy)",
+        "deepseek-v4.1-flash (zky)",
+      ];
+      assert.deepEqual(models(created), named);
       writeLog(home, project, created.sessionId, [turnEvents()]);
       await harness.callExposed(AGENTS_PLUGIN_ID, "closeSession", {
         key: created.key,
@@ -499,6 +574,18 @@ describe("DeepSeek harness addition", () => {
         opened.messages[0]?.timestamp,
         new Date(T0 + 3000).toISOString(),
       );
+      assert.deepEqual(models(opened), named);
+      const zky = JSON.stringify(["zky", "deepseek-v4.1-flash"]);
+      const switched = (await harness.callExposed(
+        AGENTS_PLUGIN_ID,
+        "setConfigOption",
+        { key: opened.key, configId: "model", value: zky },
+      )) as AgentSessionView;
+      const model = switched.configOptions.find(
+        (option) => option.id === "model",
+      );
+      assert.equal(model?.value, zky);
+      assert.deepEqual(models(switched), named);
     },
   );
 });

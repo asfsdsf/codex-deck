@@ -46,10 +46,12 @@ import {
 } from "./executable";
 import {
   AgentExtensionRegistry,
+  type AgentChoiceLabel,
   type AgentExtension,
   type AgentExtendOptions,
   type AgentHistoryEntry,
   type AgentHistoryReplay,
+  type AgentSelectOption,
 } from "./extensions";
 import { AcpTranscript } from "./transcript";
 import {
@@ -284,7 +286,17 @@ function withOptionValue(
   );
 }
 
-function configOptionsOf(options: AcpConfigOption[]): AgentConfigOption[] {
+/**
+ * The config options as browsers see them: select choices listed without
+ * the agent's groups, named as `labels` names them (an addition's
+ * `labelChoices`), else as the agent does.
+ */
+function configOptionsOf(
+  options: AcpConfigOption[],
+  labels: (
+    option: AgentSelectOption,
+  ) => ReadonlyMap<string, AgentChoiceLabel> | null = () => null,
+): AgentConfigOption[] {
   return options.map((option) => {
     if (option.type === "boolean")
       return {
@@ -299,6 +311,7 @@ function configOptionsOf(options: AcpConfigOption[]): AgentConfigOption[] {
     const flat = (option.options ?? []).flatMap((item) =>
       "group" in item ? item.options : [item],
     );
+    const named = labels(option);
     return {
       id: option.id,
       name: option.name,
@@ -306,11 +319,17 @@ function configOptionsOf(options: AcpConfigOption[]): AgentConfigOption[] {
       category: option.category ?? null,
       type: "select",
       value: option.currentValue,
-      options: flat.map((item) => ({
-        id: item.value,
-        name: item.name,
-        description: item.description ?? null,
-      })),
+      options: flat.map((item) => {
+        const label = named?.get(item.value);
+        return {
+          id: item.value,
+          name: label?.name ?? item.name,
+          description:
+            label && label.description !== undefined
+              ? label.description
+              : (item.description ?? null),
+        };
+      }),
     };
   });
 }
@@ -385,6 +404,14 @@ class LiveSession {
 
   /** Set by the runtime: a change the session list may show. */
   onChange: (() => void) | null = null;
+
+  /**
+   * Set by the runtime: the config options as browsers see them, with the
+   * names additions give their choices.
+   */
+  viewOptions: (options: AcpConfigOption[]) => AgentConfigOption[] = (
+    options,
+  ) => configOptionsOf(options);
 
   changed(): void {
     this.version += 1;
@@ -567,7 +594,7 @@ class LiveSession {
           description: model.description ?? null,
         })),
       },
-      configOptions: configOptionsOf(this.configOptions),
+      configOptions: this.viewOptions(this.configOptions),
       commands: this.commands.map((command) => ({
         name: command.name,
         description: command.description,
@@ -805,6 +832,14 @@ export class AgentsRuntime {
   >();
   /** What other plugins add for the agent types they know. */
   readonly extensions = new AgentExtensionRegistry();
+  /**
+   * Each session's config options as browsers see them, by the list the
+   * agent sent (a change replaces the list) and the additions' version.
+   */
+  private readonly optionViews = new WeakMap<
+    AcpConfigOption[],
+    { version: number; view: AgentConfigOption[] }
+  >();
   private readonly reaper: ReturnType<typeof setInterval>;
   private reaping = false;
   private disposed = false;
@@ -1309,6 +1344,7 @@ export class AgentsRuntime {
     session.updatedAt = known?.updatedAt ?? null;
     this.sessions.set(session.key, session);
     session.onChange = () => this.sessionChanged(session);
+    session.viewOptions = (options) => this.optionsView(session, options);
     this.sessionChanged(session);
     const buffered = agent.buffered.get(sessionId);
     if (buffered) {
@@ -1384,6 +1420,77 @@ export class AgentsRuntime {
     } catch (error) {
       throw invalid(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /**
+   * A session's config options as browsers see them, its choices named by
+   * the additions for its agent's type; worked out once per list the agent
+   * sends (views are built for every update) and again when an addition
+   * comes or goes.
+   */
+  private optionsView(
+    session: LiveSession,
+    options: AcpConfigOption[],
+  ): AgentConfigOption[] {
+    const version = this.extensions.version;
+    const known = this.optionViews.get(options);
+    if (known?.version === version) return known.view;
+    const view = configOptionsOf(options, (option) =>
+      this.choiceLabels(session, option),
+    );
+    this.optionViews.set(options, { version, view });
+    return view;
+  }
+
+  /**
+   * The first answer of the additions for the session's agent type naming
+   * the choices of one select option; null keeps the agent's names. A
+   * failing addition is logged and passed over.
+   */
+  private choiceLabels(
+    session: LiveSession,
+    option: AgentSelectOption,
+  ): ReadonlyMap<string, AgentChoiceLabel> | null {
+    const { launch } = session.process;
+    for (const { extension, pluginId } of this.extensions.forType(
+      launch.type,
+    )) {
+      if (!extension.labelChoices) continue;
+      try {
+        const answer: unknown = extension.labelChoices(
+          structuredClone(option),
+          {
+            agentId: launch.agentId,
+            agentType: launch.type,
+            sessionId: session.sessionId,
+            cwd: session.cwd,
+          },
+        );
+        if (answer === null || answer === undefined) continue;
+        if (
+          typeof answer !== "object" ||
+          typeof (answer as { then?: unknown }).then === "function"
+        )
+          throw new Error("it must answer at once with names by choice value");
+        const labels = new Map<string, AgentChoiceLabel>();
+        for (const [value, label] of Object.entries(answer)) {
+          if (!label || typeof label !== "object") continue;
+          const { name, description } = label as AgentChoiceLabel;
+          const checked: AgentChoiceLabel = {};
+          if (typeof name === "string" && name.trim()) checked.name = name;
+          if (description === null || typeof description === "string")
+            checked.description = description;
+          labels.set(value, checked);
+        }
+        return labels;
+      } catch (error) {
+        this.options.log?.(
+          "warn",
+          `${extension.name}${pluginId ? ` (${pluginId})` : ""} could not name the choices of ${option.name} in session ${session.sessionId} of ${launch.name}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return null;
   }
 
   /**

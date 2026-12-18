@@ -226,6 +226,11 @@ ctx.use("codex-deck.agents").extend(
         note: null,
       };
     },
+    labelChoices(option, context) {
+      // option: a select option as the agent sent it, groups kept
+      // context: agentId, agentType, sessionId, cwd
+      return { [value]: { name: "New name", description: "Shown below" } };
+    },
   },
   { signal: ctx.signal }, // removed when the plugin stops
 );
@@ -254,6 +259,17 @@ ctx.use("codex-deck.agents").extend(
 - `homePath` is the agent's home folder: the home's directory, else its
   variable as the agent starts with it (Environment included), else the
   type's default home.
+- **`labelChoices`** names the choices of a session's select options (model,
+  mode, reasoning effort, ...) where the agent's own names do not tell them
+  apart: Codex Deck's pickers list an option's choices without the groups
+  ACP lets an agent sort them into. It is asked at once (a promise is
+  refused) with a copy of each select option the agent sends, groups kept,
+  and answers names by choice value: `name`, and `description` (null removes
+  the agent's). Choices it leaves out keep the agent's names, and the values
+  Codex Deck sends back never change. Null, or a throw (logged), passes the
+  option to the next addition for the type. The answer is kept until the
+  agent sends the option again or an addition comes or goes, not asked for
+  every view.
 
 ### DeepSeek harness addition
 
@@ -284,6 +300,16 @@ inherited history, which dsh copies into the child's file; subagents keep
 their own files. A last frame still being written is left out, with a
 note. A session dsh keeps only in an older format (v0 or v3, upgraded the
 next time dsh writes to it) opens without history and says so.
+
+`models.ts` names dsh's models. dsh's ACP bridge offers every provider of
+its profile in one Model option, a group per provider (named with its
+display name) and each value the JSON of `[provider, model]`
+(`model-control.ts`). Without the groups, a model several providers serve
+(`deepseek-v4.1-flash` from pxy, zky and jimizhou) would read the same in
+the picker, so those choices are named with their provider after the name,
+`deepseek-v4.1-flash (pxy)`, in the list and in the closed picker. A name
+only one provider uses stays as dsh sends it; the provider still matches a
+search, as it is part of the value.
 
 ## Runtime
 

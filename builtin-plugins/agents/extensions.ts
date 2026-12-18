@@ -10,7 +10,11 @@
  * objects with functions; the service passes them through unchanged, so a
  * package plugin registers one exactly as a built-in does.
  */
-import type { AcpSessionUpdate, AcpStopReason } from "./acp-types";
+import type {
+  AcpConfigOption,
+  AcpSessionUpdate,
+  AcpStopReason,
+} from "./acp-types";
 
 /** One step of a session's history, in the order it happened. */
 export type AgentHistoryEntry =
@@ -61,6 +65,26 @@ export interface AgentHistoryRequest {
   homeEnv: string | null;
 }
 
+/** One of an agent's select options, as the agent sent it (groups kept). */
+export type AgentSelectOption = Extract<AcpConfigOption, { type: "select" }>;
+
+/**
+ * What a choice is called instead of the agent's name for it. A field left
+ * out keeps the agent's; a null description removes it.
+ */
+export interface AgentChoiceLabel {
+  name?: string;
+  description?: string | null;
+}
+
+/** The session whose choices an addition names. */
+export interface AgentChoiceContext {
+  agentId: string;
+  agentType: string;
+  sessionId: string;
+  cwd: string;
+}
+
 /**
  * What a plugin adds for some agent types. Every hook is optional; the
  * runtime uses the first addition (in registration order) that has the hook
@@ -83,6 +107,19 @@ export interface AgentExtension {
     request: AgentHistoryRequest,
     options: { signal: AbortSignal },
   ): Promise<AgentHistoryReplay | null> | AgentHistoryReplay | null;
+  /**
+   * Names for the choices of one of a session's select options (model,
+   * mode, reasoning effort, ...), keyed by choice value, for agents whose
+   * own names do not tell them apart (Codex Deck lists choices without the
+   * agent's groups). Asked, at once (no promise), each time the agent sends
+   * the option, with a copy of it; values the answer does not list keep the
+   * agent's names, and the values sent back to the agent never change. Null,
+   * or a throw (logged), leaves the option to the next addition.
+   */
+  labelChoices?(
+    option: AgentSelectOption,
+    context: AgentChoiceContext,
+  ): Record<string, AgentChoiceLabel> | null | undefined;
 }
 
 /** How a registration ends: by the function `extend` returns, or a signal. */
@@ -118,12 +155,23 @@ export function checkExtension(value: unknown): AgentExtension {
     typeof extension.loadHistory !== "function"
   )
     throw new TypeError(`${extension.name}: loadHistory must be a function.`);
+  if (
+    extension.labelChoices !== undefined &&
+    typeof extension.labelChoices !== "function"
+  )
+    throw new TypeError(`${extension.name}: labelChoices must be a function.`);
   return extension as AgentExtension;
 }
 
 /** The registered additions, in the order they came. */
 export class AgentExtensionRegistry {
   private readonly items: RegisteredExtension[] = [];
+  private changes = 0;
+
+  /** Goes up each time an addition comes or goes, for what was worked out. */
+  get version(): number {
+    return this.changes;
+  }
 
   /** Add one; the returned function (or the signal) removes it again. */
   add(
@@ -138,11 +186,15 @@ export class AgentExtensionRegistry {
       if (removed) return;
       removed = true;
       const index = this.items.indexOf(item);
-      if (index >= 0) this.items.splice(index, 1);
+      if (index >= 0) {
+        this.items.splice(index, 1);
+        this.changes += 1;
+      }
       options.signal?.removeEventListener("abort", remove);
     };
     if (options.signal?.aborted) return () => {};
     this.items.push(item);
+    this.changes += 1;
     options.signal?.addEventListener("abort", remove, { once: true });
     return remove;
   }
@@ -161,5 +213,6 @@ export class AgentExtensionRegistry {
 
   clear(): void {
     this.items.length = 0;
+    this.changes += 1;
   }
 }
