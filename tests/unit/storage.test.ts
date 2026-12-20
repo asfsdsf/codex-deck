@@ -628,6 +628,85 @@ test("archiveSession removes active session discovery metadata after rollout rem
   }
 });
 
+test("a session list read before a deletion does not return the deleted session", async () => {
+  const { rootDir, sessionsDir, cleanup } = await createTempCodexDir(
+    "storage-delete-during-listing",
+  );
+
+  try {
+    const filePath = await writeSessionFile(sessionsDir, `${SESSION_A}.jsonl`, [
+      sessionMetaLine(SESSION_A, "/repo/project-a", Date.now()),
+      responseItemMessageLine("user", "side chat"),
+    ]);
+    await writeSessionFile(sessionsDir, `${SESSION_B}.jsonl`, [
+      sessionMetaLine(SESSION_B, "/repo/project-a", Date.now()),
+      responseItemMessageLine("user", "main conversation"),
+    ]);
+
+    setStorageDir(rootDir);
+    await loadStorage();
+    await getSessions();
+
+    // A sessions stream refresh that started before the delete and finished
+    // after it would otherwise send the deleted session to the browser again.
+    const listing = getSessions();
+    await deleteSession(SESSION_A);
+    assert.deepEqual(
+      (await listing).map((session) => session.id),
+      [SESSION_B],
+    );
+
+    // A rollout that comes back later (and is seen by the watcher) is listed.
+    await writeSessionFile(sessionsDir, `${SESSION_A}.jsonl`, [
+      sessionMetaLine(SESSION_A, "/repo/project-a", Date.now()),
+      responseItemMessageLine("user", "side chat"),
+    ]);
+    assert.equal(await syncSessionFileIndex(SESSION_A, filePath), "updated");
+    assert.equal(
+      (await getSessions()).some((session) => session.id === SESSION_A),
+      true,
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
+test("a session whose deletion fails stays listed", async () => {
+  const { rootDir, sessionsDir, cleanup } = await createTempCodexDir(
+    "storage-delete-conflict-listing",
+  );
+
+  try {
+    await writeSessionFile(sessionsDir, `${SESSION_A}.jsonl`, [
+      sessionMetaLine(SESSION_A, "/repo/project-a", Date.now()),
+      responseItemMessageLine("user", "main conversation"),
+    ]);
+    const sideMeta = JSON.parse(
+      sessionMetaLine(SESSION_B, "/repo/project-a", Date.now()),
+    );
+    Object.assign(sideMeta.payload, {
+      attached_thread: true,
+      forked_from_id: SESSION_A,
+    });
+    await writeSessionFile(sessionsDir, `${SESSION_B}.jsonl`, [
+      JSON.stringify(sideMeta),
+      responseItemMessageLine("user", "side chat"),
+    ]);
+
+    setStorageDir(rootDir);
+    await loadStorage();
+    await getSessions();
+
+    await assert.rejects(deleteSession(SESSION_A));
+    assert.equal(
+      (await getSessions()).some((session) => session.id === SESSION_A),
+      true,
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
 test("syncSessionFileIndex removes stale file index entries for missing files", async () => {
   const { rootDir, sessionsDir, cleanup } = await createTempCodexDir(
     "storage-sync-session-index",

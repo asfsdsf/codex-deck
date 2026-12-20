@@ -2220,6 +2220,10 @@ const sessionUserMessageTimestampCache = new Map<
 let historyCache: Map<string, SessionHistory> | null = null;
 let sessionsCache: Session[] | null = null;
 let sessionsVersion = 0;
+// Sessions `deleteSession` has started on, mapped to whether it finished. A
+// listing read before the deletion can finish after the browser was told the
+// session is gone, and the sessions stream would send the session again.
+const deletedSessionIds = new Map<string, boolean>();
 
 function invalidateSessionsCache(): void {
   sessionsCache = null;
@@ -2244,6 +2248,7 @@ const sessionStreamTokenUsageUpdates = new Map<
 
 export function initStorage(dir?: string): void {
   invalidateSessionsCache();
+  deletedSessionIds.clear();
   sessionMetaFileCache.clear();
   missingSessionHistoryTimestamps.clear();
   sessionDisplayCache.clear();
@@ -5833,7 +5838,12 @@ export async function syncSessionFileIndex(
   const update = updateSessionFileIndex(sessionId, filePath);
   pendingSessionIndexUpdates.add(update);
   try {
-    return await update;
+    const result = await update;
+    // The rollout of a deleted session exists again: list it again.
+    if (result === "updated" && deletedSessionIds.get(sessionId.trim())) {
+      deletedSessionIds.delete(sessionId.trim());
+    }
+    return result;
   } finally {
     pendingSessionIndexUpdates.delete(update);
   }
@@ -5917,6 +5927,13 @@ export async function archiveSession(sessionId: string): Promise<{
 }
 
 export async function getSessions(): Promise<Session[]> {
+  const sessions = await listSessions();
+  return deletedSessionIds.size > 0
+    ? sessions.filter((session) => !deletedSessionIds.has(session.id))
+    : sessions;
+}
+
+function listSessions(): Promise<Session[]> {
   return dedupe("getSessions", async () => {
     // Watcher listeners fan out without awaiting one another. Wait for the
     // shared index update before a stream subscriber reads the cached list.
@@ -6160,42 +6177,59 @@ export async function deleteSession(
       throw new Error("session id is required");
     }
 
-    await assertNoAttachedSessions(normalizedSessionId);
-    const filePaths = await findSessionFilesForDeletion(normalizedSessionId);
-    const removedSessionFilePaths: string[] = [];
+    // From now on no listing returns the session, even one read earlier.
+    const previouslyDeleted = deletedSessionIds.get(normalizedSessionId);
+    deletedSessionIds.set(normalizedSessionId, false);
+    let removedSessionFilePaths: string[];
+    let removedHistoryEntries: number;
+    let removedSessionIndexEntries: number;
+    let sqlite: DeleteSessionSqliteResult;
+    try {
+      await assertNoAttachedSessions(normalizedSessionId);
+      const filePaths = await findSessionFilesForDeletion(normalizedSessionId);
+      removedSessionFilePaths = [];
 
-    for (const filePath of filePaths) {
-      if (!(await sessionFileExists(filePath))) {
-        continue;
+      for (const filePath of filePaths) {
+        if (!(await sessionFileExists(filePath))) {
+          continue;
+        }
+
+        await rm(filePath, { force: true });
+        removedSessionFilePaths.push(filePath);
       }
 
-      await rm(filePath, { force: true });
-      removedSessionFilePaths.push(filePath);
+      removedHistoryEntries = await pruneJsonlFileBySessionId(
+        codexHistoryPath,
+        HISTORY_SESSION_ID_KEYS,
+        normalizedSessionId,
+      );
+      removedSessionIndexEntries = await pruneJsonlFileBySessionId(
+        join(codexDir, SESSION_INDEX_FILENAME),
+        SESSION_INDEX_ID_KEYS,
+        normalizedSessionId,
+      );
+      sqlite = await deleteSessionFromSqliteDbs(normalizedSessionId);
+
+      clearSessionCaches(normalizedSessionId);
+
+      const foundAny =
+        removedSessionFilePaths.length > 0 ||
+        removedHistoryEntries > 0 ||
+        removedSessionIndexEntries > 0 ||
+        sqlite.threadsDeleted > 0 ||
+        sqlite.logsDeleted > 0;
+      if (!foundAny) {
+        throw new Error(`session not found: ${normalizedSessionId}`);
+      }
+    } catch (error) {
+      if (previouslyDeleted === undefined) {
+        deletedSessionIds.delete(normalizedSessionId);
+      } else {
+        deletedSessionIds.set(normalizedSessionId, previouslyDeleted);
+      }
+      throw error;
     }
-
-    const removedHistoryEntries = await pruneJsonlFileBySessionId(
-      codexHistoryPath,
-      HISTORY_SESSION_ID_KEYS,
-      normalizedSessionId,
-    );
-    const removedSessionIndexEntries = await pruneJsonlFileBySessionId(
-      join(codexDir, SESSION_INDEX_FILENAME),
-      SESSION_INDEX_ID_KEYS,
-      normalizedSessionId,
-    );
-    const sqlite = await deleteSessionFromSqliteDbs(normalizedSessionId);
-
-    clearSessionCaches(normalizedSessionId);
-
-    const foundAny =
-      removedSessionFilePaths.length > 0 ||
-      removedHistoryEntries > 0 ||
-      removedSessionIndexEntries > 0 ||
-      sqlite.threadsDeleted > 0 ||
-      sqlite.logsDeleted > 0;
-    if (!foundAny) {
-      throw new Error(`session not found: ${normalizedSessionId}`);
-    }
+    deletedSessionIds.set(normalizedSessionId, true);
 
     if (options.deleteDiffGuide !== false) {
       const { DiffGuideStore } = await import("../diff-guide-store");
