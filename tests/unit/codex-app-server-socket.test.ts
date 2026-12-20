@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
@@ -432,3 +432,345 @@ test("a proxy set later moves the client off the shared daemon once idle", async
     await client.close();
   }
 });
+
+test(
+  "shared daemon with stale auth is replaced by a dedicated app-server",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const directory = mkdtempSync("/tmp/deck-shared-auth-");
+    const codexHome = join(directory, "home");
+    mkdirSync(codexHome);
+    writeFileSync(
+      join(codexHome, "auth.json"),
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        OPENAI_API_KEY: null,
+        tokens: { access_token: "new-chatgpt-token" },
+      }),
+    );
+    const socketPath = join(directory, "control.sock");
+    const server = createServer();
+    const sockets = new WebSocketServer({ server });
+    const sharedMethods: string[] = [];
+    let sharedConnections = 0;
+    sockets.on("connection", (socket) => {
+      sharedConnections += 1;
+      socket.on("message", (data) => {
+        const message = JSON.parse(data.toString());
+        if (message.id === undefined) return;
+        sharedMethods.push(message.method);
+        let result: unknown = {};
+        if (message.method === "getAuthStatus") {
+          result = {
+            authMethod: "apikey",
+            authToken: "old-api-key",
+            requiresOpenaiAuth: true,
+          };
+        }
+        socket.send(JSON.stringify({ id: message.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const client = new __TEST_ONLY__.CodexAppServerClient({
+      sharedSocketPath: socketPath,
+      env: { CODEX_HOME: codexHome },
+    });
+    t.after(async () => {
+      await client.close();
+      for (const socket of sockets.clients) socket.terminate();
+      await new Promise<void>((resolve) => sockets.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(directory, { recursive: true, force: true });
+    });
+
+    let starts = 0;
+    const standaloneMethods: string[] = [];
+    const internals = client as unknown as {
+      sharedSocket: unknown;
+      process: unknown;
+      initialized: boolean;
+      ensureStarted: () => void;
+      ensureInitialized: () => Promise<void>;
+      requestRaw: (
+        method: string,
+        params: unknown,
+        timeoutMs: number,
+      ) => Promise<unknown>;
+    };
+    const requestRaw = internals.requestRaw.bind(client);
+    internals.ensureInitialized = async () => {
+      internals.initialized = true;
+    };
+    internals.ensureStarted = () => {
+      starts += 1;
+      internals.process = {
+        stdin: {
+          write: (_data: string, callback?: () => void) => callback?.(),
+        },
+        kill() {},
+      };
+    };
+    internals.requestRaw = async (method, params, timeoutMs) => {
+      if (!internals.sharedSocket) {
+        standaloneMethods.push(method);
+        return { data: ["dedicated-thread"] };
+      }
+      return requestRaw(method, params, timeoutMs);
+    };
+
+    assert.deepEqual(await client.listLoadedThreadIds(), ["dedicated-thread"]);
+    assert.equal(sharedConnections, 1);
+    assert.equal(starts, 1);
+    assert.deepEqual(sharedMethods, ["getAuthStatus"]);
+    assert.deepEqual(standaloneMethods, ["thread/loaded/list"]);
+    assert.equal(internals.sharedSocket, null);
+
+    assert.deepEqual(await client.listLoadedThreadIds(), ["dedicated-thread"]);
+    assert.equal(sharedConnections, 1);
+    assert.equal(starts, 1);
+  },
+);
+
+test(
+  "an auth change on the shared daemon moves the client to a dedicated app-server",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const directory = mkdtempSync("/tmp/deck-shared-auth-change-");
+    const codexHome = join(directory, "home");
+    mkdirSync(codexHome);
+    const authPath = join(codexHome, "auth.json");
+    writeFileSync(
+      authPath,
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        OPENAI_API_KEY: null,
+        tokens: { access_token: "token-a" },
+      }),
+    );
+    const socketPath = join(directory, "control.sock");
+    const server = createServer();
+    const sockets = new WebSocketServer({ server });
+    let sharedConnections = 0;
+    sockets.on("connection", (socket) => {
+      sharedConnections += 1;
+      socket.on("message", (data) => {
+        const message = JSON.parse(data.toString());
+        if (message.id === undefined) return;
+        let result: unknown = {};
+        if (message.method === "getAuthStatus") {
+          result = {
+            authMethod: "chatgpt",
+            authToken: "token-a",
+            requiresOpenaiAuth: true,
+          };
+        } else if (message.method === "thread/loaded/list") {
+          result = { data: ["shared-thread"] };
+        }
+        socket.send(JSON.stringify({ id: message.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const client = new __TEST_ONLY__.CodexAppServerClient({
+      sharedSocketPath: socketPath,
+      env: { CODEX_HOME: codexHome },
+    });
+    t.after(async () => {
+      await client.close();
+      for (const socket of sockets.clients) socket.terminate();
+      await new Promise<void>((resolve) => sockets.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(directory, { recursive: true, force: true });
+    });
+
+    let starts = 0;
+    const internals = client as unknown as {
+      sharedSocket: unknown;
+      process: unknown;
+      initialized: boolean;
+      ensureStarted: () => void;
+      ensureInitialized: () => Promise<void>;
+      requestRaw: (
+        method: string,
+        params: unknown,
+        timeoutMs: number,
+      ) => Promise<unknown>;
+      reloadAuthIfChanged: () => Promise<void>;
+    };
+    const requestRaw = internals.requestRaw.bind(client);
+    internals.ensureInitialized = async () => {
+      internals.initialized = true;
+    };
+    internals.ensureStarted = () => {
+      starts += 1;
+      internals.process = {
+        stdin: {
+          write: (_data: string, callback?: () => void) => callback?.(),
+        },
+        kill() {},
+      };
+    };
+    internals.requestRaw = async (method, params, timeoutMs) => {
+      if (!internals.sharedSocket) {
+        if (method === "account/read") {
+          return {
+            account: { type: "chatgpt", email: "a@b.c", planType: "plus" },
+            requiresOpenaiAuth: true,
+          };
+        }
+        if (method === "account/gatewayOAuth/read") {
+          return {
+            providerId: "openai",
+            providerName: "OpenAI",
+            required: false,
+          };
+        }
+        if (method === "config/read") return { config: {} };
+        if (method === "experimentalFeature/list") {
+          return { data: [] };
+        }
+        if (method === "thread/loaded/list") {
+          return { data: ["dedicated-thread"] };
+        }
+        return {};
+      }
+      return requestRaw(method, params, timeoutMs);
+    };
+
+    assert.deepEqual(await client.listLoadedThreadIds(), ["shared-thread"]);
+    assert.equal(sharedConnections, 1);
+    assert.equal(starts, 0);
+
+    writeFileSync(
+      authPath,
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        OPENAI_API_KEY: null,
+        tokens: { access_token: "token-b" },
+      }),
+    );
+    await internals.reloadAuthIfChanged();
+    assert.equal(internals.sharedSocket, null);
+    assert.equal(starts, 0);
+
+    assert.deepEqual(await client.listLoadedThreadIds(), ["dedicated-thread"]);
+    assert.equal(sharedConnections, 1);
+    assert.equal(starts, 1);
+  },
+);
+
+test(
+  "account read re-checks shared daemon auth before reusing its credentials",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const directory = mkdtempSync("/tmp/deck-shared-account-");
+    const codexHome = join(directory, "home");
+    mkdirSync(codexHome);
+    const authPath = join(codexHome, "auth.json");
+    writeFileSync(
+      authPath,
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        OPENAI_API_KEY: null,
+        tokens: { access_token: "token-a" },
+      }),
+    );
+    const socketPath = join(directory, "control.sock");
+    const server = createServer();
+    const sockets = new WebSocketServer({ server });
+    let sharedConnections = 0;
+    sockets.on("connection", (socket) => {
+      sharedConnections += 1;
+      socket.on("message", (data) => {
+        const message = JSON.parse(data.toString());
+        if (message.id === undefined) return;
+        const result =
+          message.method === "getAuthStatus"
+            ? {
+                authMethod: "chatgpt",
+                authToken: "token-a",
+                requiresOpenaiAuth: true,
+              }
+            : message.method === "thread/loaded/list"
+              ? { data: [] }
+              : {};
+        socket.send(JSON.stringify({ id: message.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const client = new __TEST_ONLY__.CodexAppServerClient({
+      sharedSocketPath: socketPath,
+      env: { CODEX_HOME: codexHome },
+    });
+    t.after(async () => {
+      await client.close();
+      for (const socket of sockets.clients) socket.terminate();
+      await new Promise<void>((resolve) => sockets.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(directory, { recursive: true, force: true });
+    });
+    let starts = 0;
+    const internals = client as unknown as {
+      sharedSocket: unknown;
+      process: unknown;
+      initialized: boolean;
+      ensureStarted: () => void;
+      ensureInitialized: () => Promise<void>;
+      requestRaw: (
+        method: string,
+        params: unknown,
+        timeoutMs: number,
+      ) => Promise<unknown>;
+    };
+    const requestRaw = internals.requestRaw.bind(client);
+    internals.ensureInitialized = async () => {
+      internals.initialized = true;
+    };
+    internals.ensureStarted = () => {
+      starts += 1;
+      internals.process = {
+        stdin: {
+          write: (_data: string, callback?: () => void) => callback?.(),
+        },
+        kill() {},
+      };
+    };
+    internals.requestRaw = async (method, params, timeoutMs) => {
+      if (!internals.sharedSocket) {
+        if (method === "account/read") {
+          return {
+            account: { type: "chatgpt", email: "a@b.c", planType: "plus" },
+            requiresOpenaiAuth: true,
+          };
+        }
+        if (method === "account/gatewayOAuth/read") {
+          return {
+            providerId: "openai",
+            providerName: "OpenAI",
+            required: false,
+          };
+        }
+        if (method === "config/read") return { config: {} };
+        if (method === "experimentalFeature/list") return { data: [] };
+        return {};
+      }
+      return requestRaw(method, params, timeoutMs);
+    };
+
+    assert.deepEqual(await client.listLoadedThreadIds(), []);
+    assert.equal(sharedConnections, 1);
+    assert.equal(starts, 0);
+
+    writeFileSync(
+      authPath,
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        OPENAI_API_KEY: null,
+        tokens: { access_token: "token-b" },
+      }),
+    );
+    const snapshot = await client.getExtensions().account.read();
+    assert.equal(snapshot.account?.type, "chatgpt");
+    assert.equal(sharedConnections, 1);
+    assert.equal(starts, 1);
+  },
+);

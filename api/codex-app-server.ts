@@ -699,6 +699,11 @@ interface CodexAuthFileStatus {
   apiKey: string | null;
 }
 
+interface CodexAuthFileCredentials {
+  authMode: CodexAuthMode | null;
+  token: string | null;
+}
+
 const DEFAULT_CODEX_AGENT_WAIT_CONFIG: CodexAgentWaitConfig = {
   minTimeoutMs: 10_000,
   maxTimeoutMs: 3_600_000,
@@ -1106,6 +1111,8 @@ export class CodexAppServerClient {
   private readonly heldThreadListeners = new Set<() => void>();
   private authFileFingerprint: string | null = null;
   private authReloadInFlight: Promise<void> | null = null;
+  /** Once the shared daemon's auth is stale, keep using a dedicated server. */
+  private sharedAppServerDisabled = false;
   private lastKnownProviderId: string | null = null;
   private lastKnownProviderBaseUrl: string | null = null;
   private providerReloadInFlight: Promise<void> | null = null;
@@ -1418,6 +1425,7 @@ export class CodexAppServerClient {
 
   private extensions = new CodexExtensions(
     async (method, params, options = {}) => {
+      await this.reloadAuthIfChanged();
       if (!options.timeoutMs)
         return this.requestNativeThread(method, params ?? {}, options.threadId);
       await this.ensureConnected();
@@ -4790,6 +4798,33 @@ export class CodexAppServerClient {
     return join(codexHome, "auth.json");
   }
 
+  private readCodexAuthFileCredentials(): CodexAuthFileCredentials | null {
+    try {
+      const payload = JSON.parse(
+        readFileSync(this.resolveAuthFilePath(), "utf-8"),
+      ) as Record<string, unknown>;
+      const apiKey =
+        asTrimmedString(payload.OPENAI_API_KEY) ??
+        asTrimmedString(payload.CODEX_API_KEY);
+      const authMode =
+        toAuthMode(payload.auth_mode ?? payload.authMode) ??
+        (apiKey ? "apiKey" : null);
+      const tokens = asRecord(payload.tokens);
+      const accessToken = asTrimmedString(
+        tokens?.access_token ?? tokens?.accessToken,
+      );
+      const token =
+        authMode === "apiKey"
+          ? apiKey
+          : authMode === "chatgpt" || authMode === "chatgptAuthTokens"
+            ? accessToken
+            : (accessToken ?? apiKey);
+      return authMode || token ? { authMode, token } : null;
+    } catch {
+      return null;
+    }
+  }
+
   private readCodexAuthFileStatus(): CodexAuthFileStatus {
     try {
       const payload = JSON.parse(
@@ -4845,6 +4880,10 @@ export class CodexAppServerClient {
   }
 
   private async reloadAuthIfChangedInner(): Promise<void> {
+    if (this.sharedSocket) {
+      await this.reloadSharedAuthIfChanged();
+      return;
+    }
     if (!this.process || this.authFileFingerprint === null) {
       return;
     }
@@ -4867,6 +4906,58 @@ export class CodexAppServerClient {
     this.readCoalescer.clearMatching(() => true);
     this.lastKnownProviderId = null;
     this.lastKnownProviderBaseUrl = null;
+  }
+
+  private async reloadSharedAuthIfChanged(): Promise<void> {
+    if (!this.sharedSocket || this.authFileFingerprint === null) {
+      return;
+    }
+
+    const currentFingerprint = this.readAuthFileFingerprint();
+    if (currentFingerprint === this.authFileFingerprint) {
+      return;
+    }
+
+    const credentials = this.readCodexAuthFileCredentials();
+    let matches = true;
+    if (credentials) {
+      try {
+        const status = extractAuthStatusResult(
+          await this.request("getAuthStatus", {
+            includeToken: true,
+            refreshToken: false,
+          }),
+        );
+        matches = authStatusMatchesFile(status, credentials);
+      } catch {
+        // Keep the old baseline so a later call retries the check.
+        return;
+      }
+    }
+    if (matches) {
+      this.authFileFingerprint = currentFingerprint;
+      return;
+    }
+
+    // Keep the old baseline while a turn runs, so a later call retries.
+    if (await this.anyTurnRunning()) {
+      console.warn(
+        "[codex-deck] auth.json changed but a thread is actively generating; deferring app-server switch",
+      );
+      return;
+    }
+
+    console.warn(
+      "[codex-deck] auth.json changed; switching from stale shared codex app-server to a dedicated app-server",
+    );
+    for (const threadId of [...this.heldThreads.keys()]) {
+      await this.request("thread/unsubscribe", { threadId }).catch(() => {});
+    }
+    await this.close();
+    this.readCoalescer.clearMatching(() => true);
+    this.lastKnownProviderId = null;
+    this.lastKnownProviderBaseUrl = null;
+    this.sharedAppServerDisabled = true;
   }
 
   /**
@@ -5098,19 +5189,30 @@ export class CodexAppServerClient {
         process.env.CODEX_HOME?.trim() ||
         join(homedir(), ".codex");
       const proxyEnvironment = this.proxyEnvironment();
-      const socketPath = hasCodexProxyEnvironment({
-        ...this.env,
-        ...proxyEnvironment,
-      })
+      const socketPath = this.sharedAppServerDisabled
         ? null
-        : this.sharedSocketPath === undefined
-          ? findSharedAppServerSocket(codexHome)
-          : this.sharedSocketPath;
+        : hasCodexProxyEnvironment({
+              ...this.env,
+              ...proxyEnvironment,
+            })
+          ? null
+          : this.sharedSocketPath === undefined
+            ? findSharedAppServerSocket(codexHome)
+            : this.sharedSocketPath;
       if (socketPath) {
         try {
           await this.connectSharedAppServer(socketPath);
-          this.connectedProxyKey = JSON.stringify(proxyEnvironment);
-          return;
+          if (!(await this.sharedAppServerHasCurrentAuth())) {
+            console.warn(
+              "[codex-deck] shared codex app-server has stale auth; starting a dedicated app-server",
+            );
+            await this.close();
+            this.sharedAppServerDisabled = true;
+          } else {
+            this.authFileFingerprint = this.readAuthFileFingerprint();
+            this.connectedProxyKey = JSON.stringify(proxyEnvironment);
+            return;
+          }
         } catch {
           // Older installations and stale daemon sockets still use the
           // standalone app-server. Never retry a turn after a lost connection.
@@ -5163,6 +5265,26 @@ export class CodexAppServerClient {
       if (this.sharedSocket === socket) this.sharedSocket = null;
       socket.terminate();
       throw error;
+    }
+  }
+
+  private async sharedAppServerHasCurrentAuth(): Promise<boolean> {
+    const credentials = this.readCodexAuthFileCredentials();
+    if (!credentials) {
+      return true;
+    }
+    try {
+      await this.ensureInitialized();
+      const status = extractAuthStatusResult(
+        await this.requestRaw(
+          "getAuthStatus",
+          { includeToken: true, refreshToken: false },
+          this.requestTimeoutMs,
+        ),
+      );
+      return authStatusMatchesFile(status, credentials);
+    } catch {
+      return false;
     }
   }
 
@@ -6504,6 +6626,27 @@ function maskApiKey(value: string | null): string | null {
   }
 
   return `${token.slice(0, 5)}${"*".repeat(4)}${token.slice(-5)}`;
+}
+
+function authStatusMatchesFile(
+  status: { authMode: CodexAuthMode | null; authToken: string | null },
+  credentials: CodexAuthFileCredentials,
+): boolean {
+  if (credentials.authMode && status.authMode !== credentials.authMode) {
+    return false;
+  }
+  const tokenMode =
+    credentials.authMode === "apiKey" ||
+    credentials.authMode === "chatgpt" ||
+    credentials.authMode === "chatgptAuthTokens";
+  if (
+    tokenMode &&
+    credentials.token &&
+    status.authToken !== credentials.token
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function normalizeProviderBaseUrl(
