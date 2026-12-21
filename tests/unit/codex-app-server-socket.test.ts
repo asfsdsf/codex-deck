@@ -3,8 +3,120 @@ import test from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { Hono } from "hono";
 import { WebSocket, WebSocketServer } from "ws";
 import { __TEST_ONLY__ } from "../../api/codex-app-server";
+import { registerExtensionRoutes } from "../../api/server/extension-routes";
+
+test(
+  "a large plugin catalog does not disconnect other users of the shared app-server",
+  { skip: process.platform === "win32", timeout: 10_000 },
+  async (t) => {
+    const directory = mkdtempSync("/tmp/deck-plugins-sock-");
+    const socketPath = join(directory, "control.sock");
+    const server = createServer();
+    const sockets = new WebSocketServer({ server });
+    let connections = 0;
+    let catalogReads = 0;
+    let disconnects = 0;
+    let installs = 0;
+    sockets.on("connection", (socket) => {
+      connections++;
+      socket.on("message", (data) => {
+        const { id, method } = JSON.parse(data.toString());
+        if (id === undefined) return;
+        let result: unknown = {};
+        if (method === "experimentalFeature/list") result = { data: [] };
+        if (method === "plugin/install") {
+          installs++;
+          socket.terminate();
+          return;
+        }
+        if (method === "plugin/list") {
+          catalogReads++;
+          if (disconnects > 0) {
+            disconnects--;
+            socket.terminate();
+            return;
+          }
+          result = {
+            marketplaces: [
+              {
+                name: "catalog",
+                path: "/marketplace.json",
+                plugins: [
+                  {
+                    id: "demo@catalog",
+                    name: "demo",
+                    interface: {
+                      shortDescription: "Demo",
+                      // Codex returns the whole catalog, including fields Deck
+                      // doesn't display, in a single message.
+                      longDescription:
+                        catalogReads === 1
+                          ? "x".repeat(16 * 1024 * 1024)
+                          : null,
+                    },
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        if (method === "thread/loaded/list") result = { data: ["thread"] };
+        socket.send(JSON.stringify({ id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const client = new __TEST_ONLY__.CodexAppServerClient({
+      sharedSocketPath: socketPath,
+      env: { CODEX_HOME: directory },
+    });
+    t.after(async () => {
+      await client.close();
+      for (const socket of sockets.clients) socket.terminate();
+      await new Promise<void>((resolve) => sockets.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const app = new Hono();
+    registerExtensionRoutes(app, {
+      getExtensions: () => client.getExtensions(),
+    });
+    const responses = await Promise.all([
+      app.request("/api/codex/plugins"),
+      app.request("/api/codex/plugins"),
+    ]);
+    for (const response of responses) {
+      const snapshot = await response.json();
+      assert.equal(response.status, 200, snapshot.error);
+      assert.equal(snapshot.marketplaces[0].plugins[0].description, "Demo");
+    }
+    assert.equal(catalogReads, 1);
+    assert.deepEqual(await client.listLoadedThreadIds(), ["thread"]);
+    assert.equal(connections, 1);
+
+    disconnects = 1;
+    const refresh = () => app.request("/api/codex/plugins?refresh=1");
+    assert.equal((await refresh()).status, 200);
+    assert.equal(catalogReads, 3, "retry a dropped catalog read once");
+    assert.equal(connections, 2);
+
+    disconnects = 2;
+    assert.equal((await refresh()).status, 503);
+    assert.equal(catalogReads, 5, "a persistent disconnect remains visible");
+
+    const install = await app.request("/api/codex/plugins/install", {
+      method: "POST",
+      body: JSON.stringify({
+        pluginId: "demo@catalog",
+        marketplaceName: "catalog",
+      }),
+    });
+    assert.equal(install.status, 503);
+    assert.equal(installs, 1, "a dropped install must never be replayed");
+  },
+);
 
 test(
   "shared daemon handles follow-up messages, events, and client responses without another writer",

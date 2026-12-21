@@ -221,6 +221,87 @@ test("the sidebar and /plugins share a window that lists both plugin systems", a
   expect(pluginErrors).toEqual([]);
 });
 
+test("Codex plugin pages filter the entire catalog and refresh only on request", async ({
+  app,
+  page,
+}) => {
+  let refreshes = 0;
+  await page.route("**/api/codex/plugins**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has("refresh")) refreshes++;
+    const number = Number(params.get("page"));
+    const filtered = params.get("q") === "calendar" || params.has("installed");
+    const last = number === 2 || filtered;
+    const name = last ? "Schedule meetings" : "Take notes";
+    await route.fulfill({
+      json: {
+        enabled: true,
+        disabledReason: null,
+        page: {
+          number,
+          size: 1,
+          total: 2,
+          installed: 1,
+          matched: filtered ? 1 : 2,
+        },
+        marketplaces: [
+          {
+            name: "catalog",
+            displayName: "Catalog",
+            plugins: [
+              {
+                id: name,
+                name,
+                displayName: name,
+                marketplaceName: "catalog",
+                installed: last,
+              },
+            ],
+          },
+        ],
+        loadErrors: [],
+      },
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await page.getByRole("button", { name: "plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Plugins" });
+  const list = dialog.getByRole("list", { name: "Codex plugins" });
+  const pager = dialog
+    .getByRole("navigation", { name: "Codex plugin pages" })
+    .first();
+  await expect(list).toContainText("Take notes");
+  await expect(
+    dialog.getByRole("tab", { name: "Installed (1)" }),
+  ).toBeVisible();
+  await pager.getByRole("button", { name: "Next" }).click();
+  await expect(list).toContainText("Schedule meetings");
+  await expect(pager).toContainText("2–2 of 2");
+  await pager.getByRole("button", { name: "Previous" }).click();
+  await expect(list).toContainText("Take notes");
+  const search = dialog.getByRole("searchbox", {
+    name: "Search plugins",
+    exact: true,
+  });
+  await search.fill("calendar");
+  await expect(list).toContainText("Schedule meetings");
+  await expect(pager).toHaveCount(0);
+  await search.clear();
+  await expect(list).toContainText("Take notes");
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect.poll(() => refreshes).toBe(1);
+  await dialog.getByRole("tab", { name: "Installed (1)" }).click();
+  await expect(list).toContainText("Schedule meetings");
+  expect(refreshes).toBe(1);
+  expect(
+    await dialog.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true);
+});
+
 test("built-in plugins expose optional enablement, states and plugin pages", async ({
   app,
   context,

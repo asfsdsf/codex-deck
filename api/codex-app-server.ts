@@ -149,7 +149,9 @@ const MODELS_CACHE_TTL_MS = 30_000;
 const PROVIDER_MODELS_REQUEST_TIMEOUT_MS = 10_000;
 const COLLABORATION_MODES_CACHE_TTL_MS = 30_000;
 const THREAD_STATE_CACHE_TTL_MS = 250;
-const MAX_APP_SERVER_MESSAGE_BYTES = 16 * 1024 * 1024;
+// plugin/list has no pagination. A curated catalog with 25k entries can
+// exceed 145 MiB in one message on the local Codex control socket.
+const MAX_APP_SERVER_MESSAGE_BYTES = 256 * 1024 * 1024;
 /** How long Stop waits for Codex to unload a session before answering. */
 const THREAD_RELEASE_WAIT_MS = 5_000;
 /**
@@ -741,6 +743,13 @@ export class CodexAppServerTransportError extends Error {
   }
 }
 
+export class CodexSharedConnectionClosedError extends CodexAppServerTransportError {
+  constructor() {
+    super("shared app-server connection closed");
+    this.name = "CodexSharedConnectionClosedError";
+  }
+}
+
 interface PendingRequest {
   timer: NodeJS.Timeout;
   resolve: (value: unknown) => void;
@@ -840,9 +849,9 @@ function parseAppServerJsonMessage(
 
 class AppServerStdoutMessageParser {
   private readonly decoder = new StringDecoder("utf8");
-  private buffer = "";
-  private scanIndex = 0;
-  private objectStart = -1;
+  // Scan each chunk directly. Appending to and then indexing a growing
+  // string copies the whole partial response for every chunk of plugin/list.
+  private readonly fragments: string[] = [];
   private depth = 0;
   private inString = false;
   private escapeNext = false;
@@ -860,9 +869,7 @@ class AppServerStdoutMessageParser {
   }
 
   public reset(): void {
-    this.buffer = "";
-    this.scanIndex = 0;
-    this.objectStart = -1;
+    this.fragments.length = 0;
     this.depth = 0;
     this.inString = false;
     this.escapeNext = false;
@@ -873,20 +880,19 @@ class AppServerStdoutMessageParser {
       return [];
     }
 
-    this.buffer += text;
     const messages: Record<string, unknown>[] = [];
+    let start = this.depth > 0 ? 0 : -1;
 
-    while (this.scanIndex < this.buffer.length) {
-      const char = this.buffer[this.scanIndex];
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
 
-      if (this.objectStart === -1) {
+      if (start === -1) {
         if (char === "{") {
-          this.objectStart = this.scanIndex;
+          start = i;
           this.depth = 1;
           this.inString = false;
           this.escapeNext = false;
         }
-        this.scanIndex += 1;
         continue;
       }
 
@@ -898,50 +904,35 @@ class AppServerStdoutMessageParser {
         } else if (char === '"') {
           this.inString = false;
         }
-        this.scanIndex += 1;
         continue;
       }
 
       if (char === '"') {
         this.inString = true;
-        this.scanIndex += 1;
         continue;
       }
 
       if (char === "{") {
         this.depth += 1;
-        this.scanIndex += 1;
         continue;
       }
 
       if (char === "}") {
         this.depth -= 1;
-        this.scanIndex += 1;
-
         if (this.depth === 0) {
-          const raw = this.buffer.slice(this.objectStart, this.scanIndex);
+          this.fragments.push(text.slice(start, i + 1));
+          const raw = this.fragments.join("");
+          this.fragments.length = 0;
+          start = -1;
           const parsed = parseAppServerJsonMessage(raw);
           if (parsed) {
             messages.push(parsed);
           }
-
-          this.buffer = this.buffer.slice(this.scanIndex);
-          this.scanIndex = 0;
-          this.objectStart = -1;
-          this.depth = 0;
-          this.inString = false;
-          this.escapeNext = false;
         }
-        continue;
       }
-
-      this.scanIndex += 1;
     }
 
-    if (this.objectStart === -1 && this.buffer.length > 0) {
-      this.buffer = "";
-      this.scanIndex = 0;
-    }
+    if (start !== -1) this.fragments.push(text.slice(start));
 
     return messages;
   }
@@ -4708,6 +4699,7 @@ export class CodexAppServerClient {
 
   public async close(): Promise<void> {
     this.rejectAll(new CodexAppServerTransportError("app-server closed"));
+    this.extensions.plugins.clearCatalog();
     this.clearPendingUserInputRequests();
     this.clearPendingApprovalRequests();
     this.clearPendingElicitations();
@@ -5237,6 +5229,7 @@ export class CodexAppServerClient {
     try {
       await new Promise<void>((resolve, reject) => {
         let opened = false;
+        let closeReason: string | undefined;
         socket.once("open", () => {
           opened = true;
           resolve();
@@ -5248,17 +5241,27 @@ export class CodexAppServerClient {
             const record = asRecord(message);
             if (record) this.handleStdoutMessage(record);
           } catch {
+            closeReason = "Invalid app-server JSON";
             socket.close(1002, "Invalid app-server JSON");
           }
         });
         socket.on("error", (error) => {
           if (!opened) reject(error);
+          // ws emits the cause before close. Preserve it for pending RPCs
+          // without exposing any of the message contents.
+          if (
+            (error as NodeJS.ErrnoException).code ===
+            "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH"
+          )
+            closeReason = `Shared app-server message exceeded the ${MAX_APP_SERVER_MESSAGE_BYTES / 1024 / 1024} MiB limit`;
         });
         socket.on("close", () => {
           if (!opened) reject(new Error("app-server socket closed"));
           if (this.sharedSocket !== socket) return;
           this.sharedSocket = null;
-          this.handleProcessExit("shared app-server connection closed");
+          this.handleProcessExit(
+            closeReason ?? new CodexSharedConnectionClosedError(),
+          );
         });
       });
     } catch (error) {
@@ -6460,7 +6463,10 @@ export class CodexAppServerClient {
     await this.writeMessage(payload);
   }
 
-  private handleProcessExit(reason: string): void {
+  private handleProcessExit(
+    reason: string | CodexAppServerTransportError,
+  ): void {
+    this.extensions.plugins.clearCatalog();
     this.sharedThreadSubscriptions.clear();
     for (const message of this.stdoutMessageParser.finish()) {
       this.handleStdoutMessage(message);
@@ -6485,7 +6491,11 @@ export class CodexAppServerClient {
     this.clearPendingElicitations();
     this.dynamicTools.reset();
 
-    this.rejectAll(new CodexAppServerTransportError(reason));
+    this.rejectAll(
+      typeof reason === "string"
+        ? new CodexAppServerTransportError(reason)
+        : reason,
+    );
   }
 
   private rejectAll(error: Error): void {

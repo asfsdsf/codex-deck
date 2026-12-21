@@ -828,6 +828,27 @@ test("app-server history restart is serialized and initializes a fresh process",
   assert.equal(initializeCount, 1);
 });
 
+test("stdout parser handles adjacent messages and escapes across arbitrary chunk boundaries", () => {
+  const parser = new __TEST_ONLY__.AppServerStdoutMessageParser();
+  const messages = [
+    { id: 1, result: { marketplaces: [{ name: '你好 "}{\\' }] } },
+    { method: "changed", params: { value: "🦀" } },
+    { id: 2, result: {} },
+  ];
+  const bytes = Buffer.from(
+    messages.map((message) => JSON.stringify(message)).join("") + "\n",
+  );
+  for (const size of [1, 5, 32, bytes.length]) {
+    const parsed = [];
+    for (let i = 0; i < bytes.length; i += size)
+      parsed.push(...parser.push(bytes.subarray(i, i + size)));
+    assert.deepEqual(parsed, messages);
+  }
+  parser.push('{"unfinished":"');
+  assert.deepEqual(parser.finish(), []);
+  assert.deepEqual(parser.push('{"id":3}'), [{ id: 3 }]);
+});
+
 test("stdout parser reconstructs multi-line app-server responses with utf-8 content", () => {
   const parser = new __TEST_ONLY__.AppServerStdoutMessageParser();
   const fixtureDir = join(

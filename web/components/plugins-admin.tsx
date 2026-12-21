@@ -9,7 +9,6 @@ import {
   installCodexPlugin,
   readCodexPlugin,
   removeCodexMarketplace,
-  searchCodexPlugins,
   setCodexPluginEnabled,
   uninstallCodexPlugin,
   upgradeCodexMarketplaces,
@@ -49,20 +48,28 @@ export default function PluginsAdmin({
   cwd: string | null;
   threadId: string | null;
 }) {
-  const [forceRefetch, setForceRefetch] = useState(false);
-  const load = useCallback(
-    () => getCodexPlugins(cwd, forceRefetch),
-    [cwd, forceRefetch],
-  );
-  const { data, loading, error, refresh, setData } = useNativeSnapshot(
+  const [tab, setTab] = useState("all");
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState({ term: "", catalog: false });
+  const [page, setPage] = useState(1);
+  const forceRefetch = useRef(false);
+  const resultsStart = useRef<HTMLFormElement | null>(null);
+  const load = useCallback(() => {
+    // Only an explicit Refresh should refetch the upstream catalog.
+    const force = forceRefetch.current;
+    forceRefetch.current = false;
+    return getCodexPlugins(cwd, force, {
+      page,
+      installed: tab === "installed",
+      marketplace: ["all", "installed", "add"].includes(tab) ? undefined : tab,
+      search: query.term,
+      searchCatalog: query.catalog,
+    });
+  }, [cwd, tab, page, query]);
+  const { data, loading, error, refresh } = useNativeSnapshot(
     "plugins",
     null,
     load,
-  );
-  const [tab, setTab] = useState<string>("all");
-  const [search, setSearch] = useState("");
-  const [catalogMatches, setCatalogMatches] = useState<Set<string> | null>(
-    null,
   );
   const [pending, setPending] = useState<Pending | null>(null);
   const [details, setDetails] = useState<CodexPluginDetailView | null>(null);
@@ -73,6 +80,16 @@ export default function PluginsAdmin({
   const [marketplaceSource, setMarketplaceSource] = useState("");
   const [marketplaceRef, setMarketplaceRef] = useState("");
   const pendingChangeRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const term = search.trim();
+    if (term === query.term) return;
+    const timeout = setTimeout(() => {
+      setPage(1);
+      setQuery({ term, catalog: false });
+    }, 200);
+    return () => clearTimeout(timeout);
+  }, [search, query.term]);
 
   useEffect(() => {
     if (!pending) return;
@@ -100,33 +117,53 @@ export default function PluginsAdmin({
   };
 
   const marketplaces = data?.marketplaces ?? [];
-  const all = marketplaces.flatMap((marketplace) => marketplace.plugins);
-  const installedCount = all.filter((plugin) => plugin.installed).length;
-  const term = search.trim().toLowerCase();
-  const matches = (plugin: CodexPluginView) =>
-    !term ||
-    catalogMatches?.has(plugin.id) ||
-    [
-      plugin.displayName,
-      plugin.name,
-      plugin.description ?? "",
-      plugin.category ?? "",
-      plugin.developer ?? "",
-      ...plugin.keywords,
-    ]
-      .join(" ")
-      .toLowerCase()
-      .includes(term);
-  const visible = (
-    tab === "all"
-      ? all
-      : tab === "installed"
-        ? all.filter((plugin) => plugin.installed)
-        : (marketplaces.find((entry) => entry.name === tab)?.plugins ?? [])
-  ).filter(matches);
+  const visible = marketplaces.flatMap((marketplace) => marketplace.plugins);
+  const info = data?.page;
+  const total = info?.total ?? visible.length;
+  const installedCount =
+    info?.installed ?? visible.filter((plugin) => plugin.installed).length;
   const selectedMarketplace = marketplaces.find((entry) => entry.name === tab);
   const marketplaceLabel = (name: string) =>
     marketplaces.find((entry) => entry.name === name)?.displayName ?? name;
+
+  const selectTab = (name: string) => {
+    setTab(name);
+    setPage(1);
+    setDetails(null);
+  };
+  const goToPage = (number: number) => {
+    setDetails(null);
+    setPage(number);
+    resultsStart.current?.scrollIntoView({ block: "start" });
+  };
+  const pager = info && info.matched > info.size && (
+    <nav
+      aria-label="Codex plugin pages"
+      className="flex flex-wrap items-center justify-between gap-2"
+    >
+      <button
+        type="button"
+        className={button}
+        disabled={loading || info.number <= 1}
+        onClick={() => goToPage(info.number - 1)}
+      >
+        Previous
+      </button>
+      <span className="text-xs tabular-nums text-zinc-400">
+        {((info.number - 1) * info.size + 1).toLocaleString()}–
+        {Math.min(info.number * info.size, info.matched).toLocaleString()} of{" "}
+        {info.matched.toLocaleString()}
+      </span>
+      <button
+        type="button"
+        className={button}
+        disabled={loading || info.number * info.size >= info.matched}
+        onClick={() => goToPage(info.number + 1)}
+      >
+        Next
+      </button>
+    </nav>
+  );
 
   const confirm = () => {
     if (!pending) return;
@@ -134,7 +171,7 @@ export default function PluginsAdmin({
       const plugin = pending.plugin;
       void act(`Installing ${plugin.displayName}…`, async () => {
         const result = await installCodexPlugin(cwd, target(plugin));
-        setData(result.snapshot);
+        refresh();
         setPending(null);
         if (result.appsNeedingAuth.length)
           setAuthFlow({
@@ -147,7 +184,8 @@ export default function PluginsAdmin({
     } else if (pending.kind === "uninstall") {
       const plugin = pending.plugin;
       void act(`Uninstalling ${plugin.displayName}…`, async () => {
-        setData(await uninstallCodexPlugin(cwd, target(plugin)));
+        await uninstallCodexPlugin(cwd, target(plugin));
+        refresh();
         setPending(null);
         setDetails(null);
         setNotice(`Uninstalled ${plugin.displayName}.`);
@@ -155,20 +193,19 @@ export default function PluginsAdmin({
     } else if (pending.kind === "removeMarketplace") {
       const { name, displayName } = pending;
       void act(`Removing ${displayName}…`, async () => {
-        setData(await removeCodexMarketplace(cwd, name));
+        await removeCodexMarketplace(cwd, name);
         setPending(null);
-        setTab("all");
+        selectTab("all");
         setNotice(`Removed ${displayName} marketplace.`);
       });
     } else {
       const { source, refName } = pending;
       void act("Adding marketplace…", async () => {
         const result = await addCodexMarketplace(cwd, source, refName || null);
-        setData(result.snapshot);
         setPending(null);
         setMarketplaceSource("");
         setMarketplaceRef("");
-        setTab(result.marketplaceName);
+        selectTab(result.marketplaceName);
         setNotice(
           result.alreadyAdded
             ? `${result.marketplaceName} marketplace was already added.`
@@ -188,14 +225,24 @@ export default function PluginsAdmin({
       />
       {data?.enabled && (
         <p className="text-zinc-400">
-          Browse plugins from available marketplaces. Installed {installedCount}{" "}
-          of {all.length} available plugins.
+          {installedCount.toLocaleString()} of {total.toLocaleString()} Codex
+          plugins installed.
         </p>
       )}
       {(error || actionError) && (
         <p role="alert" className="break-words text-red-400">
           {actionError || error}
         </p>
+      )}
+      {error && !data && (
+        <button
+          type="button"
+          className={button}
+          onClick={refresh}
+          disabled={loading}
+        >
+          Retry
+        </button>
       )}
       {busy && (
         <p role="status" className="text-zinc-400">
@@ -330,10 +377,7 @@ export default function PluginsAdmin({
                 type="button"
                 role="tab"
                 aria-selected={tab === entry.id}
-                onClick={() => {
-                  setTab(entry.id);
-                  setDetails(null);
-                }}
+                onClick={() => selectTab(entry.id)}
                 className={`min-h-9 rounded px-3 py-1.5 ${
                   tab === entry.id
                     ? "bg-zinc-700 text-zinc-100"
@@ -391,16 +435,14 @@ export default function PluginsAdmin({
           ) : (
             <>
               <form
+                ref={resultsStart}
                 className="flex flex-wrap gap-2"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (!term) return setCatalogMatches(null);
-                  void act("Searching plugins…", async () => {
-                    const result = await searchCodexPlugins(cwd, search);
-                    setCatalogMatches(
-                      new Set(result.results.map((entry) => entry.pluginId)),
-                    );
-                  });
+                  setActionError("");
+                  const term = search.trim();
+                  setPage(1);
+                  setQuery({ term, catalog: Boolean(term) });
                 }}
               >
                 <input
@@ -408,26 +450,25 @@ export default function PluginsAdmin({
                   value={search}
                   aria-label="Search plugins"
                   placeholder="Type to search plugins"
-                  onChange={(event) => {
-                    setSearch(event.target.value);
-                    setCatalogMatches(null);
-                  }}
-                  className={`${field} flex-1`}
+                  onChange={(event) => setSearch(event.target.value)}
+                  className={`${field} w-full sm:w-auto sm:flex-1`}
                 />
                 <button
                   type="submit"
-                  disabled={Boolean(busy) || !term}
-                  className={button}
+                  disabled={Boolean(busy) || !search.trim()}
+                  className={`${button} grow sm:grow-0`}
                 >
                   Search catalog
                 </button>
                 <button
                   type="button"
                   disabled={loading}
-                  className={button}
-                  onClick={() =>
-                    forceRefetch ? refresh() : setForceRefetch(true)
-                  }
+                  className={`${button} grow sm:grow-0`}
+                  onClick={() => {
+                    setActionError("");
+                    forceRefetch.current = true;
+                    refresh();
+                  }}
                 >
                   Refresh
                 </button>
@@ -452,7 +493,7 @@ export default function PluginsAdmin({
                               cwd,
                               selectedMarketplace.name,
                             );
-                            setData(result.snapshot);
+                            refresh();
                             setNotice(
                               result.errors.length
                                 ? result.errors
@@ -496,14 +537,24 @@ export default function PluginsAdmin({
                   {entry.marketplacePath}: {entry.message}
                 </p>
               ))}
-              {!visible.length && (
+              {loading && (
+                <p role="status" className="text-zinc-400">
+                  Loading plugins…
+                </p>
+              )}
+              {!loading && !visible.length && (
                 <p className="text-zinc-400">
-                  {all.length
+                  {total
                     ? "No plugins match this view."
                     : "No plugins are available in the discovered marketplaces."}
                 </p>
               )}
-              <ul className="space-y-2">
+              {pager}
+              <ul
+                aria-label="Codex plugins"
+                aria-busy={loading}
+                className="space-y-2"
+              >
                 {visible.map((plugin) => (
                   <li
                     key={`${plugin.marketplaceName}:${plugin.id}`}
@@ -571,15 +622,14 @@ export default function PluginsAdmin({
                           disabled={Boolean(busy)}
                           className={button}
                           onClick={() =>
-                            void act("Saving…", async () =>
-                              setData(
-                                await setCodexPluginEnabled(
-                                  cwd,
-                                  target(plugin),
-                                  !plugin.enabled,
-                                ),
-                              ),
-                            )
+                            void act("Saving…", async () => {
+                              await setCodexPluginEnabled(
+                                cwd,
+                                target(plugin),
+                                !plugin.enabled,
+                              );
+                              refresh();
+                            })
                           }
                         >
                           {plugin.enabled ? "Disable" : "Enable"}
@@ -677,6 +727,7 @@ export default function PluginsAdmin({
                   </li>
                 ))}
               </ul>
+              {pager}
             </>
           )}
         </>

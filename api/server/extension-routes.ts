@@ -1,9 +1,16 @@
 import type { Context, Hono } from "hono";
-import { getCodexAppServerClient } from "../codex-app-server";
+import {
+  CodexSharedConnectionClosedError,
+  getCodexAppServerClient,
+} from "../codex-app-server";
 import { parseBedrockSetup, parseLoginRequest } from "../codex-account";
 import type { CodexExtensions } from "../codex-extensions";
 import { CodexInputError } from "../codex-input-error";
-import { responseStatusForError, toErrorMessage } from "./utils";
+import {
+  parseNonNegativeInteger,
+  responseStatusForError,
+  toErrorMessage,
+} from "./utils";
 
 /**
  * Native Codex account and extension administration routes (`/presets`,
@@ -163,12 +170,28 @@ export function registerExtensionRoutes(
 
   // Plugins and marketplaces. Mutations re-derive targets server-side.
   app.get("/api/codex/plugins", (c) =>
-    run(c, (target) =>
-      target.plugins.listPlugins(
-        c.req.query("cwd") || null,
-        c.req.query("refresh") === "1",
-      ),
-    ),
+    run(c, async (target) => {
+      const read = () =>
+        target.plugins.listPlugins(
+          c.req.query("cwd") || null,
+          c.req.query("refresh") === "1",
+          {
+            page: parseNonNegativeInteger(c.req.query("page")) ?? 1,
+            marketplace: c.req.query("marketplace"),
+            installed: c.req.query("installed") === "1",
+            search: c.req.query("q"),
+            searchCatalog: c.req.query("searchCatalog") === "1",
+          },
+        );
+      try {
+        return await read();
+      } catch (error) {
+        // A daemon restart can interrupt the list. Retry the read once on
+        // a fresh connection, never the actions that change a plugin.
+        if (!(error instanceof CodexSharedConnectionClosedError)) throw error;
+        return read();
+      }
+    }),
   );
   app.get("/api/codex/plugins/search", (c) =>
     run(c, (target) =>

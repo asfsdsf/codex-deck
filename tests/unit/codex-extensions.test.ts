@@ -675,6 +675,175 @@ test("/plugins derives install targets server-side, hides CLI-only marketplaces,
   assert.equal(removed.status, 200);
 });
 
+test("/plugins filters the whole catalog before paging and keeps the search index off the wire", async () => {
+  const { app, calls } = harness((method) => {
+    if (method === "experimentalFeature/list") return { data: [] };
+    if (method === "config/read") return {};
+    if (method === "plugin/search")
+      return {
+        data: [{ marketplaceName: "local", plugin: { id: "item-50" } }],
+      };
+    if (method === "plugin/list")
+      return {
+        marketplaces: [
+          {
+            name: "local",
+            plugins: Array.from({ length: 51 }, (_, i) =>
+              pluginSummary({ id: `item-${i}`, name: `item-${i}` }),
+            ),
+          },
+          {
+            name: "other",
+            plugins: [
+              pluginSummary({
+                id: "last",
+                installed: true,
+                keywords: ["x".repeat(100_000), "Calendar", "日历"],
+              }),
+            ],
+          },
+        ],
+        marketplaceLoadErrors: [
+          { marketplacePath: "/broken", message: "missing" },
+        ],
+      };
+    throw new Error(`unexpected ${method}`);
+  });
+  const list = async (params: string) => {
+    const response = await app.request(
+      `/api/codex/plugins?cwd=/project&${params}`,
+    );
+    assert.equal(response.status, 200);
+    const json = await response.text();
+    assert.ok(json.length < 50_000);
+    assert.doesNotMatch(json, /keywords|searchText/);
+    return JSON.parse(json);
+  };
+  const first = await list("page=1");
+  assert.deepEqual(first.page, {
+    number: 1,
+    size: 50,
+    total: 52,
+    installed: 1,
+    matched: 52,
+  });
+  assert.equal(first.marketplaces[0].plugins.length, 50);
+  assert.deepEqual(first.marketplaces[1].plugins, []);
+  const last = await list("page=99");
+  assert.equal(last.page.number, 2);
+  assert.equal(last.marketplaces[0].plugins[0].id, "item-50");
+  assert.equal(last.marketplaces[1].plugins[0].id, "last");
+  assert.deepEqual(last.loadErrors, first.loadErrors);
+  assert.equal(
+    (await list("installed=1")).marketplaces[1].plugins[0].id,
+    "last",
+  );
+  assert.equal((await list("marketplace=local")).page.matched, 51);
+  assert.equal((await list("marketplace=local&installed=1")).page.matched, 0);
+  assert.equal((await list("q=CALENDAR")).page.matched, 1);
+  assert.equal((await list("q=日历")).page.matched, 1);
+  assert.equal((await list("q=calendar&searchCatalog=1")).page.matched, 2);
+  assert.equal(calls.filter((call) => call.method === "plugin/list").length, 1);
+  assert.equal(
+    calls.filter((call) => call.method === "plugin/search").length,
+    1,
+  );
+});
+
+test("/plugins distinguishes remote publishers with the same plugin name", async () => {
+  const plugins = ["first", "second"].map((publisher) =>
+    pluginSummary({
+      id: "demo@catalog",
+      remotePluginId: `plugins~${publisher}`,
+      source: { type: "remote" },
+      interface: { displayName: "Demo", developerName: publisher },
+    }),
+  );
+  const { extensions, calls } = harness((method) => {
+    if (method === "experimentalFeature/list") return { data: [] };
+    if (method === "config/read" || method === "plugin/install") return {};
+    if (method === "plugin/list")
+      return { marketplaces: [{ name: "catalog", plugins }] };
+    if (method === "plugin/search")
+      return { data: [{ marketplaceName: "catalog", plugin: plugins[1] }] };
+    if (method === "plugin/read") return { plugin: {} };
+    throw new Error(`unexpected ${method}`);
+  });
+  const manager = extensions.plugins;
+  const all = (await manager.listPlugins(null)).marketplaces[0].plugins;
+  assert.notEqual(all[0].id, all[1].id);
+  const matches = await manager.listPlugins(null, false, {
+    search: "native match",
+    searchCatalog: true,
+  });
+  assert.deepEqual(matches.marketplaces[0].plugins, [all[1]]);
+  await manager.readPlugin(null, all[1].id, "catalog");
+  await manager.installPlugin(null, all[1].id, "catalog");
+  for (const method of ["plugin/read", "plugin/install"]) {
+    const params = calls.find((call) => call.method === method)?.params;
+    assert.equal(
+      (params as { pluginName: string }).pluginName,
+      "plugins~second",
+    );
+  }
+});
+
+test("/plugins invalidates the display cache on changes and checks live policy for writes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let adminManaged = false;
+  let fail = false;
+  const { app, extensions, calls } = harness((method) => {
+    if (method === "experimentalFeature/list") return { data: [] };
+    if (method === "config/read") return {};
+    if (method === "plugin/list") {
+      if (fail) throw new Error("catalog unavailable");
+      const plugin = pluginSummary({
+        installed: true,
+        installPolicy: adminManaged ? "INSTALLED_BY_DEFAULT" : "AVAILABLE",
+      });
+      return { marketplaces: [{ name: "local", plugins: [plugin] }] };
+    }
+    throw new Error(`unexpected ${method}`);
+  });
+  const list = (params = "") =>
+    app.request(`/api/codex/plugins?cwd=/project${params}`);
+  const reads = () => calls.filter((call) => call.method === "plugin/list");
+  assert.equal((await list()).status, 200);
+  adminManaged = true;
+  const change = await app.request("/api/codex/plugins/enabled", {
+    method: "POST",
+    body: JSON.stringify({
+      pluginId: "demo@local",
+      cwd: "/project",
+      enabled: false,
+    }),
+  });
+  assert.equal(change.status, 400);
+  assert.equal(reads().length, 2);
+  assert.ok(!calls.some((call) => call.method === "config/value/write"));
+  await list("&refresh=1");
+  assert.deepEqual(reads().at(-1)?.params, {
+    cwds: ["/project"],
+    forceRefetch: true,
+  });
+  await list();
+  assert.equal(reads().length, 3);
+  extensions.handleNotification("app/list/updated", {});
+  await list();
+  extensions.handleNotification("account/updated", {});
+  await list();
+  await app.request("/api/codex/plugins?cwd=/elsewhere");
+  assert.equal(reads().length, 6);
+  fail = true;
+  assert.equal((await list()).status, 500);
+  fail = false;
+  assert.equal((await list()).status, 200);
+  assert.equal(reads().length, 8);
+  t.mock.timers.tick(60_000);
+  await list();
+  assert.equal(reads().length, 9, "expired catalog is released");
+});
+
 test("/apps requires ChatGPT, paginates app/list, and writes upstream enablement keys", async () => {
   let account: unknown = null;
   const { calls, extensions, app } = harness((method, params) => {

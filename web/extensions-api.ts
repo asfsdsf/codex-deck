@@ -144,9 +144,18 @@ export function setCodexAppEnabled(
 export function getCodexPlugins(
   cwd: string | null,
   refresh = false,
+  options: import("../api/codex-plugins").CodexPluginListQuery = {},
 ): Promise<PluginsSnapshot> {
   return requestJson(
-    `/api/codex/plugins${query({ cwd, refresh: refresh ? "1" : null })}`,
+    `/api/codex/plugins${query({
+      cwd,
+      refresh: refresh ? "1" : null,
+      page: options.page ? String(options.page) : null,
+      marketplace: options.marketplace,
+      installed: options.installed ? "1" : null,
+      q: options.search,
+      searchCatalog: options.searchCatalog ? "1" : null,
+    })}`,
   );
 }
 export function searchCodexPlugins(

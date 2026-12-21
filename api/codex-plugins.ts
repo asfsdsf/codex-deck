@@ -16,6 +16,8 @@ import { CodexInputError } from "./codex-input-error";
 
 const HIDDEN_MARKETPLACES = new Set(["openai-bundled"]);
 const LONG_TIMEOUT_MS = 5 * 60_000;
+const PLUGINS_PER_PAGE = 50;
+const CATALOG_TTL_MS = 60_000;
 const HTTP_URL = /^https?:\/\//i;
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -67,7 +69,6 @@ export interface CodexPluginView {
   canUninstall: boolean;
   uninstallBlockedReason: string | null;
   sourceSummary: string;
-  keywords: string[];
 }
 export interface CodexMarketplaceView {
   name: string;
@@ -82,6 +83,28 @@ export interface CodexPluginsSnapshot {
   disabledReason: string | null;
   marketplaces: CodexMarketplaceView[];
   loadErrors: { marketplacePath: string; message: string }[];
+  page?: {
+    number: number;
+    size: number;
+    total: number;
+    installed: number;
+    matched: number;
+  };
+}
+export interface CodexPluginListQuery {
+  page?: number;
+  marketplace?: string;
+  installed?: boolean;
+  search?: string;
+  searchCatalog?: boolean;
+}
+interface PluginCatalog {
+  marketplaces: Array<
+    Omit<CodexMarketplaceView, "plugins"> & {
+      plugins: { view: CodexPluginView; searchText: Buffer }[];
+    }
+  >;
+  loadErrors: CodexPluginsSnapshot["loadErrors"];
 }
 export interface CodexPluginDetailView {
   plugin: CodexPluginView;
@@ -152,6 +175,15 @@ function remoteIdentity(summary: Record<string, unknown>): string | null {
 function isRemote(summary: Record<string, unknown>): boolean {
   return record(summary.source)?.type === "remote";
 }
+function pluginConfigId(summary: Record<string, unknown>): string {
+  return String(summary.id ?? summary.name ?? "");
+}
+// Different publishers can use the same name@marketplace config key.
+// The remote ID identifies the exact catalog entry for browsing and actions.
+function catalogPluginId(summary: Record<string, unknown>): string {
+  const remoteId = isRemote(summary) ? remoteIdentity(summary) : null;
+  return remoteId ?? pluginConfigId(summary);
+}
 /** Upstream `plugin_status_label`. */
 function pluginStatusLabel(summary: Record<string, unknown>): string {
   const policy = summary.installPolicy;
@@ -183,7 +215,7 @@ function pluginView(raw: RawPlugin, featured: Set<string>): CodexPluginView {
   const { summary, marketplace } = raw;
   const ui = record(summary.interface);
   const name = String(summary.name ?? "");
-  const id = String(summary.id ?? name);
+  const id = pluginConfigId(summary);
   const installed = summary.installed === true;
   const adminManaged = summary.installPolicy === "INSTALLED_BY_DEFAULT";
   const disabledByAdmin = summary.availability === "DISABLED_BY_ADMIN";
@@ -206,7 +238,7 @@ function pluginView(raw: RawPlugin, featured: Set<string>): CodexPluginView {
         ? "This remote plugin did not provide an uninstall identity"
         : null;
   return {
-    id,
+    id: catalogPluginId(summary),
     name,
     displayName: text(ui?.displayName) ?? name,
     description: text(ui?.shortDescription) ?? text(ui?.longDescription),
@@ -224,12 +256,28 @@ function pluginView(raw: RawPlugin, featured: Set<string>): CodexPluginView {
     canUninstall: uninstallBlockedReason === null,
     uninstallBlockedReason,
     sourceSummary: sourceSummary(summary),
-    keywords: Array.isArray(summary.keywords)
-      ? summary.keywords.filter(
-          (keyword): keyword is string => typeof keyword === "string",
-        )
-      : [],
   };
+}
+
+function indexPlugin(raw: RawPlugin, featured: Set<string>) {
+  const view = pluginView(raw, featured);
+  // A single plugin can have tens of thousands of keywords. Index them
+  // once on the host instead of sending them to every browser. Keep the
+  // mostly ASCII index in UTF-8 even when a plugin has some non-ASCII tags.
+  const keywords = Array.isArray(raw.summary.keywords)
+    ? raw.summary.keywords.filter((word) => typeof word === "string")
+    : [];
+  const searchText = [
+    view.displayName,
+    view.name,
+    view.description,
+    view.category,
+    view.developer,
+    ...keywords,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return { view, searchText: Buffer.from(searchText) };
 }
 
 /** Upstream `plugin_detail_location` + `plugin_request_name`. */
@@ -267,13 +315,34 @@ async function featureEnabled(
 
 export class CodexPluginsManager {
   private inFlight = new Set<string>();
+  // Hold at most one directory's display data per Codex home. Page changes
+  // and concurrent browsers share the load. Mutations still resolve their
+  // target and its current policy directly from Codex via findPlugin.
+  private catalog?: {
+    cwd: string | null;
+    result: Promise<PluginCatalog>;
+    refreshing: boolean;
+    timer?: NodeJS.Timeout;
+  };
 
   constructor(
     private readonly rpc: ExtensionRpc,
-    private readonly changed: () => void,
+    private readonly notifyChanged: () => void,
   ) {}
 
+  clearCatalog(): void {
+    clearTimeout(this.catalog?.timer);
+    this.catalog = undefined;
+  }
+
+  private changed(): void {
+    this.clearCatalog();
+    this.notifyChanged();
+  }
+
   observe(method: string): boolean {
+    if (method === "account/updated" || method === "account/login/completed")
+      this.clearCatalog();
     if (method !== "app/list/updated") return false;
     this.changed();
     return true;
@@ -438,7 +507,12 @@ export class CodexPluginsManager {
         ? marketplace.plugins
         : []) {
         const entry = record(summary);
-        if (entry && (entry.id === id || entry.name === id)) {
+        if (
+          entry &&
+          (catalogPluginId(entry) === id ||
+            entry.id === id ||
+            entry.name === id)
+        ) {
           const raw = { summary: entry, marketplace };
           return { raw, view: pluginView(raw, featured) };
         }
@@ -452,6 +526,7 @@ export class CodexPluginsManager {
   async listPlugins(
     cwd: string | null,
     forceRefetch = false,
+    query: CodexPluginListQuery = {},
   ): Promise<CodexPluginsSnapshot> {
     if (!(await featureEnabled(this.rpc, "plugins")))
       return {
@@ -461,14 +536,84 @@ export class CodexPluginsManager {
         marketplaces: [],
         loadErrors: [],
       };
+    const [catalog, extra] = await Promise.all([
+      this.getCatalog(cwd, forceRefetch),
+      query.searchCatalog ? this.searchPlugins(cwd, query.search) : null,
+    ]);
+    const nativeMatches = new Set(extra?.results.map((item) => item.pluginId));
+    const term = Buffer.from(query.search?.trim().toLowerCase() ?? "");
+    const all = catalog.marketplaces.flatMap(
+      (marketplace) => marketplace.plugins,
+    );
+    const matches = all.filter(({ view, searchText }) => {
+      if (query.installed && !view.installed) return false;
+      if (query.marketplace && view.marketplaceName !== query.marketplace)
+        return false;
+      return (
+        !term.length || nativeMatches.has(view.id) || searchText.includes(term)
+      );
+    });
+    const lastPage = Math.max(1, Math.ceil(matches.length / PLUGINS_PER_PAGE));
+    const number = Math.min(lastPage, Math.max(1, query.page ?? 1));
+    const start = (number - 1) * PLUGINS_PER_PAGE;
+    const visible = new Set(matches.slice(start, start + PLUGINS_PER_PAGE));
+    return {
+      enabled: true,
+      disabledReason: null,
+      loadErrors: catalog.loadErrors,
+      page: {
+        number,
+        size: PLUGINS_PER_PAGE,
+        total: all.length,
+        installed: all.filter(({ view }) => view.installed).length,
+        matched: matches.length,
+      },
+      // Retain all marketplace tabs, even if this page has no rows from one.
+      marketplaces: catalog.marketplaces.map((marketplace) => ({
+        ...marketplace,
+        plugins: marketplace.plugins
+          .filter((plugin) => visible.has(plugin))
+          .map(({ view }) => view),
+      })),
+    };
+  }
+
+  private async getCatalog(
+    cwd: string | null,
+    forceRefetch: boolean,
+  ): Promise<PluginCatalog> {
+    if (this.catalog?.cwd === cwd && (!forceRefetch || this.catalog.refreshing))
+      return this.catalog.result;
+    this.clearCatalog();
+    const result = this.loadCatalog(cwd, forceRefetch);
+    this.catalog = { cwd, result, refreshing: forceRefetch };
+    try {
+      const catalog = await result;
+      if (this.catalog?.result === result) {
+        this.catalog.refreshing = false;
+        this.catalog.timer = setTimeout(
+          () => this.clearCatalog(),
+          CATALOG_TTL_MS,
+        );
+        this.catalog.timer.unref();
+      }
+      return catalog;
+    } catch (error) {
+      if (this.catalog?.result === result) this.clearCatalog();
+      throw error;
+    }
+  }
+
+  private async loadCatalog(
+    cwd: string | null,
+    forceRefetch: boolean,
+  ): Promise<PluginCatalog> {
     const [{ marketplaces, featured, loadErrors }, configured] =
       await Promise.all([
         this.rawPlugins(cwd, forceRefetch),
         this.userMarketplaces(),
       ]);
     return {
-      enabled: true,
-      disabledReason: null,
       marketplaces: marketplaces.map((marketplace) => ({
         name: String(marketplace.name ?? ""),
         displayName:
@@ -483,7 +628,7 @@ export class CodexPluginsManager {
         plugins: (Array.isArray(marketplace.plugins) ? marketplace.plugins : [])
           .map(record)
           .filter((entry): entry is Record<string, unknown> => Boolean(entry))
-          .map((summary) => pluginView({ summary, marketplace }, featured)),
+          .map((summary) => indexPlugin({ summary, marketplace }, featured)),
       })),
       loadErrors,
     };
@@ -580,12 +725,12 @@ export class CodexPluginsManager {
   ): Promise<CodexPluginsSnapshot> {
     if (typeof enabled !== "boolean")
       throw new CodexInputError("Expected an enabled boolean.");
-    const { view } = await this.findPlugin(cwd, pluginId, marketplaceName);
+    const { raw, view } = await this.findPlugin(cwd, pluginId, marketplaceName);
     if (!view.canToggle)
       throw new CodexInputError("This plugin cannot be enabled or disabled.");
     await this.exclusive(`plugin:${view.id}`, () =>
       this.rpc("config/value/write", {
-        keyPath: `plugins.${JSON.stringify(view.id)}`,
+        keyPath: `plugins.${JSON.stringify(pluginConfigId(raw.summary))}`,
         value: { enabled },
         mergeStrategy: "upsert",
       }),
@@ -700,7 +845,7 @@ export class CodexPluginsManager {
         .map(record)
         .filter((entry): entry is Record<string, unknown> => Boolean(entry))
         .map((entry) => ({
-          pluginId: String(record(entry.plugin)?.id ?? ""),
+          pluginId: catalogPluginId(record(entry.plugin) ?? {}),
           marketplaceName: String(entry.marketplaceName ?? ""),
         }))
         .filter((entry) => entry.pluginId),
