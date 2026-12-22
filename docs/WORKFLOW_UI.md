@@ -16,6 +16,8 @@ This document records the current button-to-command mapping for the Workflow pan
 
 ## Notes
 
+- Hover over the Workflow sidebar or the board header to reveal **Ask AI**. The board assistant uses the selected workflow's project directory. Choose a Codex home, agent home or chat provider in the title bar. The server remembers the selection for this button. The first message starts a separate conversation. **Open session** opens that conversation, and **Unbind** keeps its history. This assistant does not start a workflow or send a turn to a task.
+
 - MCP inventory, OAuth, widget operations, and elicitation retain their registration environment. Servers that share a name are shown separately.
 
 - Managed human-command checkpoints appear in Pending approvals even without a tool block. They require a one-time human decision, and resolution updates all browsers.

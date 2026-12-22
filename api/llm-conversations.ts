@@ -1,3 +1,4 @@
+import { isChatImage } from "./llm-messages";
 import { randomUUID } from "node:crypto";
 import {
   link,
@@ -102,7 +103,7 @@ export function providerHttpRequest(
 
 function completionRequest(
   provider: LlmProviderInput,
-  messages: { role: string; content: string }[],
+  messages: ChatMessage[],
   stream: boolean,
   effort = provider.reasoningEffort,
 ) {
@@ -115,7 +116,29 @@ function completionRequest(
     body: { model: provider.model, reasoning_effort: effort, messages, stream },
   };
 }
-type ChatMessage = { role: string; content: string };
+type ChatMessage = {
+  role: string;
+  content:
+    | string
+    | Array<
+        | { type: "text"; text: string }
+        | { type: "image_url"; image_url: { url: string } }
+      >;
+};
+
+function chatUserMessage({ user, images }: LlmTurn): ChatMessage {
+  if (!images?.length) return { role: "user", content: user };
+  return {
+    role: "user",
+    content: [
+      ...(user ? [{ type: "text" as const, text: user }] : []),
+      ...images.map((url) => ({
+        type: "image_url" as const,
+        image_url: { url },
+      })),
+    ],
+  };
+}
 
 /**
  * Streams a Chat Completions reply, falling back to one JSON reply when the
@@ -765,7 +788,7 @@ export class LlmConversations {
               : await readTurn(join(dir, files[files.length - 1]));
           return {
             id,
-            title: first.user.slice(0, 100),
+            title: first.user.slice(0, 100) || "Image",
             updatedAt: last.startedAt,
           };
         }),
@@ -786,7 +809,7 @@ export class LlmConversations {
     );
     return {
       id,
-      title: turns[0].user.slice(0, 100),
+      title: turns[0].user.slice(0, 100) || "Image",
       updatedAt: turns[turns.length - 1].startedAt,
       turns,
     };
@@ -798,15 +821,21 @@ export class LlmConversations {
     input: {
       requestId?: unknown;
       message?: unknown;
+      images?: unknown;
       expectedTurns?: unknown;
       reasoningEffort?: unknown;
       model?: unknown;
     },
+    /** Supplied by the assistant service, never taken from the HTTP body. */
+    instructions?: string,
   ) {
-    const { message, requestId, expectedTurns } = input;
+    const { message, requestId, expectedTurns, images = [] } = input;
+    if (!Array.isArray(images) || !images.every(isChatImage)) {
+      throw new HTTPException(400, { message: "Expected image data URLs." });
+    }
     if (
       typeof message !== "string" ||
-      !message.trim() ||
+      (!message.trim() && !images.length) ||
       typeof requestId !== "string" ||
       !requestId ||
       requestId.length > 128 ||
@@ -827,15 +856,16 @@ export class LlmConversations {
       message:
         "This conversation changed. Review the latest reply before sending.",
     });
+    const sameRequest = (existing: LlmTurn) =>
+      existing.requestId === requestId &&
+      existing.user === message &&
+      (existing.images?.length ?? 0) === images.length &&
+      images.every((image, index) => image === existing.images?.[index]) &&
+      (!modelOverride || modelOverride === existing.model) &&
+      (!override || override === existing.reasoningEffort);
     if (files[expectedTurns]) {
       const existing = await readTurn(join(dir, files[expectedTurns]));
-      if (
-        existing.requestId === requestId &&
-        existing.user === message &&
-        (!modelOverride || modelOverride === existing.model) &&
-        (!override || override === existing.reasoningEffort)
-      )
-        return;
+      if (sameRequest(existing)) return;
       throw conflict;
     }
     if (files.length !== expectedTurns) throw conflict;
@@ -848,6 +878,8 @@ export class LlmConversations {
       requestId,
       startedAt: Date.now(),
       user: message,
+      ...(images.length ? { images } : {}),
+      ...(expectedTurns === 0 && instructions ? { instructions } : {}),
       model: modelOverride ?? provider.model,
       reasoningEffort: override ?? provider.reasoningEffort,
     };
@@ -856,13 +888,7 @@ export class LlmConversations {
     } catch (error) {
       if (!hasCode(error, "EEXIST")) throw error;
       const existing = await readTurn(path);
-      if (
-        existing.requestId === requestId &&
-        existing.user === message &&
-        (!modelOverride || modelOverride === existing.model) &&
-        (!override || override === existing.reasoningEffort)
-      )
-        return;
+      if (sameRequest(existing)) return;
       throw conflict;
     }
     // Return the receipt before waiting on inference, including for short-lived relay RPCs.
@@ -897,15 +923,20 @@ export class LlmConversations {
     turn: LlmTurn,
     path: string,
   ) {
-    const messages = history.flatMap((previous) =>
+    const messages = history.flatMap<ChatMessage>((previous) =>
       previous.assistant
         ? [
-            { role: "user", content: previous.user },
+            chatUserMessage(previous),
             { role: "assistant", content: previous.assistant },
           ]
         : [],
     );
-    messages.push({ role: "user", content: turn.user });
+    // Provider calls are stateless. Replay the single system message with
+    // the history, including when the first inference failed.
+    const instructions = (history[0] ?? turn).instructions;
+    if (instructions)
+      messages.unshift({ role: "system", content: instructions });
+    messages.push(chatUserMessage(turn));
     let result: Pick<LlmTurn, "assistant" | "error">;
     try {
       const reply = await requestChatCompletion(provider, messages, {

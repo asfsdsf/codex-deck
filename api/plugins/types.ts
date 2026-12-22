@@ -178,6 +178,8 @@ export interface ThreadTurnEnd {
 
 /** Observe-only events. Plugins add `"<plugin id>/<name>"` entries by merging. */
 export interface PluginEventMap {
+  /** Invalidate a visible assistant, without broadcasting any prompt or reply. */
+  "ai/changed": { homeId: string; session: string; removed: boolean };
   "thread/status-changed": { threadId: string; status: string };
   "thread/interactions-changed": {
     threadId: string;

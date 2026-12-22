@@ -26,6 +26,7 @@ import type {
   CodexUserInputResponsePayload,
 } from "@codex-deck/api";
 import MessageBlock, { type PlanProposalAction } from "./message-block";
+import { useConversationHome } from "./conversation-canvas";
 import {
   PluginHookWaitingBanner,
   type PluginHookWaitBannerProps,
@@ -271,6 +272,10 @@ function getCollapsedLineToneClasses(tone: ViewportTextTone): string {
 
 interface SessionViewProps {
   sessionId: string;
+  /** Present a structured reply inline without modifying the transcript. */
+  presentMessage?: (
+    message: ConversationMessage,
+  ) => { message: ConversationMessage; after: ReactNode } | undefined;
   /**
    * A transcript supplied by a chat provider's or agent's own subscription.
    * It may begin past the first message while earlier ones load, when its
@@ -716,11 +721,13 @@ const SessionView = memo(
         turnActionsRunning = false,
         onTurnAction,
         renderTurnEnd,
+        presentMessage,
       } = props;
 
       const [streamMessages, setMessages] = useState<ConversationMessage[]>([]);
       const messages = props.suppliedMessages ?? streamMessages;
       const isCodexSession = props.suppliedMessages === undefined;
+      const embeddedHomeId = useConversationHome();
       const [elicitationRevision, setElicitationRevision] = useState(0);
       const [pendingUserInputRequests, setPendingUserInputRequests] = useState<
         CodexUserInputRequest[]
@@ -1081,21 +1088,24 @@ const SessionView = memo(
             },
           },
           {
-            onCodexAppServerEvent: (event) => {
-              if (event.type === "elicitation_requests_changed")
-                setElicitationRevision((current) => current + 1);
-              if (event.type === "approval_requests_changed")
-                refreshApprovalRequestsRef.current();
-              if (event.type === "user_input_requests_changed") {
-                refreshUserInputRequestsRef.current();
-              }
-            },
+            homeId: embeddedHomeId,
+            onCodexAppServerEvent: embeddedHomeId
+              ? undefined
+              : (event) => {
+                  if (event.type === "elicitation_requests_changed")
+                    setElicitationRevision((current) => current + 1);
+                  if (event.type === "approval_requests_changed")
+                    refreshApprovalRequestsRef.current();
+                  if (event.type === "user_input_requests_changed") {
+                    refreshUserInputRequestsRef.current();
+                  }
+                },
             initialOffset: offsetRef.current,
             initialHistoryStartSequence: historyStartSequenceRef.current,
             initialFileId: conversationFileIdRef.current,
           },
         );
-      }, [appendDisplayMessages, sessionId, isCodexSession]);
+      }, [appendDisplayMessages, sessionId, isCodexSession, embeddedHomeId]);
 
       const handleEditMessage = useCallback(
         async (message: ConversationMessage, text: string) => {
@@ -1110,6 +1120,7 @@ const SessionView = memo(
             editId,
             expectedText,
             text,
+            embeddedHomeId,
           );
           if (!mountedRef.current) {
             return;
@@ -1128,7 +1139,7 @@ const SessionView = memo(
           setLoading(true);
           connect();
         },
-        [connect, sessionId],
+        [connect, sessionId, embeddedHomeId],
       );
 
       useEffect(() => {
@@ -1260,7 +1271,10 @@ const SessionView = memo(
         }
         userInputPollInFlightRef.current = true;
         try {
-          const requests = await listCodexUserInputRequests(sessionId);
+          const requests = await listCodexUserInputRequests(
+            sessionId,
+            embeddedHomeId,
+          );
           if (!mountedRef.current) {
             return;
           }
@@ -1316,7 +1330,7 @@ const SessionView = memo(
             userInputPollRerunRequestedRef.current = false;
           }
         }
-      }, [isPageVisible, sessionId]);
+      }, [isPageVisible, sessionId, embeddedHomeId]);
 
       useEffect(() => {
         refreshUserInputRequestsRef.current = () => {
@@ -1334,7 +1348,10 @@ const SessionView = memo(
         approvalPollInFlightRef.current = true;
         const generation = approvalGenerationRef.current;
         try {
-          const requests = await listCodexApprovalRequests(sessionId);
+          const requests = await listCodexApprovalRequests(
+            sessionId,
+            embeddedHomeId,
+          );
           if (
             !mountedRef.current ||
             generation !== approvalGenerationRef.current
@@ -1398,7 +1415,7 @@ const SessionView = memo(
             approvalPollRerunRequestedRef.current = false;
           }
         }
-      }, [isPageVisible, sessionId]);
+      }, [isPageVisible, sessionId, embeddedHomeId]);
 
       refreshApprovalRequestsRef.current = () => {
         void pollPendingApprovalRequests();
@@ -1459,6 +1476,7 @@ const SessionView = memo(
                 sessionId,
                 requestId,
                 response,
+                embeddedHomeId,
               );
             }
           } catch {
@@ -1474,7 +1492,12 @@ const SessionView = memo(
             void pollPendingUserInputRequests();
           }
         },
-        [onAnswerAsyncQuestion, pollPendingUserInputRequests, sessionId],
+        [
+          onAnswerAsyncQuestion,
+          pollPendingUserInputRequests,
+          sessionId,
+          embeddedHomeId,
+        ],
       );
 
       const submitApprovalResponse = useCallback(
@@ -1502,7 +1525,12 @@ const SessionView = memo(
             if (onRespondSuppliedApprovalRef.current)
               await onRespondSuppliedApprovalRef.current(request, response);
             else
-              await respondCodexApprovalRequest(sessionId, requestId, response);
+              await respondCodexApprovalRequest(
+                sessionId,
+                requestId,
+                response,
+                embeddedHomeId,
+              );
           } catch (error) {
             if (
               mountedRef.current &&
@@ -1529,7 +1557,7 @@ const SessionView = memo(
               void pollPendingApprovalRequests();
           }
         },
-        [pollPendingApprovalRequests, sessionId],
+        [pollPendingApprovalRequests, sessionId, embeddedHomeId],
       );
 
       const handleSelectUserInputOption = useCallback(
@@ -2962,16 +2990,18 @@ const SessionView = memo(
 
           const taskCompletion = completedTaskAnswers.get(message);
           const turnEnd = turnEndAnchors?.get(message);
+          const presentation = presentMessage?.(message);
           return (
             <div
               key={entry.entryKey}
               data-search-entry={entry.entryKey}
               data-conversation-message={entry.visibleIndex + 1}
+              data-message-kind={message.type}
               data-message-hover
             >
               <div data-search-message>
                 <MessageBlock
-                  message={message}
+                  message={presentation?.message ?? message}
                   sessionId={sessionId}
                   aiTerminalContext={aiTerminalContext}
                   isAgentsBootstrap={message === agentsBootstrapMessage}
@@ -3032,6 +3062,7 @@ const SessionView = memo(
                   }
                 />
               </div>
+              {presentation?.after}
               {taskCompletion && (
                 <TaskAnswerActions
                   key={`${sessionId}:${taskCompletion.sequence ?? taskCompletion.uuid ?? taskCompletion.turnId}`}
@@ -3059,6 +3090,8 @@ const SessionView = memo(
           completedTaskAnswers,
           turnEndAnchors,
           renderTurnEnd,
+          embeddedHomeId,
+          presentMessage,
           forceSendingPendingId,
           handleChangeUserInputOtherText,
           handleEditMessage,

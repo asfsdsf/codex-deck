@@ -62,6 +62,8 @@ export interface ConversationStreamHandlers {
 }
 
 export interface ConversationStreamSubscriptionOptions {
+  /** Pin all history and live requests to this home even if another is open. */
+  homeId?: string;
   initialOffset?: number;
   initialHistoryStartSequence?: number;
   initialFileId?: string;

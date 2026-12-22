@@ -92,7 +92,12 @@ interface Boot {
   server: ReturnType<typeof createServer>;
   client: InstanceType<typeof __TEST_ONLY__.CodexAppServerClient>;
   /** Model and effort of every turn/start, and its additional context. */
-  submitted: Array<{ model: string; effort: string; context: unknown }>;
+  submitted: Array<{
+    model: string;
+    effort: string;
+    context: unknown;
+    input: unknown;
+  }>;
   /** Every app-server method called, in order. */
   methods: string[];
   /** The thread's shared queue. */
@@ -141,6 +146,8 @@ async function boot(
   };
   rpc.request = async (method, params) => {
     methods.push(method);
+    if (method === "thread/start")
+      return { thread: { id: THREAD, cwd: params.cwd } };
     if (method === "thread/queue/list") return { data: [...queue] };
     if (method === "thread/queue/add") {
       const item = {
@@ -177,7 +184,11 @@ async function boot(
       if (typeof params.model === "string") settings.model = params.model;
       if (typeof params.effort === "string") settings.effort = params.effort;
       if (method === "thread/settings/update") return {};
-      submitted.push({ ...settings, context: params.additionalContext });
+      submitted.push({
+        ...settings,
+        context: params.additionalContext,
+        input: params.input,
+      });
       return { turn: { id: `turn-${submitted.length}` } };
     }
     return {};
@@ -273,6 +284,59 @@ test("the server runs built-in and package plugins in one host", async (t) => {
   const recap = list.plugins.find((p) => p.info.id === "codex-deck.recap")!;
   assert.deepEqual(recap.inject.required, ["codex"]);
   assert.equal(recap.info.source, "builtin");
+});
+
+test("an interactive AI session supplies the preset to the native Codex thread exactly once", async (t) => {
+  const h = await boot(t, { packagePlugin: false });
+  const call = (method: string, params: object) =>
+    h.call("POST", "/api/plugins/services/ai/" + method, {
+      params,
+      pluginId: "codex-deck.files",
+    });
+  const key = "files";
+  assert.equal((await call("get", { key })).body.result, null);
+  assert.ok(!h.methods.includes("thread/start"));
+  const send = (requestId: string, expectedSession: string | null) =>
+    call("send", {
+      key,
+      cwd: h.root,
+      requestId,
+      expectedSession,
+      text: "Please help.",
+      preset: "Assist with Files.",
+      composer: {
+        model: "selected-model",
+        effort: "medium",
+        attachments: [
+          "data:image/png;base64,AA==",
+          "data:audio/wav;base64,AQ==",
+        ],
+      },
+    });
+  const first = await send("one", null);
+  assert.equal(first.body.result?.session, THREAD, JSON.stringify(first.body));
+  assert.equal(first.body.result?.turnId, "turn-1");
+  assert.equal(h.submitted[0].model, "selected-model");
+  assert.equal(h.submitted[0].effort, "medium");
+  assert.deepEqual(h.submitted[0].input, [
+    { type: "text", text: "Please help." },
+    { type: "image", url: "data:image/png;base64,AA==" },
+    { type: "audio", url: "data:audio/wav;base64,AQ==" },
+  ]);
+  assert.deepEqual(h.submitted[0].context, {
+    "deck-assistant": { value: "Assist with Files.", kind: "application" },
+  });
+  const second = await send("two", THREAD);
+  assert.equal(
+    second.body.result?.turnId,
+    "turn-2",
+    JSON.stringify(second.body),
+  );
+  assert.equal(h.submitted[1].context, undefined);
+  assert.equal(
+    h.methods.filter((method) => method === "thread/start").length,
+    1,
+  );
 });
 
 test("guarded submissions through the server preserve the target model and effort", async (t) => {

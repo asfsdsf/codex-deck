@@ -20,6 +20,7 @@ type WorkspaceClient = Pick<
   | "forkThread"
   | "archiveThread"
   | "readPermissions"
+  | "previewPermissions"
   | "applyPermissions"
   | "readGuardianReviews"
   | "approveGuardianDenial"
@@ -83,6 +84,14 @@ export function registerWorkspaceRoutes(
         body.path,
         body.currentCwd,
       );
+    }),
+  );
+
+  app.get("/api/codex/permissions", (c) =>
+    run(c, async (client) => {
+      if (!client.previewPermissions)
+        throw new Error("Permission settings are unavailable on this server.");
+      return client.previewPermissions(c.req.query("cwd")?.trim() || null);
     }),
   );
 

@@ -1,4 +1,19 @@
-import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+
+/** The stream and any later requests made by its blocks belong to the
+ * embedded conversation, even when the surrounding workspace changes. */
+const ConversationHome = createContext<string | undefined>(undefined);
+
+export function useConversationHome() {
+  return useContext(ConversationHome);
+}
 
 const ACTION_SELECTOR = [
   "a[href]",
@@ -41,10 +56,13 @@ function isCanvasClick(event: MouseEvent<HTMLDivElement>): boolean {
 export default function ConversationCanvas({
   viewMode,
   onViewModeChange,
+  embeddedHomeId,
   children,
 }: {
   viewMode: boolean;
   onViewModeChange: (viewMode: boolean) => void;
+  /** Pin reads, edits and approvals to the embedded home. Omit for the active workspace. */
+  embeddedHomeId?: string;
   children: ReactNode;
 }) {
   const clickSequenceRef = useRef({ blocked: false, startedInViewMode: false });
@@ -95,7 +113,9 @@ export default function ConversationCanvas({
         onViewModeChange(true);
       }}
     >
-      {children}
+      <ConversationHome.Provider value={embeddedHomeId}>
+        {children}
+      </ConversationHome.Provider>
     </div>
   );
 }

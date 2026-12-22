@@ -1,3 +1,7 @@
+import {
+  codexMessageInput,
+  waitForInterruptedTurn,
+} from "../codex-composer-input";
 import { DECK_BUILTIN_PLUGINS } from "../../builtin-plugins/catalog";
 import {
   builtinClientModules,
@@ -49,6 +53,8 @@ import type { DeckContext, PluginHomeKind } from "../../plugin-sdk";
 import type { TurnEndAnchor } from "../turn-end-anchors";
 import type { Readable } from "../plugin-host/store";
 import { PluginToastHost } from "../plugin-host/toasts";
+import { AiWindowHost } from "../ai/ai-window";
+import { AiButton, pluginPreset } from "../ai/ai-button";
 import { createPluginHost } from "../plugin-host";
 import { setBuiltinShellActions } from "../plugins/builtin-shell";
 import {
@@ -68,12 +74,11 @@ import {
   parsePermissionArgs,
 } from "../permission-args";
 import VoiceSessionBar from "../components/voice-session-bar";
-import { ContextUsageMeter } from "../components/context-usage-meter";
 import { copyTextToClipboard } from "../clipboard";
 import VoiceSettings from "../components/voice-settings";
 import { getVoiceController } from "../voice/voice-controller";
 import {
-  audioAttachmentUnavailableReason,
+  composerAudioInput,
   isAudioDataUrl,
   parseVoiceCommandArgs,
   VOICE_USAGE,
@@ -102,7 +107,6 @@ import {
   sharedQueueItemIdFromPendingId,
   shouldUseSharedQueue,
 } from "../shared-message-queue";
-import ServiceTierSelect from "../components/service-tier-select";
 import { serviceTierOverride } from "../../api/service-tiers";
 import {
   lazy,
@@ -116,7 +120,6 @@ import {
   type ComponentProps,
   type ComponentType,
   type FormEvent as ReactFormEvent,
-  type PointerEvent as ReactPointerEvent,
 } from "react";
 import type {
   DiffGuideSummary,
@@ -206,15 +209,10 @@ import {
   SessionSearchBar,
   ThemeToggleButton,
 } from "../components/session-header";
-import { REASONING_EFFORTS } from "../reasoning-efforts";
 import { useEventSource } from "../hooks/use-event-source";
 import { createPollingSubscription } from "../transport/shared";
-import CodexValuePicker, {
-  CODEX_VALUE_PICKER_MEASURE_CLASS,
-  ModelPicker,
-  type CodexValuePickerHandle,
-  type CodexValuePickerOption,
-} from "../components/codex-value-picker";
+import { CodexComposerCard } from "../components/codex-composer-card";
+import type { ComposerCardHandle } from "../components/composer-card";
 import CenteredConfirmDialog from "../components/centered-confirm-dialog";
 import {
   getTurnPromptText,
@@ -404,11 +402,7 @@ import {
   getCollaborationModeRequestValue,
   getEffectiveModelId,
   getEffectiveReasoningEffort,
-  getEffortControlLabel,
-  getEffortValueLabel,
-  getModelControlLabel,
   getModelDisplayName,
-  getModelValueLabel,
   mergeCodexModels,
 } from "../session-config-utils";
 import {
@@ -485,16 +479,13 @@ import {
   playSessionSettleChime,
 } from "../session-settle-chime";
 import MessageComposer, {
+  composerShellClass,
   type MessageComposerSubmitPayload,
 } from "../components/message-composer";
 import RemoteAdminApp from "../components/remote-admin-app";
 import PasswordField from "../components/password-field";
 import { usePaneLayout, LEFT_PANE_COLLAPSED_WIDTH } from "./use-pane-layout";
 import { useAppViewport } from "./use-app-viewport";
-import {
-  COMPOSER_TOOLBAR_TOGGLE_WIDTH,
-  resolveComposerToolbarLayout,
-} from "../composer-toolbar-layout";
 import { settingsLinkFrom } from "../settings-link";
 import {
   loadRemoteBootstrapConfig,
@@ -1678,6 +1669,10 @@ export default function CodexDeckApp() {
     originId: string;
     conversationId: string;
   } | null>(null);
+  const [chatOpenRequest, setChatOpenRequest] = useState<{
+    originId: string;
+    conversationId: string;
+  } | null>(null);
   const chatThreadId =
     selectedProvider && chatPaneSession?.originId === selectedProvider.id
       ? `${selectedProvider.id}/${chatPaneSession.conversationId}`
@@ -1708,16 +1703,6 @@ export default function CodexDeckApp() {
     visibleProjectThreadIds,
   );
   const [contextRefreshVersion, setContextRefreshVersion] = useState(0);
-  const [isToolbarCompact, setIsToolbarCompact] = useState(false);
-  const [isToolbarControlsExpanded, setIsToolbarControlsExpanded] =
-    useState(false);
-  // On narrow composers the voice/audio/image/translate buttons move from
-  // beside Send into the "Show controls" panel (this element).
-  const [isComposerActionsCompact, setIsComposerActionsCompact] =
-    useState(false);
-  const [composerOverflowTarget, setComposerOverflowTarget] =
-    useState<HTMLDivElement | null>(null);
-  const composerActionsFullWidthRef = useRef(0);
   const [showCollabModePicker, setShowCollabModePicker] = useState(false);
   const [reviewDialog, setReviewDialog] = useState<{
     threadId: string;
@@ -2019,10 +2004,7 @@ export default function CodexDeckApp() {
   const connectionFailureNoticeRef = useRef<ConnectionFailureNotice | null>(
     null,
   );
-  const toolbarWidthRef = useRef<HTMLDivElement | null>(null);
-  const toolbarMeasureRef = useRef<HTMLDivElement | null>(null);
-  const modelSelectRef = useRef<CodexValuePickerHandle | null>(null);
-  const compactModelSelectRef = useRef<CodexValuePickerHandle | null>(null);
+  const composerCardRef = useRef<ComposerCardHandle>(null);
   const sessionListSearchInputRef = useRef<HTMLInputElement | null>(null);
   const commandNoticeTimeoutRef = useRef<number | null>(null);
   const modelFetchRequestIdRef = useRef(0);
@@ -5367,10 +5349,6 @@ export default function CodexDeckApp() {
     }
   }, [fetchingModels, modelFetchCwd, showCommandNoticeForDuration]);
 
-  const filteredModels = useMemo(
-    () => models.filter((model) => !model.hidden),
-    [models],
-  );
   const availableModeKeys = useMemo(
     () =>
       new Set(
@@ -5415,13 +5393,11 @@ export default function CodexDeckApp() {
       collaborationModes.find((mode) => mode.mode === selectedModeKey) ?? null,
     [collaborationModes, selectedModeKey],
   );
-  const selectedSessionAudioInput = useMemo(() => {
-    const modelId = selectedModeOption?.model || selectedModelId;
-    const model =
-      models.find((entry) => entry.id === modelId) ??
-      (modelId ? null : (models.find((entry) => entry.isDefault) ?? null));
-    return { unavailableReason: audioAttachmentUnavailableReason(model) };
-  }, [models, selectedModeOption?.model, selectedModelId]);
+  const selectedSessionAudioInput = useMemo(
+    () =>
+      composerAudioInput(models, selectedModelId, selectedModeOption?.model),
+    [models, selectedModelId, selectedModeOption?.model],
+  );
   const selectedModeLabel = useMemo(() => {
     if (selectedModeOption?.name.trim()) {
       return selectedModeOption.name.trim();
@@ -5458,11 +5434,6 @@ export default function CodexDeckApp() {
     }
     return [...options.values()];
   }, [collaborationModes]);
-  const modeToggleClassName = isPlanModeEnabled
-    ? "border-blue-500/50 bg-blue-500/20 text-blue-200 hover:bg-blue-500/25"
-    : isCustomModeEnabled
-      ? "border-amber-500/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/25"
-      : "border-transparent text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100";
   const modeToggleTitle = !hasPlanMode
     ? "Plan mode is unavailable for this session"
     : isCustomModeEnabled
@@ -5501,55 +5472,6 @@ export default function CodexDeckApp() {
     [normalizeModeKey, selectedSession],
   );
 
-  const effortOptions = useMemo(() => {
-    const selectedModel =
-      filteredModels.find((model) => model.id === selectedModelId) ?? null;
-
-    const effortSet = new Set<CodexReasoningEffort>();
-
-    // Max and ultra are app-server capabilities. Older model catalogs may not
-    // advertise them even though the current Codex runtime accepts both.
-    effortSet.add("max");
-    effortSet.add("ultra");
-
-    if (selectedModel && selectedModel.supportedReasoningEfforts.length > 0) {
-      for (const effort of selectedModel.supportedReasoningEfforts) {
-        effortSet.add(effort);
-      }
-    } else {
-      for (const model of filteredModels) {
-        for (const effort of model.supportedReasoningEfforts) {
-          effortSet.add(effort);
-        }
-      }
-    }
-
-    if (selectedEffort) {
-      effortSet.add(selectedEffort);
-    }
-
-    const knownEfforts = REASONING_EFFORTS.filter((effort) =>
-      effortSet.has(effort),
-    );
-    const customEfforts = [...effortSet].filter(
-      (effort) => !REASONING_EFFORTS.includes(effort),
-    );
-    return [...knownEfforts, ...customEfforts];
-  }, [filteredModels, selectedModelId, selectedEffort]);
-  const effortPickerOptions = useMemo<CodexValuePickerOption[]>(
-    () =>
-      effortOptions.map((effort) => ({
-        value: effort,
-        label: effort,
-        description:
-          effort === "max"
-            ? "Maximum reasoning depth for the hardest problems"
-            : effort === "ultra"
-              ? "Maximum reasoning with automatic task delegation"
-              : undefined,
-      })),
-    [effortOptions],
-  );
   const effectiveModelId = useMemo(
     () =>
       getEffectiveModelId({
@@ -5560,10 +5482,6 @@ export default function CodexDeckApp() {
       }),
     [configDefaults, models, selectedModeOption, selectedModelId],
   );
-  const selectedTierModel = models.find(
-    (model) => model.id === effectiveModelId,
-  );
-  const availableServiceTiers = selectedTierModel?.serviceTiers ?? [];
   useEffect(() => {
     setSelectedServiceTier("");
   }, [effectiveModelId, selectedCodexHomeId]);
@@ -5576,14 +5494,6 @@ export default function CodexDeckApp() {
     },
     [effectiveModelId, models, selectedServiceTier],
   );
-  const tierControl = (
-    <ServiceTierSelect
-      tiers={availableServiceTiers}
-      value={selectedServiceTier}
-      onChange={setSelectedServiceTier}
-    />
-  );
-
   const effectiveModelLabel = useMemo(
     () => getModelDisplayName(models, effectiveModelId),
     [effectiveModelId, models],
@@ -5607,19 +5517,6 @@ export default function CodexDeckApp() {
       selectedModeOption,
     ],
   );
-  const modelControlLabel = useMemo(
-    () => getModelControlLabel(models, effectiveModelId),
-    [effectiveModelId, models],
-  );
-  const effortControlLabel = useMemo(
-    () => getEffortControlLabel(effectiveReasoningEffort),
-    [effectiveReasoningEffort],
-  );
-  const modelValueLabel = useMemo(
-    () => getModelValueLabel(models, effectiveModelId),
-    [effectiveModelId, models],
-  );
-  const effortValueLabel = getEffortValueLabel(effectiveReasoningEffort);
   const statusFastModeLabel = useMemo(() => {
     if (!threadStatusDetails) {
       return "Unavailable";
@@ -5664,16 +5561,6 @@ export default function CodexDeckApp() {
       },
     ];
   }, [threadStatusDetails]);
-  useEffect(() => {
-    if (!selectedEffort) {
-      return;
-    }
-
-    if (!effortOptions.includes(selectedEffort)) {
-      setSelectedEffort("");
-    }
-  }, [effortOptions, selectedEffort]);
-
   useEffect(() => {
     setSelectedModeKey((current) => normalizeModeKey(current));
     setSessionModeById((current) => {
@@ -7868,19 +7755,7 @@ export default function CodexDeckApp() {
         (imageUrl) =>
           typeof imageUrl === "string" && imageUrl.trim().length > 0,
       );
-      const input: Array<
-        | { type: "text"; text: string }
-        | { type: "image"; url: string }
-        | { type: "audio"; url: string }
-      > = [
-        ...(normalizedText.length > 0
-          ? ([{ type: "text", text: normalizedText }] as const)
-          : []),
-        ...normalizedImages.map(
-          (url) =>
-            ({ type: isAudioDataUrl(url) ? "audio" : "image", url }) as const,
-        ),
-      ];
+      const input = codexMessageInput(normalizedText, normalizedImages);
       if (input.length === 0) {
         return false;
       }
@@ -8444,19 +8319,7 @@ export default function CodexDeckApp() {
         setStoppingTurn(false);
       }
 
-      // interruptCodexThread resolves once turn/interrupt is acknowledged;
-      // poll briefly in case the app-server still reports the turn active.
-      for (let attempt = 0; attempt < 10; attempt += 1) {
-        try {
-          const state = await getCodexThreadState(sessionId);
-          if (!state.isGenerating) {
-            break;
-          }
-        } catch {
-          // Ignore transient polling errors.
-        }
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      }
+      await waitForInterruptedTurn(sessionId);
       setPendingTurn((current) =>
         current?.sessionId === sessionId ? null : current,
       );
@@ -9289,43 +9152,10 @@ export default function CodexDeckApp() {
     });
   }, []);
 
-  const openModelSelectorFromCommand = useCallback((): boolean => {
-    const openFromRef = (picker: CodexValuePickerHandle | null): boolean => {
-      if (!picker) {
-        return false;
-      }
-      picker.open();
-      return true;
-    };
-
-    if (isToolbarCompact) {
-      if (!isToolbarControlsExpanded) {
-        setIsToolbarControlsExpanded(true);
-      }
-
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          const opened = openFromRef(compactModelSelectRef.current);
-          if (opened) {
-            return;
-          }
-          window.setTimeout(() => {
-            openFromRef(compactModelSelectRef.current);
-          }, 50);
-        });
-      });
-      return true;
-    }
-
-    if (openFromRef(modelSelectRef.current)) {
-      return true;
-    }
-
-    window.requestAnimationFrame(() => {
-      openFromRef(modelSelectRef.current);
-    });
-    return true;
-  }, [isToolbarCompact, isToolbarControlsExpanded]);
+  const openModelSelectorFromCommand = useCallback(
+    () => composerCardRef.current?.openControl("model") ?? false,
+    [],
+  );
 
   const applyModeSelection = useCallback(
     (mode: CollaborationModeKey): void => {
@@ -9339,64 +9169,10 @@ export default function CodexDeckApp() {
     [activeComposerSessionId, normalizeModeKey, setSessionMode],
   );
 
-  const currentPermissionOption =
-    composerPermissions?.options.find((option) => option.isCurrent) ?? null;
-  const permissionValueLabel =
-    currentPermissionOption?.label ??
-    composerPermissions?.settings.activePermissionProfile?.id ??
-    (composerPermissions?.settings.approvalPolicy ||
-    composerPermissions?.settings.sandboxPolicy
-      ? "Custom permissions"
-      : "Permissions");
-  const permissionPickerOptions = useMemo<CodexValuePickerOption[]>(
-    () =>
-      (composerPermissions?.options ?? []).map((option) => ({
-        value: option.key,
-        label: option.label,
-        description: option.disabledReason
-          ? `${option.description} (${option.disabledReason})`
-          : option.description,
-        disabled: !!option.disabledReason,
-      })),
-    [composerPermissions],
-  );
   const handleSelectComposerPermission = useCallback(
-    async (value: string): Promise<void> => {
+    async (selection: CodexPermissionSelection): Promise<void> => {
       const threadId = composerPermissionThreadId;
-      if (!threadId || !value) {
-        return;
-      }
-      const option = composerPermissions?.options.find(
-        (entry) => entry.key === value,
-      );
-      let selection: CodexPermissionSelection;
-      if (option) {
-        if (option.isCurrent || option.disabledReason) {
-          return;
-        }
-        selection = {
-          profileId: option.profileId,
-          approvalPolicy: option.approvalPolicy,
-          approvalsReviewer: option.approvalsReviewer,
-        };
-      } else {
-        // A custom value takes `/permissions` arguments.
-        try {
-          selection = parsePermissionArgs(value);
-        } catch (error) {
-          setInteractionError(
-            error instanceof Error ? error.message : String(error),
-          );
-          return;
-        }
-      }
-      if (
-        (option?.requiresConfirmation ||
-          selection.profileId === ":danger-full-access") &&
-        !window.confirm(FULL_ACCESS_CONFIRMATION)
-      ) {
-        return;
-      }
+      if (!threadId) return;
       setApplyingComposerPermissions(true);
       try {
         setComposerPermissionData(
@@ -9413,26 +9189,10 @@ export default function CodexDeckApp() {
     },
     [
       composerPermissionThreadId,
-      composerPermissions,
       refreshComposerPermissions,
       setComposerPermissionData,
     ],
   );
-  const permissionPicker =
-    permissionPickerOptions.length > 0 ? (
-      <CodexValuePicker
-        value={currentPermissionOption?.key ?? ""}
-        defaultLabel={permissionValueLabel}
-        options={permissionPickerOptions}
-        onChange={(value) => void handleSelectComposerPermission(value)}
-        noDefaultOption
-        tone="strong"
-        disabled={applyingComposerPermissions}
-        inputAriaLabel="Permissions"
-        inputPlaceholder="Search or enter a permission profile"
-      />
-    ) : null;
-
   const handleTogglePlanMode = useCallback(() => {
     if (!hasPlanMode) {
       return;
@@ -10527,9 +10287,35 @@ export default function CodexDeckApp() {
       closePluginDialog();
       // Opening a session leaves a plugin's center view for the conversation.
       if (pluginMainEntry) setLeftPluginKey(null);
+      if (sidePanesCoverPage) {
+        setDiffPaneCollapsed(true);
+        setSidebarCollapsed(true);
+      }
+      // Use the full bridge key, so an explicit jump always wins over the
+      // chat workspace's automatic choice of the newest conversation.
+      const homeId = options?.homeId;
+      if (threadId.startsWith("llm:") || homeId?.startsWith("llm:")) {
+        const [originId, conversationId, ...extra] = threadId.split("/");
+        const provider = codexHomes.find(
+          (item) => item.kind === "llm" && item.id === originId,
+        );
+        if (
+          !provider?.available ||
+          (homeId && homeId !== originId) ||
+          !conversationId ||
+          extra.length
+        ) {
+          setInteractionError(
+            "The selected provider or conversation is unavailable.",
+          );
+          return;
+        }
+        setChatOpenRequest({ originId, conversationId });
+        handleSelectCodexHome(originId);
+        return;
+      }
       // An agent session (`<agent home>/<session>`) opens in its agent home:
       // the one `homeId` names, else the agent home the page shows.
-      const homeId = options?.homeId;
       const key = parseSessionKey(threadId);
       const agentHome = homeId
         ? codexHomes.find((item) => item.id === homeId && item.kind === "agent")
@@ -10855,16 +10641,6 @@ export default function CodexDeckApp() {
       window.removeEventListener("codex-deck:file-path-link-click", listener);
     };
   }, [handleFilePathLinkClick]);
-
-  const handleToolbarTogglePointerDown = useCallback(
-    (event: ReactPointerEvent<HTMLButtonElement>) => {
-      if (event.pointerType === "mouse") {
-        // Keep focus on the composer textarea so Enter submits the message.
-        event.preventDefault();
-      }
-    },
-    [],
-  );
 
   const stopConversationForSession = useCallback(
     async (sessionId: string | null) => {
@@ -11958,136 +11734,6 @@ export default function CodexDeckApp() {
         ? `${TOKEN_COUNT_FORMATTER.format(Math.max(0, Math.round(contextUsedTokens)))} used`
         : "100% context left";
 
-  const updateToolbarCompactState = useCallback(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    const toolbarWidthElement = toolbarWidthRef.current;
-    const toolbarMeasureElement = toolbarMeasureRef.current;
-    if (!toolbarWidthElement || !toolbarMeasureElement) {
-      return;
-    }
-
-    const measuredChildren = Array.from(toolbarMeasureElement.children).filter(
-      (child): child is HTMLElement => child instanceof HTMLElement,
-    );
-    if (measuredChildren.length === 0) {
-      return;
-    }
-
-    const style = window.getComputedStyle(toolbarMeasureElement);
-    const gapText =
-      style.columnGap && style.columnGap !== "normal" ? style.columnGap : "0";
-    const gap = Number.parseFloat(gapText) || 0;
-    const fullRowWidth =
-      measuredChildren.reduce(
-        (sum, child) => sum + child.getBoundingClientRect().width,
-        0,
-      ) +
-      gap * Math.max(0, measuredChildren.length - 1);
-    // The measured row starts with Plan and ends with the context meter.
-    const compactRowWidth =
-      COMPOSER_TOOLBAR_TOGGLE_WIDTH +
-      gap +
-      measuredChildren[0].getBoundingClientRect().width +
-      (measuredChildren.length > 1
-        ? gap +
-          measuredChildren[measuredChildren.length - 1].getBoundingClientRect()
-            .width
-        : 0);
-
-    // The toolbar reserves room for the buttons in the composer's corner.
-    // Judge the fit as if all of them were there, also while some have moved
-    // into the "Show controls" panel.
-    const cornerWidth = Number.parseFloat(
-      toolbarWidthElement
-        .closest<HTMLElement>(".composer-card")
-        ?.style.getPropertyValue("--composer-actions-width") ?? "",
-    );
-    const movedActionsWidth = Number.isFinite(cornerWidth)
-      ? Math.max(0, composerActionsFullWidthRef.current - cornerWidth)
-      : 0;
-    const measurements = {
-      availableWidth: toolbarWidthElement.clientWidth - movedActionsWidth,
-      fullRowWidth,
-      compactRowWidth,
-    };
-    const { toolbarCompact: shouldBeCompact } = resolveComposerToolbarLayout(
-      measurements,
-      { actionsCompact: false },
-    );
-
-    setIsToolbarCompact((current) =>
-      current === shouldBeCompact ? current : shouldBeCompact,
-    );
-    setIsComposerActionsCompact(
-      (current) =>
-        resolveComposerToolbarLayout(measurements, { actionsCompact: current })
-          .actionsCompact,
-    );
-    if (!shouldBeCompact) {
-      setIsToolbarControlsExpanded(false);
-    }
-  }, []);
-
-  const handleComposerActionsFullWidthChange = useCallback(
-    (width: number) => {
-      if (Math.abs(composerActionsFullWidthRef.current - width) < 0.5) {
-        return;
-      }
-      composerActionsFullWidthRef.current = width;
-      updateToolbarCompactState();
-    },
-    [updateToolbarCompactState],
-  );
-
-  useEffect(() => {
-    if (!selectedSession) {
-      setIsToolbarCompact(false);
-      setIsToolbarControlsExpanded(false);
-      setIsComposerActionsCompact(false);
-      return;
-    }
-
-    const frame = window.requestAnimationFrame(updateToolbarCompactState);
-    if (typeof ResizeObserver === "undefined") {
-      return () => {
-        window.cancelAnimationFrame(frame);
-      };
-    }
-
-    const observer = new ResizeObserver(() => {
-      updateToolbarCompactState();
-    });
-    if (toolbarWidthRef.current) {
-      observer.observe(toolbarWidthRef.current);
-    }
-    if (toolbarMeasureRef.current) {
-      observer.observe(toolbarMeasureRef.current);
-    }
-
-    return () => {
-      window.cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [
-    selectedSession,
-    contextWindowText,
-    filteredModels,
-    effectiveModelId,
-    effectiveReasoningEffort,
-    selectedModelId,
-    effortOptions,
-    selectedEffort,
-    hasPlanMode,
-    isPlanModeEnabled,
-    updateToolbarCompactState,
-  ]);
-
-  useEffect(() => {
-    setIsToolbarControlsExpanded(false);
-  }, [selectedSession]);
-
   // View mode (the Codex canvas double-click, or a terminal's full-page
   // button) belongs to what was on screen when it was turned on. The terminal
   // selection also changes in the background (the first terminal is picked as
@@ -12278,7 +11924,7 @@ export default function CodexDeckApp() {
     } | null;
     audioInput?: { unavailableReason: string | null };
   }) => (
-    <div className="composer-shell shrink-0 bg-zinc-950 px-3 pb-3 pt-1 md:px-5">
+    <div className={composerShellClass}>
       <VoiceSessionBar
         threadId={input.sessionId}
         working={input.isGeneratingForSession}
@@ -12310,254 +11956,72 @@ export default function CodexDeckApp() {
             onDisable={ideContext.disable}
           />
         ) : null}
-        {input.composerDisabledReason ? (
-          <div className="px-4 pt-3 pb-1 text-xs text-amber-200">
-            {input.composerDisabledReason}
-          </div>
-        ) : (
-          <MessageComposer
-            sessionId={input.sessionId}
-            draftKind={centerView}
-            draftResetKey={input.draftResetKey}
-            history={input.history}
-            slashCommands={input.slashCommands}
-            isGeneratingForSelectedSession={input.isGeneratingForSession}
-            isSendingLocked={input.isSendingLocked || !!input.heldElsewhere}
-            inputDisabled={!!input.heldElsewhere}
-            sendingMessage={input.sendingMessage}
-            stoppingTurn={input.stoppingTurn}
-            idlePrimaryActionLabel={input.idlePrimaryActionLabel}
-            idlePrimaryActionBusy={input.idlePrimaryActionBusy}
-            idlePrimaryActionBusyLabel={input.idlePrimaryActionBusyLabel}
-            allowIdlePrimaryActionWithoutContent={
-              input.allowIdlePrimaryActionWithoutContent
-            }
-            idlePrimaryActionOnlyWithoutContent={
-              input.idlePrimaryActionOnlyWithoutContent
-            }
-            onIdlePrimaryAction={input.onIdlePrimaryAction}
-            messageBoxHeight={messageBoxHeight}
-            onResizeMessageBoxStart={handleResizeMessageBoxStart}
-            onSendMessage={input.onSendMessage}
-            onQueueMessage={input.onQueueMessage}
-            onInterruptAndSend={input.onInterruptAndSend}
-            onRunSlashCommand={input.onRunSlashCommand}
-            onStopConversation={input.onStopConversation}
-            audioInput={input.audioInput}
-            overflowActionsTarget={
-              isToolbarCompact && isComposerActionsCompact
-                ? composerOverflowTarget
-                : null
-            }
-            onActionsFullWidthChange={handleComposerActionsFullWidthChange}
-          />
-        )}
-        <div
-          className={`composer-toolbar px-2 pb-2 pt-1 ${
-            input.composerDisabledReason
-              ? ""
-              : "pr-[calc(var(--composer-actions-width,6.5rem)+1rem)]"
-          }`}
-        >
-          <div ref={toolbarWidthRef} className="relative">
-            <div
-              ref={toolbarMeasureRef}
-              aria-hidden="true"
-              className="pointer-events-none invisible absolute left-0 top-0 flex items-center gap-1 whitespace-nowrap"
-            >
-              <button
-                type="button"
-                disabled
-                tabIndex={-1}
-                className={`h-7 px-2.5 text-xs rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${modeToggleClassName}`}
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  {isNonDefaultModeEnabled ? (
-                    <CircleDot className="h-3.5 w-3.5" />
-                  ) : (
-                    <Circle className="h-3.5 w-3.5" />
-                  )}
-                  Plan
-                </span>
-              </button>
-              <span className={CODEX_VALUE_PICKER_MEASURE_CLASS}>
-                {selectedModelId
-                  ? (filteredModels.find(
-                      (model) => model.id === selectedModelId,
-                    )?.displayName ?? selectedModelId)
-                  : modelValueLabel}
-              </span>
-              <span className={CODEX_VALUE_PICKER_MEASURE_CLASS}>
-                {selectedEffort || effortValueLabel}
-              </span>
-              {permissionPicker && (
-                <span className={CODEX_VALUE_PICKER_MEASURE_CLASS}>
-                  {currentPermissionOption?.label ?? permissionValueLabel}
-                </span>
-              )}
-              <ContextUsageMeter
-                contextLeftPercent={contextLeftPercent}
-                usedTokens={contextUsedTokens}
-                modelContextWindow={contextModelWindow}
-                tokenUsage={statusTokenUsage}
-                measureOnly
-              />
-            </div>
-
-            {isToolbarCompact ? (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setIsToolbarControlsExpanded((current) => !current)
-                  }
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
-                  aria-label={
-                    isToolbarControlsExpanded
-                      ? "Hide controls"
-                      : "Show controls"
-                  }
-                  aria-expanded={isToolbarControlsExpanded}
-                >
-                  <svg
-                    viewBox="0 0 20 20"
-                    aria-hidden="true"
-                    className={`h-3.5 w-3.5 transition-transform ${
-                      isToolbarControlsExpanded ? "rotate-180" : ""
-                    }`}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M4 12l6-6 6 6" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  onPointerDown={handleToolbarTogglePointerDown}
-                  onClick={handleTogglePlanMode}
-                  disabled={!hasPlanMode}
-                  className={`h-7 px-2.5 text-xs rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${modeToggleClassName}`}
-                  title={modeToggleTitle}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    {isNonDefaultModeEnabled ? (
-                      <CircleDot className="h-3.5 w-3.5" />
-                    ) : (
-                      <Circle className="h-3.5 w-3.5" />
-                    )}
-                    Plan
-                  </span>
-                </button>
-                <div className="ml-auto">
-                  <ContextUsageMeter
-                    contextLeftPercent={contextLeftPercent}
-                    usedTokens={contextUsedTokens}
-                    modelContextWindow={contextModelWindow}
-                    tokenUsage={statusTokenUsage}
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onPointerDown={handleToolbarTogglePointerDown}
-                  onClick={handleTogglePlanMode}
-                  disabled={!hasPlanMode}
-                  className={`h-7 px-2.5 text-xs rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${modeToggleClassName}`}
-                  title={modeToggleTitle}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    {isNonDefaultModeEnabled ? (
-                      <CircleDot className="h-3.5 w-3.5" />
-                    ) : (
-                      <Circle className="h-3.5 w-3.5" />
-                    )}
-                    Plan
-                  </span>
-                </button>
-                <ModelPicker
-                  ref={modelSelectRef}
-                  value={selectedModelId}
-                  defaultLabel={modelControlLabel}
-                  defaultValueLabel={modelValueLabel}
-                  models={filteredModels}
-                  onChange={setSelectedModelId}
-                  onRefresh={handleFetchModels}
-                  refreshing={fetchingModels}
-                  tone="strong"
-                />
-                <CodexValuePicker
-                  value={selectedEffort}
-                  defaultLabel={effortControlLabel}
-                  defaultValueLabel={effortValueLabel}
-                  options={effortPickerOptions}
-                  onChange={setSelectedEffort}
-                  inputAriaLabel="Reasoning effort"
-                  inputPlaceholder="Search or enter a reasoning mode"
-                  tone="muted"
-                />
-                {permissionPicker}
-                {tierControl}
-                <div className="ml-auto">
-                  <ContextUsageMeter
-                    contextLeftPercent={contextLeftPercent}
-                    usedTokens={contextUsedTokens}
-                    modelContextWindow={contextModelWindow}
-                    tokenUsage={statusTokenUsage}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {isToolbarCompact && (
-            // Stays mounted while closed: the composer's buttons render in
-            // the target below and keep their state (a recording, a menu).
-            <div
-              className={
-                isToolbarControlsExpanded
-                  ? "mt-1 flex flex-wrap items-center gap-1"
-                  : "hidden"
+        <CodexComposerCard
+          ref={composerCardRef}
+          sessionId={input.sessionId}
+          disabledReason={input.composerDisabledReason}
+          plan={{
+            available: hasPlanMode,
+            plan: isPlanModeEnabled,
+            custom: isCustomModeEnabled,
+            title: modeToggleTitle,
+            onToggle: handleTogglePlanMode,
+          }}
+          models={models}
+          selectedModelId={selectedModelId}
+          effectiveModelId={effectiveModelId}
+          onModel={setSelectedModelId}
+          fetchingModels={fetchingModels}
+          onRefresh={handleFetchModels}
+          selectedEffort={selectedEffort}
+          effectiveReasoningEffort={effectiveReasoningEffort}
+          onEffort={setSelectedEffort}
+          serviceTier={selectedServiceTier}
+          onServiceTier={setSelectedServiceTier}
+          permissions={composerPermissions}
+          applyingPermissions={applyingComposerPermissions}
+          onPermission={handleSelectComposerPermission}
+          onError={setInteractionError}
+          meter={{
+            contextLeftPercent,
+            usedTokens: contextUsedTokens,
+            modelContextWindow: contextModelWindow,
+            tokenUsage: statusTokenUsage,
+          }}
+          renderComposer={(layout) => (
+            <MessageComposer
+              sessionId={input.sessionId}
+              draftKind={centerView}
+              draftResetKey={input.draftResetKey}
+              history={input.history}
+              slashCommands={input.slashCommands}
+              isGeneratingForSelectedSession={input.isGeneratingForSession}
+              isSendingLocked={input.isSendingLocked || !!input.heldElsewhere}
+              inputDisabled={!!input.heldElsewhere}
+              sendingMessage={input.sendingMessage}
+              stoppingTurn={input.stoppingTurn}
+              idlePrimaryActionLabel={input.idlePrimaryActionLabel}
+              idlePrimaryActionBusy={input.idlePrimaryActionBusy}
+              idlePrimaryActionBusyLabel={input.idlePrimaryActionBusyLabel}
+              allowIdlePrimaryActionWithoutContent={
+                input.allowIdlePrimaryActionWithoutContent
               }
-            >
-              {isToolbarControlsExpanded && (
-                <>
-                  <ModelPicker
-                    ref={compactModelSelectRef}
-                    value={selectedModelId}
-                    defaultLabel={modelControlLabel}
-                    defaultValueLabel={modelValueLabel}
-                    models={filteredModels}
-                    onChange={setSelectedModelId}
-                    onRefresh={handleFetchModels}
-                    refreshing={fetchingModels}
-                    tone="strong"
-                  />
-                  <CodexValuePicker
-                    value={selectedEffort}
-                    defaultLabel={effortControlLabel}
-                    defaultValueLabel={effortValueLabel}
-                    options={effortPickerOptions}
-                    onChange={setSelectedEffort}
-                    inputAriaLabel="Reasoning effort"
-                    inputPlaceholder="Search or enter a reasoning mode"
-                    tone="muted"
-                  />
-                  {permissionPicker}
-                  {tierControl}
-                </>
-              )}
-              <div
-                ref={setComposerOverflowTarget}
-                className="ml-auto flex items-center"
-              />
-            </div>
+              idlePrimaryActionOnlyWithoutContent={
+                input.idlePrimaryActionOnlyWithoutContent
+              }
+              onIdlePrimaryAction={input.onIdlePrimaryAction}
+              messageBoxHeight={messageBoxHeight}
+              onResizeMessageBoxStart={handleResizeMessageBoxStart}
+              onSendMessage={input.onSendMessage}
+              onQueueMessage={input.onQueueMessage}
+              onInterruptAndSend={input.onInterruptAndSend}
+              onRunSlashCommand={input.onRunSlashCommand}
+              onStopConversation={input.onStopConversation}
+              audioInput={input.audioInput}
+              {...layout}
+            />
           )}
-        </div>
+        />
       </div>
     </div>
   );
@@ -12911,10 +12375,26 @@ export default function CodexDeckApp() {
           overlay: pluginMainPanes,
         }
       : null;
+  const conversationHeader = {
+    copied,
+    onCopySessionId: handleCopySessionId,
+    isMobilePhone,
+    resolvedTheme,
+    onToggleTheme: handleToggleTheme,
+    railCollapsedByDefault,
+    onToggleRailCollapsedByDefault: () =>
+      setRailCollapsedByDefault((current) => !current),
+  };
   const workspace = selectedProvider ? (
     <LlmWorkspace
       key={configScopeKey + selectedProvider.id}
       provider={selectedProvider}
+      openRequest={
+        chatOpenRequest?.originId === selectedProvider.id
+          ? chatOpenRequest
+          : null
+      }
+      onOpenRequestHandled={() => setChatOpenRequest(null)}
       leftPane={leftPaneChrome}
       plugins={workspacePlugins}
       onOpenConversationChange={(conversationId) =>
@@ -12928,16 +12408,7 @@ export default function CodexDeckApp() {
       viewMode={conversationViewMode}
       onViewModeChange={setConversationViewMode}
       remote={remoteConnected}
-      header={{
-        copied,
-        onCopySessionId: handleCopySessionId,
-        isMobilePhone,
-        resolvedTheme,
-        onToggleTheme: handleToggleTheme,
-        railCollapsedByDefault,
-        onToggleRailCollapsedByDefault: () =>
-          setRailCollapsedByDefault((current) => !current),
-      }}
+      header={conversationHeader}
       composerSize={{
         messageBoxHeight,
         onResizeMessageBoxStart: handleResizeMessageBoxStart,
@@ -12952,16 +12423,7 @@ export default function CodexDeckApp() {
       expandRightPane={expandRightPane}
       viewMode={conversationViewMode}
       onViewModeChange={setConversationViewMode}
-      header={{
-        copied,
-        onCopySessionId: handleCopySessionId,
-        isMobilePhone,
-        resolvedTheme,
-        onToggleTheme: handleToggleTheme,
-        railCollapsedByDefault,
-        onToggleRailCollapsedByDefault: () =>
-          setRailCollapsedByDefault((current) => !current),
-      }}
+      header={conversationHeader}
       composerSize={{
         messageBoxHeight,
         onResizeMessageBoxStart: handleResizeMessageBoxStart,
@@ -13325,7 +12787,10 @@ export default function CodexDeckApp() {
         {deckContext && (
           <DeckSlot name="session.toolbar" context={deckContext} />
         )}
-        <div className="pane-header-center border-b border-zinc-800/60 px-4 py-2">
+        <div
+          className="pane-header-center border-b border-zinc-800/60 px-4 py-2"
+          data-ai-surface=""
+        >
           <div className="flex min-h-[34px] items-center gap-3">
             {centerView === "terminal" ? (
               <>
@@ -13395,18 +12860,10 @@ export default function CodexDeckApp() {
             ) : selectedSessionData ? (
               <SessionHeader
                 session={selectedSessionData}
-                copied={copied}
-                isMobilePhone={isMobilePhone}
-                railCollapsedByDefault={railCollapsedByDefault}
+                {...conversationHeader}
                 conversationSearchOpen={search.open}
-                resolvedTheme={resolvedTheme}
-                onCopySessionId={handleCopySessionId}
                 onCopyProjectPath={handleCopyProjectPath}
                 onToggleConversationSearch={search.toggle}
-                onToggleRailCollapsedByDefault={() =>
-                  setRailCollapsedByDefault((current) => !current)
-                }
-                onToggleTheme={handleToggleTheme}
               />
             ) : (
               <>
@@ -13417,6 +12874,31 @@ export default function CodexDeckApp() {
                 />
                 <FullscreenToggleButton />
               </>
+            )}
+            {centerView === "terminal" && (
+              <AiButton
+                id={"terminal/" + (selectedTerminalId ?? "")}
+                title="Terminal"
+                pluginId="codex-deck.terminal"
+                context={{
+                  threadId: terminalComposerSessionId,
+                  cwd: selectedTerminalData?.cwd ?? null,
+                }}
+                preset="Help with commands and troubleshooting in this terminal's project. Ask for output you cannot see. Do not assume you own the shared terminal."
+              />
+            )}
+            {centerView === "workflow" && (
+              <AiButton
+                id="workflow"
+                title="Workflow"
+                pluginId="codex-deck.workflow"
+                context={{
+                  threadId: null,
+                  workflowKey: workflowRightPaneWorkflowKey,
+                  cwd: workflowRightPaneProjectPath ?? null,
+                }}
+                preset="Help plan and troubleshoot the selected Codex Deck workflow, its tasks, and its project. Ask for missing status or log details before diagnosing."
+              />
             )}
             {!leftLayout && (
               <button
@@ -15300,6 +14782,22 @@ export default function CodexDeckApp() {
           <NativeDialog
             title={pluginDialogEntry?.title ?? "Plugins"}
             onClose={closePluginDialog}
+            headerAction={
+              pluginDialogEntry &&
+              pluginDialogEntry.key !== PLUGIN_MANAGER_VIEW_KEY ? (
+                <AiButton
+                  id={"view/" + pluginDialogEntry.id}
+                  title={pluginDialogEntry.title}
+                  pluginId={pluginDialogEntry.pluginId}
+                  source={pluginDialogEntry.source}
+                  {...(pluginDialogEntry.ai ??
+                    pluginPreset(
+                      pluginDialogEntry.title,
+                      pluginDialogEntry.description,
+                    ))}
+                />
+              ) : null
+            }
           >
             {nonCodexOrigin ? (
               <Suspense fallback={<p role="status">Loading plugins...</p>}>
@@ -15324,6 +14822,18 @@ export default function CodexDeckApp() {
               </p>
             )}
           </NativeDialog>
+        )}
+        {pluginRegistry && (
+          <AiWindowHost
+            header={{
+              ...conversationHeader,
+              onCopyProjectPath: handleCopyProjectPath,
+            }}
+            registry={pluginRegistry}
+            homes={codexHomes}
+            connectionKey={configScopeKey}
+            refreshHomes={refreshOrigins}
+          />
         )}
         <PluginToastHost />
         {!nonCodexOrigin && (

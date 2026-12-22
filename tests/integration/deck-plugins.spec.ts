@@ -346,7 +346,8 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
   await expect(filters).toHaveText("Filters (2)");
   await filters.click();
   await expect(builtIn).toBeHidden();
-  await recap.getByRole("button").click();
+  const openRecap = recap.getByRole("button", { name: /^Conversation recap/ });
+  await openRecap.click();
   await expect(
     dialog.getByRole("button", { name: "Uninstall", exact: true }),
   ).toHaveCount(0);
@@ -373,7 +374,7 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
   await disabled.check();
   await expect(recap).toBeVisible();
   await enabled.uncheck();
-  await recap.getByRole("button").click();
+  await openRecap.click();
   await dialog.getByRole("button", { name: "Enable", exact: true }).click();
   await expect(
     dialog.getByRole("button", { name: "Disable", exact: true }),
@@ -385,7 +386,7 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
   const manager = dialog
     .locator("li")
     .filter({ has: page.getByText("Plugin manager", { exact: true }) });
-  await manager.getByRole("button").click();
+  await manager.getByRole("button", { name: /^Plugin manager/ }).click();
   await expect(dialog.getByText("Required by Deck")).toBeVisible();
   await expect(
     dialog.getByRole("button", { name: "Disable", exact: true }),
@@ -475,7 +476,7 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
   await expect(broken).toBeVisible();
   await expect(inspector).toHaveCount(0);
   await expect(dialog.getByText(/^Showing 1 of \d+ installed$/)).toBeVisible();
-  await broken.getByRole("button").click();
+  await broken.getByRole("button", { name: /^Broken plugin/ }).click();
   await expect(dialog.getByRole("alert")).toContainText("Broken on purpose");
   await expect(
     dialog.getByRole("button", { name: "Restart", exact: true }),
@@ -535,7 +536,7 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
     document.documentElement.dataset.theme = "light";
   });
 
-  await inspector.getByRole("button").click();
+  await inspector.getByRole("button", { name: /^Session inspector/ }).click();
   await dialog
     .getByRole("button", { name: "Open Session inspector", exact: true })
     .click();

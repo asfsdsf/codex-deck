@@ -1,11 +1,12 @@
 /**
  * `codex-deck.core`: the required built-in that provides the core services
- * `sessions`, `bridge`, `codexSessions`, `chat`, `codex` and `systemPrompt`
+ * `sessions`, `bridge`, `ai`, `codexSessions`, `chat`, `codex` and `systemPrompt`
  * (see ./types for the API).
  */
 import { PluginError } from "../errors";
 import type { PluginHost } from "../host";
 import type { PluginDefinition, ServiceObject } from "../types";
+import { CoreAi } from "./ai";
 import { CoreBridge } from "./bridge";
 import { createChatService, createCodexFacade } from "./chat";
 import { CodexSessions } from "./codex-sessions";
@@ -19,6 +20,7 @@ export const CORE_PLUGIN_ID = "codex-deck.core";
 export const CORE_SERVICES = [
   "sessions",
   "bridge",
+  "ai",
   "codexSessions",
   "chat",
   "codex",
@@ -29,6 +31,7 @@ export const CORE_SERVICES = [
 export const CORE_EXPOSED = {
   sessions: ["state", "turns", "lastTurnEnd", "items", "tree"],
   bridge: ["homes", "list", "state", "turns", "messages"],
+  ai: ["homes", "destination", "get", "send", "unbind"],
   codexSessions: ["homes"],
   chat: ["providers"],
   systemPrompt: ["base"],
@@ -50,6 +53,10 @@ export function createCorePlugin<H extends CoreCodexHome>(
       await bridge.listen();
       const codexSessions = new CodexSessions(ctx, core);
       await ctx.effect(() => () => codexSessions.stop());
+      const ai = new CoreAi(ctx, core, codexSessions);
+      ctx.provide("ai", (caller) => asService(ai.forCaller(caller)), {
+        expose: CORE_EXPOSED.ai,
+      });
       ctx.provide(
         "sessions",
         (caller) => asService(sessions.forCaller(caller)),

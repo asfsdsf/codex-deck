@@ -15,6 +15,7 @@ import {
   addCodexHomeToApiUrl,
   codexHomeIdFromHash,
   hrefWithCodexHome,
+  pinCodexHomeToApiUrl,
   setActiveCodexHomeId,
 } from "../../web/codex-home-scope";
 import { RemoteClient } from "../../web/remote-client";
@@ -48,6 +49,19 @@ test("API URL scoping preserves main URLs and existing query parameters", () => 
     addCodexHomeToApiUrl("/assets/app.js", "work"),
     "/assets/app.js",
   );
+});
+
+test("embedded media retains its sequence and home when the transport scopes a request", () => {
+  const ref =
+    "/api/conversation/s1/media/0123456789abcdef0123456789abcdef?sequence=3";
+  for (const home of ["main", "agent:a", "llm:b", "work"]) {
+    const scoped = pinCodexHomeToApiUrl(ref, home);
+    assert.equal(
+      addCodexHomeToApiUrl(scoped, "other"),
+      ref + "&codexHome=" + (home === "work" ? "work" : "main"),
+    );
+  }
+  assert.equal(pinCodexHomeToApiUrl(ref), ref);
 });
 
 test("a chat provider or an agent uses the main home's services", () => {

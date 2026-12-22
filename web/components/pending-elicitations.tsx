@@ -1,3 +1,4 @@
+import { useConversationHome } from "./conversation-canvas";
 import { useEffect, useState } from "react";
 import type {
   CodexElicitationRequest,
@@ -20,6 +21,7 @@ export function PendingElicitations({
   sessionId: string;
   revision?: number;
 }) {
+  const homeId = useConversationHome();
   const [requests, setRequests] = useState<CodexElicitationRequest[]>([]);
   const visible = usePageVisibility();
   useEffect(() => {
@@ -30,7 +32,7 @@ export function PendingElicitations({
       if (inFlight) return;
       inFlight = true;
       try {
-        const pending = await listCodexElicitations(sessionId);
+        const pending = await listCodexElicitations(sessionId, homeId);
         if (!cancelled) setRequests(pending);
       } catch {
         /* Retry transient failures without discarding the form draft. */
@@ -44,7 +46,7 @@ export function PendingElicitations({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [sessionId, visible, revision]);
+  }, [sessionId, visible, revision, homeId]);
   return (
     <div className="space-y-3">
       {requests
@@ -71,6 +73,7 @@ export function ElicitationCard({
   request: CodexElicitationRequest;
   onResolved: () => void;
 }) {
+  const homeId = useConversationHome();
   let fields: ElicitationField[] = [];
   let unsupported: string | null = null;
   if (request.mode === "openai/userVerification")
@@ -113,6 +116,7 @@ export function ElicitationCard({
         request.threadId,
         request.requestId,
         response,
+        homeId,
       );
       onResolved();
     } catch (reason) {

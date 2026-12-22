@@ -9,13 +9,18 @@ import {
 import type { IconSpec } from "../../plugin-sdk";
 import PaneMore from "../../web/plugins/pane-more";
 import { PluginIcon } from "../../web/plugins/plugin-icon";
+import { AiButton, PaneAiButton } from "../../web/ai/ai-button";
+import type { PluginPaneEntry } from "../../web/plugin-host/contributions";
 
 /** A navigation entry of the left pane (a registered left pane). */
-export interface LeftPaneEntry {
-  key: string;
-  title: string;
-  icon: IconSpec | null;
-}
+export type LeftPaneEntry =
+  | PluginPaneEntry
+  | {
+      key: string;
+      title: string;
+      icon: IconSpec | null;
+      pluginId?: never;
+    };
 
 export interface LeftPaneProps<E extends LeftPaneEntry = LeftPaneEntry> {
   collapsed: boolean;
@@ -42,6 +47,7 @@ export interface LeftPaneProps<E extends LeftPaneEntry = LeftPaneEntry> {
 export default function LeftPane<E extends LeftPaneEntry>(
   props: LeftPaneProps<E>,
 ) {
+  const active = props.entries?.find((entry) => entry.key === props.activeKey);
   const navigation = props.entries && props.entries.length > 0 && (
     <div
       role="group"
@@ -130,6 +136,7 @@ export default function LeftPane<E extends LeftPaneEntry>(
   ) : (
     <aside
       data-pane-state="expanded"
+      data-ai-surface=""
       className="pane-left relative shrink-0 border-r border-zinc-800/60 flex flex-col bg-zinc-950"
       style={{ width: `${props.width}px` }}
     >
@@ -145,6 +152,16 @@ export default function LeftPane<E extends LeftPaneEntry>(
             <ChevronLeft className="mx-auto h-4 w-4" />
           </button>
           {props.connection}
+          {active?.pluginId ? (
+            <PaneAiButton entry={active} />
+          ) : (
+            <AiButton
+              id="left-pane"
+              title={active?.title ?? "Navigation"}
+              scope="home"
+              preset="Help the user find conversations, choose a home and navigate Codex Deck's sidebar. Explain which home stores the current list."
+            />
+          )}
         </div>
         {props.home}
         <div className="space-y-2 px-2 pb-2">

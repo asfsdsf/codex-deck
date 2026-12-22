@@ -82,6 +82,14 @@ const client: ClientModule = {
       id: PANE_ID,
       title: "Changes",
       description: "Files changed by a turn",
+      ai: {
+        preset:
+          "Help review the files changed in a single conversation turn. Keep that turn separate from unrelated Git changes. Ask for its diff if unavailable. Highlight risks and focused verification steps.",
+        suggestions: [
+          "Review the changes in this turn",
+          "How does this differ from Git?",
+        ],
+      },
       icon: ChangesIcon,
       order: 21,
       requiresSession: true,

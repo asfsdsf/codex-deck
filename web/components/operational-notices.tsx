@@ -29,7 +29,9 @@ function merge(
 }
 export default function OperationalNotices({
   threadId,
+  homeId,
 }: {
+  homeId?: string;
   threadId: string | null;
 }) {
   const [notices, setNotices] = useState<CodexOperationalNotification[]>([]);
@@ -41,20 +43,28 @@ export default function OperationalNotices({
     let active = true;
     // Buffer only until the snapshot settles, with the same bound as the UI.
     let updates: CodexOperationalNotification[] | null = [];
-    const unsubscribe = subscribeCodexRuntimeEvents((event) => {
-      if (!event) {
-        setVersion((v) => v + 1);
-        return;
-      }
-      if (
-        event.type !== "operational_notification" ||
-        (event.threadId && event.threadId !== threadId)
-      )
-        return;
-      if (updates) updates = merge(updates, [event.notification]);
-      setNotices((current) => merge(current, [event.notification]));
-    });
-    void getCodexOperationalNotifications(threadId).then(
+    // A different runtime's notices must never leak into this session.
+    const timer = homeId
+      ? setInterval(() => {
+          if (!document.hidden) setVersion((v) => v + 1);
+        }, 5000)
+      : undefined;
+    const unsubscribe = homeId
+      ? undefined
+      : subscribeCodexRuntimeEvents((event) => {
+          if (!event) {
+            setVersion((v) => v + 1);
+            return;
+          }
+          if (
+            event.type !== "operational_notification" ||
+            (event.threadId && event.threadId !== threadId)
+          )
+            return;
+          if (updates) updates = merge(updates, [event.notification]);
+          setNotices((current) => merge(current, [event.notification]));
+        });
+    void getCodexOperationalNotifications(threadId, homeId).then(
       ({ notifications }) => {
         if (active) {
           setNotices(merge(notifications, updates ?? []));
@@ -70,9 +80,10 @@ export default function OperationalNotices({
     return () => {
       active = false;
       updates = null;
-      unsubscribe();
+      clearInterval(timer);
+      unsubscribe?.();
     };
-  }, [threadId, version]);
+  }, [threadId, version, homeId]);
   if (!notices.length && !error) return null;
   return (
     <div

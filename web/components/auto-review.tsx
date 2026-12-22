@@ -1,3 +1,4 @@
+import { useConversationHome } from "./conversation-canvas";
 import { useCallback, useState } from "react";
 import type { CodexGuardianReview } from "@codex-deck/api";
 import { approveCodexAutoReviewDenial, getCodexAutoReview } from "../api";
@@ -65,8 +66,17 @@ function ReviewMeta({ review }: { review: CodexGuardianReview }) {
  * and other tabs see the same activity.
  */
 export function AutoReviewActivity({ sessionId }: { sessionId: string }) {
-  const load = useCallback(() => getCodexAutoReview(sessionId), [sessionId]);
-  const { data, setData } = useNativeSnapshot("guardian", sessionId, load);
+  const homeId = useConversationHome();
+  const load = useCallback(
+    () => getCodexAutoReview(sessionId, homeId),
+    [sessionId, homeId],
+  );
+  const { data, setData } = useNativeSnapshot(
+    "guardian",
+    sessionId,
+    load,
+    homeId,
+  );
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   if (!data) return null;
@@ -86,7 +96,9 @@ export function AutoReviewActivity({ sessionId }: { sessionId: string }) {
     if (busy) return;
     setBusy(review.reviewId);
     try {
-      setData(await approveCodexAutoReviewDenial(sessionId, review.reviewId));
+      setData(
+        await approveCodexAutoReviewDenial(sessionId, review.reviewId, homeId),
+      );
       setMessage(`${RETRY_APPROVED_MESSAGE} ${RETRY_APPROVED_HINT}`);
     } catch (reason) {
       setMessage(reason instanceof Error ? reason.message : String(reason));

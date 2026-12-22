@@ -250,11 +250,23 @@ export class PluginRegistry {
   }
 
   /** Store the configuration; `null` removes it. */
-  async setConfig(id: string, config: Json | null): Promise<void> {
+  async setConfig(
+    id: string,
+    config: Json | null,
+    expected?: Json | null,
+  ): Promise<void> {
     requireId(id);
     const value = config === null ? undefined : toJson(config);
     await this.update((plugins) => {
       const entry = plugins[id];
+      if (
+        expected !== undefined &&
+        JSON.stringify(entry?.config ?? null) !== JSON.stringify(expected)
+      )
+        throw new PluginError(
+          "conflict",
+          "The plugin settings changed. Review them again before applying.",
+        );
       if (value === undefined) {
         if (!entry || entry.config === undefined) return false;
         const rest = { ...entry };

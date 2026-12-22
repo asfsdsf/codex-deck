@@ -359,6 +359,18 @@ test("config is parsed on activation and a config change restarts the plugin", a
   t.after(() => h.dispose());
   await h.host.setConfig(h.pluginId, { mode: "second" });
   assert.deepEqual(seen, [{ mode: "first" }, { mode: "second" }]);
+  // Reviewed changes cannot replace a newer value or break a running plugin.
+  await assert.rejects(
+    h.host.setConfig(h.pluginId, { mode: "stale" }, { mode: "first" }),
+    { code: "conflict" },
+  );
+  await assert.rejects(
+    h.host.setConfig(h.pluginId, { mode: 3 }, { mode: "second" }),
+    { code: "invalid-input" },
+  );
+  assert.deepEqual(await h.host.getConfig(h.pluginId), { mode: "second" });
+  assert.equal(await h.state(), "active");
+  assert.equal(seen.length, 2);
   await h.host.setConfig(h.pluginId, { mode: 3 });
   assert.equal(await h.state(), "failed");
 });

@@ -2472,7 +2472,11 @@ export function createServer(options: ServerOptions) {
     } catch (error) {
       if (error instanceof HTTPException)
         throw new PluginError(
-          error.status === 404 ? "not-found" : "invalid-input",
+          error.status === 404
+            ? "not-found"
+            : error.status === 409
+              ? "conflict"
+              : "invalid-input",
           error.message,
         );
       throw error;
@@ -2522,7 +2526,114 @@ export function createServer(options: ServerOptions) {
           onTurnEnded: (listener) => llm.onTurnEnded(listener),
         },
       };
+  const requireAgents = () => {
+    const service = agentsService();
+    if (!service)
+      throw new PluginError(
+        "service-unavailable",
+        "Enable the Agents plugin to use this home.",
+      );
+    return service;
+  };
   const coreDeps: CoreDeps<ResolvedCodexHome> = {
+    ai: {
+      codex: {
+        create: async (cwd, permissionKey) => {
+          const client = getCodexAppServerClient();
+          if (!permissionKey) return client.createThread({ cwd });
+          // Resolve the user's choice against the destination's current catalog.
+          // Never proceed with a different permission profile on a stale choice.
+          const option = (await client.previewPermissions?.(cwd))?.options.find(
+            (entry) => entry.key === permissionKey,
+          );
+          if (!option || option.disabledReason || !client.applyPermissions)
+            throw new PluginError(
+              "invalid-input",
+              option?.disabledReason ||
+                "The selected permission profile is unavailable.",
+            );
+          const id = await client.createThread({ cwd });
+          await client.applyPermissions(id, {
+            profileId: option.profileId,
+            approvalPolicy: option.approvalPolicy,
+            approvalsReviewer: option.approvalsReviewer,
+          });
+          return id;
+        },
+        send: async (threadId, text, preset, composer) => {
+          const effort = parseOptionalEffort(composer?.effort);
+          const serviceTier = parseOptionalServiceTier(composer?.serviceTier);
+          const collaborationMode = parseOptionalCollaborationMode(
+            composer?.collaborationMode,
+          );
+          if (
+            (composer?.effort !== undefined && effort === undefined) ||
+            (composer?.serviceTier !== undefined &&
+              serviceTier === undefined) ||
+            (composer?.collaborationMode !== undefined &&
+              collaborationMode === undefined)
+          )
+            throw new PluginError(
+              "invalid-input",
+              "Invalid Codex composer settings.",
+            );
+          const attachments = composer?.attachments ?? [];
+          ensureAppServerEventSourceSubscribed();
+          pluginIngest.manualAction(threadId, "messages");
+          const result = await getCodexAppServerClient().sendMessage({
+            threadId,
+            ...(attachments.length
+              ? {
+                  input: [
+                    ...(text ? [{ type: "text" as const, text }] : []),
+                    ...attachments.map((url) =>
+                      /^data:audio\//i.test(url)
+                        ? { type: "audio" as const, url }
+                        : { type: "image" as const, url },
+                    ),
+                  ],
+                }
+              : { text }),
+            ...(composer?.model && { model: composer.model }),
+            ...(effort !== undefined && { effort }),
+            ...(serviceTier !== undefined && { serviceTier }),
+            ...(collaborationMode !== undefined && { collaborationMode }),
+            inheritModelSettings: true,
+            ...(preset
+              ? { additionalContext: { "deck-assistant": preset } }
+              : {}),
+          });
+          for (const listener of conversationWakeListeners) listener(threadId);
+          return result;
+        },
+      },
+      agent: {
+        homes: async () =>
+          (await agentOrigins()).map(
+            ({ id, label, available, unavailableReason }) => ({
+              id,
+              kind: "agent",
+              label,
+              available,
+              unavailableReason: unavailableReason ?? null,
+            }),
+          ),
+        create: async (agentId, cwd) => {
+          const view = await requireAgents().newSession({ agentId, cwd });
+          if ("needsSignIn" in view)
+            throw new PluginError("not-permitted", view.error);
+          return view.key;
+        },
+        read: (key, cwd) => requireAgents().assistantHistory(key, cwd),
+        send: (key, text, preset, images) =>
+          requireAgents().promptAssistant(key, text, preset, images),
+      },
+      chat: {
+        read: (id, conversation) => chatCall(() => llm.read(id, conversation)),
+        send: (id, conversation, input, preset) =>
+          chatCall(() => llm.send(id, conversation, input, preset)),
+      },
+    },
     readSession: (threadId) =>
       missingThreadAsNotFound(async () => {
         const client = getCodexAppServerClient();

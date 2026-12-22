@@ -4,6 +4,17 @@ A minimal server-and-client plugin. Turn it on for a session from the
 session row's `…` menu; every turn that ends there is noted, and the notes
 appear in the **Turn notes** right pane (`/turn-notes`).
 
+Hover over the pane to ask its assistant for help or to change the note
+limit. **Save note limit** sends the reviewed number to the same settings
+service the form uses.
+
+**Settings → Turn notes → Automatic summaries** is off by default. Pick a
+chat provider, agent home or Codex home and save to opt in. Only sessions
+with Turn notes enabled send data. Each completed reply contributes up to
+4,000 characters to a separate assistant session for that source and
+destination. If summarization fails, the note keeps its usual excerpt.
+Changing the note limit from the assistant leaves this opt-in alone.
+
 | File              | Shows                                                                                                                                                                                                                                           |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `plugin.json`     | Package metadata only                                                                                                                                                                                                                           |

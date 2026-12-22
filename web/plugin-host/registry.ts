@@ -23,6 +23,8 @@ import type {
   PluginEventsResponse,
   PluginListResponse,
 } from "../../api/plugins/http-types";
+import { AssistantStore } from "../ai/assistant-store";
+import { apiCodexHomeId } from "../codex-home-scope";
 import {
   createClientContext,
   errorMessage,
@@ -123,6 +125,8 @@ export interface PluginSessionTipState extends PluginSessionTipEntry {
 export interface PluginClientRegistryOptions {
   homeId: string;
   api: PluginRegistryApi;
+  /** A bound assistant may live in a different home's runtime. */
+  apiForHome?: (homeId: string) => PluginServiceTransport;
   connection?: DeckConnection;
   /** Defaults to a loader over `api`. */
   loader?: PluginModuleLoader;
@@ -184,6 +188,7 @@ function withTimeout<T>(
 }
 
 export class PluginClientRegistry {
+  readonly assistant = new AssistantStore();
   readonly homeId: string;
   readonly stores = new ContributionStores();
   readonly sessionUi = new SessionUiStore();
@@ -201,6 +206,7 @@ export class PluginClientRegistry {
   readonly sessionTips: Readable<readonly PluginSessionTipState[]>;
 
   private readonly api: PluginRegistryApi;
+  private readonly apiForHome?: PluginClientRegistryOptions["apiForHome"];
   private readonly applyTimeoutMs: number;
   private readonly refreshDelayMs: number;
   private readonly stateStorage: StateStorage | null | undefined;
@@ -223,6 +229,7 @@ export class PluginClientRegistry {
   constructor(options: PluginClientRegistryOptions) {
     this.homeId = options.homeId;
     this.api = options.api;
+    this.apiForHome = options.apiForHome;
     this.applyTimeoutMs = options.applyTimeoutMs ?? DEFAULT_APPLY_TIMEOUT_MS;
     this.refreshDelayMs = options.refreshDelayMs ?? REFRESH_DELAY_MS;
     this.stateStorage = options.stateStorage;
@@ -357,6 +364,11 @@ export class PluginClientRegistry {
   setContext(patch: Partial<DeckContext>): void {
     const current = this.context.getSnapshot();
     const next = { ...current, ...patch, homeId: this.homeId };
+    if (
+      current.origin !== next.origin ||
+      current.connection !== next.connection
+    )
+      this.assistant.set(null);
     if (!sameContext(current, next)) this.context.set(next);
   }
 
@@ -418,6 +430,7 @@ export class PluginClientRegistry {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.assistant.set(null);
     this.pending = null;
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
@@ -541,6 +554,8 @@ export class PluginClientRegistry {
 
   private async disposeInstance(instance: PluginInstance): Promise<void> {
     if (instance.disposed) return;
+    if (this.assistant.getSnapshot()?.pluginId === instance.id)
+      this.assistant.set(null);
     instance.disposed = true;
     if (this.instances.get(instance.id) === instance)
       this.instances.delete(instance.id);
@@ -596,8 +611,33 @@ export class PluginClientRegistry {
     };
   }
 
+  /** Both client modules and the assistant window route the entire service
+   * call, including long-running jobs, through the destination's host. */
+  callService<T = unknown>(input: PluginServiceCallInput): Promise<T> {
+    let api: PluginServiceTransport = this.api;
+    if (
+      input.service === "ai" &&
+      input.method !== "homes" &&
+      input.method !== "destination"
+    ) {
+      const destination = (input.params as { homeId?: unknown } | null)?.homeId;
+      if (typeof destination === "string") {
+        const home = apiCodexHomeId(destination);
+        if (home !== this.homeId) {
+          if (!this.apiForHome)
+            return Promise.reject(
+              new Error("This plugin host cannot reach another home."),
+            );
+          api = this.apiForHome(home);
+        }
+      }
+    }
+    return callPluginService<T>(api, input);
+  }
+
   private contextHost() {
     return {
+      assistant: this.assistant,
       homeId: this.homeId,
       stores: this.stores,
       sessionUi: this.sessionUi,
@@ -609,8 +649,7 @@ export class PluginClientRegistry {
       stateEvents: this.stateEvents,
       nextSeq: () => ++this.seq,
       navigator: () => this.navigator(),
-      callService: (input: PluginServiceCallInput) =>
-        callPluginService(this.api, input),
+      callService: (input: PluginServiceCallInput) => this.callService(input),
       reportError: (plugin: PluginInfo, error: unknown, where: string) => {
         console.error(`Plugin ${plugin.id} ${where} failed:`, error);
         this.toasts.push({

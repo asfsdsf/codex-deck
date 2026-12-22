@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useCallback,
   useMemo,
   useRef,
   useState,
@@ -15,11 +14,10 @@ import SessionList, {
 } from "../../builtin-plugins/sessions/session-list";
 import type {
   CodexHomeDescriptor,
-  CodexModelOption,
-  ConversationMessage,
   LlmConversation,
   LlmConversationSummary,
 } from "@codex-deck/api";
+import { llmConversationMessages } from "../../api/llm-messages";
 import { requestJson } from "../transport";
 import { createWakeablePollingSubscription } from "../transport/shared";
 import { useEventSource } from "../hooks/use-event-source";
@@ -35,9 +33,15 @@ import {
 } from "./session-header";
 import ConversationCanvas from "./conversation-canvas";
 import { readDraft, useDraftKey } from "../../builtin-plugins/drafts/drafts";
-import MessageComposer from "./message-composer";
-import CodexValuePicker, { ModelPicker } from "./codex-value-picker";
-import { REASONING_EFFORTS } from "../reasoning-efforts";
+import MessageComposer, {
+  composerShellClass,
+  type MessageComposerSubmitPayload,
+} from "./message-composer";
+import {
+  LlmComposerToolbar,
+  LlmReplyStatus,
+  providerApiBase,
+} from "./llm-composer-toolbar";
 import {
   DEFAULT_CONVERSATION_HOVER_SETTINGS,
   resolveConversationHoverSettings,
@@ -73,6 +77,8 @@ export function LlmWorkspace({
   viewMode,
   onViewModeChange,
   plugins,
+  openRequest,
+  onOpenRequestHandled,
   onOpenConversationChange,
 }: {
   provider: CodexHomeDescriptor;
@@ -96,6 +102,8 @@ export function LlmWorkspace({
   onViewModeChange: (enabled: boolean) => void;
   /** Plugin left panes and center views that serve chat providers. */
   plugins?: WorkspacePlugins | null;
+  openRequest?: { conversationId: string } | null;
+  onOpenRequestHandled?: () => void;
   /** The conversation shown (null for a new one), for plugins. */
   onOpenConversationChange?: (conversationId: string | null) => void;
   header: Pick<
@@ -113,9 +121,7 @@ export function LlmWorkspace({
     "messageBoxHeight" | "onResizeMessageBoxStart"
   >;
 }) {
-  const base =
-    "/api/codex-homes/providers/" +
-    encodeURIComponent(provider.id.slice("llm:".length));
+  const base = providerApiBase(provider);
   const [list, setList] = useState<LlmConversationSummary[]>([]);
   const [pinnedIds, togglePinnedId] = usePinnedListIds(
     "conversation",
@@ -137,45 +143,6 @@ export function LlmWorkspace({
   );
   const [effort, setEffort] = useState("");
   const [model, setModel] = useState("");
-  const [models, setModels] = useState<CodexModelOption[]>([]);
-  const [fetchingModels, setFetchingModels] = useState(false);
-  const [modelsError, setModelsError] = useState("");
-  const discovery = useRef<{ loaded: boolean; pending: boolean }>({
-    loaded: false,
-    pending: false,
-  });
-  useEffect(() => {
-    const current = { loaded: false, pending: false };
-    discovery.current = current;
-    setModels([]);
-    setModelsError("");
-    setFetchingModels(false);
-    return () => {
-      discovery.current = { loaded: false, pending: false };
-    };
-  }, [base, provider.providerRevision]);
-  const fetchModels = useCallback(async () => {
-    const current = discovery.current;
-    if (current.pending) return;
-    current.pending = true;
-    setFetchingModels(true);
-    setModelsError("");
-    try {
-      const result = await requestJson<{ models: CodexModelOption[] }>(
-        base + "/models",
-      );
-      if (current === discovery.current) {
-        current.loaded = true;
-        setModels(result.models);
-      }
-    } catch (e) {
-      if (current === discovery.current)
-        setModelsError(e instanceof Error ? e.message : String(e));
-    } finally {
-      current.pending = false;
-      if (current === discovery.current) setFetchingModels(false);
-    }
-  }, [base]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<SessionSearchStatus>({
@@ -196,6 +163,7 @@ export function LlmWorkspace({
   const wake = useRef<() => void>(() => {});
   const request = useRef<{
     message: string;
+    images: string[];
     count: number;
     requestId: string;
     effort: string;
@@ -264,48 +232,10 @@ export function LlmWorkspace({
   useEffect(() => {
     if (searchOpen) searchInput.current?.focus();
   }, [searchOpen]);
-  const messages = useMemo(() => {
-    const result: ConversationMessage[] = [];
-    for (const turn of conversation?.turns ?? []) {
-      const metadata = {
-        sessionId: id,
-        turnId: turn.requestId,
-        timestamp: new Date(turn.startedAt).toISOString(),
-      };
-      result.push({
-        ...metadata,
-        type: "user",
-        uuid: turn.requestId + "-user",
-        message: { role: "user", content: turn.user },
-      });
-      if (turn.thinking)
-        result.push({
-          ...metadata,
-          type: "reasoning",
-          uuid: turn.requestId + "-thinking",
-          message: {
-            role: "assistant",
-            model: turn.model,
-            reasoningEffort: turn.reasoningEffort,
-            content: [{ type: "reasoning", text: turn.thinking }],
-          },
-        });
-      if (turn.assistant || turn.error)
-        result.push({
-          ...metadata,
-          type: turn.error ? "system_error" : "assistant",
-          uuid: turn.requestId + "-reply",
-          message: {
-            role: "assistant",
-            content: turn.assistant ?? turn.error!,
-            phase: "final_answer",
-            model: turn.model,
-            reasoningEffort: turn.reasoningEffort,
-          },
-        });
-    }
-    return result;
-  }, [conversation, id]);
+  const messages = useMemo(
+    () => llmConversationMessages(id, conversation?.turns ?? []),
+    [conversation, id],
+  );
   const listItems = useMemo<SessionListItem[]>(
     () =>
       list.map((item) => ({
@@ -333,18 +263,33 @@ export function LlmWorkspace({
     request.current = null;
   }
 
-  async function send({ text: message }: { text: string }) {
-    if (sending || pending || (!isDraft && !conversation) || !message.trim())
+  useEffect(() => {
+    if (!openRequest || sending) return;
+    autoOpened.current = true;
+    select(openRequest.conversationId, false);
+    onOpenRequestHandled?.();
+  }, [openRequest, sending, onOpenRequestHandled]);
+
+  async function send({ text: message, images }: MessageComposerSubmitPayload) {
+    if (
+      sending ||
+      pending ||
+      (!isDraft && !conversation) ||
+      (!message.trim() && !images.length)
+    )
       return false;
     const count = conversation?.turns.length ?? 0;
     if (
       request.current?.message !== message ||
+      request.current.images.length !== images.length ||
+      images.some((value, i) => request.current?.images[i] !== value) ||
       request.current.count !== count ||
       request.current.effort !== effort ||
       request.current.model !== model
     ) {
       request.current = {
         message,
+        images,
         count,
         effort,
         model,
@@ -356,6 +301,7 @@ export function LlmWorkspace({
     setSendError("");
     const turn = {
       user: message,
+      images: images.length ? images : undefined,
       startedAt: Date.now(),
       requestId: request.current.requestId,
       model: model || provider.model,
@@ -367,6 +313,7 @@ export function LlmWorkspace({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           message,
+          images: turn.images,
           expectedTurns: count,
           requestId: turn.requestId,
           reasoningEffort: effort || undefined,
@@ -376,7 +323,7 @@ export function LlmWorkspace({
       setConversation({
         id,
         updatedAt: turn.startedAt,
-        title: conversation?.title ?? message.slice(0, 100),
+        title: conversation?.title ?? (message.slice(0, 100) || "Image"),
         turns: [...(conversation?.turns ?? []), turn],
       });
       setIsDraft(false);
@@ -541,15 +488,8 @@ export function LlmWorkspace({
             )
           )}
         </ConversationCanvas>
-        <div className="composer-shell shrink-0 bg-zinc-950 px-3 pb-3 pt-1 md:px-5">
-          {pending && (
-            <p
-              role="status"
-              className="mx-auto mb-1 max-w-(--app-conversation-max-width) text-sm text-zinc-400"
-            >
-              Waiting for reply...
-            </p>
-          )}
+        <div className={composerShellClass}>
+          {pending && <LlmReplyStatus />}
           {sendError && (
             <p
               role="alert"
@@ -562,7 +502,7 @@ export function LlmWorkspace({
             <MessageComposer
               key={id}
               {...composerSize}
-              textOnly
+              providerChat
               sessionId={null}
               draftKind="conversation"
               draftResetKey={isDraft ? "new" : id}
@@ -575,39 +515,14 @@ export function LlmWorkspace({
               stoppingTurn={false}
               onSendMessage={send}
             />
-            <div className="composer-toolbar flex min-w-0 items-center gap-2 pl-3 pb-2 pt-1 pr-[calc(var(--composer-actions-width,6.5rem)+1rem)]">
-              <ModelPicker
-                value={model}
-                defaultLabel={`Default (${provider.model})`}
-                models={models}
-                onChange={setModel}
-                onOpen={() => {
-                  if (!discovery.current.loaded) void fetchModels();
-                }}
-                onRefresh={fetchModels}
-                refreshing={fetchingModels}
-                error={modelsError}
-                disabled={sending}
-                tone="strong"
-              />
-              <CodexValuePicker
-                value={effort}
-                defaultLabel={
-                  provider.reasoningEffort
-                    ? "Effort: " + provider.reasoningEffort + " (default)"
-                    : "Reasoning effort"
-                }
-                options={REASONING_EFFORTS.map((value) => ({
-                  value,
-                  label: value,
-                }))}
-                inputAriaLabel="Reasoning effort"
-                inputPlaceholder="Search or enter a reasoning mode"
-                onChange={setEffort}
-                disabled={sending}
-                tone="muted"
-              />
-            </div>
+            <LlmComposerToolbar
+              provider={provider}
+              model={model}
+              effort={effort}
+              onModel={setModel}
+              onEffort={setEffort}
+              disabled={sending}
+            />
           </div>
         </div>
       </main>

@@ -231,6 +231,17 @@ export function agentsServer(
             ? runtime.sessionState(key)
             : undefined;
         },
+        // Server-only operations for the core's bound agent sessions.
+        assistantHistory: (key: string, cwd: string) =>
+          runtime.assistantHistory(key, cwd),
+        async promptAssistant(
+          key: string,
+          text: string,
+          preset?: string,
+          images?: { mimeType: string; data: string }[],
+        ) {
+          await runtime.prompt(key, { text, preset, images, idleOnly: true });
+        },
         state,
         async saveSettings(params: Params): Promise<AgentsState> {
           let settings: AgentsSettings;

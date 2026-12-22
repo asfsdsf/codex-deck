@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import type { Session } from "@codex-deck/api";
+import { AiButton } from "../ai/ai-button";
 import type { SessionSearchStatus } from "./session-view";
 import type { ResolvedTheme } from "../theme";
 import { getPathBaseName } from "../path-utils";
@@ -350,6 +351,9 @@ function HeaderOverflowMenu(props: {
             aria-label="Conversation actions"
             className="fixed z-[90] max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-xl border border-zinc-700/70 bg-zinc-900 p-1.5 shadow-xl"
             style={{
+              zIndex: triggerRef.current?.closest(".deck-ai-window")
+                ? 160
+                : undefined,
               left: position.left,
               top: position.top,
               width: Math.min(HEADER_MENU_WIDTH, window.innerWidth - 8),
@@ -433,54 +437,14 @@ function HeaderOverflowMenu(props: {
   );
 }
 
-export function SessionHeader(props: SessionHeaderProps) {
-  const {
-    session,
-    copied,
-    isMobilePhone,
-    railCollapsedByDefault,
-    conversationSearchOpen,
-    resolvedTheme,
-    onCopySessionId,
-    onCopyProjectPath,
-    onToggleConversationSearch,
-    onToggleRailCollapsedByDefault,
-    onToggleTheme,
-  } = props;
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const measureRef = useRef<HTMLDivElement | null>(null);
-  const crowded = useHeaderCrowded(rootRef, measureRef);
-  const fullscreen = usePageFullscreen();
-
-  const projectLabel = session.project
-    ? session.projectName || getPathBaseName(session.project)
-    : session.projectName;
-  const timeLabel = session.timestamp ? formatTime(session.timestamp) : null;
-  const railModeLabel = railCollapsedByDefault ? "Text Mode" : "Block Mode";
-  const switchingThemeTo = resolvedTheme === "dark" ? "light" : "dark";
-
-  const railModeButtonClassName = `h-7 shrink-0 rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
-    railCollapsedByDefault
-      ? "bg-zinc-800 text-zinc-100 hover:bg-zinc-700/80"
-      : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
-  }`;
-  const projectChipClassName =
-    "inline-flex h-6 min-w-0 shrink items-center gap-1 rounded-md bg-zinc-800/60 px-2 text-left text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200";
-  const copyIdButtonClassName =
-    "flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100 cursor-pointer shrink-0";
-  const copyIdContent = copied ? (
-    <>
-      <Check className="w-3.5 h-3.5 text-green-500" />
-      {!isMobilePhone && <span className="text-green-500">Copied!</span>}
-    </>
-  ) : (
-    <>
-      <Copy className="w-3.5 h-3.5" />
-      {!isMobilePhone && <span>Copy ID</span>}
-    </>
-  );
-
-  const searchButton = (
+export function ConversationSearchButton({
+  conversationSearchOpen,
+  onToggleConversationSearch,
+}: Pick<
+  SessionHeaderProps,
+  "conversationSearchOpen" | "onToggleConversationSearch"
+>) {
+  return (
     <button
       type="button"
       onClick={onToggleConversationSearch}
@@ -503,7 +467,33 @@ export function SessionHeader(props: SessionHeaderProps) {
       <Search className="mx-auto h-3.5 w-3.5" />
     </button>
   );
+}
 
+export type ConversationActions = Omit<
+  SessionHeaderProps,
+  | "session"
+  | "isMobilePhone"
+  | "conversationSearchOpen"
+  | "onToggleConversationSearch"
+>;
+
+export function ConversationMenu({
+  session,
+  subtitle,
+  fullscreen,
+  copied,
+  railCollapsedByDefault,
+  resolvedTheme,
+  onCopySessionId,
+  onCopyProjectPath,
+  onToggleRailCollapsedByDefault,
+  onToggleTheme,
+}: ConversationActions & {
+  session: Pick<Session, "id" | "display" | "project">;
+  subtitle: string | null;
+  fullscreen: PageFullscreen;
+}) {
+  const switchingThemeTo = resolvedTheme === "dark" ? "light" : "dark";
   const menuItems: HeaderMenuItem[] = [
     {
       key: "rail-mode",
@@ -553,8 +543,79 @@ export function SessionHeader(props: SessionHeaderProps) {
   }
 
   return (
+    <HeaderOverflowMenu
+      title={session.display}
+      subtitle={subtitle}
+      copied={copied}
+      items={menuItems}
+    />
+  );
+}
+
+export function SessionHeader(props: SessionHeaderProps) {
+  const {
+    session,
+    copied,
+    isMobilePhone,
+    railCollapsedByDefault,
+    conversationSearchOpen,
+    resolvedTheme,
+    onCopySessionId,
+    onCopyProjectPath,
+    onToggleConversationSearch,
+    onToggleRailCollapsedByDefault,
+    onToggleTheme,
+  } = props;
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const crowded = useHeaderCrowded(rootRef, measureRef);
+  const fullscreen = usePageFullscreen();
+
+  const projectLabel = session.project
+    ? session.projectName || getPathBaseName(session.project)
+    : session.projectName;
+  const timeLabel = session.timestamp ? formatTime(session.timestamp) : null;
+  const railModeLabel = railCollapsedByDefault ? "Text Mode" : "Block Mode";
+
+  const railModeButtonClassName = `h-7 shrink-0 rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
+    railCollapsedByDefault
+      ? "bg-zinc-800 text-zinc-100 hover:bg-zinc-700/80"
+      : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+  }`;
+  const projectChipClassName =
+    "inline-flex h-6 min-w-0 shrink items-center gap-1 rounded-md bg-zinc-800/60 px-2 text-left text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-200";
+  const copyIdButtonClassName =
+    "flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100 cursor-pointer shrink-0";
+  const copyIdContent = copied ? (
+    <>
+      <Check className="w-3.5 h-3.5 text-green-500" />
+      {!isMobilePhone && <span className="text-green-500">Copied!</span>}
+    </>
+  ) : (
+    <>
+      <Copy className="w-3.5 h-3.5" />
+      {!isMobilePhone && <span>Copy ID</span>}
+    </>
+  );
+
+  const searchButton = (
+    <ConversationSearchButton
+      conversationSearchOpen={conversationSearchOpen}
+      onToggleConversationSearch={onToggleConversationSearch}
+    />
+  );
+  const assistant = (
+    <AiButton
+      id="conversation"
+      title="Conversation"
+      preset="Help the user understand the source conversation and plan next steps. This is a separate session. Only use history they shared and ask for context if needed."
+      suggestions={["Summarize the recent work", "What should I do next?"]}
+    />
+  );
+  return (
     <div
       ref={rootRef}
+      data-ai-surface=""
       className="relative flex min-w-0 flex-1 items-center gap-3"
     >
       {/* The spread-out layout at its narrowest comfortable width, measured
@@ -585,6 +646,7 @@ export function SessionHeader(props: SessionHeaderProps) {
           ) : null}
           {timeLabel ? <span className="text-xs">{timeLabel}</span> : null}
           <span className="ml-1 h-8 w-8 shrink-0" />
+          <span className="w-7 shrink-0" />
           <span className="h-8 w-8 shrink-0" />
           {session.id ? (
             <span className={copyIdButtonClassName}>{copyIdContent}</span>
@@ -599,14 +661,14 @@ export function SessionHeader(props: SessionHeaderProps) {
             {session.display}
           </span>
           <div className="flex shrink-0 items-center gap-1">
+            {assistant}
             {searchButton}
-            <HeaderOverflowMenu
-              title={session.display}
+            <ConversationMenu
+              {...props}
+              fullscreen={fullscreen}
               subtitle={
                 [projectLabel, timeLabel].filter(Boolean).join(" · ") || null
               }
-              copied={copied}
-              items={menuItems}
             />
           </div>
         </>
@@ -647,6 +709,7 @@ export function SessionHeader(props: SessionHeaderProps) {
             <span className="text-xs text-zinc-600 shrink-0">{timeLabel}</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {assistant}
             {searchButton}
             <ThemeToggleButton
               resolvedTheme={resolvedTheme}

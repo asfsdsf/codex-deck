@@ -6,6 +6,9 @@ import type { CodexAppServerClientFacade } from "../../codex-app-server";
 import type { LlmTurn } from "../../llm-types";
 import type { ConversationMessage } from "../../storage";
 import type { Json, PluginVetoMap } from "../types";
+import type { AiService, CoreAiDeps } from "./ai-types";
+
+export type * from "./ai-types";
 
 /* ------------------------------------------------------------------ */
 /* Session state                                                      */
@@ -35,6 +38,7 @@ export interface CoreSessionSnapshot {
   interactive: boolean;
   activeTurnId: string | null;
   pendingInteraction: boolean;
+  queue?: import("../../codex-thread-queue").CodexThreadQueueSnapshot;
   queuedMessages: boolean;
   turns: Array<{
     id: string;
@@ -106,6 +110,8 @@ export type RequestRef = string | { requestId: string };
 export interface TurnsOptions {
   /** Return the turns after this one (it must exist). */
   afterTurnId?: string;
+  /** Take the last `limit` matching turns, still in chronological order. */
+  latest?: boolean;
   /** Default 100, at most 1000. */
   limit?: number;
 }
@@ -631,6 +637,7 @@ export interface CoreCodexClient {
   sendMessage(input: {
     threadId: string;
     text?: string;
+    additionalContext?: Record<string, string>;
     outputSchema?: Record<string, unknown> | null;
     readOnly?: boolean;
     beforeSubmit?: () => void;
@@ -695,6 +702,8 @@ export interface CoreCliDeps {
  * (never during construction).
  */
 export interface CoreDeps<H extends CoreCodexHome = CoreCodexHome> {
+  /** Session creation and native messages for the unified assistant. */
+  ai?: CoreAiDeps;
   /** Read a user session of this home (app-server `readPluginSession`). */
   readSession(threadId: string): Promise<CoreSessionSnapshot>;
   /** Sessions of this home; may pre-filter, the core filters and limits again. */
@@ -751,6 +760,7 @@ export interface CoreDeps<H extends CoreCodexHome = CoreCodexHome> {
 
 declare module "../types" {
   interface PluginServiceMap {
+    ai: AiService;
     sessions: SessionsService;
     bridge: BridgeService;
     codexSessions: CodexSessionsService;

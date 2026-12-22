@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Languages, Loader2 } from "lucide-react";
 import type { ConversationMessage } from "@codex-deck/api";
 import { getConversation } from "../api";
+import { useConversationHome } from "./conversation-canvas";
 import { getCompletedTaskAnswer } from "../task-answer";
 import { useBlockTranslation } from "../hooks/use-block-translation";
 import { SafeMarkdown } from "./safe-markdown";
@@ -60,6 +61,7 @@ export function TaskAnswerActions({
   completion: ConversationMessage;
   onFilePathLinkClick?: (href: string) => boolean;
 }) {
+  const homeId = useConversationHome();
   const [answerSource, setAnswerSource] = useState<string | null>(null);
   const [loading, setLoading] = useState<AnswerAction | null>(null);
   const [copied, setCopied] = useState<AnswerAction | null>(null);
@@ -86,7 +88,7 @@ export function TaskAnswerActions({
 
   const loadAnswer = async () => {
     const answer = getCompletedTaskAnswer(
-      await getConversation(sessionId),
+      await getConversation(sessionId, homeId),
       completion,
     );
     if (!answer)

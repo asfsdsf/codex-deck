@@ -1463,10 +1463,23 @@ export class PluginHost {
     return evaluateDependencies(manifest.dependencies, candidates);
   }
 
-  async setConfig(id: string, config: Json | null): Promise<void> {
-    if (!this.entries.has(id))
-      throw new PluginError("not-found", `Unknown plugin ${id}.`);
-    await this.configRegistryOf(id).setConfig(id, config);
+  async setConfig(
+    id: string,
+    config: Json | null,
+    expected?: Json | null,
+  ): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry) throw new PluginError("not-found", `Unknown plugin ${id}.`);
+    // A reviewed proposal must still match the saved settings and pass the
+    // plugin's parser before replacing a working configuration.
+    if (expected !== undefined && entry.definition?.config) {
+      try {
+        entry.definition.config.parse(config ?? undefined);
+      } catch (error) {
+        throw new PluginError("invalid-input", message(error));
+      }
+    }
+    await this.configRegistryOf(id).setConfig(id, config, expected);
     this.bus.publish(
       "plugin/config-changed",
       { pluginId: id },

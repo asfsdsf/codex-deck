@@ -72,7 +72,11 @@ export interface PluginApi {
   source(pluginId: string): Promise<PluginSourceResponse>;
   sourceFile(pluginId: string, path: string): Promise<PluginSourceFileResponse>;
   getConfig(pluginId: string): Promise<PluginConfigBody>;
-  setConfig(pluginId: string, config: Json | null): Promise<PluginConfigBody>;
+  setConfig(
+    pluginId: string,
+    config: Json | null,
+    expectedConfig?: Json | null,
+  ): Promise<PluginConfigBody>;
   /** Secret names only; values never reach browsers. */
   getSecrets(pluginId: string): Promise<PluginSecretsResponse>;
   /** Set values, or clear them with null. */
@@ -192,8 +196,11 @@ export function createPluginApi(
     sourceFile: (pluginId, path) =>
       requestJson(url(plugin(pluginId, "/source"), { path })),
     getConfig: (pluginId) => requestJson(url(plugin(pluginId, "/config"))),
-    setConfig: (pluginId, config) =>
-      requestJson(url(plugin(pluginId, "/config")), json("PUT", { config })),
+    setConfig: (pluginId, config, expectedConfig) =>
+      requestJson(
+        url(plugin(pluginId, "/config")),
+        json("PUT", { config, expectedConfig }),
+      ),
     getSecrets: (pluginId) => requestJson(url(plugin(pluginId, "/secrets"))),
     setSecrets: (pluginId, secrets) =>
       requestJson(url(plugin(pluginId, "/secrets")), json("PUT", { secrets })),

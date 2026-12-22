@@ -271,9 +271,67 @@ new token, which is how dependents notice a replaced provider. Consumers
 receive a proxy facade per caller: once its provider is gone every call rejects
 with `service-unavailable`, and thrown values become `PluginError`s so codes
 (`api/plugins/errors.ts`) survive across plugins and HTTP. A provider can be a
-factory `(caller) => object`, which is how the core binds `submitGuarded` and
-`codexSessions` to the calling plugin. Browsers reach only methods listed in
+factory `(caller) => object`, which is how the core binds `ai`,
+`submitGuarded` and `codexSessions` to the calling plugin. Browsers reach only methods listed in
 `expose`, through `callExposed`.
+
+### Assistant sessions
+
+The [`ai` service](DECK_PLUGINS.md#ai) uses the same home IDs and session
+keys as `bridge`. `api/plugins/core/ai.ts` owns the binding and request
+history. `ai-native.ts` adapts creation, submission and history reads to the
+three native backends. The destination stores the transcript. The core
+stores a reference and recent request IDs, text hashes and turn positions
+under a digest of caller kind, plugin ID, assistant key and destination.
+A directory lock serializes mutations per digest across processes. A
+pending record precedes submission. If the receipt is lost, matching native
+history can confirm it without a second send.
+
+The destination runtime stores the binding in core plugin storage. A
+separate entry in the source runtime stores the last selected destination
+under the caller kind, plugin ID and assistant key. The browser reads this
+entry when opening a window, including in a fresh browser profile. It
+serializes rapid selections and reopens for the same key. Open windows
+keep their own destination and in-memory drafts until closed.
+
+- Interactive Codex sessions use the destination home's regular app-server.
+  Server plugins get a separate read-only session through `codexSessions`.
+  The first send adds `deck-assistant` to the thread's application context.
+- An agent receives a preset text block followed by user text and any
+  images in the first ACP prompt. The agent advertises image support on
+  initialization. Both the assistant and the full conversation can display
+  permission requests. Reading an assistant respects an explicit Stop.
+- A chat provider stores instructions on the first turn. Each stateless
+  provider request replays that one system message before the history.
+  Turns store images as data URLs alongside the user text. Only messages
+  containing images use Chat Completions content arrays with `image_url`
+  parts. The assistant and the full conversation render the same images.
+
+The browser registry owns one open assistant at a time. `web/ai/` captures
+the source context, chooses the destination runtime and follows its event
+hub. `ai/changed` carries only the destination ID, session key and removal
+flag. `bridge/turn-ended`, resync and visible polling refresh the transcript.
+The window uses the same plugin calls over local and remote transports.
+It embeds `ConversationCanvas`, `SessionView` and `MessageComposer`. The
+title bar selects the destination. Both surfaces use `CodexComposerCard`
+for Codex, `useAgentComposer` and `ComposerCard` for agents, and
+`LlmComposerToolbar` for chat providers. Each assistant holds its own
+composer state. The server checks browser-only composer options against the
+destination kind and includes them in the request digest for retries. Codex
+bootstrap, backfill and live requests pin the destination home even when
+the main pane shows a different one. Provider and agent views supply their
+native message blocks through `ai.get`. A presentation hook replaces only a
+verified proposal suffix with its review card. The full session retains
+the original reply. Both surfaces share search, conversation actions, the
+responsive composer layout and inline review controls. Edits, pending
+questions, approvals, steering and queue operations target the destination
+home explicitly. The browser requests queue and permission state with
+the transcript. Automated callers still see a busy session when the
+Codex queue cannot be checked.
+An assistant never takes a caller-supplied native session as a send target.
+Reviewed actions run in the pinned source context. The generic package
+configuration action reads settings only when clicked and uses a conditional
+write to avoid overwriting another tab's concurrent change.
 
 ## Events
 
@@ -303,7 +361,7 @@ runner events.
 
 | Built-in                                                                                           | Server side                                                                                                                                                                      | Client side                                                                                                            |
 | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `codex-deck.core` (required)                                                                       | `sessions`, `bridge`, `codexSessions`, `chat`, `codex`, `systemPrompt` (`api/plugins/core/`)                                                                                     | none                                                                                                                   |
+| `codex-deck.core` (required)                                                                       | `sessions`, `bridge`, `ai`, `codexSessions`, `chat`, `codex`, `systemPrompt` (`api/plugins/core/`)                                                                               | none                                                                                                                   |
 | `codex-deck.manager` (required)                                                                    | none (uses the plugin HTTP API)                                                                                                                                                  | the Plugins window                                                                                                     |
 | `codex-deck.sessions` (required)                                                                   | none                                                                                                                                                                             | the session list                                                                                                       |
 | `codex-deck.drafts`                                                                                | none                                                                                                                                                                             | keeps composer drafts in the browser (the composers read them only while it runs) and the session rows' Draft mark     |

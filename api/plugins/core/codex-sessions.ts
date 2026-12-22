@@ -396,7 +396,11 @@ export class CodexSessions {
     });
   }
 
-  async submit(owner: string, input: unknown): Promise<CodexSessionRequest> {
+  async submit(
+    owner: string,
+    input: unknown,
+    preset?: string,
+  ): Promise<CodexSessionRequest> {
     const params = record(input, "input");
     const sessionId = identifier(params.sessionId, "sessionId");
     const requestId = identifier(params.requestId, "requestId");
@@ -464,6 +468,9 @@ export class CodexSessions {
         client.sendMessage({
           threadId: session.threadId,
           text,
+          ...(preset
+            ? { additionalContext: { "deck-assistant": preset } }
+            : {}),
           outputSchema: schema.value,
           readOnly: true,
           beforeSubmit: check,

@@ -158,9 +158,27 @@ const CodexValuePicker = forwardRef<
       return;
     }
     const margin = 8;
-    const left = trigger.getBoundingClientRect().left;
-    const overflow = left + list.offsetWidth - (window.innerWidth - margin);
-    setListShift(overflow > 0 ? -Math.min(overflow, left - margin) : 0);
+    const boundary = trigger.closest<HTMLElement>("[data-picker-boundary]");
+    const fit = () => {
+      const bounds = boundary?.getBoundingClientRect();
+      const { left, top } = trigger.getBoundingClientRect();
+      const start = (bounds?.left ?? 0) + margin;
+      const end = (bounds?.right ?? window.innerWidth) - margin;
+      if (bounds) {
+        list.style.maxWidth = end - start + "px";
+        list.style.maxHeight =
+          Math.max(80, top - bounds.top - 2 * margin) + "px";
+      }
+      setListShift(
+        Math.min(0, Math.max(start - left, end - left - list.offsetWidth)),
+      );
+    };
+    fit();
+    if (!boundary || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(fit);
+    observer.observe(boundary);
+    observer.observe(trigger);
+    return () => observer.disconnect();
   }, [isOpen]);
 
   const filteredOptions = useMemo(() => {
@@ -209,7 +227,20 @@ const CodexValuePicker = forwardRef<
     : defaultValueLabel;
 
   return (
-    <div ref={rootRef} className="relative min-w-0">
+    <div
+      ref={rootRef}
+      className="relative min-w-0"
+      onKeyDown={(event) => {
+        // Dismiss the menu before its parent dialog, including from a
+        // keyboard-focused option or refresh button.
+        if (!isOpen || event.key !== "Escape" || event.nativeEvent.isComposing)
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        setIsOpen(false);
+        triggerRef.current?.focus();
+      }}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -234,7 +265,7 @@ const CodexValuePicker = forwardRef<
           role="listbox"
           aria-label={inputAriaLabel}
           style={listShift ? { left: listShift } : undefined}
-          className="absolute bottom-full left-0 z-50 mb-2 w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-zinc-700/70 bg-zinc-900 shadow-2xl"
+          className="absolute bottom-full left-0 z-50 mb-2 flex w-[min(20rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-zinc-700/70 bg-zinc-900 shadow-2xl"
         >
           <div className="flex items-center gap-2 border-b border-zinc-800 p-2">
             <input

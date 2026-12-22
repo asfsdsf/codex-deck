@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { AiAction, DeckContext } from "../../plugin-sdk";
+import { assistantActions } from "../../web/ai/actions";
+import { AssistantStore } from "../../web/ai/assistant-store";
+import {
+  assistantContext,
+  assistantKey,
+  assistantPreset,
+  chooseAiHome,
+  readAiPreset,
+  readProposal,
+  type AiLaunch,
+} from "../../web/ai/assistant";
+
+const context: DeckContext = {
+  origin: "main",
+  homeId: "main",
+  homeKind: "codex",
+  threadId: "a",
+  cwd: "/project",
+  model: "example",
+  connection: "local",
+  mobile: false,
+  visible: true,
+  theme: "dark",
+};
+const launch: AiLaunch = {
+  id: "notes",
+  title: "Notes",
+  pluginId: "com.example.notes",
+  source: "package",
+  preset: "Help with notes",
+  context,
+};
+const action: AiAction = {
+  id: "save",
+  label: "Save note",
+  description: "Save a note",
+  run() {
+    assert.fail("Reading a proposal must never execute code");
+  },
+};
+
+test("source home, plugin, surface, session and workflow scope the binding independently", () => {
+  const key = assistantKey(launch);
+  for (const patch of [
+    { homeId: "work" },
+    { origin: "agent:demo" },
+    { threadId: "b" },
+    { cwd: "/elsewhere" },
+    { workflowKey: "build" },
+  ])
+    assert.notEqual(
+      assistantKey({ ...launch, context: { ...context, ...patch } }),
+      key,
+    );
+  assert.notEqual(assistantKey({ ...launch, id: "other" }), key);
+  assert.notEqual(assistantKey({ ...launch, pluginUuid: "other" }), key);
+  assert.equal(
+    assistantKey({ ...launch, title: "Renamed", preset: "New instructions" }),
+    key,
+  );
+  const home = { ...launch, scope: "home" as const };
+  assert.equal(
+    assistantKey(home),
+    assistantKey({
+      ...home,
+      context: { ...context, threadId: "b", cwd: null },
+    }),
+  );
+  const scoped = assistantContext(context, "home");
+  assert.equal(scoped.cwd, null);
+  assert.equal(scoped.threadId, null);
+  assert.equal(scoped.model, null);
+  assert.doesNotMatch(assistantPreset(home, []), /\/project|session":/);
+  assert.match(assistantPreset(launch, [action]), /\/project/);
+  assert.match(assistantPreset(launch, [action]), /save: Save a note/);
+});
+
+test("a different button switches assistants, repeating the same button closes it", () => {
+  const store = new AssistantStore();
+  const first = { ...launch, trigger: {} as HTMLElement };
+  const second = { ...launch, trigger: {} as HTMLElement };
+  store.toggle(first);
+  assert.equal(store.getSnapshot(), first);
+  store.toggle(second);
+  assert.equal(store.getSnapshot(), second);
+  const differentSession = {
+    ...second,
+    context: { ...context, threadId: "next" },
+  };
+  store.toggle(differentSession);
+  assert.equal(store.getSnapshot(), differentSession);
+  store.toggle({ ...differentSession });
+  assert.equal(store.getSnapshot(), null);
+});
+
+test("reopening waits for pending destination writes, including after a failed write", async () => {
+  const store = new AssistantStore();
+  let value = "main";
+  let complete!: () => void;
+  const saved = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+  const write = store.destination("notes", async () => {
+    await saved;
+    return (value = "work");
+  });
+  const failed = store.destination("notes", async () => {
+    throw new Error("unavailable");
+  });
+  const read = store.destination("notes", async () => value);
+  assert.equal(await store.destination("other", async () => value), "main");
+  complete();
+  assert.equal(await write, "work");
+  await assert.rejects(failed, /unavailable/);
+  assert.equal(await read, "work");
+  value = "another tab";
+  assert.equal(
+    await store.destination("notes", async () => value),
+    "another tab",
+  );
+});
+
+test("choose a usable destination from the user's selection, preset, origin and fallback", () => {
+  const homes = [
+    { id: "llm:demo", available: true },
+    { id: "main", available: true },
+    { id: "unavailable", available: false },
+    { id: "agent:local", available: true },
+  ];
+  assert.equal(
+    chooseAiHome(homes, "llm:demo", "agent:local", "main"),
+    "llm:demo",
+  );
+  assert.equal(
+    chooseAiHome(homes, "unavailable", "agent:local", "main"),
+    "agent:local",
+  );
+  assert.equal(chooseAiHome(homes, undefined, null, "llm:demo"), "llm:demo");
+  assert.equal(chooseAiHome(homes, "gone"), "main");
+  assert.equal(chooseAiHome(homes.slice(0, 1)), "llm:demo");
+  assert.equal(chooseAiHome([]), "");
+});
+
+test("only a final well-formed proposal for a registered action can be reviewed", () => {
+  assert.throws(() => readAiPreset({ preset: "  " }), /instructions/);
+  assert.throws(
+    () => readAiPreset({ ...launch, actions: [action, action] }),
+    /unique/,
+  );
+  assert.throws(
+    () => readAiPreset({ ...launch, suggestions: [""] }),
+    /suggestions/,
+  );
+  const block =
+    '```deck-action\n{"action":"save","args":{"title":"Review"}}\n```';
+  const proposal = readProposal("A note\n" + block, [action]);
+  assert.equal(proposal?.action, action);
+  assert.deepEqual(proposal?.args, { title: "Review" });
+  assert.equal(proposal?.message, "A note");
+  for (const malformed of [
+    block + "\nMore text",
+    block + "\n" + block,
+    block.replace("save", "other"),
+    block.replace("deck-action", "json"),
+    block.replace("args", "arguments"),
+    block.replace('{"title":"Review"}', "[]"),
+    block.replace('{"title":"Review"}', "null"),
+    block.replace("Review", "x".repeat(128_000)),
+  ])
+    assert.equal(readProposal(malformed, [action]), null);
+});
+
+test("configuration stays with the package, can use its own service, and rejects credential fields before calling an API", async () => {
+  assert.deepEqual(assistantActions({ ...launch, source: "builtin" }), []);
+  const [configure] = assistantActions(launch);
+  assert.equal(configure.id, "configure");
+  for (const args of [
+    { nested: { api_key: "private" } },
+    { password: "secret" },
+    { tokens: [{ accessToken: "secret" }] },
+    JSON.parse('{"__proto__":{"name":"example"}}'),
+  ])
+    await assert.rejects(
+      async () => configure.run(args, context),
+      /credentials/,
+    );
+  const custom = { ...action, id: "configure" };
+  assert.deepEqual(assistantActions({ ...launch, actions: [custom] }), [
+    custom,
+  ]);
+});
+
+test("assistant navigation checks current dialogs in reverse order and respects canceled navigation", () => {
+  const assistant = new AssistantStore();
+  const seen: string[] = [];
+  const settings = assistant.guardNavigation((next) => {
+    seen.push("settings");
+    next();
+  });
+  assistant.set(launch);
+  const stop = assistant.guardNavigation(() => seen.push("cancel"));
+  assistant.navigate(() => seen.push("unexpected"));
+  assert.equal(assistant.getSnapshot(), null);
+  assert.deepEqual(seen, ["cancel"]);
+  stop();
+  assistant.navigate(() => seen.push("navigate"));
+  settings();
+  assistant.navigate(() => seen.push("again"));
+  assert.deepEqual(seen, ["cancel", "settings", "navigate", "again"]);
+});
+
+test("the same review can retry a failure but cannot duplicate a pending or successful write", async () => {
+  const assistant = new AssistantStore();
+  let calls = 0;
+  const proposal = {
+    action: {
+      ...action,
+      async run() {
+        if (++calls === 1) throw new Error("Retry");
+        return "Saved";
+      },
+    },
+    args: {},
+    message: "Review this note",
+  };
+  const confirm = () => assistant.apply("one", proposal, launch);
+  await confirm();
+  assert.equal(assistant.reviews.getSnapshot().get("one")?.status, "failed");
+  const pending = confirm();
+  assert.equal(assistant.reviews.getSnapshot().get("one")?.status, "applying");
+  await Promise.all([pending, confirm()]);
+  await confirm();
+  assert.deepEqual(assistant.reviews.getSnapshot().get("one"), {
+    status: "applied",
+    message: "Saved",
+  });
+  assert.equal(calls, 2);
+});

@@ -11,6 +11,15 @@ const client: ClientModule = {
       id: "workflow",
       title: "Workflow",
       description: "Manage workflows and their task sessions",
+      ai: {
+        scope: "home",
+        preset:
+          "Help the user manage Codex Deck workflows and their task sessions. Explain how to choose a project, prepare tasks and monitor progress. Ask which workflow they mean before discussing a specific run.",
+        suggestions: [
+          "Help me plan a workflow",
+          "Where do I see task progress?",
+        ],
+      },
       icon: Workflow,
       order: 30,
       component: shellPiece(WorkflowView),

@@ -65,6 +65,8 @@ const HOST_LOG_ID = "codex-deck.host";
 const HTTP_LISTENER_ID = "codex-deck.http";
 const SMALL_BODY = 16 * 1024;
 const CALL_BODY = 1024 * 1024;
+// The native composer accepts a 20 MiB audio attachment, encoded as a data URL.
+const AI_SEND_BODY = 32 * 1024 * 1024;
 const CONFIG_BODY = 1024 * 1024;
 const SECRETS_BODY = 64 * 1024;
 const FIRST_MESSAGE_BODY = 300 * 1024;
@@ -577,7 +579,10 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
       const method = param(c, "method");
       if (!method || method.length > 128)
         throw new PluginError("invalid-input", "Invalid service method.");
-      const input = await readBody(c, CALL_BODY);
+      const input = await readBody(
+        c,
+        service === "ai" && method === "send" ? AI_SEND_BODY : CALL_BODY,
+      );
       const pluginId = input.pluginId ?? null;
       if (pluginId !== null && typeof pluginId !== "string")
         throw new PluginError("invalid-input", "pluginId must be text.");
@@ -865,7 +870,11 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
       const input = await readBody(c, CONFIG_BODY);
       if (!("config" in input))
         throw new PluginError("invalid-input", "config is required.");
-      await host.setConfig(id, (input.config ?? null) as Json | null);
+      await host.setConfig(
+        id,
+        (input.config ?? null) as Json | null,
+        input.expectedConfig as Json | undefined,
+      );
       return { config: await host.getConfig(id) };
     }),
   );

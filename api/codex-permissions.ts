@@ -610,6 +610,17 @@ export class PermissionManager {
       options.resume === false
         ? await this.peekSettings(threadId)
         : await this.readSettings(threadId);
+    return this.catalog(settings);
+  }
+
+  /** List available profiles for a new conversation without opening a thread. */
+  public preview(cwd: string | null): Promise<CodexPermissionSnapshot> {
+    return this.catalog({ ...unknownSettings(""), cwd });
+  }
+
+  private async catalog(
+    settings: CodexPermissionSettings,
+  ): Promise<CodexPermissionSnapshot> {
     let profiles: CodexPermissionProfileSummary[] = [];
     let requirements: CodexPermissionRequirements | null = null;
     let guardianEnabled = true;

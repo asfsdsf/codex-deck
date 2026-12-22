@@ -474,6 +474,10 @@ test("bridge reads Codex, agent and chat sessions alike", async (t) => {
   assert.equal(agentState.home, "agent:claude");
   const agentTurns = await bridge.turns({ session: AGENT_KEY });
   assert.deepEqual(
+    await bridge.turns(AGENT_KEY, { limit: 1, latest: true }),
+    agentTurns.slice(-1),
+  );
+  assert.deepEqual(
     agentTurns.map((turn) => [turn.id, turn.status]),
     [
       ["turn-1", "completed"],
@@ -509,6 +513,14 @@ test("bridge reads Codex, agent and chat sessions alike", async (t) => {
   assert.deepEqual(
     viaBrowser.map((turn) => turn.id),
     ["turn-1"],
+  );
+  assert.deepEqual(
+    await harness.callExposed("bridge", "turns", {
+      session: "llm:p1/c1",
+      limit: 1,
+      latest: true,
+    }),
+    (await bridge.turns("llm:p1/c1")).slice(-1),
   );
 });
 

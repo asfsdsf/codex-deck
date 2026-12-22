@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   parseProcessRefreshSettings,
   PROCESS_REFRESH_STORAGE_KEY,
@@ -7,7 +7,7 @@ import {
 
 const CHANGE_EVENT = "codex-deck:process-refresh-changed";
 
-function readSettings(): ProcessRefreshSettings {
+export function readProcessRefreshSettings(): ProcessRefreshSettings {
   if (typeof window === "undefined") return parseProcessRefreshSettings(null);
   try {
     return parseProcessRefreshSettings(
@@ -18,14 +18,24 @@ function readSettings(): ProcessRefreshSettings {
   }
 }
 
+export function updateProcessRefreshSettings(next: ProcessRefreshSettings) {
+  const resolved = parseProcessRefreshSettings(JSON.stringify(next));
+  try {
+    localStorage.setItem(PROCESS_REFRESH_STORAGE_KEY, JSON.stringify(resolved));
+  } catch {
+    // Keep preferences usable for this page when storage is unavailable.
+  }
+  window.dispatchEvent(new CustomEvent(CHANGE_EVENT, { detail: resolved }));
+}
+
 export function useProcessRefreshSettings() {
-  const [settings, setSettings] = useState(readSettings);
+  const [settings, setSettings] = useState(readProcessRefreshSettings);
 
   useEffect(() => {
     const onChange = (event: Event) => {
       if (event instanceof StorageEvent) {
         if (event.key === null || event.key === PROCESS_REFRESH_STORAGE_KEY) {
-          setSettings(readSettings());
+          setSettings(readProcessRefreshSettings());
         }
       } else {
         setSettings((event as CustomEvent<ProcessRefreshSettings>).detail);
@@ -39,19 +49,5 @@ export function useProcessRefreshSettings() {
     };
   }, []);
 
-  const updateSettings = useCallback((next: ProcessRefreshSettings) => {
-    const resolved = parseProcessRefreshSettings(JSON.stringify(next));
-    try {
-      localStorage.setItem(
-        PROCESS_REFRESH_STORAGE_KEY,
-        JSON.stringify(resolved),
-      );
-    } catch {
-      // Keep preferences usable for this page when storage is unavailable.
-    }
-    setSettings(resolved);
-    window.dispatchEvent(new CustomEvent(CHANGE_EVENT, { detail: resolved }));
-  }, []);
-
-  return { settings, updateSettings };
+  return { settings, updateSettings: updateProcessRefreshSettings };
 }

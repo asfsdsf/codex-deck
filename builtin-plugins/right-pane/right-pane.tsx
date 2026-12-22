@@ -13,6 +13,7 @@ import { PluginMount } from "../../web/plugin-host/mount";
 import { useDeckContext } from "../../web/plugin-host/react";
 import type { PluginPaneEntry } from "../../web/plugin-host/contributions";
 import { PluginIcon } from "../../web/plugins/plugin-icon";
+import { AiButton, PaneAiButton } from "../../web/ai/ai-button";
 import RightPaneGuide from "./guide";
 import EmptyState from "./empty-state";
 import type {
@@ -67,9 +68,10 @@ function DiffPaneContent(props: PaneContentProps) {
       deckContext && {
         ...deckContext,
         threadId: props.threadId,
+        workflowKey: props.workflowKey ?? null,
         cwd: props.workspacePath ?? null,
       },
-    [deckContext, props.threadId, props.workspacePath],
+    [deckContext, props.threadId, props.workspacePath, props.workflowKey],
   );
   useEffect(() => {
     setOpenTabs((current) =>
@@ -140,7 +142,7 @@ function DiffPaneContent(props: PaneContentProps) {
     />
   );
   return (
-    <section className="right-pane__dock">
+    <section className="right-pane__dock" data-ai-surface="">
       <div
         className="right-pane__header"
         role="tablist"
@@ -221,6 +223,31 @@ function DiffPaneContent(props: PaneContentProps) {
         ) : null}
         <div className="right-pane__fill" />
         <div className="right-pane__chrome">
+          {entry ? (
+            <PaneAiButton
+              entry={entry}
+              context={paneContext}
+              variant={
+                activeTabKey.startsWith("file:") ? activeTabKey : undefined
+              }
+              detail={
+                activeTabKey.startsWith("file:")
+                  ? "Selected file (data): " + JSON.stringify(selectedFilePath)
+                  : undefined
+              }
+            />
+          ) : (
+            <AiButton
+              id="right-pane"
+              title="Workspace tools"
+              scope="home"
+              preset={`Help choose and use Codex Deck's right pane tools. Tabs can be split or shown fullscreen. Available tools: ${entries.map((item) => item.title).join(", ")}.`}
+              suggestions={[
+                "Which tool should I open?",
+                "How do I split this pane?",
+              ]}
+            />
+          )}
           <button
             type="button"
             className="right-pane__icon-button"

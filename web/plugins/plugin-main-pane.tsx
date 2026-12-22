@@ -3,6 +3,7 @@ import type { DeckContext } from "../../plugin-sdk";
 import type { PluginPaneEntry } from "../plugin-host/contributions";
 import { PluginMount } from "../plugin-host/mount";
 import { PluginIcon } from "./plugin-icon";
+import { PaneAiButton } from "../ai/ai-button";
 
 /**
  * The center view of a left pane that has one (`PaneRegistration.main`),
@@ -29,6 +30,7 @@ export default function PluginMainPane({
     <section
       aria-label={entry.title}
       aria-hidden={!shown || undefined}
+      data-ai-surface=""
       className={`plugin-main-view absolute inset-0 z-30 min-w-0 flex-col overflow-hidden bg-zinc-950 ${shown ? "flex" : "hidden"}`}
     >
       <div className="pane-header-center border-b border-zinc-800/60 px-4 py-2">
@@ -44,6 +46,7 @@ export default function PluginMainPane({
               </div>
             )}
           </div>
+          <PaneAiButton entry={entry} context={context} />
           {controls}
         </div>
       </div>

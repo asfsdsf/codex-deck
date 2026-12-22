@@ -1,6 +1,10 @@
 import type { ConversationMessageWindow, StreamResult } from "@codex-deck/api";
 import { addCodexHomeToApiUrl } from "../codex-home-scope";
-import { createReconnectingEventSource, requestLocalJson } from "./shared";
+import {
+  conversationUrl,
+  createReconnectingEventSource,
+  requestLocalJson,
+} from "./shared";
 import type {
   ConversationStreamHandlers,
   ConversationStreamSubscriptionOptions,
@@ -11,7 +15,8 @@ export function subscribeLocalConversation(
   handlers: ConversationStreamHandlers,
   options: ConversationStreamSubscriptionOptions,
 ): () => void {
-  const path = `/api/conversation/${encodeURIComponent(sessionId)}`;
+  const url = (suffix: string) =>
+    conversationUrl(sessionId, suffix, options.homeId);
   let offset =
     typeof options.initialOffset === "number" &&
     Number.isFinite(options.initialOffset) &&
@@ -28,7 +33,9 @@ export function subscribeLocalConversation(
 
   const requestWindow = (beforeSequence?: number) =>
     requestLocalJson<ConversationMessageWindow>(
-      `${path}/messages${beforeSequence === undefined ? "" : `?beforeSequence=${beforeSequence}`}`,
+      url(
+        `messages${beforeSequence === undefined ? "" : `?beforeSequence=${beforeSequence}`}`,
+      ),
       { signal: controller.signal },
     );
 
@@ -111,7 +118,9 @@ export function subscribeLocalConversation(
     unsubscribeStream = createReconnectingEventSource({
       createUrl: () =>
         addCodexHomeToApiUrl(
-          `${path}/stream?offset=${offset}&numbered=true${fileId ? `&fileId=${encodeURIComponent(fileId)}` : ""}`,
+          url(
+            `stream?offset=${offset}&numbered=true${fileId ? `&fileId=${encodeURIComponent(fileId)}` : ""}`,
+          ),
         ),
       configure: (eventSource) => {
         eventSource.addEventListener("messages", (event) => {

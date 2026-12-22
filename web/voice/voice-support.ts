@@ -415,6 +415,19 @@ export interface AudioCapableModel {
   inputModalities?: string[] | null;
 }
 
+/** The picker can follow a collaboration preset or the catalog default. */
+export function composerAudioInput(
+  models: readonly (AudioCapableModel & { isDefault: boolean })[],
+  selectedModelId: string,
+  modeModel?: string | null,
+) {
+  const modelId = modeModel || selectedModelId;
+  const model =
+    models.find((entry) => entry.id === modelId) ??
+    (modelId ? null : models.find((entry) => entry.isDefault));
+  return { unavailableReason: audioAttachmentUnavailableReason(model) };
+}
+
 /** Returns why audio cannot be attached for this model, or null when allowed. */
 export function audioAttachmentUnavailableReason(
   model: AudioCapableModel | null | undefined,

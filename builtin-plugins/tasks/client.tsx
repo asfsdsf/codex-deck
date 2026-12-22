@@ -16,6 +16,14 @@ const client: ClientModule = {
       id: "tasks",
       title: "Tasks",
       description: "Subagents spawned by this session",
+      ai: {
+        preset:
+          "Help interpret the Tasks pane, which tracks subagents spawned by the source session. Explain task ownership, state and handoff. Ask for task details if they aren't available. Do not invent progress.",
+        suggestions: [
+          "Which tasks need my attention?",
+          "How do I follow a subagent?",
+        ],
+      },
       icon: TasksIcon,
       order: 30,
       component: shellPiece(TasksView),

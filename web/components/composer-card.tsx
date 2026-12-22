@@ -11,16 +11,16 @@ import {
 import {
   CODEX_VALUE_PICKER_MEASURE_CLASS,
   type CodexValuePickerHandle,
-} from "../../web/components/codex-value-picker";
+} from "./codex-value-picker";
 import { Circle, CircleDot } from "lucide-react";
 import {
   ContextUsageMeter,
   type ContextUsageMeterProps,
-} from "../../web/components/context-usage-meter";
+} from "./context-usage-meter";
 import {
   COMPOSER_TOOLBAR_TOGGLE_WIDTH,
   resolveComposerToolbarLayout,
-} from "../../web/composer-toolbar-layout";
+} from "../composer-toolbar-layout";
 
 /** A picker in the row after Plan (model, reasoning effort, other options). */
 export interface ToolbarControl {
@@ -65,14 +65,30 @@ export const ComposerCard = forwardRef<
   ComposerCardHandle,
   {
     renderComposer: (layout: ComposerLayoutProps) => ReactNode;
+    /** Show the extra row immediately when the window is too narrow for one row. */
+    defaultExpanded?: boolean;
+    /** Reset expansion when switching to a different session. */
+    sessionId?: string | null;
+    disabledReason?: string | null;
     plan: PlanToggle;
     controls: ToolbarControl[];
     /** Null while the agent has not reported its context use. */
     meter: Omit<ContextUsageMeterProps, "measureOnly"> | null;
   }
->(function ComposerCard({ renderComposer, plan, controls, meter }, ref) {
+>(function ComposerCard(
+  {
+    renderComposer,
+    plan,
+    controls,
+    meter,
+    sessionId,
+    disabledReason,
+    defaultExpanded = false,
+  },
+  ref,
+) {
   const [toolbarCompact, setToolbarCompact] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [actionsCompact, setActionsCompact] = useState(false);
   const [overflowTarget, setOverflowTarget] = useState<HTMLDivElement | null>(
     null,
@@ -107,6 +123,8 @@ export const ComposerCard = forwardRef<
     [controls, toolbarCompact, expanded],
   );
 
+  const hasMeter = !!meter;
+  useEffect(() => setExpanded(defaultExpanded), [sessionId, defaultExpanded]);
   const update = useCallback(() => {
     const widthElement = widthRef.current;
     const measureElement = measureRef.current;
@@ -130,7 +148,7 @@ export const ComposerCard = forwardRef<
       COMPOSER_TOOLBAR_TOGGLE_WIDTH +
       gap +
       widthOf(children[0]!) +
-      (meter && children.length > 1 ? gap + widthOf(children.at(-1)!) : 0);
+      (hasMeter && children.length > 1 ? gap + widthOf(children.at(-1)!) : 0);
     const cornerWidth = Number.parseFloat(
       widthElement
         .closest<HTMLElement>(".composer-card")
@@ -154,8 +172,8 @@ export const ComposerCard = forwardRef<
         resolveComposerToolbarLayout(measurements, { actionsCompact: current })
           .actionsCompact,
     );
-    if (!compact) setExpanded(false);
-  }, [meter]);
+    if (!compact) setExpanded(defaultExpanded);
+  }, [hasMeter, defaultExpanded]);
 
   const onActionsFullWidthChange = useCallback(
     (width: number) => {
@@ -214,12 +232,20 @@ export const ComposerCard = forwardRef<
 
   return (
     <>
-      {renderComposer({
-        overflowActionsTarget:
-          toolbarCompact && actionsCompact ? overflowTarget : null,
-        onActionsFullWidthChange,
-      })}
-      <div className="composer-toolbar px-2 pb-2 pt-1 pr-[calc(var(--composer-actions-width,6.5rem)+1rem)]">
+      {disabledReason ? (
+        <div className="px-4 pt-3 pb-1 text-xs text-amber-200">
+          {disabledReason}
+        </div>
+      ) : (
+        renderComposer({
+          overflowActionsTarget:
+            toolbarCompact && actionsCompact ? overflowTarget : null,
+          onActionsFullWidthChange,
+        })
+      )}
+      <div
+        className={`composer-toolbar px-2 pb-2 pt-1 ${disabledReason ? "" : "pr-[calc(var(--composer-actions-width,6.5rem)+1rem)]"}`}
+      >
         <div ref={widthRef} className="relative">
           <div
             ref={measureRef}

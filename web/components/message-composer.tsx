@@ -17,10 +17,12 @@ import {
   memo,
   useState,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useCallback,
   useMemo,
   useRef,
+  type Ref,
   type ChangeEvent as ReactChangeEvent,
   type PointerEvent as ReactPointerEvent,
   type DragEvent as ReactDragEvent,
@@ -75,6 +77,9 @@ interface HistoryNavigationState {
   draftBeforeNavigation: string;
 }
 
+export const composerShellClass =
+  "composer-shell shrink-0 bg-zinc-950 px-3 pb-3 pt-1 md:px-5";
+
 export interface MessageComposerSubmitPayload {
   text: string;
   images: string[];
@@ -86,8 +91,20 @@ interface ComposerImageAttachment {
   previewUrl: string;
 }
 
+export interface MessageComposerHandle {
+  focus(): void;
+  replaceDraft(text: string): void;
+}
+
 interface MessageComposerProps {
-  textOnly?: boolean;
+  ref?: Ref<MessageComposerHandle>;
+  inputLabel?: string;
+  /** Lookups made by an embedded composer belong to the selected destination. */
+  embeddedHomeId?: string;
+  /** Keep a transient draft for this composer instead of using the Drafts plugin. */
+  draftBuffer?: { current: string };
+  /** Provider chats have no local filesystem, skills or side-panel context. */
+  providerChat?: boolean;
   /** Replaces the default placeholder (for agents other than Codex). */
   placeholder?: string;
   /** False when the session cannot take images (no attach, paste or drop). */
@@ -228,12 +245,13 @@ const MessageComposer = memo(function MessageComposer(
 ) {
   const {
     sessionId,
-    textOnly = false,
+    providerChat = false,
     placeholder,
     imageInput = true,
     skillSelector = true,
     inputDisabled = false,
     draftResetKey,
+    draftBuffer,
     history,
     slashCommands,
     isGeneratingForSelectedSession,
@@ -261,18 +279,21 @@ const MessageComposer = memo(function MessageComposer(
   const clearAudioAttachments = audio.clear;
   const composerResetKey = useDraftKey(
     props.draftKind ?? "session",
-    draftResetKey ?? sessionId ?? "",
+    draftBuffer ? "" : (draftResetKey ?? sessionId ?? ""),
   );
-  const [draft, displayDraft] = useState(() => readDraft(composerResetKey));
+  const [draft, displayDraft] = useState(
+    () => draftBuffer?.current ?? readDraft(composerResetKey),
+  );
   const activeDraft = useRef({ key: composerResetKey, text: draft });
   const setDraft = useCallback(
     (text: string) => {
       if (activeDraft.current.key !== composerResetKey) return;
       activeDraft.current = { key: composerResetKey, text };
-      saveDraft(composerResetKey, text);
+      if (draftBuffer) draftBuffer.current = text;
+      else saveDraft(composerResetKey, text);
       displayDraft(text);
     },
-    [composerResetKey],
+    [composerResetKey, draftBuffer],
   );
   const [draftTranslation, setDraftTranslation] = useState<{
     status: "idle" | "loading" | "active" | "error";
@@ -305,8 +326,8 @@ const MessageComposer = memo(function MessageComposer(
     setAttachSidePanelPage(true);
   }, [sidePanelPageKey]);
   const sidePanelPage =
-    !textOnly && attachSidePanelPage ? sidePanel.page : null;
-  const imagesAllowed = !textOnly && imageInput;
+    !providerChat && attachSidePanelPage ? sidePanel.page : null;
+
   const [showMobileAttachMenu, setShowMobileAttachMenu] = useState(false);
   const [cursorPosition, setCursorPosition] = useState(0);
   const [slashPaletteDismissed, setSlashPaletteDismissed] = useState(false);
@@ -410,7 +431,7 @@ const MessageComposer = memo(function MessageComposer(
   }, [imageAttachments]);
 
   useLayoutEffect(() => {
-    const text = readDraft(composerResetKey);
+    const text = draftBuffer?.current ?? readDraft(composerResetKey);
     activeDraft.current = { key: composerResetKey, text };
     displayDraft(text);
     resetDraftTranslation();
@@ -442,6 +463,7 @@ const MessageComposer = memo(function MessageComposer(
     clearAudioAttachments,
     clearImageAttachments,
     composerResetKey,
+    draftBuffer,
     resetDraftTranslation,
   ]);
 
@@ -466,11 +488,8 @@ const MessageComposer = memo(function MessageComposer(
     setCursorPosition(saved.length);
   }, [composerResetKey, draftsKept]);
 
-  useEffect(() => {
-    if (!sessionId) return;
-    const apply = () => {
-      const text = takeComposerDraft(sessionId);
-      if (text === null) return;
+  const replaceDraft = useCallback(
+    (text: string) => {
       resetDraftTranslation();
       setHistoryNavigation({ index: null, draftBeforeNavigation: "" });
       setDraft(text);
@@ -481,12 +500,30 @@ const MessageComposer = memo(function MessageComposer(
         textarea.focus();
         textarea.setSelectionRange(text.length, text.length);
       });
+    },
+    [resetDraftTranslation, setDraft],
+  );
+
+  useImperativeHandle(
+    props.ref,
+    () => ({
+      focus: () => composerTextareaRef.current?.focus({ preventScroll: true }),
+      replaceDraft,
+    }),
+    [replaceDraft],
+  );
+
+  useEffect(() => {
+    if (!sessionId || draftBuffer) return;
+    const apply = () => {
+      const text = takeComposerDraft(sessionId);
+      if (text !== null) replaceDraft(text);
     };
     apply();
     return subscribeComposerDraftRequests((requestedSessionId) => {
       if (requestedSessionId === sessionId) apply();
     });
-  }, [composerResetKey, resetDraftTranslation, sessionId, setDraft]);
+  }, [replaceDraft, sessionId, draftBuffer]);
 
   useEffect(() => {
     const updateMobilePhoneState = () => {
@@ -609,12 +646,20 @@ const MessageComposer = memo(function MessageComposer(
 
   const handleComposerPaste = useCallback(
     (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
-      const files = Array.from(event.clipboardData.files ?? []).filter(
-        isImageFile,
-      );
+      const clipboard = event.clipboardData;
+      const files = Array.from(clipboard.files ?? []).filter(isImageFile);
+      // Some browsers expose pasted screenshots only as file items.
+      if (!files.length) {
+        for (const item of Array.from(clipboard.items ?? [])) {
+          const file = item.kind === "file" ? item.getAsFile() : null;
+          if (file && isImageFile(file)) files.push(file);
+        }
+      }
       if (files.length === 0) {
         return;
       }
+      // A screenshot may also offer a filename as plain text.
+      event.preventDefault();
       addImageFiles(files);
     },
     [addImageFiles],
@@ -671,6 +716,8 @@ const MessageComposer = memo(function MessageComposer(
     (submittedDraft: typeof activeDraft.current) => {
       clearSubmittedDraft(submittedDraft.key, submittedDraft.text);
       if (activeDraft.current !== submittedDraft) return;
+      if (draftBuffer && draftBuffer.current === submittedDraft.text)
+        draftBuffer.current = "";
       activeDraft.current = { key: submittedDraft.key, text: "" };
       displayDraft("");
       resetDraftTranslation();
@@ -688,7 +735,12 @@ const MessageComposer = memo(function MessageComposer(
       clearImageAttachments();
       clearAudioAttachments();
     },
-    [clearAudioAttachments, clearImageAttachments, resetDraftTranslation],
+    [
+      clearAudioAttachments,
+      clearImageAttachments,
+      draftBuffer,
+      resetDraftTranslation,
+    ],
   );
 
   const focusComposerInput = useCallback(() => {
@@ -759,8 +811,9 @@ const MessageComposer = memo(function MessageComposer(
   }, [draft, draftTranslation, focusComposerInput, setDraft]);
 
   const activeFileMention = useMemo(
-    () => (textOnly ? null : findActiveFileMentionToken(draft, cursorPosition)),
-    [cursorPosition, draft, textOnly],
+    () =>
+      providerChat ? null : findActiveFileMentionToken(draft, cursorPosition),
+    [cursorPosition, draft, providerChat],
   );
   const fileMentionPaletteItems = useMemo<ComposerPickerItem[]>(() => {
     if (!activeFileMention) {
@@ -810,10 +863,10 @@ const MessageComposer = memo(function MessageComposer(
   }, [activeFileMention, fileMentionResults, fileMentionSearchLoading]);
   const activeSkillSelector = useMemo(
     () =>
-      textOnly || !skillSelector
+      providerChat || !skillSelector
         ? null
         : findActiveSkillSelectorToken(draft, cursorPosition),
-    [cursorPosition, draft, textOnly, skillSelector],
+    [cursorPosition, draft, providerChat, skillSelector],
   );
   const filteredSkillSelectorOptions = useMemo<SkillSelectorOption[]>(() => {
     if (!activeSkillSelector) {
@@ -915,7 +968,7 @@ const MessageComposer = memo(function MessageComposer(
     }
 
     setFileMentionSearchLoading(true);
-    searchSessionFiles(sessionId, query, 40)
+    searchSessionFiles(sessionId, query, 40, props.embeddedHomeId)
       .then((response) => {
         if (fileMentionSearchRequestIdRef.current !== requestId) {
           return;
@@ -935,7 +988,7 @@ const MessageComposer = memo(function MessageComposer(
           setFileMentionSearchLoading(false);
         }
       });
-  }, [activeFileMention, sessionId]);
+  }, [activeFileMention, sessionId, props.embeddedHomeId]);
 
   useEffect(() => {
     if (!showSkillSelectorPalette) {
@@ -957,7 +1010,7 @@ const MessageComposer = memo(function MessageComposer(
     setSkillSelectorLoading(true);
     setSkillSelectorError(null);
 
-    getSessionSkills(sessionId)
+    getSessionSkills(sessionId, props.embeddedHomeId)
       .then((response) => {
         if (skillSelectorRequestIdRef.current !== requestId) {
           return;
@@ -988,7 +1041,12 @@ const MessageComposer = memo(function MessageComposer(
           setSkillSelectorLoading(false);
         }
       });
-  }, [sessionId, showSkillSelectorPalette, skillSelectorLoadedSessionId]);
+  }, [
+    sessionId,
+    showSkillSelectorPalette,
+    skillSelectorLoadedSessionId,
+    props.embeddedHomeId,
+  ]);
 
   useEffect(() => {
     if (!showSlashPalette) {
@@ -1363,7 +1421,7 @@ const MessageComposer = memo(function MessageComposer(
           onError={audio.setError}
         />
       )}
-      {imagesAllowed && (
+      {imageInput && (
         <div className="relative flex">
           <input
             ref={cameraInputRef}
@@ -1492,12 +1550,12 @@ const MessageComposer = memo(function MessageComposer(
         <div
           ref={composerContainerRef}
           className="relative"
-          onDragEnter={imagesAllowed ? handleComposerDragEnter : undefined}
-          onDragOver={imagesAllowed ? handleComposerDragOver : undefined}
-          onDragLeave={imagesAllowed ? handleComposerDragLeave : undefined}
-          onDrop={imagesAllowed ? handleComposerDrop : undefined}
+          onDragEnter={imageInput ? handleComposerDragEnter : undefined}
+          onDragOver={imageInput ? handleComposerDragOver : undefined}
+          onDragLeave={imageInput ? handleComposerDragLeave : undefined}
+          onDrop={imageInput ? handleComposerDrop : undefined}
         >
-          {!textOnly && sidePanel.page && (
+          {!providerChat && sidePanel.page && (
             <BrowserPageChip
               page={sidePanel.page}
               attached={attachSidePanelPage}
@@ -1505,11 +1563,11 @@ const MessageComposer = memo(function MessageComposer(
             />
           )}
           {imageAttachments.length > 0 && (
-            <div className="flex flex-wrap gap-2 px-3 pt-2">
+            <div className="composer-images flex flex-wrap gap-2 px-3 pt-2">
               {imageAttachments.map((attachment, index) => (
                 <div
                   key={attachment.id}
-                  className="group relative overflow-hidden rounded-lg border border-zinc-700/70 bg-zinc-950"
+                  className="group relative shrink-0 overflow-hidden rounded-lg border border-zinc-700/70 bg-zinc-950"
                 >
                   <img
                     src={attachment.previewUrl}
@@ -1520,7 +1578,7 @@ const MessageComposer = memo(function MessageComposer(
                     type="button"
                     onClick={() => removeImageAttachment(attachment.id)}
                     disabled={isSendingLocked || composerBusy}
-                    className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900/85 text-zinc-200 opacity-0 transition-opacity group-hover:opacity-100 disabled:opacity-60"
+                    className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900/85 text-zinc-200 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 disabled:opacity-60"
                     title="Remove image"
                   >
                     <X className="h-3 w-3" />
@@ -1617,7 +1675,9 @@ const MessageComposer = memo(function MessageComposer(
               />
             ))}
           <textarea
-            aria-label={textOnly ? "Message" : undefined}
+            aria-label={
+              props.inputLabel ?? (providerChat ? "Message" : undefined)
+            }
             ref={composerTextareaRef}
             value={draft}
             onChange={(event) => {
@@ -1873,9 +1933,10 @@ const MessageComposer = memo(function MessageComposer(
                 void handleSendMessage("textarea-enter");
               }
             }}
-            onPaste={imagesAllowed ? handleComposerPaste : undefined}
+            onPaste={imageInput ? handleComposerPaste : undefined}
             placeholder={
-              placeholder ?? (textOnly ? "Message" : "Ask Codex anything...")
+              placeholder ??
+              (providerChat ? "Message" : "Ask Codex anything...")
             }
             rows={2}
             style={{ height: `${messageBoxHeight}px` }}
@@ -1915,7 +1976,9 @@ const MessageComposer = memo(function MessageComposer(
             disabled={
               composerBusy ||
               inputDisabled ||
-              (textOnly && isSendingLocked) ||
+              ((providerChat || props.embeddedHomeId) &&
+                isSendingLocked &&
+                !shouldUseStopAction) ||
               (primaryActionState.disabled &&
                 !parseSlashCommandInvocation(draft, slashCommands))
             }

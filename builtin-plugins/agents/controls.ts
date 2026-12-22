@@ -1,7 +1,8 @@
+import type { PendingUserMessage } from "../../web/pending-user-messages";
 import type {
   AgentCommand,
   AgentConfigOption,
-  AgentSessionView,
+  AgentComposerState,
 } from "./types";
 
 const EFFORT_OPTION_ID =
@@ -85,7 +86,7 @@ export function modeLabel(mode: { id: string; name: string }): string {
  * Manual / Assisted / Allow All) is the permission picker; the rest of the
  * options become extra pickers.
  */
-export function sessionControls(view: AgentSessionView | null) {
+export function sessionControls(view: AgentComposerState | null) {
   const options = view?.configOptions ?? [];
   const modeOption = options.find(
     (option) =>
@@ -184,4 +185,36 @@ export function agentSlashCommands(
   }
   for (const command of page) if (!agent.has(command.name)) list.push(command);
   return { list, agent };
+}
+
+export function imageOf(
+  url: string,
+): { data: string; mimeType: string } | null {
+  const match = /^data:([^;,]+);base64,(.*)$/s.exec(url);
+  if (!match || !match[1]!.startsWith("image/")) return null;
+  return { mimeType: match[1]!, data: match[2]! };
+}
+
+export function agentPendingMessages(
+  queue: AgentComposerState["queue"] | undefined,
+): PendingUserMessage[] {
+  return (queue ?? []).map((item) =>
+    item.steered
+      ? {
+          // On its way into the running turn, as a Codex steer.
+          pendingId: item.id,
+          text: item.text,
+          images: item.images,
+          status: "sending",
+          steered: true,
+        }
+      : {
+          pendingId: item.id,
+          text: item.text,
+          images: item.images,
+          status: "queued",
+          // Queued in the agent's session: edited and moved there.
+          sharedQueueId: item.id,
+        },
+  );
 }

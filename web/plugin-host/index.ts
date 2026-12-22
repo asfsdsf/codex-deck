@@ -48,6 +48,7 @@ export function createPluginHost(
     ...options,
     homeId,
     api: options.api ?? createPluginApi(homeId),
+    apiForHome: options.apiForHome ?? createPluginApi,
     connection: options.connection ?? getTransportConnection(),
     subscribeEvents: options.subscribeEvents ?? subscribePluginEvents,
   });

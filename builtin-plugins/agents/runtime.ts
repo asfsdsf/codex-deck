@@ -69,6 +69,7 @@ import {
   type AgentSessionList,
   type AgentSessionStatus,
   type AgentSessionSummary,
+  type AgentComposerState,
   type AgentSessionView,
   type AgentSessionsWatch,
   type AgentLaunchSpec,
@@ -560,31 +561,10 @@ class LiveSession {
     this.changed();
   }
 
-  /**
-   * The session for a browser that has the message changes up to `after`;
-   * a negative `after` starts over with the newest messages, as a Codex
-   * session opens (earlier ones come from `history`).
-   */
-  view(after: number, images: boolean): AgentSessionView {
-    const reset = after < 0;
-    const window = reset ? this.transcript.latestWindow() : null;
-    const changes = reset ? null : this.transcript.changesSince(after);
+  composer(images: boolean): AgentComposerState {
     return {
       key: this.key,
       agentId: this.process.launch.agentId,
-      sessionId: this.sessionId,
-      cwd: this.cwd,
-      title: this.title,
-      status: this.status,
-      error: this.error,
-      epoch: this.epoch,
-      revision: changes?.revision ?? this.transcript.revision,
-      version: this.version,
-      messages: window?.messages ?? changes?.messages ?? [],
-      reset,
-      historyStart: window?.historyStart ?? 0,
-      totalMessages: this.transcript.visibleCount,
-      permissions: [...this.permissions.values()].map((item) => item.request),
       autoApprove: this.autoApprove,
       modes: {
         current: this.modes?.currentModeId ?? null,
@@ -605,7 +585,8 @@ class LiveSession {
         hint: command.input?.hint ?? null,
       })),
       images,
-      historyNote: this.historyNote,
+      usage: this.usage,
+      permissions: [...this.permissions.values()].map((item) => item.request),
       queue: [
         ...this.steering.map((item) => ({ ...item, steered: true })),
         ...this.queue.map((item) => ({ ...item, steered: false })),
@@ -617,7 +598,33 @@ class LiveSession {
         ),
         steered: item.steered,
       })),
-      usage: this.usage,
+    };
+  }
+
+  /**
+   * The session for a browser that has the message changes up to `after`;
+   * a negative `after` starts over with the newest messages, as a Codex
+   * session opens (earlier ones come from `history`).
+   */
+  view(after: number, images: boolean): AgentSessionView {
+    const reset = after < 0;
+    const window = reset ? this.transcript.latestWindow() : null;
+    const changes = reset ? null : this.transcript.changesSince(after);
+    return {
+      ...this.composer(images),
+      sessionId: this.sessionId,
+      cwd: this.cwd,
+      title: this.title,
+      status: this.status,
+      error: this.error,
+      epoch: this.epoch,
+      revision: changes?.revision ?? this.transcript.revision,
+      version: this.version,
+      messages: window?.messages ?? changes?.messages ?? [],
+      reset,
+      historyStart: window?.historyStart ?? 0,
+      totalMessages: this.transcript.visibleCount,
+      historyNote: this.historyNote,
     };
   }
 }
@@ -1774,14 +1781,23 @@ export class AgentsRuntime {
    */
   async prompt(
     key: string,
-    input: { text: string; images?: AcpImage[] },
+    input: {
+      text: string;
+      images?: AcpImage[];
+      preset?: string;
+      idleOnly?: boolean;
+    },
   ): Promise<{ queued: string | null }> {
     const session = this.session(key);
     const text = input.text ?? "";
+    if (input.idleOnly && input.images?.length && !session.process.images)
+      throw invalid("This agent cannot receive images.");
     const images = session.process.images ? (input.images ?? []) : [];
     if (!text.trim() && images.length === 0)
       throw invalid("Write a message first.");
     if (session.status === "running") {
+      if (input.idleOnly)
+        throw new PluginError("busy", "The agent is already replying.");
       const item = { id: randomUUID(), text, images };
       session.queue.push(item);
       session.changed();
@@ -1792,7 +1808,7 @@ export class AgentsRuntime {
         "conflict",
         "This session is not ready. Open it again.",
       );
-    this.startTurn(session, text, images);
+    this.startTurn(session, text, images, false, input.preset);
     return { queued: null };
   }
 
@@ -1828,8 +1844,15 @@ export class AgentsRuntime {
     text: string,
     images: AcpImage[],
     shown = false,
+    preset?: string,
   ) {
-    this.sendPrompt(session, { id: randomUUID(), text, images }, false, shown);
+    this.sendPrompt(
+      session,
+      { id: randomUUID(), text, images },
+      false,
+      shown,
+      preset,
+    );
   }
 
   /**
@@ -1843,6 +1866,7 @@ export class AgentsRuntime {
     item: { id: string; text: string; images: AcpImage[] },
     steer: boolean,
     shown = false,
+    preset?: string,
   ) {
     const { text, images } = item;
     session.outstanding += 1;
@@ -1863,6 +1887,9 @@ export class AgentsRuntime {
     const acceptTimer = steer ? setTimeout(accept, STEER_ACCEPT_MS) : null;
     acceptTimer?.unref?.();
     const prompt = [
+      // ACP has no system role. Send the preset as the first content block
+      // in the same turn, while keeping the user's own message in the UI.
+      ...(preset ? [{ type: "text", text: preset + "\n\n" }] : []),
       ...(text ? [{ type: "text", text }] : []),
       ...images.map((image) => ({
         type: "image",
@@ -2118,6 +2145,32 @@ export class AgentsRuntime {
   /** Whether a session was closed on request (Stop) and not opened since. */
   wasStopped(key: string): boolean {
     return this.stoppedKeys.has(key) && !this.sessions.has(key);
+  }
+
+  /** Read the live transcript without asking the agent to reload it on every
+   * poll. After a restart restore the binding, but respect an explicit Stop. */
+  async assistantHistory(key: string, cwd: string) {
+    const ids = parseSessionKey(key);
+    if (!ids) throw invalid("Invalid agent session.");
+    if (this.wasStopped(key))
+      throw new PluginError(
+        "conflict",
+        "This agent was stopped. Open the session to resume it.",
+      );
+    if (!this.sessions.has(key))
+      await this.openSession(ids.agentId, ids.sessionId, cwd);
+    const session = this.session(key);
+    if (session.status === "closed" || session.status === "error")
+      throw new PluginError(
+        "conflict",
+        session.error || "Open the session to reconnect the agent.",
+      );
+    return {
+      messages: this.sessionMessages(key)!,
+      composer: session.composer(session.process.images),
+      running: session.status === "running",
+      waiting: session.permissions.size > 0,
+    };
   }
 
   /** Settings changed: agents that would start differently restart. */

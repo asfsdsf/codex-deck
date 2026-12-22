@@ -42,9 +42,16 @@ export function addCodexHomeToApiUrl(
   if (normalizedHomeId === MAIN_CODEX_HOME_ID) {
     return url;
   }
+  return pinCodexHomeToApiUrl(url, normalizedHomeId);
+}
+
+/** A conversation can be embedded in another home. An explicit main home
+ * must survive the transport adding the page's home to unscoped requests. */
+export function pinCodexHomeToApiUrl(url: string, homeId?: string): string {
+  if (!homeId) return url;
   const parsed = new URL(url, "http://codex-deck.local");
   if (!parsed.searchParams.has("codexHome"))
-    parsed.searchParams.set("codexHome", normalizedHomeId);
+    parsed.searchParams.set("codexHome", apiCodexHomeId(homeId));
   return `${parsed.pathname}${parsed.search}`;
 }
 

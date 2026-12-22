@@ -11,6 +11,12 @@ const client: ClientModule = {
       id: "terminal",
       title: "Terminal",
       description: "Open and manage interactive terminals",
+      ai: {
+        scope: "home",
+        preset:
+          "Help use Codex Deck terminals. Explain that multiple pages can see output and one holds write access at a time. Ask for the command and relevant output before diagnosing a problem.",
+        suggestions: ["How do I open a terminal?", "Why can't I type here?"],
+      },
       icon: Terminal,
       order: 10,
       component: shellPiece(TerminalView),

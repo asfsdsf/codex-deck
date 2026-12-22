@@ -4,6 +4,7 @@ import type { DeckContext } from "../../plugin-sdk";
 import type { PluginLayoutEntry } from "../plugin-host/contributions";
 import { PluginMount } from "../plugin-host/mount";
 import PaneMore from "./pane-more";
+import { AiButton, pluginPreset } from "../ai/ai-button";
 
 /**
  * A side of the app replaced by a package plugin's layout. The shell keeps
@@ -43,6 +44,7 @@ export default function PackagePane({
   const toggle = `${collapsed ? "Expand" : "Collapse"} ${side} pane`;
   return (
     <aside
+      data-ai-surface=""
       aria-label={title}
       className={`pane-${side} relative flex min-h-0 shrink-0 flex-col bg-[var(--deck-bg)] text-[var(--deck-fg)] ${side === "left" ? "border-r" : "border-l"} border-[var(--deck-border)]`}
       style={{ width }}
@@ -61,6 +63,16 @@ export default function PackagePane({
         </button>
         {!collapsed && (
           <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
+        )}
+        {!collapsed && (
+          <AiButton
+            id={"layout/" + side}
+            title={title}
+            pluginId={layout.pluginId}
+            source={layout.source}
+            context={context}
+            {...(layout.ai ?? pluginPreset(title))}
+          />
         )}
         <PaneMore side={side} compact onBrowse={onBrowse} onCreate={onCreate} />
       </div>

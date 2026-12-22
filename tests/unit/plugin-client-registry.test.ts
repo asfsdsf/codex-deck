@@ -106,6 +106,112 @@ const alwaysVisible: VisibilitySource = {
   subscribe: () => () => {},
 };
 
+test("AI calls follow their destination for both submission and polling, other services stay in the plugin home", async (t) => {
+  const calls: string[] = [];
+  const apiForHome = (home: string) =>
+    fakeApi({
+      async startServiceCall(service, method, { pluginId }) {
+        calls.push([home, pluginId, service, method].join("/"));
+        return { done: false, jobId: "job" };
+      },
+      async readJob(id) {
+        calls.push([home, id].join("/"));
+        return { done: true, result: null };
+      },
+    });
+  const registry = new PluginClientRegistry({
+    homeId: "work",
+    api: apiForHome("work"),
+    apiForHome,
+  });
+  t.after(() => registry.dispose());
+  const id = "codex-deck.demo";
+  await registry.reconcile(
+    { plugins: [snapshot(id)] },
+    builtinsOf({ [id]: { apply() {} } }),
+  );
+  const ctx = registry.contextOf(id)!;
+  await ctx.services.call("ai", "get", { key: "book" });
+  await ctx.services.call("ai", "get", { key: "book", homeId: "llm:p" });
+  await ctx.services.call("ai", "get", { key: "book", homeId: "agent:a" });
+  await ctx.services.call("ai", "get", { key: "book", homeId: "extra" });
+  await ctx.services.call("ai", "destination", {
+    key: "book",
+    homeId: "extra",
+  });
+  await ctx.server.call("save", { homeId: "extra" });
+  assert.deepEqual(calls, [
+    "work/codex-deck.demo/ai/get",
+    "work/job",
+    "main/codex-deck.demo/ai/get",
+    "main/job",
+    "main/codex-deck.demo/ai/get",
+    "main/job",
+    "extra/codex-deck.demo/ai/get",
+    "extra/job",
+    "work/codex-deck.demo/ai/destination",
+    "work/job",
+    "work/codex-deck.demo/codex-deck.demo/save",
+    "work/job",
+  ]);
+});
+
+test("a custom assistant pins its source and is released on origin changes and plugin unload", async (t) => {
+  const registry = new PluginClientRegistry({ homeId: "main", api: fakeApi() });
+  t.after(() => registry.dispose());
+  const id = "codex-deck.demo";
+  const spec = { id: "book", title: "Book", preset: "Help with books." };
+  const modules = builtinsOf({
+    [id]: {
+      apply(ctx) {
+        ctx.layouts.register("left", { component: Piece, ai: spec });
+        ctx.panes.register("right", {
+          id: "book",
+          title: "Book",
+          component: Piece,
+          ai: spec,
+        });
+      },
+    },
+  });
+  await registry.reconcile({ plugins: [snapshot(id)] }, modules);
+  const ctx = registry.contextOf(id)!;
+  assert.equal(
+    registry.stores.layouts.left.getSnapshot()[0].ai?.preset,
+    spec.preset,
+  );
+  assert.equal(
+    registry.stores.panes.right.getSnapshot()[0].ai?.preset,
+    spec.preset,
+  );
+  registry.setContext({ origin: "agent:a", threadId: "a/1", cwd: "/path" });
+  assert.throws(
+    () => ctx.ai.toggle(spec, {} as HTMLElement),
+    /assistant button/,
+  );
+  const trigger = { getBoundingClientRect: () => ({}) } as HTMLElement;
+  ctx.ai.toggle(spec, trigger);
+  assert.equal(registry.assistant.getSnapshot()?.trigger, trigger);
+  ctx.ai.toggle(spec, trigger);
+  assert.equal(registry.assistant.getSnapshot(), null);
+  ctx.ai.open(spec);
+  registry.setContext({ threadId: "a/2", cwd: "/elsewhere" });
+  assert.equal(registry.assistant.getSnapshot()?.context.threadId, "a/1");
+  assert.equal(registry.assistant.getSnapshot()?.context.cwd, "/path");
+  registry.setContext({ origin: "agent:b" });
+  assert.equal(registry.assistant.getSnapshot(), null);
+  ctx.ai.open({ ...spec, scope: "home" });
+  assert.equal(registry.assistant.getSnapshot()?.context.threadId, null);
+  assert.equal(registry.assistant.getSnapshot()?.context.cwd, null);
+  await registry.reconcile(
+    { plugins: [snapshot(id, { enabled: false })] },
+    modules,
+  );
+  assert.equal(registry.assistant.getSnapshot(), null);
+  ctx.ai.open(spec);
+  assert.equal(registry.assistant.getSnapshot(), null);
+});
+
 test("apply registers contributions and dispose aborts the ctx and runs disposers LIFO", async () => {
   const log: string[] = [];
   const builtins = builtinsOf({

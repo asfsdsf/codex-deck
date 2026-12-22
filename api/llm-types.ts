@@ -31,6 +31,10 @@ export interface LlmTurn {
   requestId: string;
   startedAt: number;
   user: string;
+  /** Local image data URLs. Older turns contain text only. */
+  images?: string[];
+  /** The first turn may carry the conversation's assistant instructions. */
+  instructions?: string;
   model?: string;
   reasoningEffort?: string;
   assistant?: string;

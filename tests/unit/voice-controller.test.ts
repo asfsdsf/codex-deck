@@ -12,6 +12,7 @@ import type {
 import {
   audioAttachmentMimeType,
   audioAttachmentUnavailableReason,
+  composerAudioInput,
   classifyMicrophoneError,
   classifyVoiceServiceError,
   deriveVoiceActivity,
@@ -357,6 +358,23 @@ test("audio attachments accept upstream formats and require an audio-capable mod
     /GPT does not accept audio input/,
   );
   assert.match(audioAttachmentUnavailableReason(null) ?? "", /Select a model/);
+});
+
+test("the composer checks audio support for the mode, explicit selection or catalog default", () => {
+  const models = [
+    { id: "audio", isDefault: true, inputModalities: ["text", "audio"] },
+    { id: "text", isDefault: false, inputModalities: ["text"] },
+  ];
+  assert.equal(composerAudioInput(models, "").unavailableReason, null);
+  assert.match(
+    composerAudioInput(models, "text").unavailableReason ?? "",
+    /does not accept audio/,
+  );
+  assert.equal(
+    composerAudioInput(models, "text", "audio").unavailableReason,
+    null,
+  );
+  assert.ok(composerAudioInput(models, "unknown").unavailableReason);
 });
 
 test("the composer voice button toggles like /voice for any model", () => {

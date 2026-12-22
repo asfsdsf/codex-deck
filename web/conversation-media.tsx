@@ -6,7 +6,12 @@ import {
 } from "react";
 import { isConversationMediaRef } from "../api/conversation-media-refs";
 import { getConversationMediaDataUrl, isRemoteTransportEnabled } from "./api";
-import { addCodexHomeToApiUrl, getActiveCodexHomeId } from "./codex-home-scope";
+import {
+  addCodexHomeToApiUrl,
+  getActiveCodexHomeId,
+  pinCodexHomeToApiUrl,
+} from "./codex-home-scope";
+import { useConversationHome } from "./components/conversation-canvas";
 
 /** How long a remote item no one shows stays loaded (reopening a card). */
 const REMOTE_KEEP_MS = 60_000;
@@ -82,11 +87,13 @@ export function acquireRemoteMedia(
  * so the page holds no session's images) loads only while shown: locally as
  * the browser's own request, remotely through the relay into a blob URL.
  */
-export function useConversationMediaSrc(source: string): {
+export function useConversationMediaSrc(rawSource: string): {
   src: string | null;
   error: string | null;
 } {
-  const isRef = isConversationMediaRef(source);
+  const isRef = isConversationMediaRef(rawSource);
+  const homeId = useConversationHome();
+  const source = isRef ? pinCodexHomeToApiUrl(rawSource, homeId) : rawSource;
   const remote = isRef && isRemoteTransportEnabled();
   const [loaded, setLoaded] = useState<{
     source: string;
@@ -97,7 +104,7 @@ export function useConversationMediaSrc(source: string): {
     if (!remote) return;
     let cancelled = false;
     const { url, release } = acquireRemoteMedia(
-      `${getActiveCodexHomeId()}\n${source}`,
+      `${homeId ?? getActiveCodexHomeId()}\n${source}`,
       () => getConversationMediaDataUrl(source),
     );
     url.then(
@@ -118,7 +125,7 @@ export function useConversationMediaSrc(source: string): {
       cancelled = true;
       release();
     };
-  }, [remote, source]);
+  }, [remote, source, homeId]);
   if (!isRef) return { src: source, error: null };
   if (!remote) return { src: addCodexHomeToApiUrl(source), error: null };
   return loaded?.source === source

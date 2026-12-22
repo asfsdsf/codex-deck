@@ -8,7 +8,7 @@ export const coreManifest = {
   name: "Core",
   version: "1.0.0",
   description:
-    "Session state and guarded submissions, plugin-owned Codex sessions, chat providers and the Codex app-server.",
+    "AI assistants for chat providers, agent homes and Codex homes, session state, guarded submissions, plugin-owned Codex sessions and the Codex app-server.",
   author: "Codex Deck",
 };
 

@@ -1,5 +1,17 @@
 import type { Session, ConversationMessage } from "@codex-deck/api";
-import { addCodexHomeToApiUrl } from "../codex-home-scope";
+import {
+  addCodexHomeToApiUrl,
+  pinCodexHomeToApiUrl,
+} from "../codex-home-scope";
+
+export function conversationUrl(
+  sessionId: string,
+  suffix: string,
+  homeId?: string,
+) {
+  const path = `/api/conversation/${encodeURIComponent(sessionId)}/${suffix}`;
+  return pinCodexHomeToApiUrl(path, homeId);
+}
 
 interface ApiErrorPayload {
   error?: string;

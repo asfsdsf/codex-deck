@@ -18,6 +18,14 @@ const client: ClientModule = {
       id: "git",
       title: TITLE,
       description: DESCRIPTION,
+      ai: {
+        preset:
+          "Help review the Git working tree in the source project. Distinguish staged, unstaged and untracked files. Use read-only inspection or ask for the diff. Do not stage, discard, commit or push changes without an explicit request.",
+        suggestions: [
+          "Review the working tree",
+          "What should I test before committing?",
+        ],
+      },
       icon: GitIcon,
       order: 20,
       component: shellPiece(GitView),

@@ -15,6 +15,7 @@ import {
   getWorkflowProjectGitStatus,
 } from "../../web/api";
 import { isMarkdownPath } from "../../web/path-utils";
+import { bytesToBase64 } from "../../web/bytes-to-base64";
 import { subscribeCodexRuntimeEvents } from "../../web/codex-runtime-events";
 import { SourceCodeRenderer } from "../../web/components/patch-text-renderer";
 import DocumentMarkdown from "../../web/components/document-markdown";
@@ -486,15 +487,10 @@ export default function FilesView(props: RightPaneToolProps) {
         if (file.size > 8 * 1024 * 1024)
           throw new Error(`${file.name} is larger than 8 MB.`);
         const bytes = new Uint8Array(await file.arrayBuffer());
-        let binary = "";
-        for (let offset = 0; offset < bytes.length; offset += 32768)
-          binary += String.fromCharCode(
-            ...bytes.subarray(offset, offset + 32768),
-          );
         await uploadWorkspaceFile(
           props,
           file.webkitRelativePath || file.name,
-          btoa(binary),
+          bytesToBase64(bytes),
         );
       }
     } catch (error) {

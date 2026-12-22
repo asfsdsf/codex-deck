@@ -274,6 +274,12 @@ test("list, turns and lastTurnEnd read history without plugin-only access", asyn
   const h = await w.boot();
   const sessions = h.service<SessionsService>("sessions", CALLER);
   assert.deepEqual(
+    (await sessions.turns(THREAD, { latest: true, limit: 1 })).map(
+      (turn) => turn.id,
+    ),
+    ["turn-2"],
+  );
+  assert.deepEqual(
     (await sessions.list({ cwd: "/work" })).map((item) => item.threadId),
     [THREAD, "old"],
   );

@@ -24,6 +24,7 @@ import {
   WORKFLOW_ROUTES,
 } from "../../builtin-plugins/panes/routes";
 import {
+  conversationUrl,
   createWakeablePollingSubscription,
   createPollingSubscription,
 } from "./shared";
@@ -187,6 +188,7 @@ function collectChangedWorkflowKeys(
 export async function readRemoteConversationSnapshot(
   remoteClient: RemoteClient,
   sessionId: string,
+  homeId?: string,
 ): Promise<ConversationMessage[]> {
   const messages = new Map<number, ConversationMessage>();
   let beforeSequence: number | undefined;
@@ -194,7 +196,11 @@ export async function readRemoteConversationSnapshot(
   do {
     const batch = await remoteClient.requestJson<ConversationMessageWindow>(
       // A snapshot (export, copy) keeps images and audio inline.
-      `/api/conversation/${encodeURIComponent(sessionId)}/messages?inlineMedia=1${beforeSequence ? `&beforeSequence=${beforeSequence}` : ""}`,
+      conversationUrl(
+        sessionId,
+        `messages?inlineMedia=1${beforeSequence ? `&beforeSequence=${beforeSequence}` : ""}`,
+        homeId,
+      ),
     );
     if (fileId && batch.fileId !== fileId) {
       messages.clear();
@@ -449,7 +455,8 @@ export function createRemoteTransport(
       handlers: ConversationStreamHandlers,
       options: ConversationStreamSubscriptionOptions = {},
     ): () => void {
-      const path = `/api/conversation/${encodeURIComponent(sessionId)}`;
+      const url = (suffix: string) =>
+        conversationUrl(sessionId, suffix, options.homeId);
       let offset = options.initialOffset ?? 0;
       let initialized = offset > 0;
       let beforeSequence = options.initialHistoryStartSequence ?? 0;
@@ -478,7 +485,7 @@ export function createRemoteTransport(
           if (!initialized) {
             const batch =
               await remoteClient.requestJson<ConversationMessageWindow>(
-                `${path}/messages`,
+                url("messages"),
               );
             if (cancelled) return;
             if (!acceptIdentity(batch)) return;
@@ -496,7 +503,7 @@ export function createRemoteTransport(
           if (beforeSequence > 0) {
             const batch =
               await remoteClient.requestJson<ConversationMessageWindow>(
-                `${path}/messages?beforeSequence=${beforeSequence}`,
+                url(`messages?beforeSequence=${beforeSequence}`),
               );
             if (cancelled) return;
             if (!acceptIdentity(batch)) return;
@@ -515,7 +522,7 @@ export function createRemoteTransport(
           do {
             const previousOffset = offset;
             latest = await remoteClient.requestJson<StreamResult>(
-              `${path}/updates?offset=${offset}`,
+              url(`updates?offset=${offset}`),
             );
             if (cancelled) return;
             if (!acceptIdentity(latest)) return;

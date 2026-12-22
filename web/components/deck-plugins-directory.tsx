@@ -44,6 +44,8 @@ import {
   type PlanRoot,
 } from "../deck-plugin-dependency-plan";
 import { createPluginApi, type PluginApi } from "../deck-plugins-api";
+import { AiButton, pluginPreset } from "../ai/ai-button";
+import { bytesToBase64 } from "../bytes-to-base64";
 import { MAIN_CODEX_HOME_ID } from "../codex-home-scope";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
 import {
@@ -78,17 +80,6 @@ import {
 
 const PACKAGE_MAX_FILES = 256;
 const PACKAGE_MAX_BYTES = 8 * 1024 * 1024;
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(
-      ...bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length)),
-    );
-  }
-  return btoa(binary);
-}
 
 function decodeBase64Text(value: string): string {
   const binary = atob(value);
@@ -1209,6 +1200,30 @@ export default function DeckPluginsDirectory({
     />
   );
 
+  const assistant = ({ info, state }: PluginSnapshot, className?: string) => {
+    const spec =
+      settingsPages.find(
+        (page) =>
+          page.pluginId === info.id && page.ai?.scope !== "session" && page.ai,
+      )?.ai ?? pluginPreset(info.name, info.description);
+    return (
+      <AiButton
+        {...spec}
+        className={className}
+        id={"directory/" + info.uuid}
+        title={info.name}
+        pluginId={info.id}
+        pluginUuid={info.uuid}
+        pluginScope={info.scope}
+        source={info.source}
+        scope="home"
+        context={
+          live ? undefined : { homeId, origin: homeId, homeKind: "codex" }
+        }
+        preset={`${spec.preset} Version ${info.version}. Scope: ${info.scope}. State when opened: ${state.kind}.`}
+      />
+    );
+  };
   const selectedView =
     selected &&
     (() => {
@@ -1225,7 +1240,7 @@ export default function DeckPluginsDirectory({
       const confirming =
         confirmation?.id === info.id ? confirmation.kind : null;
       return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-ai-surface="">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="min-w-0 break-words text-lg font-semibold text-zinc-100">
@@ -1233,6 +1248,7 @@ export default function DeckPluginsDirectory({
               </h3>
               <StateBadge {...badge} />
               {shared && <AllHomesBadge />}
+              {assistant(selected)}
             </div>
             <p className="mt-0.5 break-words text-xs text-zinc-400">
               {[
@@ -1612,13 +1628,17 @@ export default function DeckPluginsDirectory({
             (state) => state.status !== "ok",
           );
           return (
-            <li key={plugin.info.id} className="min-w-0">
+            <li
+              key={plugin.info.id}
+              className="relative min-w-0"
+              data-ai-surface=""
+            >
               <button
                 type="button"
                 onClick={() => openPlugin(plugin.info.id)}
                 className="h-full w-full rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-left transition-colors hover:border-zinc-600 hover:bg-zinc-800/55 focus-visible:outline-2 focus-visible:outline-cyan-500"
               >
-                <span className="flex items-start gap-3">
+                <span className="flex items-start gap-3 pr-7">
                   <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-cyan-500/12 text-cyan-400">
                     <Puzzle className="size-4" aria-hidden="true" />
                   </span>
@@ -1650,6 +1670,7 @@ export default function DeckPluginsDirectory({
                   {plugin.info.description}
                 </span>
               </button>
+              {assistant(plugin, "absolute top-2 right-2")}
             </li>
           );
         })}

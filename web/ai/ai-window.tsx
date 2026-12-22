@@ -1,0 +1,544 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { createPortal } from "react-dom";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  Folder,
+  Info,
+  Link2Off,
+  LoaderCircle,
+  MessagesSquare,
+  Monitor,
+  RotateCw,
+  X,
+  Bot,
+} from "lucide-react";
+import type { CodexHomeDescriptor } from "@codex-deck/api";
+import type { AiComposerOptions, BridgeTurn } from "../../plugin-sdk";
+import {
+  composerShellClass,
+  type MessageComposerHandle,
+  type MessageComposerSubmitPayload,
+} from "../components/message-composer";
+import { parseSessionKey } from "../../builtin-plugins/agents/types";
+import { useConversationSearch } from "../app/use-conversation-search";
+import { usePageFullscreen } from "../hooks/use-page-fullscreen";
+import OperationalNotices from "../components/operational-notices";
+import {
+  ConversationMenu,
+  ConversationSearchButton,
+  SessionSearchBar,
+  type ConversationActions,
+} from "../components/session-header";
+import { sessionActions, type SendAction } from "./session-actions";
+import { AiComposer } from "./ai-composer";
+import { Transcript } from "./ai-transcript";
+import { createPluginApi } from "../deck-plugins-api";
+import type { PluginClientRegistry } from "../plugin-host/registry";
+import { AiIcon } from "./ai-button";
+import { assistantActions } from "./actions";
+import {
+  assistantKey,
+  assistantPreset,
+  messageOf,
+  type AiLaunch,
+} from "./assistant";
+import { WindowFrame } from "./window-frame";
+import { useAiDestination } from "./use-ai-destination";
+import { useAiSession } from "./use-ai-session";
+
+interface WindowProps {
+  header: ConversationActions;
+  registry: PluginClientRegistry;
+  homes: CodexHomeDescriptor[];
+  connectionKey: string;
+  refreshHomes(): Promise<void>;
+}
+
+export function AiWindowHost(props: WindowProps) {
+  const { assistant } = props.registry;
+  const launch = useSyncExternalStore(
+    assistant.subscribe,
+    assistant.getSnapshot,
+  );
+  if (!launch) return null;
+  return createPortal(
+    <AiWindow
+      key={JSON.stringify([
+        props.connectionKey,
+        launch.pluginId,
+        assistantKey(launch),
+      ])}
+      {...props}
+      launch={launch}
+    />,
+    document.body,
+  );
+}
+
+function AiWindow({
+  header,
+  registry,
+  homes,
+  launch,
+  refreshHomes,
+}: WindowProps & { launch: AiLaunch }) {
+  const destination = useAiDestination(registry, launch, homes, refreshHomes);
+  const { homeId, error, restoring } = destination;
+  const [drafts] = useState(() => new Map<string, { current: string }>());
+  const close = () => registry.assistant.set(null);
+
+  return (
+    <WindowFrame
+      launch={launch}
+      close={close}
+      sizes={registry.assistant.windowSizes}
+    >
+      {restoring && (
+        <header className="deck-ai-heading">
+          <AiIcon />
+          <h2>{launch.title}</h2>
+          <button type="button" aria-label="Close assistant" onClick={close}>
+            <X size={17} />
+          </button>
+        </header>
+      )}
+      {error && (
+        <div role="alert" className="deck-ai-error">
+          <span>{error}</span>
+          <button type="button" onClick={destination.retry}>
+            Retry
+          </button>
+        </div>
+      )}
+      {restoring ? (
+        !error && (
+          <p role="status" className="deck-ai-pending">
+            <LoaderCircle size={16} className="animate-spin" /> Restoring
+            destination…
+          </p>
+        )
+      ) : (
+        <AiChat
+          header={header}
+          key={homeId}
+          registry={registry}
+          launch={launch}
+          homes={homes}
+          homeId={homeId}
+          drafts={drafts}
+          onChoose={destination.choose}
+          onClose={close}
+        />
+      )}
+    </WindowFrame>
+  );
+}
+
+const groups = [
+  { kind: undefined, label: "Codex homes", name: "Codex", icon: Monitor },
+  { kind: "agent", label: "Agent homes", name: "Agent", icon: Bot },
+  { kind: "llm", label: "Chat providers", name: "Chat", icon: MessagesSquare },
+] as const;
+
+function AiChat({
+  header,
+  registry,
+  launch,
+  homes,
+  homeId,
+  drafts,
+  onChoose,
+  onClose,
+}: {
+  header: ConversationActions;
+  registry: PluginClientRegistry;
+  launch: AiLaunch;
+  homes: CodexHomeDescriptor[];
+  homeId: string;
+  drafts: Map<string, { current: string }>;
+  onChoose(id: string): void;
+  onClose(): void;
+}) {
+  const home = homes.find((item) => item.id === homeId);
+  const {
+    view,
+    busy,
+    outgoing,
+    error,
+    loadError,
+    send,
+    unbind,
+    mutate,
+    refresh,
+  } = useAiSession(registry, launch, home?.available ? homeId : "");
+  const search = useConversationSearch(view?.session ?? null);
+  const fullscreen = usePageFullscreen();
+  const displayId =
+    view?.kind === "agent"
+      ? parseSessionKey(view.session)?.sessionId
+      : view?.kind === "chat"
+        ? view.session.split("/").at(-1)
+        : view?.session;
+  const [draftBuffer] = useState(() => drafts.get(homeId) ?? { current: "" });
+  const [viewMode, setViewMode] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
+  const [detach, setDetach] = useState(false);
+  const [recent, setRecent] = useState("");
+  const [loadingRecent, setLoadingRecent] = useState(false);
+  const [recentError, setRecentError] = useState("");
+  const input = useRef<MessageComposerHandle>(null);
+  const actions = useMemo(() => assistantActions(launch), [launch]);
+  const group = groups.find((item) => item.kind === home?.kind) ?? groups[0];
+  const waiting = !!view?.running || !!view?.waiting;
+  const unavailable = !home?.available
+    ? home?.unavailableReason || "Choose an available AI destination."
+    : "";
+  const locked =
+    busy ||
+    (waiting && home?.kind === "llm") ||
+    !!unavailable ||
+    view === undefined ||
+    !!loadError ||
+    !!view?.error ||
+    loadingRecent;
+  const cwd = launch.scope !== "home" ? launch.context.cwd : null;
+  useEffect(() => {
+    drafts.set(homeId, draftBuffer);
+    if (!launch.context.mobile) input.current?.focus();
+  }, [launch, homeId, drafts, draftBuffer]);
+  useEffect(() => {
+    setDetach(false);
+    setViewMode(false);
+  }, [view?.session]);
+  const submit = async (
+    message: MessageComposerSubmitPayload,
+    options: AiComposerOptions,
+    action?: SendAction,
+  ) => {
+    if (locked || (!message.text.trim() && !message.images.length))
+      return false;
+    const ok = await send(
+      { ...message, text: message.text.trim() },
+      assistantPreset(launch, actions, recent),
+      options,
+      action,
+    );
+    if (ok) {
+      setRecent("");
+      setShowInfo(false);
+    }
+    return ok;
+  };
+  const openSession = () => {
+    if (!view) return;
+    registry.assistant.navigate(() =>
+      registry
+        .navigator()
+        .session(view.session, { homeId, cwd: view.cwd ?? undefined }),
+    );
+  };
+
+  async function includeRecent() {
+    if (recent) {
+      setRecent("");
+      return;
+    }
+    setLoadingRecent(true);
+    setRecentError("");
+    try {
+      const turns = await createPluginApi(launch.context.homeId).callService<
+        BridgeTurn[]
+      >("bridge", "turns", {
+        session: launch.context.threadId,
+        limit: 3,
+        latest: true,
+      });
+      const excerpt = turns.map((turn) => ({
+        user: turn.userText.slice(-1600),
+        assistant: turn.assistantText.slice(-2400),
+      }));
+      if (!excerpt.length) throw new Error("No turns are available to share.");
+      setRecent(JSON.stringify(excerpt));
+    } catch (cause) {
+      setRecentError(messageOf(cause));
+    } finally {
+      setLoadingRecent(false);
+    }
+  }
+
+  return (
+    <div
+      className="contents"
+      data-conversation-view-mode={viewMode && view ? "" : undefined}
+      onKeyDown={(event) => {
+        if (
+          viewMode &&
+          view &&
+          event.key === "Escape" &&
+          !event.defaultPrevented
+        ) {
+          event.preventDefault();
+          setViewMode(false);
+        }
+      }}
+    >
+      {view?.kind === "codex" && (
+        <OperationalNotices
+          key={view.session}
+          threadId={view.session}
+          homeId={homeId}
+        />
+      )}
+      <header className="deck-ai-heading">
+        <span className="deck-ai-mark">
+          <AiIcon size={19} />
+        </span>
+        <div className="deck-ai-title">
+          <h2 title={launch.title}>{launch.title}</h2>
+          {cwd && (
+            <span className="deck-ai-folder" title={cwd}>
+              <Folder size={13} />
+              <span>{cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd}</span>
+            </span>
+          )}
+        </div>
+        <label
+          className="deck-ai-home"
+          title={group.name + " · " + (home?.label ?? "Unavailable")}
+        >
+          <group.icon size={14} />
+          <span>{group.name}</span>
+          <strong>{home?.label ?? "Unavailable"}</strong>
+          <ChevronDown size={14} />
+          <select
+            aria-label="AI destination"
+            value={homeId}
+            onChange={(event) => onChoose(event.target.value)}
+            disabled={busy}
+          >
+            {!home && (
+              <option value={homeId} disabled>
+                Unavailable
+              </option>
+            )}
+            {groups.map(({ kind, label }) => {
+              const items = homes.filter((item) => item.kind === kind);
+              return (
+                items.length > 0 && (
+                  <optgroup key={label} label={label}>
+                    {items.map((item) => (
+                      <option
+                        key={item.id}
+                        value={item.id}
+                        disabled={!item.available}
+                      >
+                        {item.label}
+                        {item.available ? "" : " (unavailable)"}
+                      </option>
+                    ))}
+                  </optgroup>
+                )
+              );
+            })}
+          </select>
+        </label>
+        <button
+          type="button"
+          aria-label="Assistant instructions"
+          title="Assistant instructions"
+          aria-expanded={showInfo}
+          onClick={() => setShowInfo(!showInfo)}
+        >
+          <Info size={15} />
+        </button>
+        {view && (
+          <>
+            <button
+              type="button"
+              className="deck-ai-jump"
+              onClick={openSession}
+              title="Open session"
+              aria-label="Open session"
+            >
+              <ArrowUpRight size={16} />
+              <span>Open session</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDetach(!detach)}
+              aria-label="Unbind session"
+              title="Unbind session"
+              disabled={busy}
+              aria-expanded={detach}
+            >
+              <Link2Off size={16} />
+            </button>
+            <ConversationSearchButton
+              conversationSearchOpen={search.open}
+              onToggleConversationSearch={search.toggle}
+            />
+            <ConversationMenu
+              {...header}
+              session={{
+                id: displayId ?? view.session,
+                display: launch.title,
+                project: view.cwd ?? "",
+              }}
+              subtitle={view.cwd ?? null}
+              fullscreen={fullscreen}
+            />
+          </>
+        )}
+        <button
+          type="button"
+          aria-label="Close assistant"
+          title="Close assistant"
+          onClick={onClose}
+        >
+          <X size={17} />
+        </button>
+      </header>
+      {search.open && (
+        <div className="shrink-0 px-3 py-2">
+          <SessionSearchBar
+            query={search.query}
+            status={search.status}
+            inputRef={search.input}
+            onChangeQuery={search.change}
+            onClose={search.close}
+            onNavigate={search.navigate}
+          />
+        </div>
+      )}
+      {detach && view && (
+        <div className="deck-ai-confirm">
+          <p>
+            Start fresh here? The current session stays in history.
+            {waiting ? " Its current turn will continue." : ""}
+          </p>
+          <div>
+            <button type="button" onClick={() => setDetach(false)}>
+              Keep session
+            </button>
+            <button
+              type="button"
+              className="deck-ai-primary"
+              disabled={busy}
+              onClick={() => void unbind()}
+            >
+              Unbind
+            </button>
+          </div>
+        </div>
+      )}
+      {showInfo && (
+        <div className="deck-ai-info">
+          <strong>Instructions for new sessions</strong>
+          <p>{assistantPreset(launch, actions, recent)}</p>
+        </div>
+      )}
+      <Transcript
+        view={view}
+        chat={home?.kind === "llm"}
+        actions={actions}
+        launch={launch}
+        outgoing={outgoing}
+        sessionProps={{
+          ...(view ? sessionActions(view, mutate, refresh) : {}),
+          ref: search.view,
+          railCollapsedByDefault: header.railCollapsedByDefault,
+          conversationSearchOpen: search.open,
+          conversationSearchQuery: search.query,
+          onConversationSearchStatusChange: search.setStatus,
+        }}
+        onJump={openSession}
+        viewMode={viewMode && !!view}
+        onViewModeChange={setViewMode}
+      >
+        {view === undefined ? (
+          <p role="status">
+            {!unavailable && !loadError && "Loading conversation…"}
+          </p>
+        ) : (
+          <div className="deck-ai-empty">
+            <AiIcon size={30} />
+            <h3>Ask about {launch.title}</h3>
+            <p>
+              {view === null
+                ? "Your first message starts a session with " +
+                  home?.label +
+                  "."
+                : "Open the session for its full history."}
+            </p>
+            {!view &&
+              (launch.suggestions ?? ["How do I get started?"])
+                .slice(0, 3)
+                .map((value, index) => (
+                  <button
+                    type="button"
+                    key={index}
+                    onClick={() => input.current?.replaceDraft(value)}
+                  >
+                    {value}
+                  </button>
+                ))}
+          </div>
+        )}
+      </Transcript>
+      {unavailable || loadError || error || view?.error || recentError ? (
+        <div role="alert" className="deck-ai-error">
+          <span>
+            {unavailable || loadError || error || view?.error || recentError}
+          </span>
+          {(loadError || view?.error) && (
+            <button
+              type="button"
+              aria-label="Retry loading conversation"
+              onClick={refresh}
+            >
+              <RotateCw size={15} />
+            </button>
+          )}
+        </div>
+      ) : null}
+      <div className={composerShellClass}>
+        {view === null &&
+          launch.id === "conversation" &&
+          launch.context.threadId && (
+            <label className="deck-ai-recent">
+              <input
+                type="checkbox"
+                checked={!!recent || loadingRecent}
+                disabled={loadingRecent || busy}
+                onChange={() => void includeRecent()}
+              />
+              {loadingRecent
+                ? "Reading recent messages…"
+                : "Include up to 3 recent turns"}
+            </label>
+          )}
+        {home && (
+          <AiComposer
+            home={home}
+            view={view}
+            cwd={cwd}
+            busy={busy}
+            locked={locked}
+            draftBuffer={draftBuffer}
+            input={input}
+            onSend={submit}
+            onRefresh={refresh}
+            onJump={openSession}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

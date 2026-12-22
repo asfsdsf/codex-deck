@@ -311,8 +311,43 @@ export function agentOriginId(agentId: string): string {
   return `agent:${agentId}`;
 }
 
+/** Only the live settings needed to render an agent's composer. */
+export type AgentComposerState = Pick<
+  AgentSessionView,
+  | "key"
+  | "agentId"
+  | "modes"
+  | "models"
+  | "configOptions"
+  | "autoApprove"
+  | "usage"
+  | "images"
+  | "commands"
+  | "queue"
+  | "permissions"
+>;
+
 /** Server-only methods of the service (Codex Deck's home catalog). */
 export interface AgentsServerService {
+  newSession(input: {
+    agentId: string;
+    cwd: string;
+  }): Promise<AgentSessionResult>;
+  assistantHistory(
+    key: string,
+    cwd: string,
+  ): Promise<{
+    messages: ConversationMessage[];
+    running: boolean;
+    waiting: boolean;
+    composer: AgentComposerState;
+  }>;
+  promptAssistant(
+    key: string,
+    text: string,
+    preset?: string,
+    images?: { data: string; mimeType: string }[],
+  ): Promise<void>;
   /** Each agent home as an entry of the home picker. */
   origins(): Promise<CodexHomeDescriptor[]>;
   /**

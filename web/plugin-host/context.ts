@@ -4,6 +4,8 @@
  * `ctx.signal` and runs the disposers in reverse order (LIFO).
  */
 import type {
+  AiAssistantOptions,
+  AiPreset,
   ClientContext,
   ClientState,
   CommandRegistration,
@@ -27,6 +29,8 @@ import type {
   ViewProps,
   ViewRegistration,
 } from "../../plugin-sdk";
+import { assistantContext, readAiPreset, type AiLaunch } from "../ai/assistant";
+import type { AssistantStore } from "../ai/assistant-store";
 import {
   paneKey,
   viewKey,
@@ -59,6 +63,7 @@ export interface DeckNavigator {
 
 /** What the registry offers each context. */
 export interface ClientContextHost {
+  readonly assistant: Pick<AssistantStore, "toggle" | "set">;
   readonly homeId: string;
   readonly stores: ContributionStores;
   readonly sessionUi: SessionUiStore;
@@ -155,6 +160,10 @@ function extensionsOf(value: unknown): string[] {
   ];
 }
 
+function assistantOf(value: AiPreset | undefined) {
+  return value === undefined ? {} : { ai: readAiPreset(value) };
+}
+
 function isolationOf(value: unknown): UiIsolation {
   if (value === undefined || value === "none") return "none";
   if (value === "shadow") return "shadow";
@@ -243,6 +252,20 @@ export function createClientContext(
 
   const assetUrls = new Map<string, Promise<string>>();
 
+  const assistantLaunch = (options: AiAssistantOptions): AiLaunch => {
+    const spec = readAiPreset(options);
+    return {
+      pluginId,
+      pluginUuid: plugin.uuid,
+      pluginScope: plugin.scope,
+      source: plugin.source,
+      context: assistantContext(host.deckContext.getSnapshot(), spec.scope),
+      id: "custom/" + requireText(options?.id, "assistant id"),
+      title: requireText(options?.title, "assistant title"),
+      ...spec,
+    };
+  };
+
   const services = {
     call(
       service: string,
@@ -292,6 +315,18 @@ export function createClientContext(
       },
     },
 
+    ai: {
+      open(options) {
+        if (!disposed) host.assistant.set(assistantLaunch(options));
+      },
+      toggle(options, trigger) {
+        if (disposed) return;
+        if (typeof trigger?.getBoundingClientRect !== "function")
+          throw new TypeError("Pass the assistant button to ai.toggle.");
+        host.assistant.toggle({ ...assistantLaunch(options), trigger });
+      },
+    },
+
     views: {
       register(registration: ViewRegistration) {
         return register(() => {
@@ -299,6 +334,7 @@ export function createClientContext(
           return host.stores.views.add({
             ...base(),
             key: viewKey(pluginId, id),
+            ...assistantOf(registration.ai),
             id,
             title: requireText(registration.title, "view title"),
             description: optionalText(
@@ -322,6 +358,7 @@ export function createClientContext(
           return host.stores.panes[side].add({
             ...base(),
             key: paneKey(pluginId, plugin.source, id),
+            ...assistantOf(registration.ai),
             side,
             id,
             title: requireText(registration.title, "pane title"),
@@ -353,6 +390,7 @@ export function createClientContext(
             throw new TypeError('layout side must be "left" or "right".');
           return host.stores.layouts[side].add({
             ...base(),
+            ...assistantOf(registration.ai),
             key: `${pluginId}/layout`,
             side,
             priority: order(registration.priority, "layout priority"),
@@ -375,6 +413,7 @@ export function createClientContext(
               : requireText(registration.id, "settings id");
           return host.stores.settings.add({
             ...base(),
+            ...assistantOf(registration.ai),
             key: id,
             id,
             title: requireText(registration.title, "settings title"),

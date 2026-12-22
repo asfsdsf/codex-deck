@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { useAssistantNavigationGuard } from "../ai/ai-button";
 import {
   UnsavedChangesScope,
   useUnsavedChangesGuard,
@@ -7,10 +8,12 @@ import {
 export default function NativeDialog({
   title,
   onClose,
+  headerAction,
   children,
 }: {
   title: string;
   onClose: () => void;
+  headerAction?: ReactNode;
   children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -20,6 +23,12 @@ export default function NativeDialog({
   const requestClose = () => unsaved.requestLeave(onClose);
   const requestCloseRef = useRef(requestClose);
   requestCloseRef.current = requestClose;
+  useAssistantNavigationGuard(true, (proceed) =>
+    unsaved.requestLeave(() => {
+      onClose();
+      proceed();
+    }),
+  );
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     panel.current?.focus();
@@ -70,8 +79,12 @@ export default function NativeDialog({
         aria-label={title}
         className="max-h-[90dvh] w-full max-w-3xl overflow-auto rounded-xl border border-zinc-700 bg-zinc-900 p-4 text-zinc-100 shadow-2xl outline-none"
       >
-        <header className="mb-4 flex items-center justify-between gap-3">
-          <h2 className="font-semibold">{title}</h2>
+        <header
+          className="mb-4 flex items-center justify-between gap-3"
+          data-ai-surface=""
+        >
+          <h2 className="flex-1 font-semibold">{title}</h2>
+          {headerAction}
           <button
             type="button"
             onClick={requestClose}

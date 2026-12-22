@@ -4,6 +4,7 @@ import { isConversationMediaRef } from "../../api/conversation-media-refs";
 import { generatedImageDataUrl } from "../../api/generated-images";
 import { getGeneratedImage } from "../api";
 import { useConversationMediaSrc } from "../conversation-media";
+import { useConversationHome } from "./conversation-canvas";
 
 export function GeneratedImage({
   block,
@@ -13,6 +14,7 @@ export function GeneratedImage({
   sessionId?: string;
 }) {
   const image = block.generatedImage!;
+  const homeId = useConversationHome();
   // A large result comes by address and loads while the card shows.
   const ref = isConversationMediaRef(image.result) ? image.result : null;
   const loaded = useConversationMediaSrc(ref ?? "");
@@ -24,7 +26,7 @@ export function GeneratedImage({
     setError(null);
     if (inline || ref || !sessionId || !block.id || !image.savedPath) return;
     let cancelled = false;
-    getGeneratedImage(sessionId, block.id).then(
+    getGeneratedImage(sessionId, block.id, homeId).then(
       (result) => {
         if (!cancelled) setPreview(result.dataUrl);
       },
@@ -38,7 +40,7 @@ export function GeneratedImage({
     return () => {
       cancelled = true;
     };
-  }, [inline, ref, sessionId, block.id, image.savedPath]);
+  }, [inline, ref, sessionId, block.id, image.savedPath, homeId]);
   const source = inline ?? preview;
   const [imageLink, setImageLink] = useState<{
     source: string;

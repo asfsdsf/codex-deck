@@ -11,15 +11,15 @@ import type {
 export const MAX_MESSAGE_LENGTH = 128_000;
 const MAX_IDENTIFIER_LENGTH = 512;
 
-export function identifier(value: unknown, name: string): string {
-  if (
-    typeof value !== "string" ||
-    !value.trim() ||
-    value.length > MAX_IDENTIFIER_LENGTH
-  )
+export function identifier(
+  value: unknown,
+  name: string,
+  maxLength = MAX_IDENTIFIER_LENGTH,
+): string {
+  if (typeof value !== "string" || !value.trim() || value.length > maxLength)
     throw new PluginError(
       "invalid-input",
-      `${name} must be a nonempty string of at most ${MAX_IDENTIFIER_LENGTH} characters.`,
+      `${name} must be a nonempty string of at most ${maxLength} characters.`,
     );
   return value;
 }

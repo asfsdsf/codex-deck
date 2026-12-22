@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import CodexDeckApp from "./app/codex-deck-app";
+import "./ai/assistant.css";
 import "./components/right-pane.css";
 import "./plugins/pane-menu.css";
 

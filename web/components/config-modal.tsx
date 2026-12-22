@@ -24,6 +24,11 @@ import {
   TranslationSettingsSection,
 } from "./runtime-settings-sections";
 import { PluginMount } from "../plugin-host/mount";
+import {
+  AiButton,
+  useAssistantNavigationGuard,
+  pluginPreset,
+} from "../ai/ai-button";
 import { useDeckContext, useSettingsPages } from "../plugin-host/react";
 import { resolvePluginIcon } from "../plugins/plugin-icon";
 import ProcessRefreshSettings from "./process-refresh-settings";
@@ -474,6 +479,15 @@ export default function ConfigModal(props: ConfigModalProps) {
     unsaved.requestLeave(onClose, { busy: closeBusy, discard: discardDrafts });
   const requestCloseRef = useRef(requestClose);
   requestCloseRef.current = requestClose;
+  useAssistantNavigationGuard(open, (proceed) =>
+    unsaved.requestLeave(
+      () => {
+        onClose();
+        proceed();
+      },
+      { busy: closeBusy, discard: discardDrafts },
+    ),
+  );
   const requestReload = () =>
     usesHomeEditor
       ? unsaved.requestLeave(homeEditor.reload, {
@@ -788,6 +802,10 @@ export default function ConfigModal(props: ConfigModalProps) {
     return null;
   }
 
+  const sectionLabel =
+    (scope === "main" ? mainSections : homeSections).find(
+      (section) => section.id === activeSection,
+    )?.label ?? "General";
   const modal = (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 sm:items-center sm:p-4"
@@ -801,6 +819,7 @@ export default function ConfigModal(props: ConfigModalProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="codex-deck-config-title"
+        data-ai-surface=""
         className="flex h-[100dvh] w-full flex-col overflow-hidden border-zinc-700 bg-zinc-950 shadow-2xl sm:h-[min(48rem,calc(100dvh-2rem))] sm:max-w-5xl sm:rounded-lg sm:border"
       >
         <header className="flex min-h-[64px] items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-900/70 px-4">
@@ -818,6 +837,26 @@ export default function ConfigModal(props: ConfigModalProps) {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            <AiButton
+              id={"settings/" + scope + "/" + activeSection}
+              title={sectionLabel + " settings"}
+              pluginId={activePluginPage?.pluginId}
+              source={activePluginPage?.source}
+              {...(activePluginPage
+                ? (activePluginPage.ai ??
+                  pluginPreset(
+                    activePluginPage.title,
+                    activePluginPage.description,
+                  ))
+                : {
+                    preset: `Help configure the ${sectionLabel} section of Codex Deck's ${scope} settings. Explain where to make changes and how to verify them. Do not request credentials, or edit config files directly.`,
+                    suggestions: [
+                      "Explain these settings",
+                      "Help me set this up",
+                    ],
+                  })}
+              scope={activePluginPage?.ai?.scope ?? "home"}
+            />
             <button
               type="button"
               onClick={requestReload}

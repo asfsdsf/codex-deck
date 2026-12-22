@@ -153,8 +153,11 @@ import {
 import { readRemoteConversationSnapshot } from "./transport/remote";
 import { requestTranslation } from "./transport/translation";
 import { requestLocalJson } from "./transport/shared";
-import { addCodexHomeToApiUrl } from "./codex-home-scope";
-import { getActiveCodexHomeId } from "./codex-home-scope";
+import {
+  addCodexHomeToApiUrl,
+  getActiveCodexHomeId,
+  pinCodexHomeToApiUrl,
+} from "./codex-home-scope";
 import type {
   ConversationStreamHandlers,
   ConversationStreamSubscriptionOptions,
@@ -427,8 +430,11 @@ function homeScopedCacheKey(key: string): string {
   return `${getActiveCodexHomeId()}:${key}`;
 }
 
-function currentHomeThreadCachePrefix(threadId: string): string {
-  return `${getActiveCodexHomeId()}:${threadId}:`;
+function currentHomeThreadCachePrefix(
+  threadId: string,
+  homeId = getActiveCodexHomeId(),
+): string {
+  return `${homeId}:${threadId}:`;
 }
 
 const loadCodexModels = createKeyedTimedLoader<CodexModelOption[]>(
@@ -1054,19 +1060,26 @@ export function notifyWorkflowMutation(workflowKey?: string | null): void {
   notifyWorkflowMutationTransport(workflowKey);
 }
 
-export async function listCodexModels(): Promise<CodexModelOption[]> {
-  return loadCodexModels.getOrLoad(getActiveCodexHomeId(), async () => {
-    const payload =
-      await requestCodexSnapshot<CodexModelsResponse>("/api/codex/models");
-    return Array.isArray(payload.models) ? payload.models : [];
-  });
+export async function listCodexModels(
+  homeId?: string,
+): Promise<CodexModelOption[]> {
+  return loadCodexModels.getOrLoad(
+    homeId ?? getActiveCodexHomeId(),
+    async () => {
+      const payload = await requestCodexSnapshot<CodexModelsResponse>(
+        pinCodexHomeToApiUrl("/api/codex/models", homeId),
+      );
+      return Array.isArray(payload.models) ? payload.models : [];
+    },
+  );
 }
 
 export async function fetchCodexModels(
   cwd?: string | null,
+  homeId?: string,
 ): Promise<CodexModelOption[]> {
   const payload = await requestJson<CodexModelsResponse>(
-    "/api/codex/models/fetch",
+    pinCodexHomeToApiUrl("/api/codex/models/fetch", homeId),
     {
       method: "POST",
       headers: {
@@ -1078,24 +1091,30 @@ export async function fetchCodexModels(
   return Array.isArray(payload.models) ? payload.models : [];
 }
 
-export async function listCodexCollaborationModes(): Promise<
-  CodexCollaborationModeOption[]
-> {
+export async function listCodexCollaborationModes(
+  homeId?: string,
+): Promise<CodexCollaborationModeOption[]> {
   return loadCodexCollaborationModes.getOrLoad(
-    getActiveCodexHomeId(),
+    homeId ?? getActiveCodexHomeId(),
     async () => {
       const payload =
         await requestCodexSnapshot<CodexCollaborationModesResponse>(
-          "/api/codex/collaboration-modes",
+          pinCodexHomeToApiUrl("/api/codex/collaboration-modes", homeId),
         );
       return Array.isArray(payload.modes) ? payload.modes : [];
     },
   );
 }
 
-export async function getCodexConfigDefaults(): Promise<CodexConfigDefaultsResponse> {
-  return loadCodexConfigDefaults.getOrLoad(getActiveCodexHomeId(), () =>
-    requestJson<CodexConfigDefaultsResponse>("/api/codex/defaults"),
+export async function getCodexConfigDefaults(
+  homeId?: string,
+): Promise<CodexConfigDefaultsResponse> {
+  return loadCodexConfigDefaults.getOrLoad(
+    homeId ?? getActiveCodexHomeId(),
+    () =>
+      requestJson<CodexConfigDefaultsResponse>(
+        pinCodexHomeToApiUrl("/api/codex/defaults", homeId),
+      ),
   );
 }
 
@@ -1114,14 +1133,18 @@ export async function createCodexThread(
 export async function sendCodexMessage(
   threadId: string,
   input: SendCodexMessageRequest,
+  homeId?: string,
 ): Promise<SendCodexMessageResponse> {
   const normalizedThreadId = threadId.trim();
   codexThreadStateLoader.clearMatching((key) =>
-    key.startsWith(currentHomeThreadCachePrefix(normalizedThreadId)),
+    key.startsWith(currentHomeThreadCachePrefix(normalizedThreadId, homeId)),
   );
   return requestJsonAndNotifyConversation<SendCodexMessageResponse>(
     normalizedThreadId,
-    `/api/codex/threads/${encodeURIComponent(normalizedThreadId)}/messages`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(normalizedThreadId)}/messages`,
+      homeId,
+    ),
     {
       method: "POST",
       headers: {
@@ -1137,6 +1160,7 @@ export async function getCodexThreadState(
   turnId?: string | null,
   options?: {
     includeStatusDetails?: boolean;
+    homeId?: string;
   },
 ): Promise<CodexThreadStateResponse> {
   const normalizedThreadId = threadId.trim();
@@ -1149,14 +1173,17 @@ export async function getCodexThreadState(
   }
   const query = params.toString();
   const cacheKey = [
-    getActiveCodexHomeId(),
+    options?.homeId ?? getActiveCodexHomeId(),
     normalizedThreadId,
     params.get("turnId") ?? "",
     options?.includeStatusDetails ? "status" : "",
   ].join(":");
   return codexThreadStateLoader.getOrLoad(cacheKey, () =>
     requestCodexSnapshot<CodexThreadStateResponse>(
-      `/api/codex/threads/${encodeURIComponent(normalizedThreadId)}/state${query ? `?${query}` : ""}`,
+      pinCodexHomeToApiUrl(
+        `/api/codex/threads/${encodeURIComponent(normalizedThreadId)}/state${query ? `?${query}` : ""}`,
+        options?.homeId,
+      ),
     ),
   );
 }
@@ -1187,14 +1214,18 @@ export function retryCodexThreadWriter(
 
 export async function interruptCodexThread(
   threadId: string,
+  homeId?: string,
 ): Promise<InterruptCodexThreadResponse> {
   const normalizedThreadId = threadId.trim();
   codexThreadStateLoader.clearMatching((key) =>
-    key.startsWith(currentHomeThreadCachePrefix(normalizedThreadId)),
+    key.startsWith(currentHomeThreadCachePrefix(normalizedThreadId, homeId)),
   );
   return requestJsonAndNotifyConversation<InterruptCodexThreadResponse>(
     normalizedThreadId,
-    `/api/codex/threads/${encodeURIComponent(normalizedThreadId)}/interrupt`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(normalizedThreadId)}/interrupt`,
+      homeId,
+    ),
     {
       method: "POST",
     },
@@ -1541,20 +1572,28 @@ export async function getCodexThreadSummaries(
 
 export async function listCodexUserInputRequests(
   threadId: string,
+  homeId?: string,
 ): Promise<CodexUserInputRequest[]> {
   const payload = await requestJson<CodexUserInputRequestsResponse>(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/requests/user-input`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/requests/user-input`,
+      homeId,
+    ),
   );
   return Array.isArray(payload.requests) ? payload.requests : [];
 }
 
 export async function listCodexElicitations(
   threadId: string,
+  homeId?: string,
 ): Promise<import("@codex-deck/api").CodexElicitationRequest[]> {
   const payload = await requestJson<{
     requests: import("@codex-deck/api").CodexElicitationRequest[];
   }>(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/requests/elicitations`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/requests/elicitations`,
+      homeId,
+    ),
   );
   return payload.requests;
 }
@@ -1563,10 +1602,14 @@ export async function respondCodexElicitation(
   threadId: string,
   requestId: string,
   response: import("@codex-deck/api").CodexElicitationResponse,
+  homeId?: string,
 ): Promise<{ ok: boolean }> {
   return requestJsonAndNotifyConversation(
     threadId,
-    `/api/codex/threads/${encodeURIComponent(threadId)}/requests/elicitations/${encodeURIComponent(requestId)}/respond`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/requests/elicitations/${encodeURIComponent(requestId)}/respond`,
+      homeId,
+    ),
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1579,10 +1622,14 @@ export async function respondCodexUserInputRequest(
   threadId: string,
   requestId: string,
   response: CodexUserInputResponsePayload,
+  homeId?: string,
 ): Promise<{ ok: boolean }> {
   return requestJsonAndNotifyConversation<{ ok: boolean }>(
     threadId,
-    `/api/codex/threads/${encodeURIComponent(threadId)}/requests/user-input/${encodeURIComponent(requestId)}/respond`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/requests/user-input/${encodeURIComponent(requestId)}/respond`,
+      homeId,
+    ),
     {
       method: "POST",
       headers: {
@@ -1604,9 +1651,13 @@ export async function listCodexPendingRequests(): Promise<
 
 export async function listCodexApprovalRequests(
   threadId: string,
+  homeId?: string,
 ): Promise<CodexApprovalRequest[]> {
   const payload = await requestJson<CodexApprovalRequestsResponse>(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/requests/approvals`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/requests/approvals`,
+      homeId,
+    ),
   );
   return Array.isArray(payload.requests) ? payload.requests : [];
 }
@@ -1615,10 +1666,14 @@ export async function respondCodexApprovalRequest(
   threadId: string,
   requestId: string,
   response: CodexApprovalResponsePayload,
+  homeId?: string,
 ): Promise<{ ok: boolean }> {
   return requestJsonAndNotifyConversation<{ ok: boolean }>(
     threadId,
-    `/api/codex/threads/${encodeURIComponent(threadId)}/requests/approvals/${encodeURIComponent(requestId)}/respond`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/requests/approvals/${encodeURIComponent(requestId)}/respond`,
+      homeId,
+    ),
     {
       method: "POST",
       headers: {
@@ -1631,9 +1686,13 @@ export async function respondCodexApprovalRequest(
 
 export async function getSessionContext(
   sessionId: string,
+  homeId?: string,
 ): Promise<CodexSessionContextResponse> {
   return requestJson<CodexSessionContextResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/context`,
+    pinCodexHomeToApiUrl(
+      `/api/sessions/${encodeURIComponent(sessionId)}/context`,
+      homeId,
+    ),
   );
 }
 
@@ -1691,13 +1750,17 @@ export async function fixDanglingSession(
 
 export async function getConversation(
   sessionId: string,
+  homeId?: string,
 ): Promise<ConversationMessage[]> {
   if (remoteClient.isConnected()) {
-    return readRemoteConversationSnapshot(remoteClient, sessionId);
+    return readRemoteConversationSnapshot(remoteClient, sessionId, homeId);
   }
 
   return requestJson<ConversationMessage[]>(
-    `/api/conversation/${encodeURIComponent(sessionId)}`,
+    pinCodexHomeToApiUrl(
+      `/api/conversation/${encodeURIComponent(sessionId)}`,
+      homeId,
+    ),
   );
 }
 
@@ -1729,10 +1792,14 @@ export async function editConversationMessage(
   editId: string,
   expectedText: string,
   text: string,
+  homeId?: string,
 ): Promise<EditConversationMessageResponse> {
   return requestJsonAndNotifyConversation<EditConversationMessageResponse>(
     sessionId,
-    `/api/conversation/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(editId)}`,
+    pinCodexHomeToApiUrl(
+      `/api/conversation/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(editId)}`,
+      homeId,
+    ),
     {
       method: "PATCH",
       headers: {
@@ -1884,9 +1951,13 @@ export async function getSessionTerminalRunOutput(
 
 export async function getSessionSkills(
   sessionId: string,
+  homeId?: string,
 ): Promise<SessionSkillsResponse> {
   return requestJson<SessionSkillsResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
+    pinCodexHomeToApiUrl(
+      `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
+      homeId,
+    ),
   );
 }
 
@@ -2184,13 +2255,17 @@ export async function searchSessionFiles(
   sessionId: string,
   query: string,
   limit: number = 40,
+  homeId?: string,
 ): Promise<SessionFileSearchResponse> {
   const params = new URLSearchParams({
     query,
     limit: String(limit),
   });
   return requestJson<SessionFileSearchResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/file-search?${params.toString()}`,
+    pinCodexHomeToApiUrl(
+      `/api/sessions/${encodeURIComponent(sessionId)}/file-search?${params.toString()}`,
+      homeId,
+    ),
   );
 }
 
@@ -2267,9 +2342,13 @@ export async function getConversationMediaDataUrl(
 export async function getGeneratedImage(
   sessionId: string,
   itemId: string,
+  homeId?: string,
 ): Promise<{ dataUrl: string }> {
   return requestJson(
-    `/api/sessions/${encodeURIComponent(sessionId)}/generated-image/${encodeURIComponent(itemId)}`,
+    pinCodexHomeToApiUrl(
+      `/api/sessions/${encodeURIComponent(sessionId)}/generated-image/${encodeURIComponent(itemId)}`,
+      homeId,
+    ),
   );
 }
 
@@ -2371,9 +2450,13 @@ export function getCodexHookRuns(
 
 export function getCodexOperationalNotifications(
   threadId?: string | null,
+  homeId?: string,
 ): Promise<{ notifications: CodexOperationalNotification[] }> {
   return requestJson(
-    `/api/codex/notifications${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/notifications${threadId ? `?threadId=${encodeURIComponent(threadId)}` : ""}`,
+      homeId,
+    ),
   );
 }
 
@@ -2400,16 +2483,20 @@ function threadQueueUrl(threadId: string, suffix = ""): string {
 }
 export function getCodexThreadQueue(
   threadId: string,
+  homeId?: string,
 ): Promise<import("@codex-deck/api").CodexThreadQueueSnapshot> {
-  return requestCodexSnapshot(threadQueueUrl(threadId));
+  return requestCodexSnapshot(
+    pinCodexHomeToApiUrl(threadQueueUrl(threadId), homeId),
+  );
 }
 /** `supported: false` means the app-server has no shared queue. */
 export function addCodexThreadQueueMessage(
   threadId: string,
   input: SendCodexMessageInputItem[],
   clientUserMessageId?: string,
+  homeId?: string,
 ): Promise<{ supported: boolean; item?: CodexQueuedMessage }> {
-  return requestJson(threadQueueUrl(threadId), {
+  return requestJson(pinCodexHomeToApiUrl(threadQueueUrl(threadId), homeId), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input, clientUserMessageId }),
@@ -2419,9 +2506,13 @@ export function updateCodexThreadQueueMessage(
   threadId: string,
   itemId: string,
   text: string,
+  homeId?: string,
 ): Promise<{ item: CodexQueuedMessage }> {
   return requestJson(
-    threadQueueUrl(threadId, `/${encodeURIComponent(itemId)}`),
+    pinCodexHomeToApiUrl(
+      threadQueueUrl(threadId, `/${encodeURIComponent(itemId)}`),
+      homeId,
+    ),
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -2432,9 +2523,13 @@ export function updateCodexThreadQueueMessage(
 export function deleteCodexThreadQueueMessage(
   threadId: string,
   itemId: string,
+  homeId?: string,
 ): Promise<{ deleted: boolean }> {
   return requestJson(
-    threadQueueUrl(threadId, `/${encodeURIComponent(itemId)}`),
+    pinCodexHomeToApiUrl(
+      threadQueueUrl(threadId, `/${encodeURIComponent(itemId)}`),
+      homeId,
+    ),
     {
       method: "DELETE",
     },
@@ -2454,9 +2549,13 @@ export function moveCodexThreadQueueMessage(
   threadId: string,
   itemId: string,
   direction: "up" | "down",
+  homeId?: string,
 ): Promise<{ moved: boolean }> {
   return requestJson(
-    threadQueueUrl(threadId, `/${encodeURIComponent(itemId)}/move`),
+    pinCodexHomeToApiUrl(
+      threadQueueUrl(threadId, `/${encodeURIComponent(itemId)}/move`),
+      homeId,
+    ),
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2467,10 +2566,14 @@ export function moveCodexThreadQueueMessage(
 export function startCodexThreadQueueMessage(
   threadId: string,
   itemId: string,
+  homeId?: string,
 ): Promise<{ ok: boolean; turnId: string | null }> {
   return requestJsonAndNotifyConversation(
     threadId.trim(),
-    threadQueueUrl(threadId, `/${encodeURIComponent(itemId)}/start`),
+    pinCodexHomeToApiUrl(
+      threadQueueUrl(threadId, `/${encodeURIComponent(itemId)}/start`),
+      homeId,
+    ),
     { method: "POST" },
   );
 }
@@ -2496,28 +2599,40 @@ export function reloadCodexMcpServers(): Promise<{ ok: boolean }> {
   return requestJson("/api/codex/mcp/reload", { method: "POST" });
 }
 
-export function readCodexMcpAppResource(input: {
-  threadId: string;
-  callId: string;
-}): Promise<import("@codex-deck/api").CodexMcpAppResourceResponse> {
-  return requestJson("/api/codex/mcp-apps/resource", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+export function readCodexMcpAppResource(
+  input: {
+    threadId: string;
+    callId: string;
+  },
+  homeId?: string,
+): Promise<import("@codex-deck/api").CodexMcpAppResourceResponse> {
+  return requestJson(
+    pinCodexHomeToApiUrl("/api/codex/mcp-apps/resource", homeId),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+  );
 }
 
-export function callCodexMcpAppTool(input: {
-  threadId: string;
-  callId: string;
-  tool: string;
-  arguments: Record<string, unknown>;
-}): Promise<import("@codex-deck/api").CodexMcpAppToolCallResponse> {
-  return requestJson("/api/codex/mcp-apps/tool-call", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+export function callCodexMcpAppTool(
+  input: {
+    threadId: string;
+    callId: string;
+    tool: string;
+    arguments: Record<string, unknown>;
+  },
+  homeId?: string,
+): Promise<import("@codex-deck/api").CodexMcpAppToolCallResponse> {
+  return requestJson(
+    pinCodexHomeToApiUrl("/api/codex/mcp-apps/tool-call", homeId),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+  );
 }
 
 export function getCodexIdeContextStatus(input: {
@@ -2632,43 +2747,70 @@ export function changeCodexWorkingDirectory(
   );
 }
 
+export function previewCodexPermissions(
+  homeId: string,
+  cwd?: string | null,
+): Promise<import("@codex-deck/api").CodexPermissionSnapshot> {
+  return requestJson(
+    pinCodexHomeToApiUrl(
+      "/api/codex/permissions" + (cwd ? "?cwd=" + encodeURIComponent(cwd) : ""),
+      homeId,
+    ),
+  );
+}
+
 /**
  * `resume: false` reads without loading the thread on the app server: the
  * last settings seen, or those of its last turn.
  */
 export function getCodexPermissions(
   threadId: string,
-  options: { resume?: boolean } = {},
+  options: { resume?: boolean; homeId?: string } = {},
 ): Promise<import("@codex-deck/api").CodexPermissionSnapshot> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/permissions${
-      options.resume === false ? "?resume=0" : ""
-    }`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/permissions${
+        options.resume === false ? "?resume=0" : ""
+      }`,
+      options.homeId,
+    ),
   );
 }
 export function setCodexPermissions(
   threadId: string,
   selection: import("@codex-deck/api").CodexPermissionSelection,
+  homeId?: string,
 ): Promise<import("@codex-deck/api").CodexPermissionSnapshot> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/permissions`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/permissions`,
+      homeId,
+    ),
     { method: "POST", body: JSON.stringify(selection) },
   );
 }
 
 export function getCodexAutoReview(
   threadId: string,
+  homeId?: string,
 ): Promise<import("@codex-deck/api").CodexGuardianSnapshot> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/auto-review`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/auto-review`,
+      homeId,
+    ),
   );
 }
 export function approveCodexAutoReviewDenial(
   threadId: string,
   reviewId: string,
+  homeId?: string,
 ): Promise<import("@codex-deck/api").CodexGuardianSnapshot> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/auto-review/${encodeURIComponent(reviewId)}/approve`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/auto-review/${encodeURIComponent(reviewId)}/approve`,
+      homeId,
+    ),
     { method: "POST" },
   );
 }

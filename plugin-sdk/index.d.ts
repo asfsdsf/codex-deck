@@ -12,12 +12,16 @@
  * example `interface PluginEventMap { "my-plugin/changed": { id: string } }`.
  *
  * `PluginServiceMap` already lists the host's `lease`, the core services
- * (`sessions`, `codexSessions`, `chat`, `systemPrompt`, `codex`) and the pane
+ * (`ai`, `bridge`, `sessions`, `codexSessions`, `chat`, `systemPrompt`, `codex`) and the pane
  * services (`files`, `git`, `terminal`, `workflow`, `hooks`) and
  * `codex-deck.turn-changes`, so `ctx.use`, `ctx.get` and `ctx.services.call`
  * are typed for them.
  */
 import type { ComponentType } from "react";
+import type {
+  AiInteractiveSendInput,
+  AiService,
+} from "../api/plugins/core/ai-types";
 import type {
   Json,
   PluginDefinition,
@@ -36,6 +40,15 @@ export type { PluginErrorCode } from "../api/plugins/errors";
 /* Core services (`codex-deck.core`). Importing them also merges their
  * `PluginServiceMap` entries. */
 export type {
+  AiBinding,
+  AiComposerOptions,
+  AiHome,
+  AiInteractiveSendInput,
+  AiReceipt,
+  AiSendInput,
+  AiService,
+  AiSessionRef,
+  AiSessionView,
   BridgeFileChange,
   BridgeHome,
   BridgeHomeKind,
@@ -161,6 +174,8 @@ export interface DeckContext {
    */
   threadId: string | null;
   cwd: string | null;
+  /** A right pane showing a workflow project instead of a session. */
+  workflowKey?: string | null;
   model: string | null;
   theme: DeckTheme;
   mobile: boolean;
@@ -330,8 +345,40 @@ export interface FileViewerRegistration extends PieceOptions {
   component: UiPiece<FileViewerProps>;
 }
 
+/** A proposed operation is displayed as JSON. Only a user's click invokes run. */
+export interface AiAction {
+  /** Use "configure" to replace the generic package configuration proposal. */
+  id: string;
+  label: string;
+  /** Explain the action and the JSON arguments the model should propose. */
+  description: string;
+  /** Validate the arguments here. The context is pinned when the user opens the assistant. */
+  run(
+    args: Record<string, Json>,
+    context: DeckContext,
+  ): void | string | Promise<void | string>;
+}
+
+export interface AiPreset {
+  /** Instructions for this surface, sent before its first user message. */
+  preset: string;
+  /** Default "session". "home" shares one assistant across the origin's sessions. */
+  scope?: "session" | "home";
+  /** A home picker id. The current origin is the default. */
+  defaultHomeId?: string;
+  suggestions?: string[];
+  actions?: AiAction[];
+}
+
+export interface AiAssistantOptions extends AiPreset {
+  /** Stable within this plugin. */
+  id: string;
+  title: string;
+}
+
 /** A dialog opened with `ctx.navigate.view(id, args)`. */
 export interface ViewRegistration extends PieceOptions {
+  ai?: AiPreset;
   id: string;
   title: string;
   description?: string;
@@ -339,6 +386,8 @@ export interface ViewRegistration extends PieceOptions {
 }
 
 export interface PaneRegistration extends PieceOptions {
+  /** Customize the assistant the shell places in every pane. */
+  ai?: AiPreset;
   id: string;
   title: string;
   description?: string;
@@ -360,11 +409,13 @@ export interface PaneRegistration extends PieceOptions {
 
 /** Replaces a whole side of the app; the highest priority wins. */
 export interface LayoutRegistration<P = LayoutProps> extends PieceOptions {
+  ai?: AiPreset;
   component: UiPiece<P>;
   priority?: number;
 }
 
 export interface SettingsRegistration extends PieceOptions {
+  ai?: AiPreset;
   /** Defaults to the plugin id; `ctx.navigate.settings(id)` opens it. */
   id?: string;
   title: string;
@@ -420,7 +471,14 @@ export interface SessionTipRegistration extends PieceOptions {
 /* Client context                                                     */
 /* ------------------------------------------------------------------ */
 
-type ServiceMethodName<K> = Extract<keyof ServiceType<K>, string>;
+/** The browser never exposes complete and compares the last seen binding
+ * before sending. The server checks the same contract at runtime. */
+type BrowserService<K> = K extends "ai"
+  ? Pick<AiService, "homes" | "destination" | "get" | "unbind"> & {
+      send(input: AiInteractiveSendInput): ReturnType<AiService["send"]>;
+    }
+  : ServiceType<K>;
+type ServiceMethodName<K> = Extract<keyof BrowserService<K>, string>;
 type ServiceParams<F> = F extends (params: infer P, ...rest: never[]) => unknown
   ? P
   : unknown;
@@ -438,9 +496,9 @@ export interface ClientServices {
   call<K extends ServiceName, M extends ServiceMethodName<K>>(
     service: K,
     method: M,
-    params?: ServiceParams<ServiceType<K>[M]>,
+    params?: ServiceParams<BrowserService<K>[M]>,
     options?: ServiceCallOptions,
-  ): Promise<ServiceResult<ServiceType<K>[M]>>;
+  ): Promise<ServiceResult<BrowserService<K>[M]>>;
 }
 
 export type ClientEventListener<P = unknown> = (
@@ -485,7 +543,8 @@ export interface NavigateSessionOptions {
   /**
    * The home the session belongs to, when it may not be the page's (a
    * global plugin's work can live in another home): a Codex home's id, or
-   * an agent home's `agent:<id>`. The page switches to that home first.
+   * an agent home's `agent:<id>`, or a chat provider's `llm:<uuid>`.
+   * Chat session keys are `llm:<uuid>/<conversation>`.
    */
   homeId?: string;
   /**
@@ -569,6 +628,12 @@ export interface ClientContext {
   };
 
   readonly services: ClientServices;
+  /** Open the shell's conversation window from a custom control. No message is sent on open. */
+  readonly ai: {
+    open(options: AiAssistantOptions): void;
+    /** Anchor a window to a button and close it on the next click. */
+    toggle(options: AiAssistantOptions, trigger: HTMLElement): void;
+  };
   /** `services.call(<this plugin's id>, method, params)`. */
   readonly server: {
     call<T = unknown>(

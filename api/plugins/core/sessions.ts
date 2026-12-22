@@ -376,6 +376,7 @@ export class CoreSessions {
         );
       start = index + 1;
     }
+    if (options.latest === true) start = Math.max(start, turns.length - limit);
     return turns.slice(start, start + limit);
   }
 

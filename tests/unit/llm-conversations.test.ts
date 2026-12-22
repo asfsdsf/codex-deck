@@ -183,11 +183,41 @@ test("direct chat sends completed rounds, persists isolated history and handles 
       model?: string,
     ) => post(path, { message, expectedTurns, requestId, model });
     const key = randomUUID();
+    for (const images of [
+      ["https://example.org/image.png"],
+      ["file:///tmp/image"],
+      ["data:audio/wav;base64,AAAA"],
+      [null],
+      [],
+    ]) {
+      assert.equal(
+        (
+          await post(path, {
+            message: "",
+            images,
+            expectedTurns: 0,
+            requestId: key,
+          })
+        ).status,
+        400,
+      );
+    }
     assert.deepEqual(
       (await Promise.all([send("Hello", 0, key), send("Hello", 0, key)])).map(
         (r) => r.status,
       ),
       [202, 202],
+    );
+    assert.equal(
+      (
+        await post(path, {
+          message: "Hello",
+          images: ["data:image/png;base64,AA=="],
+          expectedTurns: 0,
+          requestId: key,
+        })
+      ).status,
+      409,
     );
     assert.equal((await send("Racing writer", 0)).status, 409);
     assert.equal((await send("Too early", 1)).status, 409);

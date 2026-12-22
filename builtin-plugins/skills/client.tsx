@@ -15,6 +15,11 @@ const client: ClientModule = {
       id: "skills",
       title: TITLE,
       description: DESCRIPTION,
+      ai: {
+        preset:
+          "Help use and manage skills in Codex Deck. Explain when a skill is selected, its SKILL.md instructions and where it is installed. Ask which skill and scope the user means before suggesting changes.",
+        suggestions: ["Help me write a skill", "Why isn't a skill available?"],
+      },
       icon: Sparkles,
       order: 40,
       component: shellPiece(SkillsView),

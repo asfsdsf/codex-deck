@@ -3,6 +3,7 @@
  * server-backed session UI state (toggles and status tips).
  */
 import type {
+  AiPreset,
   CommandRunInput,
   DeckContext,
   FileViewerProps,
@@ -40,6 +41,7 @@ export interface PluginSlotEntry extends PluginEntryBase {
 }
 
 export interface PluginViewEntry extends PluginEntryBase {
+  ai?: AiPreset;
   id: string;
   title: string;
   description: string | null;
@@ -48,6 +50,7 @@ export interface PluginViewEntry extends PluginEntryBase {
 }
 
 export interface PluginPaneEntry extends PluginEntryBase {
+  ai?: AiPreset;
   side: PaneSide;
   id: string;
   title: string;
@@ -64,6 +67,7 @@ export interface PluginPaneEntry extends PluginEntryBase {
 }
 
 export interface PluginLayoutEntry extends PluginEntryBase {
+  ai?: AiPreset;
   side: PaneSide;
   priority: number;
   component: UiPiece<LayoutProps>;
@@ -71,6 +75,7 @@ export interface PluginLayoutEntry extends PluginEntryBase {
 }
 
 export interface PluginSettingsEntry extends PluginEntryBase {
+  ai?: AiPreset;
   id: string;
   title: string;
   description: string | null;

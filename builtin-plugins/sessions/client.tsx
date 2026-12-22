@@ -11,6 +11,15 @@ const client: ClientModule = {
       id: "sessions",
       title: "Codex",
       description: "Browse and search Codex conversations",
+      ai: {
+        scope: "home",
+        preset:
+          "Help find and organize conversations in this Codex home using project grouping, search and the session list. Explain how to choose a home and start or resume a conversation.",
+        suggestions: [
+          "How do I find an older session?",
+          "How do I change homes?",
+        ],
+      },
       icon: Code2,
       order: 20,
       component: shellPiece(SessionList),

@@ -1327,6 +1327,11 @@ export class CodexAppServerClient {
   ): Promise<CodexPermissionSnapshot> {
     return this.permissions.read(threadId, options);
   }
+  public previewPermissions(
+    cwd: string | null,
+  ): Promise<CodexPermissionSnapshot> {
+    return this.permissions.preview(cwd);
+  }
   // A metadata-only `thread/read`, never resuming: loading a thread here
   // would take its writer from a Codex CLI that has it open.
   private async inspectThreadForPermissions(
@@ -4022,6 +4027,7 @@ export class CodexAppServerClient {
         this.listPendingApprovalRequests(threadId).length > 0 ||
         this.listPendingElicitations(threadId).length > 0,
       // If queue state cannot be verified, automatic submissions remain blocked.
+      queue,
       queuedMessages: !queue.supported || queue.items.length > 0,
       turns,
     };
@@ -8370,6 +8376,7 @@ export interface CodexAppServerClientFacade {
     threadId: string,
     reviewId: string,
   ) => Promise<CodexGuardianSnapshot>;
+  previewPermissions?: (cwd: string | null) => Promise<CodexPermissionSnapshot>;
   readPermissions?: (
     threadId: string,
     options?: PermissionReadOptions,
@@ -8687,6 +8694,7 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
     approveGuardianDenial: (id, reviewId) =>
       client!.approveGuardianDenial(id, reviewId),
     readPermissions: (id, options) => client!.readPermissions(id, options),
+    previewPermissions: (cwd) => client!.previewPermissions(cwd),
     applyPermissions: (id, selection) =>
       client!.applyPermissions(id, selection),
     listMcpServers: (id) => client!.listMcpServers(id),

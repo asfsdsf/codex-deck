@@ -13,6 +13,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { callCodexMcpAppTool, readCodexMcpAppResource } from "../api";
+import { useConversationHome } from "./conversation-canvas";
 import { useResolvedTheme } from "../hooks/use-resolved-theme";
 import {
   buildMcpAppCsp,
@@ -62,6 +63,7 @@ interface McpAppWidgetProps {
  * the user's approval.
  */
 export function McpAppWidget({ threadId, app }: McpAppWidgetProps) {
+  const homeId = useConversationHome();
   const theme = useResolvedTheme();
   const [open, setOpen] = useState(false);
   const [displayMode, setDisplayMode] = useState<McpAppDisplayMode>("inline");
@@ -91,7 +93,7 @@ export function McpAppWidget({ threadId, app }: McpAppWidgetProps) {
     setError(null);
     try {
       setResource(
-        await readCodexMcpAppResource({ threadId, callId: app.callId }),
+        await readCodexMcpAppResource({ threadId, callId: app.callId }, homeId),
       );
     } catch (loadError) {
       setResource(null);
@@ -101,7 +103,7 @@ export function McpAppWidget({ threadId, app }: McpAppWidgetProps) {
     } finally {
       setLoading(false);
     }
-  }, [app.callId, threadId]);
+  }, [app.callId, homeId, threadId]);
 
   const openWidget = () => {
     setOpen(true);
@@ -214,12 +216,15 @@ export function McpAppWidget({ threadId, app }: McpAppWidgetProps) {
             throw new Error("The user denied the tool call.");
           if (decision === "always") alwaysAllowedToolsRef.current.add(tool);
         }
-        return callCodexMcpAppTool({
-          threadId,
-          callId: app.callId,
-          tool,
-          arguments: args,
-        });
+        return callCodexMcpAppTool(
+          {
+            threadId,
+            callId: app.callId,
+            tool,
+            arguments: args,
+          },
+          homeId,
+        );
       },
     });
     bridgeRef.current = bridge;
@@ -241,6 +246,7 @@ export function McpAppWidget({ threadId, app }: McpAppWidgetProps) {
     app.callId,
     askToolCall,
     displayMode,
+    homeId,
     hostContext,
     open,
     reloadKey,

@@ -23,6 +23,12 @@ const client: ClientModule = {
       id: PANE_ID,
       title: "SpriteCubby",
       description: "Your pixel office of agents",
+      ai: {
+        scope: "home",
+        preset:
+          "Help set up and use the SpriteCubby office in Codex Deck. Explain how the office represents agent activity and where to change its settings. Ask about missing connections before diagnosing an absent agent.",
+        suggestions: ["Help me set up the office", "Why is an agent missing?"],
+      },
       icon: SpriteIcon,
       order: 40,
       component: shellPiece(createAgentsPane(store)),

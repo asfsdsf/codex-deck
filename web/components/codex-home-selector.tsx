@@ -8,6 +8,7 @@ import {
   Plus,
   type LucideIcon,
 } from "lucide-react";
+import { AiButton } from "../ai/ai-button";
 
 /** Whether what the selected entry runs is up, shown left of the picker. */
 export interface HomeRunStatus {
@@ -167,7 +168,7 @@ export default function CodexHomeSelector({
         }
       }}
     >
-      <div className="flex items-center gap-0.5">
+      <div data-ai-surface="" className="flex items-center gap-0.5">
         {status && !loading && (
           <button
             type="button"
@@ -223,6 +224,23 @@ export default function CodexHomeSelector({
             className={`h-4 w-4 shrink-0 text-zinc-500 transition-transform ${isOpen ? "rotate-180" : ""}`}
           />
         </button>
+        {selectedHome && !loading && !disabled && (
+          <AiButton
+            id="origin"
+            className="deck-ai-inline"
+            title={selectedHome.label}
+            scope="home"
+            defaultHomeId={selectedHome.id}
+            preset={
+              selectedHome.kind === "llm"
+                ? "Help use and troubleshoot this chat provider in Codex Deck. Explain how to start a conversation, choose models and change provider settings. Ask for non-sensitive error details and never request API keys."
+                : selectedHome.kind === "agent"
+                  ? "Help use this agent home in Codex Deck. Explain agent sessions, connection status, sign-in and permissions. Ask for the agent type and non-sensitive error details before diagnosing."
+                  : "Help use this Codex home in Codex Deck. Explain its projects, session history, settings and how to switch homes. Do not assume the current project or read private configuration files."
+            }
+            suggestions={["How do I use this home?", "Help me check my setup"]}
+          />
+        )}
       </div>
 
       {isOpen && (

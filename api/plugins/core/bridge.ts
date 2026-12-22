@@ -94,7 +94,7 @@ export function bridgeTarget(session: string): BridgeTarget {
   return { kind: "codex", session, threadId: session };
 }
 
-function homeKind(home: string): BridgeHomeKind {
+export function homeKind(home: string): BridgeHomeKind {
   if (home.startsWith("agent:")) return "agent";
   if (home.startsWith("llm:")) return "chat";
   return "codex";
@@ -390,6 +390,7 @@ export class CoreBridge {
           ...(options.afterTurnId === undefined
             ? {}
             : { afterTurnId: options.afterTurnId }),
+          latest: options.latest === true,
           limit,
         })
       ).map((turn) => ({ ...turn, startedAt: null }));
@@ -411,7 +412,9 @@ export class CoreBridge {
       options.afterTurnId,
       "afterTurnId",
     );
-    return turns.slice(start, start + limit);
+    return options.latest === true
+      ? turns.slice(Math.max(start, turns.length - limit))
+      : turns.slice(start, start + limit);
   }
 
   async messages(

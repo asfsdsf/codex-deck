@@ -33,7 +33,7 @@ const CSS = `
 .tn-meta { font-size: 12px; color: var(--deck-fg-muted); }
 .tn-text { white-space: pre-wrap; }
 .tn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.tn button, .tn input {
+.tn button, .tn input, .tn select {
   min-height: 36px;
   border: 1px solid var(--deck-border);
   border-radius: var(--deck-radius);
@@ -53,6 +53,7 @@ const CSS = `
   color: var(--deck-accent-fg);
 }
 .tn input { width: 6rem; padding: 6px 8px; background: var(--deck-bg); }
+.tn select { max-width: 100%; background: var(--deck-bg); padding: 0 8px; }
 .tn :focus-visible { outline: 2px solid var(--deck-accent); outline-offset: 1px; }
 `;
 
@@ -169,7 +170,7 @@ function mountPane(ctx, el, props) {
   };
 }
 
-/** The settings page: how many notes to keep per session. */
+/** The note limit and an explicit opt-in to automatic summaries. */
 function mountSettings(ctx, el, props) {
   const root = frame(el);
   let latest = props;
@@ -186,24 +187,60 @@ function mountSettings(ctx, el, props) {
   input.inputMode = "numeric";
   input.disabled = true;
   field.append(input);
+  const summaries = document.createElement("label");
+  summaries.className = "tn-row";
+  const home = document.createElement("select");
+  home.disabled = true;
+  home.add(new Option("Off", ""));
+  summaries.append("Automatic summaries", home);
   const save = document.createElement("button");
   save.type = "button";
+  save.disabled = true;
   save.className = "tn-primary";
   save.textContent = "Save";
   const status = line("Loading…");
-  root.append(field, save, status);
+  root.append(
+    field,
+    summaries,
+    line(
+      "When enabled, Turn notes sends up to 4,000 characters of each completed reply in opted-in sessions to this destination. Summaries have their own session history.",
+    ),
+    save,
+    status,
+  );
 
   // Unsaved edits make Codex Deck ask before the page is left.
-  input.addEventListener("input", () =>
-    latest.setDirty(saved !== null && input.value !== String(saved)),
-  );
+  const dirty = () =>
+    saved !== null &&
+    (input.value !== String(saved.limit) ||
+      home.value !== (saved.summaryHomeId ?? ""));
+  input.addEventListener("input", () => latest.setDirty(dirty()));
+  home.addEventListener("change", () => latest.setDirty(dirty()));
+  const display = (settings) => {
+    saved = settings;
+    input.value = String(settings.limit);
+    if (
+      settings.summaryHomeId &&
+      !Array.from(home.options).some(
+        (item) => item.value === settings.summaryHomeId,
+      )
+    )
+      home.add(new Option("Unavailable destination", settings.summaryHomeId));
+    home.value = settings.summaryHomeId ?? "";
+    input.disabled = home.disabled = save.disabled = false;
+  };
+  const stop = ctx.events.onPush("settings", (settings) => {
+    if (saved && !dirty()) display(settings);
+  });
   save.addEventListener("click", async () => {
     save.disabled = true;
     try {
-      const result = await ctx.server.call("saveSettings", {
-        limit: Number(input.value),
-      });
-      saved = result.limit;
+      display(
+        await ctx.server.call("saveSettings", {
+          limit: Number(input.value),
+          summaryHomeId: home.value || null,
+        }),
+      );
       latest.setDirty(false);
       status.textContent = "Saved.";
     } catch (error) {
@@ -212,11 +249,15 @@ function mountSettings(ctx, el, props) {
       save.disabled = false;
     }
   });
-  ctx.server.call("getSettings").then(
-    (settings) => {
-      saved = settings.limit;
-      input.value = String(saved);
-      input.disabled = false;
+  Promise.all([
+    ctx.server.call("getSettings"),
+    ctx.services.call("ai", "homes").catch(() => []),
+  ]).then(
+    ([settings, homes]) => {
+      for (const item of homes)
+        if (item.available)
+          home.add(new Option(item.label + " (" + item.kind + ")", item.id));
+      display(settings);
       status.textContent = "";
     },
     (error) => {
@@ -229,6 +270,7 @@ function mountSettings(ctx, el, props) {
       latest = next;
     },
     dispose() {
+      stop();
       el.replaceChildren();
     },
   };
@@ -244,7 +286,26 @@ export default {
     // The app's default tip: phase, reason and the "Clear notes" action.
     ctx.session.tip();
 
+    // Route configuration proposals to this plugin's own settings service.
+    const ai = {
+      preset:
+        "Help with Turn notes. Its session toggle records an excerpt after each turn. Settings controls the number kept per session and optional AI summaries. Only the user can enable summaries in Settings.",
+      suggestions: ["Keep the last 30 notes", "How do I enable summaries?"],
+      actions: [
+        {
+          id: "configure",
+          label: "Save note limit",
+          description:
+            'Set the number of notes to keep per session, an integer from 1 to 200. Use args {"limit":30}.',
+          async run({ limit }) {
+            const saved = await ctx.server.call("saveSettings", { limit });
+            return "Keeping up to " + saved.limit + " notes per session.";
+          },
+        },
+      ],
+    };
     ctx.panes.register("right", {
+      ai,
       id: PANE_ID,
       title: "Turn notes",
       description: "Notes of this session's finished turns",
@@ -256,6 +317,7 @@ export default {
     });
 
     ctx.settings.register({
+      ai: { ...ai, scope: "home" },
       title: "Turn notes",
       description: "How many notes Turn notes keeps per session.",
       isolation: "shadow",

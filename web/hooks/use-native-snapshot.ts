@@ -6,6 +6,7 @@ export function useNativeSnapshot<T>(
   scope: NativeScope,
   threadId: string | null,
   load: () => Promise<T>,
+  embeddedHomeId?: string,
 ) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState("");
@@ -30,8 +31,15 @@ export function useNativeSnapshot<T>(
       if (!document.hidden) refresh();
     };
     document.addEventListener("visibilitychange", visible);
-    return () => document.removeEventListener("visibilitychange", visible);
-  }, [refresh]);
+    // Runtime events cover the main workspace. A floating session may be
+    // served by another home, including after a workspace switch.
+    const timer =
+      embeddedHomeId && threadId ? setInterval(visible, 3000) : undefined;
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [refresh, embeddedHomeId, threadId]);
   useEffect(() => {
     let active = true;
     setLoading(true);

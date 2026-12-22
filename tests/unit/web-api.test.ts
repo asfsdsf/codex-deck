@@ -28,10 +28,14 @@ import {
   deleteSession,
   deleteTerminal,
   editConversationMessage,
+  addCodexThreadQueueMessage,
   fetchCodexModels,
   fixDanglingSession,
   forkCodexThread,
   getCodexConfigDefaults,
+  getCodexPermissions,
+  previewCodexPermissions,
+  setCodexPermissions,
   getCodexDeckConfig,
   preloadCodexDeckConfig,
   getCodexDeckUpdateOutput,
@@ -42,6 +46,9 @@ import {
   getCodexThreadGoal,
   getCodexThreadSummaries,
   getConversation,
+  getGeneratedImage,
+  readCodexMcpAppResource,
+  callCodexMcpAppTool,
   getSessionContext,
   getSessionDiff,
   getSessionExists,
@@ -103,6 +110,10 @@ import {
   validateWorkflow,
 } from "../../web/api";
 import { RemoteClient } from "../../web/remote-client";
+import {
+  getActiveCodexHomeId,
+  setActiveCodexHomeId,
+} from "../../web/codex-home-scope";
 import { remoteClient } from "../../web/transport";
 import { responseItemMessageLine } from "./test-utils";
 
@@ -262,6 +273,7 @@ function mockRemoteConversationRequests(
     done: boolean;
     historyStartSequence?: number;
   }>,
+  paths?: string[],
 ): () => void {
   const originalIsConnected = RemoteClient.prototype.isConnected;
   const originalRequestJson = RemoteClient.prototype.requestJson;
@@ -271,6 +283,7 @@ function mockRemoteConversationRequests(
   RemoteClient.prototype.requestJson = async function <T>(
     path: string,
   ): Promise<T> {
+    paths?.push(path);
     assert.ok(
       path.startsWith("/api/conversation/remote-session/messages") ||
         path.startsWith("/api/conversation/remote-session/updates?"),
@@ -2545,6 +2558,171 @@ test("local workflow list updates wake the selected workflow detail subscription
   }
 });
 
+test("assistant controls, file lookups and Stop stay on their destination while the main composer uses another home", async () => {
+  const active = getActiveCodexHomeId();
+  const originalFetch = globalThis.fetch;
+  const paths: string[] = [];
+  setActiveCodexHomeId("background");
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input), "http://codex-deck.test");
+    paths.push(url.pathname + url.search);
+    return jsonResponse({
+      models: [{ id: url.searchParams.get("codexHome") }],
+    });
+  };
+  try {
+    assert.deepEqual(await listCodexModels(), [{ id: "background" }]);
+    assert.deepEqual(await listCodexModels("main"), [{ id: "main" }]);
+    assert.deepEqual(await listCodexModels(), [{ id: "background" }]);
+    await listCodexCollaborationModes("main");
+    await getCodexConfigDefaults("main");
+    await fetchCodexModels("/repo", "main");
+    await previewCodexPermissions("main", "/repo");
+    await getCodexPermissions("thread", { homeId: "main", resume: false });
+    await setCodexPermissions("thread", { profileId: ":read-only" }, "main");
+    await getSessionSkills("thread", "main");
+    await searchSessionFiles("thread", "file", 40, "main");
+    await getSessionContext("thread", "main");
+    await interruptCodexThread("thread", "main");
+    await listCodexApprovalRequests("thread", "main");
+    await respondCodexApprovalRequest(
+      "thread",
+      "approval",
+      { decisionId: "accept" },
+      "main",
+    );
+    await listCodexUserInputRequests("thread", "main");
+    await respondCodexUserInputRequest(
+      "thread",
+      "request",
+      { answers: { q: { answers: ["yes"] } } },
+      "main",
+    );
+    await editConversationMessage(
+      "thread",
+      "message",
+      "before",
+      "after",
+      "main",
+    );
+    await sendCodexMessage(
+      "thread",
+      { text: "question", steerActiveTurn: true },
+      "main",
+    );
+    await addCodexThreadQueueMessage(
+      "thread",
+      [{ type: "text", text: "queued" }],
+      "id",
+      "main",
+    );
+    assert.deepEqual(paths, [
+      "/api/codex/models?codexHome=background",
+      "/api/codex/models?codexHome=main",
+      "/api/codex/collaboration-modes?codexHome=main",
+      "/api/codex/defaults?codexHome=main",
+      "/api/codex/models/fetch?codexHome=main",
+      "/api/codex/permissions?cwd=%2Frepo&codexHome=main",
+      "/api/codex/threads/thread/permissions?resume=0&codexHome=main",
+      "/api/codex/threads/thread/permissions?codexHome=main",
+      "/api/sessions/thread/skills?codexHome=main",
+      "/api/sessions/thread/file-search?query=file&limit=40&codexHome=main",
+      "/api/sessions/thread/context?codexHome=main",
+      "/api/codex/threads/thread/interrupt?codexHome=main",
+      "/api/codex/threads/thread/requests/approvals?codexHome=main",
+      "/api/codex/threads/thread/requests/approvals/approval/respond?codexHome=main",
+      "/api/codex/threads/thread/requests/user-input?codexHome=main",
+      "/api/codex/threads/thread/requests/user-input/request/respond?codexHome=main",
+      "/api/conversation/thread/messages/message?codexHome=main",
+      "/api/codex/threads/thread/messages?codexHome=main",
+      "/api/codex/threads/thread/queue?codexHome=main",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    setActiveCodexHomeId(active);
+  }
+});
+
+test("copying answers and loading images or widgets follow the embedded conversation's home", async () => {
+  const active = getActiveCodexHomeId();
+  const originalFetch = globalThis.fetch;
+  const paths: string[] = [];
+  setActiveCodexHomeId("background");
+  globalThis.fetch = async (input) => {
+    paths.push(String(input));
+    return jsonResponse({});
+  };
+  try {
+    const app = { threadId: "thread", callId: "call" };
+    await getConversation("thread", "work");
+    await getGeneratedImage("thread", "img", "main");
+    await readCodexMcpAppResource(app, "work");
+    await callCodexMcpAppTool(
+      { ...app, tool: "details", arguments: {} },
+      "work",
+    );
+    await getConversation("other");
+    assert.deepEqual(paths, [
+      "/api/conversation/thread?codexHome=work",
+      "/api/sessions/thread/generated-image/img?codexHome=main",
+      "/api/codex/mcp-apps/resource?codexHome=work",
+      "/api/codex/mcp-apps/tool-call?codexHome=work",
+      "/api/conversation/other?codexHome=background",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    setActiveCodexHomeId(active);
+  }
+});
+
+test("embedded conversation loads, streams and reloads the requested home independently of the page", async () => {
+  const restore = installMockEventSource();
+  const originalFetch = globalThis.fetch;
+  const active = getActiveCodexHomeId();
+  const paths: string[] = [];
+  setActiveCodexHomeId("work");
+  globalThis.fetch = async (input) => {
+    paths.push(String(input));
+    return jsonResponse({
+      messages: [],
+      historyStartSequence: 0,
+      nextOffset: 1,
+      done: true,
+      totalMessages: 0,
+      fileId: "f",
+    });
+  };
+  const stop = subscribeConversationStream(
+    "a/b",
+    { onMessages: () => {} },
+    { homeId: "main" },
+  );
+  try {
+    await flushAsyncWork();
+    setActiveCodexHomeId("extra");
+    MockEventSource.instances[0]!.emit("reset", {});
+    await flushAsyncWork();
+    assert.equal(paths.length, 2);
+    assert.equal(MockEventSource.instances.length, 2);
+    for (const path of [
+      ...paths,
+      ...MockEventSource.instances.map((source) => source.url),
+    ]) {
+      const url = new URL(path, "http://codex-deck.test");
+      assert.deepEqual(url.searchParams.getAll("codexHome"), ["main"]);
+      assert.match(
+        url.pathname,
+        /^\/api\/conversation\/a%2Fb\/(messages|stream)$/,
+      );
+    }
+  } finally {
+    stop();
+    globalThis.fetch = originalFetch;
+    setActiveCodexHomeId(active);
+    restore();
+  }
+});
+
 test("subscribeConversationStream bootstraps local windows and reloads them after a reset", async () => {
   const restoreEventSource = installMockEventSource();
   const originalFetch = globalThis.fetch;
@@ -2728,6 +2906,41 @@ test("subscribeConversationStream tags bootstrap and incremental batches", async
     unsubscribe();
   } finally {
     restoreRemoteClient();
+    restoreTimers();
+  }
+});
+
+test("an embedded remote reader keeps the same home for bootstrap, backfill and live polling", async () => {
+  const timers = new ManualTimerController();
+  const restoreTimers = timers.install();
+  const paths: string[] = [];
+  const restoreRemote = mockRemoteConversationRequests(
+    [
+      { messages: [], nextOffset: 12, done: true, historyStartSequence: 5 },
+      { messages: [], nextOffset: 5, done: true, historyStartSequence: 0 },
+      { messages: [], nextOffset: 15, done: true },
+    ],
+    paths,
+  );
+  const stop = subscribeConversationStream(
+    "remote-session",
+    { onMessages: () => {} },
+    { homeId: "work" },
+  );
+  try {
+    await flushAsyncWork();
+    await timers.runNext();
+    assert.deepEqual(
+      paths.map((path) => path.split("/").at(-1)),
+      [
+        "messages?codexHome=work",
+        "messages?beforeSequence=5&codexHome=work",
+        "updates?offset=12&codexHome=work",
+      ],
+    );
+  } finally {
+    stop();
+    restoreRemote();
     restoreTimers();
   }
 });
@@ -3235,34 +3448,45 @@ test("remote workflow list updates wake the selected workflow detail subscriptio
 });
 
 test("getConversation aggregates multiple remote chunks", async () => {
-  const restoreRemoteClient = mockRemoteConversationRequests([
-    {
-      messages: [
-        {
-          type: "assistant",
-          uuid: "msg-2",
-          timestamp: "2026-03-16T00:00:01.000Z",
-        } as ConversationMessage,
-      ],
-      nextOffset: 4096,
-      historyStartSequence: 2,
-      done: false,
-    },
-    {
-      messages: [
-        {
-          type: "user",
-          uuid: "msg-1",
-          timestamp: "2026-03-16T00:00:00.000Z",
-        } as ConversationMessage,
-      ],
-      nextOffset: 2048,
-      done: true,
-    },
-  ]);
+  const paths: string[] = [];
+  const restoreRemoteClient = mockRemoteConversationRequests(
+    [
+      {
+        messages: [
+          {
+            type: "assistant",
+            uuid: "msg-2",
+            timestamp: "2026-03-16T00:00:01.000Z",
+          } as ConversationMessage,
+        ],
+        nextOffset: 4096,
+        historyStartSequence: 2,
+        done: false,
+      },
+      {
+        messages: [
+          {
+            type: "user",
+            uuid: "msg-1",
+            timestamp: "2026-03-16T00:00:00.000Z",
+          } as ConversationMessage,
+        ],
+        nextOffset: 2048,
+        done: true,
+      },
+    ],
+    paths,
+  );
 
   try {
-    const messages = await getConversation("remote-session");
+    const messages = await getConversation("remote-session", "work");
+    assert.deepEqual(
+      paths.map((path) => path.split("/").at(-1)),
+      [
+        "messages?inlineMedia=1&codexHome=work",
+        "messages?inlineMedia=1&beforeSequence=2&codexHome=work",
+      ],
+    );
     assert.deepEqual(messages.map(getMessageIdentifier), ["msg-1", "msg-2"]);
   } finally {
     restoreRemoteClient();

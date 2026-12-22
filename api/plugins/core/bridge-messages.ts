@@ -246,8 +246,8 @@ function blockNotice(block: ContentBlock): string {
  */
 export function bridgeMessages(
   messages: readonly ConversationMessage[],
+  turnIds = assignTurns(messages),
 ): BridgeMessage[] {
-  const turnIds = assignTurns(messages);
   const result: BridgeMessage[] = [];
   const toolsByCall = new Map<string, BridgeMessage>();
   messages.forEach((message, index) => {
@@ -375,7 +375,7 @@ export function bridgeMessages(
 }
 
 /** Each message's turn: its own `turnId`, else the turn its user message began. */
-function assignTurns(
+export function assignTurns(
   messages: readonly ConversationMessage[],
 ): Array<string | null> {
   const turns: Array<string | null> = [];

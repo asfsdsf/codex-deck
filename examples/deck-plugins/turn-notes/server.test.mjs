@@ -92,7 +92,7 @@ test("keeps at most the configured number of notes", async (t) => {
   });
   assert.deepEqual(
     await harness.callExposed(ID, "saveSettings", { limit: 2 }),
-    { limit: 2 },
+    { limit: 2, summaryHomeId: null },
   );
 
   await harness.toggle("s", true);
@@ -129,6 +129,53 @@ test("the tip action clears the session's notes", async (t) => {
     [],
   );
   assert.equal((await harness.statuses()).s, undefined);
+});
+
+test("summaries require both opt-ins, use the selected home and fall back to excerpts", async (t) => {
+  const requests = [];
+  const ai = {
+    homes: async () => [{ id: "agent:work", available: true }],
+    async complete(input, { signal }) {
+      assert.equal(signal.aborted, false);
+      requests.push(input);
+      if (input.requestId === "t3") throw new Error("Offline");
+      return { text: "A short note." };
+    },
+  };
+  const h = await start({ services: { sessions: fakeSessions(), ai } });
+  t.after(() => h.dispose());
+  const save = (params) => h.callExposed(ID, "saveSettings", params);
+  const record = async (threadId, turnId) => {
+    h.publish("turn/completed", ended(threadId, turnId));
+    await h.flush();
+  };
+  await h.toggle("s", true);
+  await record("s", "t1");
+  await assert.rejects(save({ limit: 5, summaryHomeId: "missing" }), {
+    code: "invalid-input",
+  });
+  await save({ limit: 5, summaryHomeId: "agent:work" });
+  await save({ limit: 4 });
+  await record("another", "t1");
+  assert.equal(requests.length, 0);
+  await record("s", "t2");
+  await record("s", "t3");
+  assert.deepEqual(
+    requests.map(({ key, homeId, requestId }) => [key, homeId, requestId]),
+    [
+      ["summary/s", "agent:work", "t2"],
+      ["summary/s", "agent:work", "t3"],
+    ],
+  );
+  assert.equal(requests[0].text, JSON.stringify("Answer t2."));
+  const notes = await h.callExposed(ID, "list", { threadId: "s" });
+  assert.deepEqual(
+    notes.map((note) => note.text),
+    ["Answer t1.", "A short note.", "Answer t3."],
+  );
+  await save({ limit: 4, summaryHomeId: null });
+  await record("s", "t3");
+  assert.equal(requests.length, 2);
 });
 
 test("a process without the runner lease serves notes but records none", async (t) => {
