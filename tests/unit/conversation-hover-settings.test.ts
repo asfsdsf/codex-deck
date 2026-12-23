@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "../../api/server";
+import { addSessionMediaResolver } from "../../api/server/route-helpers";
 import {
   resolveConversationHoverSettings,
   DEFAULT_CONVERSATION_HOVER_SETTINGS,
@@ -121,5 +122,82 @@ test("remote floating tip settings use the same encrypted JSON transport", async
     assert.deepEqual(requested, ["/api/codex-deck/hover-settings"]);
   } finally {
     unsubscribe();
+  }
+});
+
+test("sessions=0 stream delivers heartbeat, plugin cursor, and hoverSettings without Codex sessions", async () => {
+  const { rootDir, cleanup } = await createTempCodexDir("sessions-zero-stream");
+  const server = createServer({ port: 0, codexDir: rootDir, open: false });
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  try {
+    const response = await server.app.request(
+      "/api/sessions/stream?sessions=0&pluginsSince=",
+    );
+    assert.equal(response.status, 200);
+    reader = response.body!.getReader();
+    const events: string[] = [];
+    let text = "";
+    const deadline = Date.now() + 5000;
+    while (
+      (!events.includes("heartbeat") ||
+        !events.includes("plugins") ||
+        !events.includes("hoverSettings")) &&
+      Date.now() < deadline
+    ) {
+      const next = await reader.read();
+      assert.equal(next.done, false);
+      text += new TextDecoder().decode(next.value);
+      let boundary: number;
+      while ((boundary = text.indexOf("\n\n")) !== -1) {
+        const frame = text.slice(0, boundary);
+        text = text.slice(boundary + 2);
+        const name = /^event: (.*)$/m.exec(frame)?.[1];
+        if (name) events.push(name);
+      }
+    }
+    assert.ok(events.includes("heartbeat"));
+    assert.ok(events.includes("plugins"));
+    assert.ok(events.includes("hoverSettings"));
+    assert.ok(!events.includes("sessions"));
+    assert.ok(!events.includes("sessionsUpdate"));
+  } finally {
+    await reader?.cancel();
+    await server.stop();
+    await cleanup();
+  }
+});
+
+test("conversation media endpoint serves external agent media as binary and JSON", async () => {
+  const { rootDir, cleanup } = await createTempCodexDir("external-media");
+  const server = createServer({ port: 0, codexDir: rootDir, open: false });
+  const payload = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const hash = "0123456789abcdef0123456789abcdef";
+  const remove = addSessionMediaResolver(async (sessionId, sequence, h) => {
+    if (sessionId === "dsh/session-1" && sequence === 2 && h === hash) {
+      return { mimeType: "image/png", bytes: payload };
+    }
+    return undefined;
+  });
+  try {
+    const binary = await server.app.request(
+      `/api/conversation/${encodeURIComponent("dsh/session-1")}/media/${hash}?sequence=2`,
+    );
+    assert.equal(binary.status, 200);
+    assert.equal(binary.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await binary.arrayBuffer()), payload);
+
+    const jsonRes = await server.app.request(
+      `/api/conversation/${encodeURIComponent("dsh/session-1")}/media/${hash}?sequence=2&format=json`,
+    );
+    assert.equal(jsonRes.status, 200);
+    const body = (await jsonRes.json()) as { dataUrl: string };
+    assert.equal(
+      body.dataUrl,
+      `data:image/png;base64,${payload.toString("base64")}`,
+    );
+  } finally {
+    remove();
+    await server.stop();
+    await cleanup();
   }
 });

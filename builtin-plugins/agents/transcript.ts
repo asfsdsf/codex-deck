@@ -11,7 +11,13 @@
  * (raised on every change), so a browser fetches only what changed, and the
  * newest messages first, as a Codex session loads.
  */
+import { createHash } from "node:crypto";
+import { isAbsolute } from "node:path";
 import { structuredPatch } from "diff";
+import {
+  conversationMediaRef,
+  isExternalMediaDataUrl,
+} from "../../api/conversation-media-refs";
 import { isVisibleConversationMessage } from "../../api/conversation-pagination";
 import type { ContentBlock, ConversationMessage } from "../../api/storage";
 import type {
@@ -34,6 +40,14 @@ const HISTORY_WINDOW_BYTES = 512 * 1024;
 const HISTORY_WINDOW_MESSAGES = 500;
 /** One watch update's size; what is left follows at once. */
 const UPDATE_BYTES = 128 * 1024;
+/** Match Codex's tool-result cap so one huge command output does not bloat RAM. */
+const TOOL_RESULT_MAX_LENGTH = 200_000;
+const RASTER_IMAGE_MIME = /^image\/(?:png|jpe?g|webp|gif|avif|bmp)$/i;
+
+/** Backing source for a large agent image served via `/api/conversation/:id/media/:hash`. */
+export type AgentMediaSource =
+  | { mimeType: string; bytes: Buffer }
+  | { mimeType: string; filePath: string };
 
 /** Messages in a row of the transcript, as a browser loads them. */
 export interface TranscriptWindow {
@@ -51,6 +65,8 @@ interface ToolState extends AcpToolCallFields {
   index: number;
   startedAt: string;
   finishedAt?: string;
+  /** True after completion payloads were dropped (already written into `messages`). */
+  released?: boolean;
 }
 
 /** Names Codex Deck's renderers treat specially, kept away from free titles. */
@@ -235,6 +251,12 @@ function contentText(content: AcpToolCallContent[] | null | undefined): string {
   return parts.join("\n");
 }
 
+function truncateToolResult(value: string): string {
+  if (value.length <= TOOL_RESULT_MAX_LENGTH) return value;
+  const omitted = value.length - TOOL_RESULT_MAX_LENGTH;
+  return `${value.slice(0, TOOL_RESULT_MAX_LENGTH)}\n... [truncated ${omitted} chars]`;
+}
+
 function resultContent(tool: ToolState, name: string): string {
   const failed = tool.status === "failed";
   let output = contentText(tool.content);
@@ -243,6 +265,7 @@ function resultContent(tool: ToolState, name: string): string {
       typeof tool.rawOutput === "string"
         ? tool.rawOutput
         : JSON.stringify(tool.rawOutput, null, 2);
+  output = truncateToolResult(output);
   if (name === "apply_patch") {
     const files = (tool.content ?? [])
       .filter((item) => item.type === "diff")
@@ -260,13 +283,6 @@ function resultContent(tool: ToolState, name: string): string {
   return output || (failed ? "Failed." : "Done.");
 }
 
-function imageBlock(block: { data: string; mimeType: string }): ContentBlock {
-  return {
-    type: "image",
-    image_url: `data:${block.mimeType};base64,${block.data}`,
-  };
-}
-
 /** One session's messages, rebuilt from scratch whenever it is reloaded. */
 export class AcpTranscript {
   readonly messages: ConversationMessage[] = [];
@@ -279,6 +295,9 @@ export class AcpTranscript {
     messageId: string | null;
   } | null = null;
   private readonly tools = new Map<string, ToolState>();
+  private readonly mediaItems = new Map<string, AgentMediaSource>();
+  /** Cached serialized size per message index, avoiding repeated JSON.stringify. */
+  private readonly sizes: number[] = [];
   private planIndex: number | null = null;
   private planCount = 0;
 
@@ -286,6 +305,60 @@ export class AcpTranscript {
     private readonly sessionId: string,
     private readonly now: () => string = () => new Date().toISOString(),
   ) {}
+
+  /** Resolve a large image previously emitted by address for this transcript. */
+  media(sequence: number, hash: string): AgentMediaSource | null {
+    return this.mediaItems.get(`${sequence}:${hash}`) ?? null;
+  }
+
+  private imageBlock(
+    sequence: number,
+    block: { data: string; mimeType: string; filePath?: string },
+  ): ContentBlock {
+    if (
+      block.filePath &&
+      isAbsolute(block.filePath) &&
+      RASTER_IMAGE_MIME.test(block.mimeType)
+    ) {
+      const hash = createHash("sha256")
+        .update(block.filePath)
+        .update("\0")
+        .update(block.mimeType)
+        .digest("hex")
+        .slice(0, 32);
+      this.mediaItems.set(`${sequence}:${hash}`, {
+        mimeType: block.mimeType,
+        filePath: block.filePath,
+      });
+      return {
+        type: "image",
+        image_url: conversationMediaRef(this.sessionId, hash, sequence),
+      };
+    }
+    const dataUrl = `data:${block.mimeType};base64,${block.data}`;
+    if (isExternalMediaDataUrl(dataUrl)) {
+      const hash = createHash("sha256")
+        .update(dataUrl)
+        .digest("hex")
+        .slice(0, 32);
+      this.mediaItems.set(`${sequence}:${hash}`, {
+        mimeType: block.mimeType,
+        bytes: Buffer.from(block.data, "base64"),
+      });
+      return {
+        type: "image",
+        image_url: conversationMediaRef(this.sessionId, hash, sequence),
+      };
+    }
+    return { type: "image", image_url: dataUrl };
+  }
+
+  private messageSize(message: ConversationMessage): number {
+    const index = (message.sequence ?? 0) - 1;
+    return index >= 0 && this.sizes[index] !== undefined
+      ? this.sizes[index]!
+      : sizeOf(message);
+  }
 
   /** Everything the agent has said about a tool call so far. */
   tool(toolCallId: string): AcpToolCallFields | undefined {
@@ -337,7 +410,7 @@ export class AcpTranscript {
     let bytes = 0;
     let end = 0;
     while (end < changed.length) {
-      const size = sizeOf(changed[end]!);
+      const size = this.messageSize(changed[end]!);
       if (end > 0 && bytes + size > UPDATE_BYTES) break;
       bytes += size;
       end += 1;
@@ -392,7 +465,7 @@ export class AcpTranscript {
     let bytes = 0;
     let first = end;
     while (first > start) {
-      const size = sizeOf(this.messages[first - 1]!);
+      const size = this.sizes[first - 1] ?? sizeOf(this.messages[first - 1]!);
       if (first < end && bytes + size > budget) break;
       bytes += size;
       first -= 1;
@@ -440,12 +513,13 @@ export class AcpTranscript {
   /** The prompt Codex Deck sent; agents do not echo it while a turn runs. */
   addUserPrompt(
     text: string,
-    images: { data: string; mimeType: string }[] = [],
+    images: { data: string; mimeType: string; filePath?: string }[] = [],
   ): void {
     this.closeText();
+    const sequence = this.messages.length + 1;
     const content: ContentBlock[] = [];
     if (text) content.push({ type: "text", text });
-    for (const image of images) content.push(imageBlock(image));
+    for (const image of images) content.push(this.imageBlock(sequence, image));
     this.put(null, {
       type: "user",
       timestamp: this.now(),
@@ -498,7 +572,7 @@ export class AcpTranscript {
     const messageNumber =
       this.messages[position]?.messageNumber ??
       (isVisibleConversationMessage(message) ? ++this.visibleCount : undefined);
-    this.messages[position] = {
+    const stored: ConversationMessage = {
       ...message,
       sessionId: this.sessionId,
       uuid: `acp:${position + 1}`,
@@ -506,6 +580,8 @@ export class AcpTranscript {
       revision: this.revision,
       messageNumber,
     };
+    this.messages[position] = stored;
+    this.sizes[position] = sizeOf(stored);
     return position;
   }
 
@@ -558,7 +634,7 @@ export class AcpTranscript {
         };
       else content.push({ type: textType, text: addition });
     } else if (block.type === "image" && kind !== "reasoning") {
-      content.push(imageBlock(block));
+      content.push(this.imageBlock(index + 1, block));
     } else {
       return false;
     }
@@ -616,7 +692,30 @@ export class AcpTranscript {
   }
 
   private putTool(tool: ToolState): void {
-    const { name, input } = toolNameAndInput(tool);
+    const previousBlocks =
+      tool.released && tool.index >= 0
+        ? ((this.messages[tool.index]?.message?.content as
+            | ContentBlock[]
+            | undefined) ?? [])
+        : [];
+    const previousUse = previousBlocks.find(
+      (block) => block.type === "tool_use",
+    );
+    const previousResult = previousBlocks.find(
+      (block) => block.type === "tool_result",
+    );
+    const hasNewInput =
+      !tool.released ||
+      tool.rawInput !== undefined ||
+      tool.content !== undefined ||
+      tool.locations !== undefined;
+    const { name, input } =
+      hasNewInput || !previousUse || !previousUse.name
+        ? toolNameAndInput(tool)
+        : {
+            name: previousUse.name,
+            input: (previousUse.input as Record<string, unknown>) ?? {},
+          };
     const done = tool.status === "completed" || tool.status === "failed";
     const content: ContentBlock[] = [
       {
@@ -627,20 +726,36 @@ export class AcpTranscript {
         timestamp: tool.startedAt,
       },
     ];
-    if (done)
+    if (done) {
+      const hasNewOutput =
+        !tool.released ||
+        tool.content !== undefined ||
+        tool.rawOutput !== undefined;
       content.push({
         type: "tool_result",
         tool_use_id: tool.toolCallId,
         name,
-        content: resultContent(tool, name),
+        content:
+          hasNewOutput || typeof previousResult?.content !== "string"
+            ? resultContent(tool, name)
+            : previousResult.content,
         is_error: tool.status === "failed",
         timestamp: tool.finishedAt,
       });
+    }
     tool.index = this.put(tool.index >= 0 ? tool.index : null, {
       type: "assistant",
       timestamp: tool.startedAt,
       message: { role: "assistant", content },
     });
+    if (done) {
+      // Completed payloads are already stored in `messages[tool.index]`; drop
+      // the duplicate references from `tools` so long sessions do not double RAM.
+      tool.content = undefined;
+      tool.rawInput = undefined;
+      tool.rawOutput = undefined;
+      tool.released = true;
+    }
   }
 
   private applyPlan(entries: AcpPlanEntry[]): boolean {

@@ -21,6 +21,10 @@ import {
 import { AGENT_CATALOG, catalogEntry } from "./catalog";
 
 export const AGENTS_PLUGIN_ID = "codex-deck.agents";
+/** Client-visible plugin events pushed over the shared realtime stream. */
+export const AGENT_SESSION_CHANGED_EVENT = `${AGENTS_PLUGIN_ID}/session-changed`;
+export const AGENT_SESSIONS_CHANGED_EVENT = `${AGENTS_PLUGIN_ID}/sessions-changed`;
+export const AGENT_STATUS_CHANGED_EVENT = `${AGENTS_PLUGIN_ID}/status-changed`;
 /** The type of an agent home whose command the user gives. */
 export const CUSTOM_AGENT_TYPE = "custom";
 
@@ -247,6 +251,22 @@ export interface AgentCommand {
 /** An ACP permission request shaped as a Codex approval card. */
 export type AgentPermissionRequest = CodexApprovalRequest;
 
+/** Push payload announcing that an open agent session changed or closed. */
+export interface AgentSessionChangedEvent {
+  key: string;
+  agentId: string;
+  epoch: string;
+  version: number;
+  revision: number;
+  closed?: boolean;
+}
+
+/** Push payload announcing that an agent home's open-session list changed. */
+export interface AgentSessionsChangedEvent {
+  agentId: string;
+  revision: number;
+}
+
 /** One open session as a browser sees it. */
 export interface AgentSessionView {
   key: string;
@@ -265,6 +285,8 @@ export interface AgentSessionView {
    * `watch` then answers at once.
    */
   revision: number;
+  /** True when `watch` cut the message batch to size and more changes remain. */
+  hasMore?: boolean;
   /** Raised on any change (messages, status, requests, options). */
   version: number;
   /**
@@ -365,6 +387,12 @@ export interface AgentsServerService {
    * (`<n>:`) as Codex's readers of a transcript expect; undefined otherwise.
    */
   sessionMessages(key: string): Promise<ConversationMessage[] | undefined>;
+  /** Resolve a large media item emitted by address for an open agent session. */
+  sessionMedia(
+    key: string,
+    sequence: number,
+    hash: string,
+  ): Promise<{ mimeType: string; bytes: Buffer } | undefined>;
   /** Sessions of an agent home this process knows (open or listed). */
   knownSessions(agentId: string): Promise<AgentSessionSummary[]>;
   /** An open or listed session's folder and whether a turn runs. */

@@ -209,8 +209,7 @@ import {
   SessionSearchBar,
   ThemeToggleButton,
 } from "../components/session-header";
-import { useEventSource } from "../hooks/use-event-source";
-import { createPollingSubscription } from "../transport/shared";
+import { subscribeOriginsChanged } from "../transport";
 import { CodexComposerCard } from "../components/codex-composer-card";
 import type { ComposerCardHandle } from "../components/composer-card";
 import CenteredConfirmDialog from "../components/centered-confirm-dialog";
@@ -2335,17 +2334,29 @@ export default function CodexDeckApp() {
     connectionReady &&
     isPageVisible &&
     (showConfigModal || isNonCodexOriginId(selectedCodexHomeId));
-  useEventSource("/api/codex-homes/providers/stream", {
-    enabled: watchOrigins && !remoteConnected,
-    events: [
-      { eventName: "change", onMessage: refreshOrigins },
-      { eventName: "heartbeat", onMessage: () => {} },
-    ],
-  });
+  const originsWasHiddenRef = useRef(false);
   useEffect(() => {
-    if (watchOrigins && remoteConnected)
-      return createPollingSubscription(refreshOrigins, 3000);
-  }, [watchOrigins, remoteConnected, refreshOrigins, configScopeKey]);
+    if (!isPageVisible) {
+      originsWasHiddenRef.current = true;
+      return;
+    }
+    if (!watchOrigins) return;
+    // Catch changes missed while the tab was hidden or before opening settings;
+    // initial home loading already fetches the catalog right below.
+    if (originsWasHiddenRef.current || showConfigModal) {
+      originsWasHiddenRef.current = false;
+      void refreshOrigins();
+    }
+    return subscribeOriginsChanged(() => {
+      void refreshOrigins();
+    });
+  }, [
+    watchOrigins,
+    isPageVisible,
+    showConfigModal,
+    refreshOrigins,
+    configScopeKey,
+  ]);
 
   useEffect(() => {
     if (!connectionReady) {

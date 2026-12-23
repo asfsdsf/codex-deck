@@ -149,6 +149,10 @@ export function subscribePluginEvents(
   return getTransport().subscribePluginEvents(options);
 }
 
+export function subscribeOriginsChanged(onChange: () => void): () => void {
+  return getTransport().subscribeOriginsChanged(onChange);
+}
+
 /** Whether requests currently go through the remote relay. */
 export function getTransportConnection(): "local" | "remote" {
   return remoteClient.isConnected() ? "remote" : "local";

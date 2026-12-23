@@ -31,6 +31,7 @@ import {
   addCodexHomeToApiUrl,
   apiCodexHomeId,
   getActiveCodexHomeId,
+  isNonCodexOriginId,
 } from "../codex-home-scope";
 
 import {
@@ -70,6 +71,7 @@ const SHARED_STREAM_EVENTS = [
   "skillsChanged",
   "diffGuides",
   "hoverSettings",
+  "originsChanged",
   "codexAppServerEvent",
   "terminals",
   "workflows",
@@ -205,6 +207,7 @@ export function createLocalTransport(): WebTransport {
   const workflowDetailWakeListeners = new Map<string, Set<() => void>>();
   const sessionsStreamSubscribers = new Set<SessionsStreamHandlers>();
   const hoverSettingsSubscribers = new Set<ConversationHoverSettingsHandlers>();
+  const originsChangedSubscribers = new Set<() => void>();
   let lastHoverSettings: ConversationHoverSettings | null = null;
   const terminalsStreamSubscribers = new Set<TerminalsStreamHandlers>();
   const conversationAppServerSubscribers = new Map<
@@ -221,6 +224,7 @@ export function createLocalTransport(): WebTransport {
   let unsubscribeSharedRealtimeStream: (() => void) | null = null;
   let sharedRealtimeUrl: string | null = null;
   let sharedRealtimeHomeId: string | null = null;
+  let sharedRealtimeLite = false;
   // Where the current connection's plugin events are: the cursor it opened
   // with ("" for the server's position), then the cursor of its latest batch.
   let sharedRealtimePluginSince: string | null = null;
@@ -247,10 +251,23 @@ export function createLocalTransport(): WebTransport {
   const hasSharedRealtimeSubscribers = () =>
     sessionsStreamSubscribers.size > 0 ||
     hoverSettingsSubscribers.size > 0 ||
+    originsChangedSubscribers.size > 0 ||
     terminalsStreamSubscribers.size > 0 ||
     conversationAppServerSubscribers.size > 0 ||
     workflowsStreamSubscribers.size > 0 ||
     pluginEventsSubscribers.size > 0;
+
+  /**
+   * Non-Codex origins (agents and chat providers) only need heartbeats,
+   * plugin events, hover settings and origin changes — skipping the full
+   * Codex session list avoids streaming and retaining thousands of sessions.
+   */
+  const wantsLiteSharedStream = () =>
+    isNonCodexOriginId(getActiveCodexHomeId()) &&
+    sessionsStreamSubscribers.size === 0 &&
+    terminalsStreamSubscribers.size === 0 &&
+    workflowsStreamSubscribers.size === 0 &&
+    conversationAppServerSubscribers.size === 0;
 
   const cancelIdleClose = () => {
     if (idleCloseTimer === null) return;
@@ -275,6 +292,7 @@ export function createLocalTransport(): WebTransport {
       unsubscribeSharedRealtimeStream = null;
       sharedRealtimeUrl = null;
       sharedRealtimeHomeId = null;
+      sharedRealtimeLite = false;
       sharedRealtimePluginSince = null;
       sessionsSnapshot = null;
       terminalsSnapshot = null;
@@ -285,21 +303,25 @@ export function createLocalTransport(): WebTransport {
   const ensureSharedRealtimeStream = (reconnect = false): boolean => {
     cancelIdleClose();
     const url = addCodexHomeToApiUrl("/api/sessions/stream");
+    const lite = wantsLiteSharedStream();
     if (
       unsubscribeSharedRealtimeStream &&
       sharedRealtimeUrl === url &&
+      sharedRealtimeLite === lite &&
       !reconnect
     ) {
       return true;
     }
     unsubscribeSharedRealtimeStream?.();
     sharedRealtimeUrl = url;
+    sharedRealtimeLite = lite;
     sessionsSnapshot = null;
     terminalsSnapshot = null;
     // The home the stream's URL serves: agent and chat pages get the main
     // home's stream, so the main home's plugin events.
     const homeId = apiCodexHomeId();
     sharedRealtimeHomeId = homeId;
+    let disconnected = false;
 
     // Keep a single local EventSource for global realtime state so two visible
     // pages do not exhaust the browser's per-origin connection budget.
@@ -315,9 +337,22 @@ export function createLocalTransport(): WebTransport {
         sharedRealtimePluginSince = since;
         const parsed = new URL(url, "http://codex-deck.local");
         parsed.searchParams.set(PLUGIN_SSE_SINCE_PARAM, since);
+        if (lite) parsed.searchParams.set("sessions", "0");
         return `${parsed.pathname}${parsed.search}`;
       },
+      onOpen: () => {
+        if (!disconnected) return;
+        disconnected = false;
+        for (const subscriber of [...originsChangedSubscribers]) {
+          subscriber();
+        }
+      },
       configure: (eventSource) => {
+        eventSource.addEventListener("originsChanged", () => {
+          for (const subscriber of [...originsChangedSubscribers]) {
+            subscriber();
+          }
+        });
         eventSource.addEventListener(PLUGIN_SSE_EVENT, (event) => {
           const batch = parsePluginEventsBatch(event.data);
           if (!batch) return;
@@ -422,6 +457,7 @@ export function createLocalTransport(): WebTransport {
         });
       },
       onDisconnect: () => {
+        disconnected = true;
         for (const subscriber of sessionsStreamSubscribers) {
           subscriber.onError?.();
         }
@@ -494,6 +530,14 @@ export function createLocalTransport(): WebTransport {
         stopSharedRealtimeStreamIfIdle();
       };
     },
+    subscribeOriginsChanged: (onChange) => {
+      originsChangedSubscribers.add(onChange);
+      ensureSharedRealtimeStream();
+      return () => {
+        originsChangedSubscribers.delete(onChange);
+        stopSharedRealtimeStreamIfIdle();
+      };
+    },
     notifyConversationMutation: () => {},
     notifyWorkflowMutation: (workflowKey?: string | null) => {
       for (const wake of workflowWakeListeners) {
@@ -523,6 +567,14 @@ export function createLocalTransport(): WebTransport {
 
       return () => {
         sessionsStreamSubscribers.delete(handlers);
+        if (
+          unsubscribeSharedRealtimeStream &&
+          hasSharedRealtimeSubscribers() &&
+          sharedRealtimeLite !== wantsLiteSharedStream()
+        ) {
+          ensureSharedRealtimeStream();
+          return;
+        }
         stopSharedRealtimeStreamIfIdle();
       };
     },

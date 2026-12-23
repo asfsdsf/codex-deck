@@ -40,6 +40,9 @@ import {
 } from "../../builtin-plugins/agents/transcript";
 import {
   AGENTS_PLUGIN_ID,
+  AGENT_SESSION_CHANGED_EVENT,
+  AGENT_SESSIONS_CHANGED_EVENT,
+  AGENT_STATUS_CHANGED_EVENT,
   MAX_AGENT_IDLE_MINUTES,
   agentLaunchSpecs,
   parseAgentsSettings,
@@ -542,6 +545,100 @@ describe("ACP transcript", () => {
     );
     transcript.endTurn("cancelled");
     assert.equal(transcript.messages.at(-1)?.type, "turn_aborted");
+  });
+
+  test("large and file-backed images use media addresses, tool results truncate, and completed tool payloads release", () => {
+    const transcript = new AcpTranscript("dsh/s1");
+    const bigBytes = Buffer.alloc(4096, 7);
+    const bigBase64 = bigBytes.toString("base64");
+    transcript.addUserPrompt("look", [
+      { data: bigBase64, mimeType: "image/png" },
+      { data: "AQIDBA==", mimeType: "image/png" },
+    ]);
+    const userBlocks = blocks(transcript.messages[0]);
+    const largeImg = userBlocks.find(
+      (block) =>
+        block.type === "image" &&
+        typeof block.image_url === "string" &&
+        block.image_url.startsWith("/api/conversation/"),
+    );
+    const smallImg = userBlocks.find(
+      (block) =>
+        block.type === "image" &&
+        block.image_url === "data:image/png;base64,AQIDBA==",
+    );
+    assert.ok(largeImg && typeof largeImg.image_url === "string");
+    assert.ok(smallImg);
+    const match = /\/media\/([0-9a-f]{32})\?sequence=(\d+)$/.exec(
+      largeImg.image_url,
+    );
+    assert.ok(match);
+    const resolved = transcript.media(Number(match[2]), match[1]!);
+    assert.ok(resolved && "bytes" in resolved);
+    assert.equal(resolved.mimeType, "image/png");
+    assert.deepEqual(resolved.bytes, bigBytes);
+
+    // File-backed history images keep only the path in memory.
+    transcript.apply({
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "image",
+        data: "",
+        mimeType: "image/jpeg",
+        filePath: "/tmp/example-attachment.jpg",
+      },
+    });
+    const fileImg = blocks(transcript.messages[1]).find(
+      (block) => block.type === "image",
+    );
+    assert.ok(fileImg && typeof fileImg.image_url === "string");
+    const fileMatch = /\/media\/([0-9a-f]{32})\?sequence=(\d+)$/.exec(
+      fileImg.image_url,
+    );
+    assert.ok(fileMatch);
+    assert.deepEqual(transcript.media(Number(fileMatch[2]), fileMatch[1]!), {
+      mimeType: "image/jpeg",
+      filePath: "/tmp/example-attachment.jpg",
+    });
+
+    // Huge tool output is truncated to 200k chars and released from `tools`.
+    transcript.apply({
+      sessionUpdate: "tool_call",
+      toolCallId: "huge-1",
+      title: "bash",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { command: "cat huge.log" },
+    });
+    transcript.apply({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "huge-1",
+      status: "completed",
+      rawOutput: "z".repeat(250_000),
+    });
+    const toolMsg = transcript.messages[2];
+    const toolResult = blocks(toolMsg).find(
+      (block) => block.type === "tool_result",
+    );
+    assert.equal(typeof toolResult?.content, "string");
+    assert.match(
+      toolResult!.content as string,
+      /\.\.\. \[truncated 50000 chars\]$/,
+    );
+    assert.equal(transcript.tool("huge-1")?.rawOutput, undefined);
+    assert.equal(transcript.tool("huge-1")?.rawInput, undefined);
+    assert.equal(transcript.tool("huge-1")?.content, undefined);
+
+    // A later metadata-only update preserves the rendered tool input and output.
+    transcript.apply({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "huge-1",
+      status: "completed",
+    });
+    const refreshedResult = blocks(transcript.messages[2]).find(
+      (block) => block.type === "tool_result",
+    );
+    assert.equal(refreshedResult?.content, toolResult?.content);
   });
 });
 
@@ -1230,6 +1327,7 @@ describe("Agents runtime with a mock ACP agent", () => {
     assert.equal(update.reset, false);
     assert.ok(update.messages.length > 0 && update.messages.length < 250);
     assert.ok(update.revision < opened.revision);
+    assert.equal(update.hasMore, true);
   });
 
   test("an agent that can only resume says why history is missing", async () => {
@@ -2247,6 +2345,114 @@ describe("composer controls", () => {
     assert.equal(list[1]?.supportsInlineArgs, true);
     assert.ok(agent.has("/status") && !agent.has("/copy"));
   });
+});
+
+test("pushes client-visible session, list, and status events and resolves sessionMedia", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "codex-deck-agents-push-"));
+  const home = join(root, "home");
+  const project = join(root, "project");
+  mkdirSync(home);
+  mkdirSync(project);
+  const harness = await createTestHarness(
+    { apply() {} },
+    {
+      id: "agents-push-observer",
+      plugins: [
+        {
+          id: AGENTS_PLUGIN_ID,
+          definition: agentsServer({ agentsDir: join(root, "agents") }),
+        },
+      ],
+    },
+  );
+  t.after(async () => {
+    await harness.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await harness.callExposed(AGENTS_PLUGIN_ID, "saveSettings", {
+    settings: {
+      homes: [
+        {
+          id: "mock",
+          label: "Mock",
+          type: "custom",
+          command: process.execPath,
+          args: [MOCK_AGENT],
+          homeEnv: "MOCK_ACP_HOME",
+          path: home,
+        },
+      ],
+    },
+  });
+  const beforeCursor = harness.host.bus.cursor();
+  const created = (await harness.callExposed(AGENTS_PLUGIN_ID, "newSession", {
+    agentId: "mock",
+    cwd: project,
+  })) as AgentSessionView;
+  const bigBytes = Buffer.alloc(4096, 9);
+  await harness.callExposed(AGENTS_PLUGIN_ID, "prompt", {
+    key: created.key,
+    text: "hello with image",
+    images: [{ data: bigBytes.toString("base64"), mimeType: "image/png" }],
+  });
+  // Wait briefly for the turn to settle and push events to flush.
+  const deadline = Date.now() + 5000;
+  let names = new Set<string>();
+  while (Date.now() < deadline) {
+    const recent = harness.host.bus.recent({
+      after: beforeCursor,
+      clientOnly: true,
+    });
+    names = new Set(recent.events.map((event) => event.name));
+    if (
+      names.has(AGENT_STATUS_CHANGED_EVENT) &&
+      names.has(AGENT_SESSIONS_CHANGED_EVENT) &&
+      names.has(AGENT_SESSION_CHANGED_EVENT)
+    )
+      break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  assert.ok(names.has(AGENT_STATUS_CHANGED_EVENT));
+  assert.ok(names.has(AGENT_SESSIONS_CHANGED_EVENT));
+  assert.ok(names.has(AGENT_SESSION_CHANGED_EVENT));
+
+  const watched = (await harness.callExposed(AGENTS_PLUGIN_ID, "watch", {
+    key: created.key,
+    epoch: created.epoch,
+    revision: -1,
+    version: -1,
+    waitMs: 0,
+  })) as AgentSessionView;
+  const imgBlock = watched.messages
+    .flatMap((msg) => blocks(msg))
+    .find(
+      (block) =>
+        block.type === "image" &&
+        typeof block.image_url === "string" &&
+        block.image_url.startsWith("/api/conversation/"),
+    );
+  assert.ok(imgBlock && typeof imgBlock.image_url === "string");
+  const match = /\/media\/([0-9a-f]{32})\?sequence=(\d+)$/.exec(
+    imgBlock.image_url,
+  );
+  assert.ok(match);
+  const service = harness.host.services.resolve(AGENTS_PLUGIN_ID, {
+    kind: "plugin",
+    pluginId: "codex-deck.host",
+  }) as {
+    sessionMedia: (
+      key: string,
+      sequence: number,
+      hash: string,
+    ) => Promise<{ mimeType: string; bytes: Buffer } | undefined>;
+  };
+  const media = await service.sessionMedia(
+    created.key,
+    Number(match[2]),
+    match[1]!,
+  );
+  assert.equal(media?.mimeType, "image/png");
+  assert.deepEqual(media?.bytes, bigBytes);
 });
 
 test("an untitled session is not named by injected context", () => {

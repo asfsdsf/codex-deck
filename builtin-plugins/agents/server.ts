@@ -12,6 +12,9 @@ import type { MainProxySource } from "../server";
 import type { CodexHomeDescriptor } from "../../api/storage";
 import {
   AGENTS_PLUGIN_ID,
+  AGENT_SESSION_CHANGED_EVENT,
+  AGENT_SESSIONS_CHANGED_EVENT,
+  AGENT_STATUS_CHANGED_EVENT,
   agentOriginId,
   parseAgentsSettings,
   parseSessionKey,
@@ -156,6 +159,21 @@ export function agentsServer(
           ctx.emit(`${AGENTS_PLUGIN_ID}/turn-ended`, event as unknown as Json, {
             threadId: event.key,
           }),
+        // Push lightweight change notifications to local browsers over the
+        // shared SSE stream so they do not hold HTTP/1.1 long-poll slots.
+        onSessionChanged: (event) =>
+          ctx.emit(AGENT_SESSION_CHANGED_EVENT, event as unknown as Json, {
+            client: true,
+            threadId: event.key,
+          }),
+        onSessionsChanged: (event) =>
+          ctx.emit(AGENT_SESSIONS_CHANGED_EVENT, event as unknown as Json, {
+            client: true,
+          }),
+        onRunStatusChanged: (status) =>
+          ctx.emit(AGENT_STATUS_CHANGED_EVENT, status as unknown as Json, {
+            client: true,
+          }),
       });
       // A sign-in is an expected state: answered as data so every transport
       // keeps it apart from failures.
@@ -219,6 +237,11 @@ export function agentsServer(
         async sessionMessages(key: string) {
           return typeof key === "string"
             ? runtime.sessionMessages(key)
+            : undefined;
+        },
+        async sessionMedia(key: string, sequence: number, hash: string) {
+          return typeof key === "string"
+            ? runtime.sessionMedia(key, sequence, hash)
             : undefined;
         },
         async knownSessions(agentId: string) {

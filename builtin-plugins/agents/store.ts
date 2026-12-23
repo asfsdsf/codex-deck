@@ -2,12 +2,20 @@ import type { ConversationMessage } from "../../api/storage";
 import { MAIN_CODEX_HOME_ID } from "../../web/codex-home-scope";
 import { createPluginApi } from "../../web/deck-plugins-api";
 import {
+  getTransportConnection,
+  subscribePluginEvents,
+} from "../../web/transport";
+import {
   AGENTS_PLUGIN_ID,
+  AGENT_SESSION_CHANGED_EVENT,
+  AGENT_SESSIONS_CHANGED_EVENT,
   sessionKey,
   type AgentConnectionInfo,
   type AgentDescriptor,
   type AgentHistoryResult,
   type AgentRunStatus,
+  type AgentSessionChangedEvent,
+  type AgentSessionsChangedEvent,
   type AgentSessionList,
   type AgentSessionResult,
   type AgentSessionSummary,
@@ -19,6 +27,7 @@ import {
 } from "./types";
 
 const WATCH_WAIT_MS = 15_000;
+const LOCAL_FALLBACK_SYNC_MS = 30_000;
 // Pages of the agent's session list loaded on their own, so the list holds
 // every session as Codex's does (100 sessions a page for most agents).
 const MAX_LIST_PAGES = 20;
@@ -97,8 +106,15 @@ export function onAgentActivity(
 }
 
 /** `connect`: start the agent home's process if it is not up. */
-function connectAgent(agentId: string): Promise<AgentConnectionInfo> {
-  const connecting = callAgents<AgentConnectionInfo>("connect", { agentId });
+function connectAgent(
+  agentId: string,
+  signal?: AbortSignal,
+): Promise<AgentConnectionInfo> {
+  const connecting = callAgents<AgentConnectionInfo>(
+    "connect",
+    { agentId },
+    signal,
+  );
   noteAgentActivity(agentId);
   return connecting;
 }
@@ -193,6 +209,18 @@ function indexOfSequence(
   return -1;
 }
 
+function isStrictlySortedPositive(
+  messages: readonly ConversationMessage[],
+): boolean {
+  let prev = 0;
+  for (let i = 0; i < messages.length; i += 1) {
+    const seq = messages[i]!.sequence ?? 0;
+    if (seq <= prev) return false;
+    prev = seq;
+  }
+  return true;
+}
+
 /**
  * Merge messages into a list in `sequence` order. A list may start past the
  * first message or miss some (earlier windows still loading); each message
@@ -203,6 +231,17 @@ export function mergeMessages(
   incoming: readonly ConversationMessage[],
 ): ConversationMessage[] {
   if (incoming.length === 0) return current as ConversationMessage[];
+  if (isStrictlySortedPositive(incoming)) {
+    if (current.length === 0) return [...incoming];
+    const firstIncoming = incoming[0]!.sequence!;
+    const lastIncoming = incoming[incoming.length - 1]!.sequence!;
+    const firstCurrent = current[0]!.sequence ?? 0;
+    const lastCurrent = current[current.length - 1]!.sequence ?? 0;
+    if (firstCurrent > 0 && lastIncoming < firstCurrent)
+      return [...incoming, ...current];
+    if (lastCurrent > 0 && firstIncoming > lastCurrent)
+      return [...current, ...incoming];
+  }
   const next = [...current];
   const added = new Map<number, ConversationMessage>();
   for (const item of incoming) {
@@ -265,10 +304,22 @@ export class AgentsStore {
   private readonly listeners = new Set<() => void>();
   private watchToken = 0;
   private watchAbort: AbortController | null = null;
+  private sessionSyncInFlight = false;
+  private sessionSyncQueued = false;
+  private sessionSyncReopened = false;
+  private sessionRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private historyToken = 0;
+  private historyAbort: AbortController | null = null;
   private listWatchToken = 0;
   private listToken = 0;
+  private listAbort: AbortController | null = null;
   private listWatchAbort: AbortController | null = null;
+  private listWatchRevision: number | null = null;
+  private listSyncInFlight = false;
+  private listSyncQueued = false;
+  private pluginCursor: string | undefined;
+  private unsubscribePluginEvents: (() => void) | null = null;
+  private fallbackSyncTimer: ReturnType<typeof setInterval> | null = null;
   /** Sessions the last session-list watch reported open. */
   private liveKeys = new Set<string>();
   private reopening: Promise<boolean> | null = null;
@@ -309,8 +360,8 @@ export class AgentsStore {
     if (visible === this.visible) return;
     this.visible = visible;
     if (visible) {
-      this.startWatch();
-      this.startListWatch();
+      this.startRealtime();
+      this.startHistory();
       // Sessions started elsewhere (the agent's own CLI) show after a while
       // away, as a fresh list.
       if (this.hiddenAt !== null && Date.now() - this.hiddenAt > 30_000)
@@ -318,8 +369,8 @@ export class AgentsStore {
       this.hiddenAt = null;
     } else {
       this.hiddenAt = Date.now();
-      this.stopWatch();
-      this.stopListWatch();
+      this.stopRealtime();
+      this.stopHistory();
     }
   }
 
@@ -331,11 +382,11 @@ export class AgentsStore {
   async start(): Promise<void> {
     this.active = true;
     agentStartedListeners.add(this.startedByHand);
-    this.startWatch();
-    this.startListWatch();
+    this.startRealtime();
     this.startHistory();
     try {
       const state = await loadAgentsState();
+      if (!this.active) return;
       const agent =
         state.agents.find((item) => item.id === this.agentId) ?? null;
       this.set({
@@ -344,6 +395,7 @@ export class AgentsStore {
       });
       if (agent) await this.refreshList();
     } catch (error) {
+      if (!this.active) return;
       this.set({ agentError: message(error) });
     }
   }
@@ -353,20 +405,28 @@ export class AgentsStore {
    * own (up to `MAX_LIST_PAGES`); `more` loads one page past that.
    */
   async refreshList(more = false): Promise<void> {
+    this.listAbort?.abort();
+    const abort = new AbortController();
+    this.listAbort = abort;
     const token = ++this.listToken;
-    await this.loadListPage(more, token);
+    await this.loadListPage(more, token, abort.signal);
     for (
       let pages = 1;
       pages < MAX_LIST_PAGES &&
+      this.active &&
       token === this.listToken &&
       this.snapshot.list?.nextCursor &&
       !this.snapshot.listError;
       pages++
     )
-      await this.loadListPage(true, token);
+      await this.loadListPage(true, token, abort.signal);
   }
 
-  private async loadListPage(more: boolean, token: number): Promise<void> {
+  private async loadListPage(
+    more: boolean,
+    token: number,
+    signal: AbortSignal,
+  ): Promise<void> {
     const { agent } = this.snapshot;
     // The latest listing owns the spinner (an earlier one it replaced stops
     // quietly), so one that cannot run clears it.
@@ -383,14 +443,19 @@ export class AgentsStore {
     try {
       if (!this.snapshot.connection) {
         this.set({ connecting: true });
-        const connection = await connectAgent(this.agentId);
+        const connection = await connectAgent(this.agentId, signal);
+        if (!this.active || token !== this.listToken) return;
         this.set({ connection, connecting: false });
       }
-      const page = await callAgents<AgentSessionList>("listSessions", {
-        agentId: this.agentId,
-        ...(cursor ? { cursor } : {}),
-      });
-      if (token !== this.listToken) return;
+      const page = await callAgents<AgentSessionList>(
+        "listSessions",
+        {
+          agentId: this.agentId,
+          ...(cursor ? { cursor } : {}),
+        },
+        signal,
+      );
+      if (!this.active || token !== this.listToken) return;
       if (page.needsSignIn) {
         this.set({
           listLoading: false,
@@ -414,7 +479,7 @@ export class AgentsStore {
         needsSignIn: false,
       });
     } catch (error) {
-      if (token !== this.listToken) {
+      if (signal.aborted || !this.active || token !== this.listToken) {
         this.set({ connecting: false });
         return;
       }
@@ -454,7 +519,7 @@ export class AgentsStore {
       actionError: null,
     });
     this.syncListEntry(view);
-    this.startWatch();
+    this.startWatch(view.hasMore === true);
     this.startHistory();
   }
 
@@ -469,28 +534,62 @@ export class AgentsStore {
   ): void {
     const open = this.snapshot.open;
     if (open?.key !== key) return;
-    const view = mergeView(open.view, update);
+    const current = open.view;
+    const patchChanged =
+      (patch.error !== undefined && patch.error !== open.error) ||
+      (patch.stopped !== undefined && patch.stopped !== open.stopped) ||
+      (patch.loading !== undefined && patch.loading !== open.loading);
+    if (
+      current &&
+      !patchChanged &&
+      !update.reset &&
+      update.messages.length === 0 &&
+      update.epoch === current.epoch &&
+      update.version === current.version &&
+      update.revision === current.revision &&
+      update.status === current.status &&
+      update.error === current.error
+    ) {
+      return;
+    }
+    const view = mergeView(current, update);
     this.set({ open: { ...open, ...patch, view } });
-    if (view.epoch !== open.view?.epoch) this.startHistory();
+    if (view.epoch !== current?.epoch) this.startHistory();
+  }
+
+  private stopHistory(): void {
+    this.historyToken += 1;
+    this.historyAbort?.abort();
+    this.historyAbort = null;
   }
 
   /** Load the open session's earlier messages, a window at a time. */
   private startHistory(): void {
-    const token = ++this.historyToken;
-    void this.historyLoop(token);
+    this.stopHistory();
+    if (!this.visible || !this.active) return;
+    const view = this.snapshot.open?.view;
+    if (!view || view.historyStart <= 0) return;
+    const token = this.historyToken;
+    const abort = new AbortController();
+    this.historyAbort = abort;
+    void this.historyLoop(token, abort.signal);
   }
 
-  private async historyLoop(token: number): Promise<void> {
-    while (token === this.historyToken && this.active) {
+  private async historyLoop(token: number, signal: AbortSignal): Promise<void> {
+    while (token === this.historyToken && this.active && this.visible) {
       const open = this.snapshot.open;
       const view = open?.view;
       if (!open || !view || view.historyStart <= 0) return;
       try {
-        const window = await callAgents<AgentHistoryResult>("history", {
-          key: open.key,
-          before: view.historyStart,
-        });
-        if (token !== this.historyToken) return;
+        const window = await callAgents<AgentHistoryResult>(
+          "history",
+          {
+            key: open.key,
+            before: view.historyStart,
+          },
+          signal,
+        );
+        if (token !== this.historyToken || signal.aborted) return;
         const latest = this.snapshot.open;
         // Not open any more, or a new transcript: `watch` starts over.
         if (
@@ -514,7 +613,7 @@ export class AgentsStore {
           },
         });
       } catch {
-        if (token !== this.historyToken) return;
+        if (token !== this.historyToken || signal.aborted) return;
         await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
         continue;
       }
@@ -561,6 +660,7 @@ export class AgentsStore {
   ): Promise<void> {
     const key = sessionKey(this.agentId, target.sessionId);
     this.stopWatch();
+    this.stopHistory();
     this.set({
       open: {
         key,
@@ -628,24 +728,236 @@ export class AgentsStore {
   /** Back to the empty workspace (a new session's form). */
   closeView(): void {
     this.stopWatch();
-    this.historyToken += 1;
+    this.stopHistory();
     this.set({ open: null, actionError: null });
+  }
+
+  private usesLocalPush(): boolean {
+    return getTransportConnection() === "local";
+  }
+
+  /**
+   * Follow session and open-list changes: in local mode subscribe to push
+   * events over the shared SSE stream (zero extra HTTP/1.1 slots), and in
+   * remote mode use the existing 15s long-poll loops through the relay.
+   */
+  private startRealtime(): void {
+    if (!this.visible || !this.active) return;
+    if (!this.usesLocalPush()) {
+      this.stopLocalPush();
+      this.startWatch();
+      this.startListWatch();
+      return;
+    }
+    this.stopRemoteLoops();
+    if (!this.unsubscribePluginEvents) {
+      this.unsubscribePluginEvents = subscribePluginEvents({
+        homeId: MAIN_CODEX_HOME_ID,
+        since: () => this.pluginCursor,
+        onBatch: (batch) => {
+          const initial = this.pluginCursor === undefined;
+          this.pluginCursor = batch.cursor;
+          if (initial || batch.reset) {
+            this.triggerListSync();
+            if (this.snapshot.open?.view) this.triggerSessionSync();
+            return;
+          }
+          let syncSession = false;
+          let syncList = false;
+          const open = this.snapshot.open;
+          for (const event of batch.events) {
+            if (
+              event.name === AGENT_SESSION_CHANGED_EVENT &&
+              open?.view &&
+              event.payload &&
+              typeof event.payload === "object"
+            ) {
+              const payload =
+                event.payload as unknown as AgentSessionChangedEvent;
+              if (
+                payload.key === open.key &&
+                (payload.closed ||
+                  payload.epoch !== open.view.epoch ||
+                  payload.version > open.view.version ||
+                  payload.revision > open.view.revision)
+              ) {
+                syncSession = true;
+              }
+            } else if (
+              event.name === AGENT_SESSIONS_CHANGED_EVENT &&
+              event.payload &&
+              typeof event.payload === "object"
+            ) {
+              const payload =
+                event.payload as unknown as AgentSessionsChangedEvent;
+              if (
+                payload.agentId === this.agentId &&
+                payload.revision !== this.listWatchRevision
+              ) {
+                syncList = true;
+              }
+            }
+          }
+          if (syncList) this.triggerListSync();
+          if (syncSession) this.triggerSessionSync();
+        },
+      });
+    }
+    if (!this.fallbackSyncTimer) {
+      this.fallbackSyncTimer = setInterval(() => {
+        if (!this.active || !this.visible) return;
+        this.triggerListSync();
+        if (this.snapshot.open?.view && !this.snapshot.open.stopped)
+          this.triggerSessionSync();
+      }, LOCAL_FALLBACK_SYNC_MS);
+    }
+    this.triggerListSync();
+    if (this.snapshot.open?.view) this.triggerSessionSync();
+  }
+
+  private stopRealtime(): void {
+    this.stopLocalPush();
+    this.stopRemoteLoops();
+  }
+
+  private stopLocalPush(): void {
+    this.unsubscribePluginEvents?.();
+    this.unsubscribePluginEvents = null;
+    if (this.fallbackSyncTimer) {
+      clearInterval(this.fallbackSyncTimer);
+      this.fallbackSyncTimer = null;
+    }
+  }
+
+  private stopRemoteLoops(): void {
+    this.stopWatch();
+    this.stopListWatch();
   }
 
   private stopWatch(): void {
     this.watchToken += 1;
+    this.sessionSyncInFlight = false;
+    this.sessionSyncQueued = false;
+    this.sessionSyncReopened = false;
+    if (this.sessionRetryTimer) {
+      clearTimeout(this.sessionRetryTimer);
+      this.sessionRetryTimer = null;
+    }
     this.watchAbort?.abort();
     this.watchAbort = null;
   }
 
-  private startWatch(): void {
+  private startWatch(syncNow = true): void {
     this.stopWatch();
     const open = this.snapshot.open;
     if (!open?.view || !this.visible || !this.active) return;
+    if (this.usesLocalPush()) {
+      if (!this.unsubscribePluginEvents) {
+        this.startRealtime();
+      } else if (syncNow) {
+        this.triggerSessionSync();
+      }
+      return;
+    }
     const token = this.watchToken;
     const abort = new AbortController();
     this.watchAbort = abort;
     void this.watchLoop(open.key, token, abort.signal);
+  }
+
+  private triggerSessionSync(): void {
+    if (!this.active || !this.visible || !this.usesLocalPush()) return;
+    const open = this.snapshot.open;
+    if (!open?.view) return;
+    if (this.sessionSyncInFlight) {
+      this.sessionSyncQueued = true;
+      return;
+    }
+    if (this.sessionRetryTimer) {
+      clearTimeout(this.sessionRetryTimer);
+      this.sessionRetryTimer = null;
+    }
+    const token = this.watchToken;
+    const key = open.key;
+    const abort = new AbortController();
+    this.watchAbort = abort;
+    this.sessionSyncInFlight = true;
+    this.sessionSyncQueued = false;
+    void this.syncOpenSessionLoop(key, token, abort.signal);
+  }
+
+  private async syncOpenSessionLoop(
+    key: string,
+    token: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    try {
+      for (;;) {
+        if (token !== this.watchToken || !this.active || !this.visible) return;
+        const current = this.snapshot.open;
+        if (!current || current.key !== key || !current.view) return;
+        this.sessionSyncQueued = false;
+        const update = await callAgents<AgentWatchResult>(
+          "watch",
+          {
+            key,
+            epoch: current.view.epoch,
+            revision: current.view.revision,
+            version: current.view.version,
+            waitMs: 0,
+          },
+          signal,
+        );
+        if (token !== this.watchToken || signal.aborted) return;
+        if ("missing" in update && update.stopped) {
+          this.patchOpen(key, { stopped: true, error: null });
+          return;
+        }
+        if ("missing" in update) {
+          if (this.sessionSyncReopened) {
+            this.patchOpen(key, {
+              error: "This session is no longer open here.",
+            });
+            return;
+          }
+          this.sessionSyncReopened = true;
+          const result = await askForSession("openSession", {
+            agentId: this.agentId,
+            sessionId: current.sessionId,
+            cwd: current.cwd,
+          });
+          if (token !== this.watchToken || signal.aborted) return;
+          if ("needsSignIn" in result) {
+            this.patchOpen(key, { error: result.error });
+            await this.askSignIn(result.error);
+            return;
+          }
+          this.applyView(key, result, { error: null });
+          if (result.hasMore || this.sessionSyncQueued) continue;
+          return;
+        }
+        const latest = this.snapshot.open;
+        if (!latest || latest.key !== key || !latest.view) return;
+        this.applyView(key, update, { error: null });
+        this.syncListEntry(update);
+        this.sessionSyncReopened = false;
+        if (update.hasMore || this.sessionSyncQueued) continue;
+        return;
+      }
+    } catch (error) {
+      if (token !== this.watchToken || signal.aborted) return;
+      this.patchOpen(key, { error: message(error) });
+      this.sessionRetryTimer = setTimeout(() => {
+        this.sessionRetryTimer = null;
+        if (token === this.watchToken && this.active && this.visible)
+          this.triggerSessionSync();
+      }, RETRY_MS);
+    } finally {
+      if (token === this.watchToken) {
+        this.sessionSyncInFlight = false;
+        if (this.watchAbort?.signal === signal) this.watchAbort = null;
+      }
+    }
   }
 
   private async watchLoop(
@@ -862,13 +1174,16 @@ export class AgentsStore {
   stop(): void {
     this.active = false;
     agentStartedListeners.delete(this.startedByHand);
-    this.stopWatch();
-    this.historyToken += 1;
-    this.stopListWatch();
+    this.listAbort?.abort();
+    this.listAbort = null;
+    this.stopRealtime();
+    this.stopHistory();
   }
 
   private stopListWatch(): void {
     this.listWatchToken += 1;
+    this.listSyncInFlight = false;
+    this.listSyncQueued = false;
     this.listWatchAbort?.abort();
     this.listWatchAbort = null;
   }
@@ -877,10 +1192,61 @@ export class AgentsStore {
   private startListWatch(): void {
     this.stopListWatch();
     if (!this.visible || !this.active) return;
+    if (this.usesLocalPush()) {
+      this.triggerListSync();
+      return;
+    }
     const token = this.listWatchToken;
     const abort = new AbortController();
     this.listWatchAbort = abort;
     void this.listWatchLoop(token, abort.signal);
+  }
+
+  private triggerListSync(): void {
+    if (!this.active || !this.visible || !this.usesLocalPush()) return;
+    if (this.listSyncInFlight) {
+      this.listSyncQueued = true;
+      return;
+    }
+    const token = this.listWatchToken;
+    const abort = new AbortController();
+    this.listWatchAbort = abort;
+    this.listSyncInFlight = true;
+    this.listSyncQueued = false;
+    void this.syncSessionsLoop(token, abort.signal);
+  }
+
+  private async syncSessionsLoop(
+    token: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    try {
+      for (;;) {
+        if (token !== this.listWatchToken || !this.active || !this.visible)
+          return;
+        this.listSyncQueued = false;
+        const update: AgentSessionsWatch = await callAgents<AgentSessionsWatch>(
+          "watchSessions",
+          {
+            agentId: this.agentId,
+            revision: this.listWatchRevision,
+            waitMs: 0,
+          },
+          signal,
+        );
+        if (token !== this.listWatchToken || signal.aborted) return;
+        this.listWatchRevision = update.revision;
+        this.applyLiveSessions(update.sessions);
+        if (!this.listSyncQueued) return;
+      }
+    } catch {
+      // The next push event or fallback sync retries quietly.
+    } finally {
+      if (token === this.listWatchToken) {
+        this.listSyncInFlight = false;
+        if (this.listWatchAbort?.signal === signal) this.listWatchAbort = null;
+      }
+    }
   }
 
   private async listWatchLoop(

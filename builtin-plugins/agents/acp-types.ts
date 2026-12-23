@@ -9,7 +9,14 @@ export const ACP_PROTOCOL_VERSION = 1;
 
 export type AcpContentBlock =
   | { type: "text"; text: string }
-  | { type: "image"; data: string; mimeType: string; uri?: string | null }
+  | {
+      type: "image";
+      data: string;
+      mimeType: string;
+      uri?: string | null;
+      /** Server-side file path for history replay (served lazily by address). */
+      filePath?: string;
+    }
   | { type: "audio"; data: string; mimeType: string }
   | {
       type: "resource_link";

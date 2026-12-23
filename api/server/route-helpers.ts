@@ -69,6 +69,44 @@ export async function resolveExternalSessionConversation(
   return undefined;
 }
 
+export interface ExternalSessionMedia {
+  mimeType: string;
+  bytes: Buffer;
+}
+
+type SessionMediaResolver = (
+  sessionId: string,
+  sequence: number,
+  hash: string,
+) => Promise<ExternalSessionMedia | undefined>;
+
+const extraSessionMediaResolvers = new Set<SessionMediaResolver>();
+
+/**
+ * Resolve media items emitted by address for non-Codex sessions (agents over
+ * ACP), so `/api/conversation/:id/media/:hash` serves them lazily too.
+ */
+export function addSessionMediaResolver(
+  resolver: SessionMediaResolver,
+): () => void {
+  extraSessionMediaResolvers.add(resolver);
+  return () => extraSessionMediaResolvers.delete(resolver);
+}
+
+export async function resolveExternalSessionMedia(
+  sessionId: string,
+  sequence: number,
+  hash: string,
+): Promise<ExternalSessionMedia | undefined> {
+  for (const resolver of extraSessionMediaResolvers) {
+    const media = await resolver(sessionId, sequence, hash).catch(
+      () => undefined,
+    );
+    if (media !== undefined) return media;
+  }
+  return undefined;
+}
+
 export async function resolveSessionProjectPath(
   sessionId: string,
 ): Promise<string | null | undefined> {

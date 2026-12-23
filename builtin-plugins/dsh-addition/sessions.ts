@@ -17,13 +17,13 @@
  * time is the session log's last change and there is no title. Records are
  * read again only when they change, so a list costs one `stat` per session.
  */
-import { stat, readFile } from "node:fs/promises";
+import { readdir, stat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   AgentSessionDetails,
   AgentSessionsRequest,
 } from "../agents/extensions";
-import { findSessionFile } from "./history";
+import { findSessionFileAsync } from "./history";
 
 /** Record versions dsh reads (the current one and its `compatibleVersions`). */
 const CACHE_VERSIONS = new Set([3, 4, 5, 6, 7]);
@@ -118,8 +118,14 @@ async function logTime(
   home: string,
   sessionId: string,
   cwd: string,
+  projectDirs: () => Promise<string[]>,
 ): Promise<number | null> {
-  const { path } = findSessionFile(home, sessionId, cwd);
+  const { path } = await findSessionFileAsync(
+    home,
+    sessionId,
+    cwd,
+    projectDirs,
+  );
   if (!path) return null;
   try {
     return (await stat(path)).mtimeMs;
@@ -139,6 +145,18 @@ export async function describeDshSessions(
   const home = request.homePath;
   if (!home) return null;
   const folder = sessionCacheFolder(home);
+  const sessionsRoot = join(home, "sessions");
+  let projectDirsPromise: Promise<string[]> | null = null;
+  const projectDirs = () => {
+    projectDirsPromise ??= readdir(sessionsRoot, { withFileTypes: true })
+      .then((entries) =>
+        entries
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => entry.name),
+      )
+      .catch(() => []);
+    return projectDirsPromise;
+  };
   const answer: Record<string, AgentSessionDetails> = {};
   await Promise.all(
     request.sessions.map(async ({ sessionId, cwd, title, updatedAt }) => {
@@ -150,7 +168,7 @@ export async function describeDshSessions(
       const own = cached && cached.cwd === cwd ? cached : null;
       const time = own
         ? Math.max(own.createdAt ?? 0, own.lastPromptAt ?? 0) || null
-        : await logTime(home, sessionId, cwd);
+        : await logTime(home, sessionId, cwd, projectDirs);
       const details: AgentSessionDetails = {};
       if (!title && own?.title) details.title = own.title;
       if (!updatedAt && time) details.updatedAt = time;

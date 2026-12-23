@@ -133,13 +133,27 @@ function getFencedCodeBlock(content: string, language: string): string {
   return `${fence}${language}\n${content}\n${fence}`;
 }
 
+const MAX_TOKENIZED_JSON_CHARS = 50_000;
 const JSON_NUMBER_REGEX = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const JSON_TOKEN_REGEX =
   /"(?:\\u[\da-fA-F]{4}|\\[^u]|[^\\"])*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],:]/g;
 
-function getJsonTokenClass(token: string, trailingText: string): string {
+function isJsonObjectKey(content: string, offset: number): boolean {
+  for (let index = offset; index < content.length; index += 1) {
+    const code = content.charCodeAt(index);
+    if (code === 32 || code === 9 || code === 10 || code === 13) continue;
+    return code === 58; // ':'
+  }
+  return false;
+}
+
+function getJsonTokenClass(
+  token: string,
+  content: string,
+  end: number,
+): string {
   if (token.startsWith('"')) {
-    return /^\s*:/.test(trailingText) ? "text-sky-300" : "text-emerald-300";
+    return isJsonObjectKey(content, end) ? "text-sky-300" : "text-emerald-300";
   }
 
   if (JSON_NUMBER_REGEX.test(token)) {
@@ -173,7 +187,7 @@ function renderJsonCode(content: string): ReactNode[] {
     parts.push(
       <span
         key={`${start}-${token}`}
-        className={getJsonTokenClass(token, content.slice(end))}
+        className={getJsonTokenClass(token, content, end)}
       >
         {token}
       </span>,
@@ -192,7 +206,9 @@ function renderCodeContent(language: string, codeContent: string): ReactNode {
   if (language === "json") {
     return (
       <code className="text-[12px] text-zinc-200 leading-relaxed">
-        {renderJsonCode(codeContent)}
+        {codeContent.length <= MAX_TOKENIZED_JSON_CHARS
+          ? renderJsonCode(codeContent)
+          : codeContent}
       </code>
     );
   }

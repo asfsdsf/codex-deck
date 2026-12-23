@@ -37,11 +37,6 @@ import MessageComposer, {
 
 import { copyTextToClipboard } from "../../web/clipboard";
 import { usePageVisibility } from "../../web/hooks/use-page-visibility";
-import { useEventSource } from "../../web/hooks/use-event-source";
-import {
-  DEFAULT_CONVERSATION_HOVER_SETTINGS,
-  resolveConversationHoverSettings,
-} from "../../api/conversation-hover-settings";
 import { AgentsStore } from "./store";
 import {
   ComposerCard,
@@ -221,7 +216,7 @@ export function AgentWorkspace({
   viewMode,
   onViewModeChange,
   onOpenSettings,
-  remote,
+  remote: _remote,
   onOpenSessionChange,
   onFilePathLinkClick,
   pluginCommands = [],
@@ -302,24 +297,6 @@ export function AgentWorkspace({
   }, [store]);
   const visible = usePageVisibility();
   useEffect(() => store.setVisible(visible), [store, visible]);
-  // Conversation hover settings belong to Codex Deck, not to a home: read
-  // them from their own stream, as the Codex session stream does not serve
-  // an agent's origin.
-  const [hoverSettings, setHoverSettings] = useState(
-    DEFAULT_CONVERSATION_HOVER_SETTINGS,
-  );
-  useEventSource("/api/codex-deck/hover-settings/stream", {
-    enabled: !remote && visible,
-    events: [
-      {
-        eventName: "hoverSettings",
-        onMessage: (event) =>
-          setHoverSettings(
-            resolveConversationHoverSettings(JSON.parse(event.data)),
-          ),
-      },
-    ],
-  });
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const { agent, open, list } = snapshot;
   const view = open?.view ?? null;
@@ -776,6 +753,28 @@ export function AgentWorkspace({
     view?.historyNote ??
     null;
 
+  const handleForceSendPendingUserMessage = useCallback(
+    async (_session: string, id: string) =>
+      (await store.sendQueuedNow(id)) !== null,
+    [store],
+  );
+  const handleCancelPendingUserMessage = useCallback(
+    (_session: string, id: string) => {
+      void store.cancelQueued(id);
+    },
+    [store],
+  );
+  const handleEditPendingUserMessage = useCallback(
+    (_session: string, id: string, text: string) => store.editQueued(id, text),
+    [store],
+  );
+  const handleMovePendingUserMessage = useCallback(
+    (_session: string, id: string, direction: "up" | "down") => {
+      void store.moveQueued(id, direction);
+    },
+    [store],
+  );
+
   return (
     <>
       <LeftPane
@@ -1033,23 +1032,16 @@ export function AgentWorkspace({
                     sessionId={open.key}
                     suppliedMessages={view.messages}
                     suppliedTotalMessages={view.totalMessages}
-                    suppliedHoverSettings={remote ? undefined : hoverSettings}
                     suppliedApprovalRequests={view.permissions}
                     onRespondSuppliedApproval={respondApproval}
                     projectPath={open.cwd}
                     pendingUserMessages={pendingUserMessages}
-                    onForceSendPendingUserMessage={async (_session, id) =>
-                      (await store.sendQueuedNow(id)) !== null
+                    onForceSendPendingUserMessage={
+                      handleForceSendPendingUserMessage
                     }
-                    onCancelPendingUserMessage={(_session, id) =>
-                      void store.cancelQueued(id)
-                    }
-                    onEditPendingUserMessage={(_session, id, text) =>
-                      store.editQueued(id, text)
-                    }
-                    onMovePendingUserMessage={(_session, id, direction) =>
-                      void store.moveQueued(id, direction)
-                    }
+                    onCancelPendingUserMessage={handleCancelPendingUserMessage}
+                    onEditPendingUserMessage={handleEditPendingUserMessage}
+                    onMovePendingUserMessage={handleMovePendingUserMessage}
                     turnActive={running}
                     railCollapsedByDefault={header.railCollapsedByDefault}
                     conversationSearchOpen={searchOpen}

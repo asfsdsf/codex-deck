@@ -141,6 +141,8 @@ export interface WebTransport {
   subscribePluginEvents: (
     options: PluginEventsSubscriptionOptions,
   ) => () => void;
+  /** Homes, chat providers or agents may have changed. */
+  subscribeOriginsChanged: (onChange: () => void) => () => void;
   notifyConversationMutation?: (sessionId: string) => void;
   notifyWorkflowMutation?: (workflowKey?: string | null) => void;
 }

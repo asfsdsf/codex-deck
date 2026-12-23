@@ -34,11 +34,32 @@ let highlighterPromise: ReturnType<typeof getSingletonHighlighter> | null =
 // The most recently used highlights, so a page left open for days does not
 // keep every command and JSON block it ever showed.
 const MAX_CACHED_HIGHLIGHTS = 300;
-const highlightedCodeCache = new Map<string, Promise<string>>();
+/** Skip Shiki tokenization above this length to avoid huge WASM/HTML allocations. */
+const MAX_HIGHLIGHT_CHARS = 32_000;
+/** Cap total cached key + HTML weight across entries. */
+const MAX_CACHED_HIGHLIGHT_CHARS = 2 * 1024 * 1024;
+const highlightedCodeCache = new Map<
+  string,
+  { promise: Promise<string>; weight: number }
+>();
+let cachedHighlightChars = 0;
 
 function extractCodeInnerHtml(html: string): string {
   const match = html.match(/<code[^>]*>([\s\S]*?)<\/code>/i);
   return match?.[1] ?? html;
+}
+
+function evictOldestHighlights(): void {
+  while (
+    highlightedCodeCache.size > MAX_CACHED_HIGHLIGHTS ||
+    cachedHighlightChars > MAX_CACHED_HIGHLIGHT_CHARS
+  ) {
+    const oldest = highlightedCodeCache.entries().next().value;
+    if (!oldest) break;
+    const [key, entry] = oldest;
+    highlightedCodeCache.delete(key);
+    cachedHighlightChars = Math.max(0, cachedHighlightChars - entry.weight);
+  }
 }
 
 async function highlightCodeHtml(
@@ -49,6 +70,9 @@ async function highlightCodeHtml(
   if (!code) {
     return "";
   }
+  if (code.length > MAX_HIGHLIGHT_CHARS) {
+    return escapeHtml(code);
+  }
 
   const cacheKey = `${theme}\u0000${language}\u0000${code}`;
   let cached = highlightedCodeCache.get(cacheKey);
@@ -56,33 +80,42 @@ async function highlightCodeHtml(
     highlightedCodeCache.delete(cacheKey);
     highlightedCodeCache.set(cacheKey, cached);
   } else {
-    cached = (async () => {
-      try {
-        if (!highlighterPromise) {
-          highlighterPromise = getSingletonHighlighter({
-            themes: [SHIKI_THEME_DARK, SHIKI_THEME_LIGHT],
-            langs: [...SHIKI_LANGS],
+    const entry = {
+      // Shiki HTML expands tokens roughly 5x over raw input; updated on settle.
+      weight: cacheKey.length + code.length * 5,
+      promise: (async () => {
+        try {
+          if (!highlighterPromise) {
+            highlighterPromise = getSingletonHighlighter({
+              themes: [SHIKI_THEME_DARK, SHIKI_THEME_LIGHT],
+              langs: [...SHIKI_LANGS],
+            });
+          }
+          const instance = await highlighterPromise;
+          const html = instance.codeToHtml(code, {
+            lang: language,
+            theme,
           });
+          const inner = extractCodeInnerHtml(html);
+          if (highlightedCodeCache.get(cacheKey) === entry) {
+            const actualWeight = cacheKey.length + inner.length;
+            cachedHighlightChars += actualWeight - entry.weight;
+            entry.weight = actualWeight;
+            evictOldestHighlights();
+          }
+          return inner;
+        } catch {
+          return escapeHtml(code);
         }
-        const instance = await highlighterPromise;
-        const html = instance.codeToHtml(code, {
-          lang: language,
-          theme,
-        });
-        return extractCodeInnerHtml(html);
-      } catch {
-        return escapeHtml(code);
-      }
-    })();
-    highlightedCodeCache.set(cacheKey, cached);
-    while (highlightedCodeCache.size > MAX_CACHED_HIGHLIGHTS) {
-      const oldest = highlightedCodeCache.keys().next().value;
-      if (oldest === undefined) break;
-      highlightedCodeCache.delete(oldest);
-    }
+      })(),
+    };
+    highlightedCodeCache.set(cacheKey, entry);
+    cachedHighlightChars += entry.weight;
+    evictOldestHighlights();
+    cached = entry;
   }
 
-  return cached;
+  return cached.promise;
 }
 
 export function useHighlightedCode(

@@ -3954,9 +3954,11 @@ export class CodexAppServerClient {
   public async readPluginSession(
     threadId: string,
   ): Promise<CodexPluginSession> {
-    const result = await this.readThreadWithTurns(threadId);
+    const [result, queue] = await Promise.all([
+      this.readThreadWithTurns(threadId),
+      this.listThreadQueue(threadId),
+    ]);
     const thread = asRecord(asRecord(result)?.thread);
-    const queue = await this.listThreadQueue(threadId);
     const turns = extractTurnsFromThreadReadResult(result).map((value) => {
       const turn = asRecord(value) ?? {};
       const items = Array.isArray(turn.items) ? turn.items : [];

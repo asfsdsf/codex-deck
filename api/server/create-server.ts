@@ -191,6 +191,7 @@ import {
   onWorkflowChange,
   offWorkflowChange,
   onDiffGuideChange,
+  onLlmProvidersChange,
 } from "../watcher";
 import { basename, dirname, join, resolve } from "path";
 import { homedir } from "os";
@@ -278,8 +279,10 @@ import {
 } from "../terminal-bindings";
 import {
   addSessionConversationResolver,
+  addSessionMediaResolver,
   addSessionProjectResolver,
   resolveExternalSessionConversation,
+  resolveExternalSessionMedia,
   resolveSessionProjectPath,
   resolveWorkflowProjectPath,
 } from "./route-helpers";
@@ -2341,6 +2344,12 @@ export function createServer(options: ServerOptions) {
         ? agentsService()?.sessionMessages(sessionId)
         : undefined,
   );
+  const removeAgentMediaResolver = addSessionMediaResolver(
+    async (sessionId, sequence, hash) =>
+      sessionId.includes("/")
+        ? agentsService()?.sessionMedia(sessionId, sequence, hash)
+        : undefined,
+  );
   const agentOrigins = async (): Promise<CodexHomeDescriptor[]> => {
     const service = agentsService();
     if (!service) return [];
@@ -3371,6 +3380,7 @@ export function createServer(options: ServerOptions) {
     return streamSSE(c, async (stream) => {
       let isConnected = true;
       const disconnectController = new AbortController();
+      const includeSessions = c.req.query("sessions") !== "0";
       const knownSessions = new Map<string, string>();
       const terminalManager = getLocalTerminalManager();
       let previousTerminalsPayload = "";
@@ -3379,6 +3389,7 @@ export function createServer(options: ServerOptions) {
       let unsubscribeTerminalBindings: (() => void) | null = null;
       let unsubscribeHoverSettings: (() => void) | null = null;
       let unsubscribeDiffGuides: (() => void) | null = null;
+      let unsubscribeOrigins: (() => void) | null = null;
       // Present (even empty) when the page follows plugin events.
       const pluginsSince = c.req.query(PLUGIN_SSE_SINCE_PARAM);
       let unsubscribePlugins: (() => void | Promise<void>) | null = null;
@@ -3391,21 +3402,25 @@ export function createServer(options: ServerOptions) {
         disconnectController.abort();
         void unsubscribePlugins?.();
         unsubscribePlugins = null;
-        unsubscribeDiffGuides?.();
-        appServerEventListeners.delete(handleDiffGuideEvent);
-        offHistoryChange(handleSessionsChange);
-        offSessionChange(handleSessionsChange);
-        offWorkflowChange(handleWorkflowsChange);
-        sessionsRemovedListeners.delete(handleSessionsRemoved);
-        skillsChangedListeners.delete(handleSkillsChanged);
-        appServerEventListeners.delete(handleAppServerEvent);
-        if (unsubscribeTerminals) {
-          unsubscribeTerminals();
-          unsubscribeTerminals = null;
-        }
-        if (unsubscribeTerminalBindings) {
-          unsubscribeTerminalBindings();
-          unsubscribeTerminalBindings = null;
+        unsubscribeOrigins?.();
+        unsubscribeOrigins = null;
+        if (includeSessions) {
+          unsubscribeDiffGuides?.();
+          appServerEventListeners.delete(handleDiffGuideEvent);
+          offHistoryChange(handleSessionsChange);
+          offSessionChange(handleSessionsChange);
+          offWorkflowChange(handleWorkflowsChange);
+          sessionsRemovedListeners.delete(handleSessionsRemoved);
+          skillsChangedListeners.delete(handleSkillsChanged);
+          appServerEventListeners.delete(handleAppServerEvent);
+          if (unsubscribeTerminals) {
+            unsubscribeTerminals();
+            unsubscribeTerminals = null;
+          }
+          if (unsubscribeTerminalBindings) {
+            unsubscribeTerminalBindings();
+            unsubscribeTerminalBindings = null;
+          }
         }
         if (unsubscribeHoverSettings) {
           unsubscribeHoverSettings();
@@ -3604,22 +3619,30 @@ export function createServer(options: ServerOptions) {
         }
       };
 
-      onHistoryChange(handleSessionsChange);
-      unsubscribeDiffGuides = onDiffGuideChange(() => {
-        void writeDiffGuides();
-      });
-      appServerEventListeners.add(handleDiffGuideEvent);
-      onSessionChange(handleSessionsChange);
-      onWorkflowChange(handleWorkflowsChange);
-      sessionsRemovedListeners.add(handleSessionsRemoved);
-      skillsChangedListeners.add(handleSkillsChanged);
-      appServerEventListeners.add(handleAppServerEvent);
-      ensureAppServerEventSourceSubscribed();
-      unsubscribeTerminals = terminalManager.subscribeTerminals(() => {
-        void handleTerminalsChange();
-      });
-      unsubscribeTerminalBindings = onTerminalBindingChange(() => {
-        void handleTerminalsChange();
+      if (includeSessions) {
+        onHistoryChange(handleSessionsChange);
+        unsubscribeDiffGuides = onDiffGuideChange(() => {
+          void writeDiffGuides();
+        });
+        appServerEventListeners.add(handleDiffGuideEvent);
+        onSessionChange(handleSessionsChange);
+        onWorkflowChange(handleWorkflowsChange);
+        sessionsRemovedListeners.add(handleSessionsRemoved);
+        skillsChangedListeners.add(handleSkillsChanged);
+        appServerEventListeners.add(handleAppServerEvent);
+        ensureAppServerEventSourceSubscribed();
+        unsubscribeTerminals = terminalManager.subscribeTerminals(() => {
+          void handleTerminalsChange();
+        });
+        unsubscribeTerminalBindings = onTerminalBindingChange(() => {
+          void handleTerminalsChange();
+        });
+      }
+      unsubscribeOrigins = onLlmProvidersChange(() => {
+        if (!isConnected) return;
+        void stream
+          .writeSSE({ event: "originsChanged", data: "{}" })
+          .catch(cleanup);
       });
       stream.onAbort(cleanup);
       c.req.raw.signal.addEventListener("abort", cleanup, { once: true });
@@ -3639,7 +3662,46 @@ export function createServer(options: ServerOptions) {
         }
       })().catch(cleanup);
 
+      const startPluginEvents = () => {
+        if (pluginsSince === undefined || !isConnected) return;
+        // Replay from the page's cursor, then follow without a gap: the
+        // watcher starts from the replayed batch's cursor.
+        const writePlugins = (batch: PluginEventsResponse) => {
+          void stream
+            .writeSSE({
+              event: PLUGIN_SSE_EVENT,
+              data: JSON.stringify(batch),
+            })
+            .catch(cleanup);
+        };
+        const initial = pluginSseBatch(pluginHost, pluginsSince);
+        unsubscribePlugins = watchPluginClientEvents(
+          pluginHost,
+          initial.cursor,
+          writePlugins,
+        );
+        writePlugins(initial);
+      };
+
+      const startHoverSettings = () => {
+        if (!isConnected) return;
+        unsubscribeHoverSettings = hoverSettingsRoutes.subscribe((settings) => {
+          void stream
+            .writeSSE({
+              event: "hoverSettings",
+              data: JSON.stringify(settings),
+            })
+            .catch(cleanup);
+        });
+      };
+
       try {
+        if (!includeSessions) {
+          startPluginEvents();
+          startHoverSettings();
+          await heartbeats;
+          return;
+        }
         const sessions = await getSessions();
         for (const s of sessions) {
           knownSessions.set(s.id, JSON.stringify(s));
@@ -3668,35 +3730,10 @@ export function createServer(options: ServerOptions) {
           "sessions",
           pageIds.slice(0, SESSIONS_STREAM_FIRST_PAGE_SIZE),
         );
-        if (pluginsSince !== undefined && isConnected) {
-          // Replay from the page's cursor, then follow without a gap: the
-          // watcher starts from the replayed batch's cursor.
-          const writePlugins = (batch: PluginEventsResponse) => {
-            void stream
-              .writeSSE({
-                event: PLUGIN_SSE_EVENT,
-                data: JSON.stringify(batch),
-              })
-              .catch(cleanup);
-          };
-          const initial = pluginSseBatch(pluginHost, pluginsSince);
-          unsubscribePlugins = watchPluginClientEvents(
-            pluginHost,
-            initial.cursor,
-            writePlugins,
-          );
-          writePlugins(initial);
-        }
+        startPluginEvents();
         await writeDiffGuides();
         if (!isConnected) return;
-        unsubscribeHoverSettings = hoverSettingsRoutes.subscribe((settings) => {
-          void stream
-            .writeSSE({
-              event: "hoverSettings",
-              data: JSON.stringify(settings),
-            })
-            .catch(cleanup);
-        });
+        startHoverSettings();
         await writeTerminals();
         await writeWorkflows();
         for (
@@ -5009,15 +5046,30 @@ export function createServer(options: ServerOptions) {
    * `{ dataUrl }` for the remote relay, which carries JSON only.
    */
   app.get("/api/conversation/:id/media/:hash", async (c) => {
+    const sessionId = c.req.param("id");
     const hash = c.req.param("hash");
     const sequence = Number(c.req.query("sequence"));
     if (!/^[0-9a-f]{32}$/.test(hash) || !Number.isInteger(sequence))
       return c.json({ error: "Invalid media address" }, 400);
-    const dataUrl = await getConversationMedia(
-      c.req.param("id"),
+    const external = await resolveExternalSessionMedia(
+      sessionId,
       sequence,
       hash,
     );
+    if (external) {
+      if (c.req.query("format") === "json") {
+        return c.json({
+          dataUrl: `data:${external.mimeType};base64,${external.bytes.toString("base64")}`,
+        });
+      }
+      return c.body(new Uint8Array(external.bytes), 200, {
+        "Content-Type": external.mimeType,
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+      });
+    }
+    const dataUrl = await getConversationMedia(sessionId, sequence, hash);
     if (!dataUrl) return c.json({ error: "Media not found" }, 404);
     if (c.req.query("format") === "json") return c.json({ dataUrl });
     const comma = dataUrl.indexOf(",");
@@ -6883,6 +6935,7 @@ export function createServer(options: ServerOptions) {
       hoverSettingsRoutes.stop();
       removeAgentSessionResolver();
       removeAgentConversationResolver();
+      removeAgentMediaResolver();
       offHistoryChange(handleHistoryChange);
       offSessionChange(handleSessionChange);
       if (unsubscribeAppServerEventSource) {

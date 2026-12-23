@@ -3,6 +3,7 @@ import test from "node:test";
 import type { AiAction, DeckContext } from "../../plugin-sdk";
 import { assistantActions } from "../../web/ai/actions";
 import { AssistantStore } from "../../web/ai/assistant-store";
+import { needsCatalogRefreshForDestination } from "../../web/ai/use-ai-destination";
 import {
   assistantContext,
   assistantKey,
@@ -238,4 +239,51 @@ test("the same review can retry a failure but cannot duplicate a pending or succ
     message: "Saved",
   });
   assert.equal(calls, 2);
+});
+
+test("needsCatalogRefreshForDestination only blocks when the target home is missing from the current catalog", () => {
+  const homes = [
+    { id: "main", available: true },
+    { id: "agent:dsh", available: true },
+    { id: "llm:offline", available: false },
+  ];
+  assert.equal(
+    needsCatalogRefreshForDestination(homes, "main", undefined, "agent:dsh"),
+    false,
+  );
+  assert.equal(
+    needsCatalogRefreshForDestination(homes, null, undefined, "agent:dsh"),
+    false,
+  );
+  assert.equal(
+    needsCatalogRefreshForDestination(
+      homes,
+      "llm:new-provider",
+      undefined,
+      "agent:dsh",
+    ),
+    true,
+  );
+  assert.equal(
+    needsCatalogRefreshForDestination(
+      homes,
+      "llm:offline",
+      undefined,
+      "agent:dsh",
+    ),
+    true,
+  );
+  assert.equal(
+    needsCatalogRefreshForDestination(
+      homes,
+      null,
+      "llm:new-default",
+      "agent:dsh",
+    ),
+    true,
+  );
+  assert.equal(
+    needsCatalogRefreshForDestination([], null, undefined, "agent:dsh"),
+    true,
+  );
 });

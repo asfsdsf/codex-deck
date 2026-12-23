@@ -353,6 +353,10 @@ export function createRemoteTransport(
         }
       }, 5_000);
     },
+    subscribeOriginsChanged: (onChange) =>
+      createPollingSubscription(async () => {
+        onChange();
+      }, 3_000),
     requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       return remoteClient.requestJson<T>(url, init);
     },

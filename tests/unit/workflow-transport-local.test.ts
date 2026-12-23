@@ -769,3 +769,77 @@ test("a shared stream that stalls after its first heartbeat is reopened without 
     restoreEventSource();
   }
 });
+
+test("non-Codex origins share one lightweight sessions=0 stream for plugins, hover settings, and origin changes", async () => {
+  const restoreEventSource = installMockEventSource();
+  const transport = createLocalTransport();
+  const unsubscribes: (() => void)[] = [];
+  let originChanges = 0;
+  let hoverUpdates = 0;
+
+  try {
+    setActiveCodexHomeId("agent:dsh");
+    unsubscribes.push(
+      transport.subscribePluginEvents({
+        homeId: "main",
+        since: () => undefined,
+        onBatch: () => {},
+      }),
+    );
+    unsubscribes.push(
+      transport.subscribeConversationHoverSettings({
+        onSettings: () => {
+          hoverUpdates += 1;
+        },
+      }),
+    );
+    unsubscribes.push(
+      transport.subscribeOriginsChanged(() => {
+        originChanges += 1;
+      }),
+    );
+
+    assert.equal(MockEventSource.instances.length, 1);
+    const lite = MockEventSource.instances[0]!;
+    assert.equal(lite.url, "/api/sessions/stream?pluginsSince=&sessions=0");
+
+    lite.emit("originsChanged", {});
+    lite.emit("hoverSettings", {
+      enabled: true,
+      timestamp: true,
+      model: false,
+      input_tokens: true,
+      output_tokens: true,
+      total_tokens: true,
+      cached_input_tokens: false,
+    });
+    assert.equal(originChanges, 1);
+    assert.equal(hoverUpdates, 1);
+
+    // Switching back to a Codex home upgrades to the full sessions stream.
+    setActiveCodexHomeId("main");
+    const stopSessions = transport.subscribeSessionsStream({
+      onSessions: () => {},
+      onSessionsUpdate: () => {},
+      onSessionsRemoved: () => {},
+    });
+    assert.equal(MockEventSource.instances.length, 2);
+    const full = MockEventSource.instances[1]!;
+    assert.equal(full.url, "/api/sessions/stream?pluginsSince=");
+    assert.equal(lite.closed, true);
+
+    // Switching back to an agent origin and leaving sessions downgrades back to sessions=0.
+    setActiveCodexHomeId("agent:dsh");
+    stopSessions();
+    assert.equal(MockEventSource.instances.length, 3);
+    assert.equal(
+      MockEventSource.instances[2]!.url,
+      "/api/sessions/stream?pluginsSince=&sessions=0",
+    );
+    assert.equal(full.closed, true);
+  } finally {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+    setActiveCodexHomeId("main");
+    restoreEventSource();
+  }
+});

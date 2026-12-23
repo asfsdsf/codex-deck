@@ -26,6 +26,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Transform } from "node:stream";
@@ -47,6 +48,9 @@ export const DSH_SESSION_FILES = [
 const OLDER_SESSION_FILE = /^session(\.v[0-3])?\.jsonl(\.zstd)?$/;
 /** Images larger than this show as a placeholder instead. */
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+/** Larger raster images stay on disk and are served lazily by address. */
+const MAX_INLINE_IMAGE_BYTES = 3 * 1024;
+const RASTER_IMAGE_MIME = /^image\/(?:png|jpe?g|webp|gif|avif|bmp)$/i;
 /** The event types history is made of; other lines are not parsed. */
 const WANTED = new Set([
   "user/message",
@@ -160,6 +164,85 @@ export function findSessionFile(
       } catch {
         // No such session here.
       }
+  }
+  return { path: null, olderOnly };
+}
+
+async function isFileAsync(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Async counterpart to `findSessionFile` for request paths so listing or
+ * opening sessions never blocks Node's event loop. Callers describing many
+ * sessions at once can pass a shared `projectDirs` loader to scan
+ * `<home>/sessions` at most once.
+ */
+export async function findSessionFileAsync(
+  home: string,
+  sessionId: string,
+  cwd: string,
+  projectDirs?: () => Promise<string[]>,
+): Promise<{ path: string | null; olderOnly: boolean }> {
+  const root = join(home, "sessions");
+  const segment = encodeSegment(sessionId);
+  const folders: string[] = [];
+  const add = (folder: string) => {
+    const path = join(root, folder, segment);
+    if (!folders.includes(path)) folders.push(path);
+  };
+  if (cwd) add(projectKey(cwd));
+  if (cwd) {
+    try {
+      const real = await realpath(cwd);
+      if (real !== cwd) add(projectKey(real));
+    } catch {
+      // A folder that is gone still names its sessions' folder.
+    }
+  }
+  const inFolder = async (folder: string) => {
+    for (const name of DSH_SESSION_FILES) {
+      const path = join(folder, name);
+      if (await isFileAsync(path)) return path;
+    }
+    return null;
+  };
+  const checkedCount = folders.length;
+  for (const folder of folders) {
+    const path = await inFolder(folder);
+    if (path) return { path, olderOnly: false };
+  }
+  let dirs: string[];
+  try {
+    dirs = projectDirs
+      ? await projectDirs()
+      : (await readdir(root, { withFileTypes: true }))
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => entry.name);
+  } catch {
+    return { path: null, olderOnly: false };
+  }
+  for (const name of dirs) add(name);
+  let olderOnly = false;
+  for (let index = 0; index < folders.length; index += 1) {
+    const folder = folders[index]!;
+    if (index >= checkedCount) {
+      const path = await inFolder(folder);
+      if (path) return { path, olderOnly: false };
+    }
+    if (!olderOnly) {
+      try {
+        olderOnly = (await readdir(folder)).some((name) =>
+          OLDER_SESSION_FILE.test(name),
+        );
+      } catch {
+        // No such session here.
+      }
+    }
   }
   return { path: null, olderOnly };
 }
@@ -312,10 +395,12 @@ export class DshHistoryBuilder {
           sessionUpdate: "tool_call_update",
           toolCallId: callId,
           status: message?.isError === true ? "failed" : "completed",
-          content: this.blocks(message?.content, true).map((content) => ({
-            type: "content",
-            content,
-          })),
+          content: this.blocks(message?.content, true, false).map(
+            (content) => ({
+              type: "content",
+              content,
+            }),
+          ),
         } as AcpSessionUpdate);
         return;
       }
@@ -360,17 +445,17 @@ export class DshHistoryBuilder {
   }
 
   /** dsh content blocks as ACP content: text, images, files by name. */
-  private blocks(value: unknown, skipEmpty: boolean) {
+  private blocks(value: unknown, skipEmpty: boolean, includeImages = true) {
     const out: (
       | { type: "text"; text: string }
-      | { type: "image"; data: string; mimeType: string }
+      | { type: "image"; data: string; mimeType: string; filePath?: string }
     )[] = [];
     for (const block of (Array.isArray(value) ? value : []) as DshBlock[]) {
       if (block?.type === "text" && typeof block.text === "string") {
         if (skipEmpty && !block.text) continue;
         out.push({ type: "text", text: block.text });
       } else if (block?.type === "image") {
-        const image = this.image(block);
+        const image = includeImages ? this.image(block) : null;
         out.push(image ?? { type: "text", text: "[Image]" });
       } else if (block?.type === "file") {
         const name = block.attachment?.name;
@@ -380,20 +465,46 @@ export class DshHistoryBuilder {
     return out;
   }
 
-  /** An image from dsh's attachment store, when it is there and not huge. */
-  private image(
-    block: DshBlock,
-  ): { type: "image"; data: string; mimeType: string } | null {
+  /**
+   * An image from dsh's attachment store, when it is there and not huge.
+   * Large raster images stay on disk (`filePath`) and are served lazily by
+   * address instead of reading megabytes of base64 into memory during replay.
+   */
+  private image(block: DshBlock): {
+    type: "image";
+    data: string;
+    mimeType: string;
+    filePath?: string;
+  } | null {
     const ref = block.attachment;
     const match = /^sha256:([a-f0-9]{64})$/.exec(String(ref?.attachmentId));
     if (!this.home || !match || typeof ref?.mediaType !== "string") return null;
     if (typeof ref.bytes === "number" && ref.bytes > MAX_IMAGE_BYTES)
       return null;
     const sha = match[1]!;
+    const filePath = join(
+      this.home,
+      "attachments",
+      "v1",
+      "objects",
+      sha.slice(0, 2),
+      sha,
+    );
     try {
-      const data = readFileSync(
-        join(this.home, "attachments", "v1", "objects", sha.slice(0, 2), sha),
-      );
+      const info = statSync(filePath);
+      if (!info.isFile() || info.size > MAX_IMAGE_BYTES) return null;
+      if (
+        info.size >= MAX_INLINE_IMAGE_BYTES &&
+        RASTER_IMAGE_MIME.test(ref.mediaType)
+      ) {
+        return {
+          type: "image",
+          data: "",
+          mimeType: ref.mediaType,
+          filePath,
+        };
+      }
+      const data = readFileSync(filePath);
       if (data.byteLength > MAX_IMAGE_BYTES) return null;
       return {
         type: "image",
@@ -479,7 +590,7 @@ export async function readDshHistory(
 ): Promise<AgentHistoryReplay | null> {
   const home = request.homePath;
   if (!home) return null;
-  const { path, olderOnly } = findSessionFile(
+  const { path, olderOnly } = await findSessionFileAsync(
     home,
     request.sessionId,
     request.cwd,

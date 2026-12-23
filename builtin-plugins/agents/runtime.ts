@@ -14,6 +14,7 @@
  * a permission request is answered by whichever browser answers first.
  */
 import { randomUUID } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import type { CodexDeckProxyConfig } from "../../api/config";
@@ -66,6 +67,8 @@ import {
   type AgentHistoryWindow,
   type AgentPermissionRequest,
   type AgentRunStatus,
+  type AgentSessionChangedEvent,
+  type AgentSessionsChangedEvent,
   type AgentSessionList,
   type AgentSessionStatus,
   type AgentSessionSummary,
@@ -100,6 +103,12 @@ export interface AgentsRuntimeOptions {
   openTimeoutMs?: number;
   /** A session's turn ended (its last outstanding prompt answered). */
   onTurnEnded?: (event: AgentTurnEnd) => void;
+  /** An open session changed (debounced) or closed (immediate). */
+  onSessionChanged?: (event: AgentSessionChangedEvent) => void;
+  /** An agent home's open-session list changed. */
+  onSessionsChanged?: (event: AgentSessionsChangedEvent) => void;
+  /** An agent home's run status changed. */
+  onRunStatusChanged?: (status: AgentRunStatus) => void;
 }
 
 /** How a session's turn ended, for the session bridge. */
@@ -391,6 +400,7 @@ class LiveSession {
   lastUsed = Date.now();
   private waiters = new Set<() => void>();
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** While history is replayed: when the entry being applied happened. */
   private clock: string | null = null;
@@ -409,6 +419,8 @@ class LiveSession {
 
   /** Set by the runtime: a change the session list may show. */
   onChange: (() => void) | null = null;
+  /** Set by the runtime: push notification for browsers following this session. */
+  onNotify: ((closed: boolean) => void) | null = null;
 
   /**
    * Set by the runtime: the config options as browsers see them, with the
@@ -418,7 +430,7 @@ class LiveSession {
     options,
   ) => configOptionsOf(options);
 
-  changed(): void {
+  changed(immediate = false): void {
     this.version += 1;
     // Untitled by the agent: named by its first message, as Codex names a
     // thread (an agent's own title replaces it).
@@ -428,13 +440,40 @@ class LiveSession {
         this.title = first.length > 80 ? `${first.slice(0, 79)}…` : first;
     }
     this.onChange?.();
-    if (this.wakeTimer || this.waiters.size === 0) return;
-    this.wakeTimer = setTimeout(() => {
-      this.wakeTimer = null;
-      const waiters = [...this.waiters];
-      this.waiters.clear();
-      for (const wake of waiters) wake();
-    }, WAKE_DELAY_MS);
+    if (immediate) {
+      if (this.wakeTimer) {
+        clearTimeout(this.wakeTimer);
+        this.wakeTimer = null;
+      }
+      if (this.notifyTimer) {
+        clearTimeout(this.notifyTimer);
+        this.notifyTimer = null;
+      }
+      this.wakeWaiters();
+      this.onNotify?.(this.status === "closed");
+      return;
+    }
+    if (this.waiters.size > 0 && !this.wakeTimer) {
+      this.wakeTimer = setTimeout(() => {
+        this.wakeTimer = null;
+        this.wakeWaiters();
+      }, WAKE_DELAY_MS);
+      this.wakeTimer.unref?.();
+    }
+    if (this.onNotify && !this.notifyTimer) {
+      this.notifyTimer = setTimeout(() => {
+        this.notifyTimer = null;
+        this.onNotify?.(false);
+      }, 100);
+      this.notifyTimer.unref?.();
+    }
+  }
+
+  private wakeWaiters(): void {
+    if (this.waiters.size === 0) return;
+    const waiters = [...this.waiters];
+    this.waiters.clear();
+    for (const wake of waiters) wake();
   }
 
   waitForChange(
@@ -610,6 +649,8 @@ class LiveSession {
     const reset = after < 0;
     const window = reset ? this.transcript.latestWindow() : null;
     const changes = reset ? null : this.transcript.changesSince(after);
+    const revision = changes?.revision ?? this.transcript.revision;
+    const hasMore = changes !== null && revision < this.transcript.revision;
     return {
       ...this.composer(images),
       sessionId: this.sessionId,
@@ -618,7 +659,8 @@ class LiveSession {
       status: this.status,
       error: this.error,
       epoch: this.epoch,
-      revision: changes?.revision ?? this.transcript.revision,
+      revision,
+      ...(hasMore ? { hasMore: true } : {}),
       version: this.version,
       messages: window?.messages ?? changes?.messages ?? [],
       reset,
@@ -817,6 +859,8 @@ export class AgentsRuntime {
   private readonly sessionOpens = new Map<string, number>();
   /** Why each agent home's last session did not open, until one does. */
   private readonly sessionErrors = new Map<string, string>();
+  /** Last pushed run status per agent home, to avoid duplicate events. */
+  private readonly lastRunStatus = new Map<string, string>();
   /**
    * What the agent's list said of its sessions (memory only): the folder
    * for `sessionCwd`, the title and time for a session opened from the list.
@@ -982,6 +1026,7 @@ export class AgentsRuntime {
     // launch is worked out every time and a changed one starts a new process.
     const launch = await this.resolveLaunch(agentId).catch((error: unknown) => {
       this.startErrors.set(id, describeError(error));
+      this.emitRunStatus(id);
       throw error;
     });
     const current = this.processes.get(id);
@@ -1008,11 +1053,28 @@ export class AgentsRuntime {
   private async ensureStarted(agent: AgentProcess): Promise<void> {
     const id = agent.launch.agentId;
     try {
-      await agent.ensure();
+      const starting = agent.ensure();
+      this.emitRunStatus(id);
+      await starting;
       this.startErrors.delete(id);
+      this.emitRunStatus(id);
     } catch (error) {
       this.startErrors.set(id, describeError(error));
+      this.emitRunStatus(id);
       throw error;
+    }
+  }
+
+  private emitRunStatus(agentId: string): void {
+    if (this.disposed || !this.options.onRunStatusChanged) return;
+    const status = this.runStatus(agentId);
+    const serialized = JSON.stringify(status);
+    if (this.lastRunStatus.get(agentId) === serialized) return;
+    this.lastRunStatus.set(agentId, serialized);
+    try {
+      this.options.onRunStatusChanged(status);
+    } catch (error) {
+      this.log("warn", `A run-status listener failed: ${describeError(error)}`);
     }
   }
 
@@ -1053,6 +1115,7 @@ export class AgentsRuntime {
   ): Promise<T> {
     const id = agent.launch.agentId;
     this.sessionOpens.set(id, (this.sessionOpens.get(id) ?? 0) + 1);
+    this.emitRunStatus(id);
     try {
       const result = await run();
       this.sessionErrors.delete(id);
@@ -1068,6 +1131,7 @@ export class AgentsRuntime {
       const left = (this.sessionOpens.get(id) ?? 1) - 1;
       if (left > 0) this.sessionOpens.set(id, left);
       else this.sessionOpens.delete(id);
+      this.emitRunStatus(id);
     }
   }
 
@@ -1136,6 +1200,12 @@ export class AgentsRuntime {
     const waiters = [...watch.waiters];
     watch.waiters.clear();
     for (const wake of waiters) wake();
+    if (!this.disposed) {
+      this.options.onSessionsChanged?.({
+        agentId: session.process.launch.agentId,
+        revision: watch.revision,
+      });
+    }
   }
 
   /**
@@ -1170,6 +1240,28 @@ export class AgentsRuntime {
         )
         .map((session) => this.summaryOf(session)),
     };
+  }
+
+  /** Resolve a large image served by address for an open agent session. */
+  async sessionMedia(
+    key: string,
+    sequence: number,
+    hash: string,
+  ): Promise<{ mimeType: string; bytes: Buffer } | undefined> {
+    const session = this.sessions.get(key);
+    if (!session) return undefined;
+    const item = session.transcript.media(sequence, hash);
+    if (!item) return undefined;
+    if ("bytes" in item) return { mimeType: item.mimeType, bytes: item.bytes };
+    try {
+      const info = await stat(item.filePath);
+      if (!info.isFile() || info.size > 16 * 1024 * 1024) return undefined;
+      const bytes = await readFile(item.filePath);
+      if (bytes.byteLength > 16 * 1024 * 1024) return undefined;
+      return { mimeType: item.mimeType, bytes };
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -1362,6 +1454,17 @@ export class AgentsRuntime {
     session.updatedAt = known?.updatedAt ?? null;
     this.sessions.set(session.key, session);
     session.onChange = () => this.sessionChanged(session);
+    session.onNotify = (closed) => {
+      if (this.disposed) return;
+      this.options.onSessionChanged?.({
+        key: session.key,
+        agentId: agent.launch.agentId,
+        epoch: session.epoch,
+        version: session.version,
+        revision: session.transcript.revision,
+        ...(closed ? { closed: true } : {}),
+      });
+    };
     session.viewOptions = (options) => this.optionsView(session, options);
     this.sessionChanged(session);
     const buffered = agent.buffered.get(sessionId);
@@ -1948,7 +2051,7 @@ export class AgentsRuntime {
         const ended = session.status === "running";
         if (ended) session.status = "idle";
         session.updatedAt = new Date().toISOString();
-        session.changed();
+        session.changed(ended);
         if (ended) this.turnEnded(session);
         if (agent.stale && !this.hasRunningTurn(agent)) {
           this.stopProcess(agent, "Its settings changed.");
@@ -2314,8 +2417,9 @@ export class AgentsRuntime {
       session.error = `${agent.launch.name} stopped. ${reason}`.trim();
       session.outstanding = 0;
       session.steering = [];
-      session.changed();
+      session.changed(true);
     }
+    this.emitRunStatus(id);
     if (!this.disposed)
       this.log("warn", `${agent.launch.name} stopped: ${reason}`);
   }
@@ -2332,7 +2436,7 @@ export class AgentsRuntime {
     if (this.sessions.get(session.key) === session)
       this.sessions.delete(session.key);
     session.status = "closed";
-    session.changed();
+    session.changed(true);
   }
 
   private stopProcess(agent: AgentProcess, reason: string): void {
@@ -2347,6 +2451,7 @@ export class AgentsRuntime {
         this.forget(session);
       }
     agent.stop();
+    this.emitRunStatus(id);
   }
 
   private async reapIdle(): Promise<void> {

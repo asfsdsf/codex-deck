@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { MAIN_CODEX_HOME_ID } from "../../web/codex-home-scope";
+import {
+  getTransportConnection,
+  subscribePluginEvents,
+} from "../../web/transport";
 import { loadAgentRunStatus, onAgentActivity, startAgentHome } from "./store";
-import type { AgentRunStatus } from "./types";
+import { AGENT_STATUS_CHANGED_EVENT, type AgentRunStatus } from "./types";
 
-/** While nothing is expected to change. */
+/** While nothing is expected to change (remote polling). */
 const STEADY_POLL_MS = 3_000;
 /** While the agent starts, so the button turns green soon after it is up. */
 const STARTING_POLL_MS = 800;
+/** Gentle fallback in local mode, where changes are pushed over SSE. */
+const LOCAL_FALLBACK_POLL_MS = 30_000;
 
 /** After this page asks for a start, before asking how it goes. */
 const STARTING_NOTICE_MS = 250;
@@ -20,9 +27,9 @@ export interface AgentRunStatusView {
 }
 
 /**
- * Whether the agent home's process is up, asked again every few seconds:
- * the process also starts when a page lists its sessions and stops after
- * sitting idle, from any page or Codex Deck process.
+ * Whether the agent home's process is up: in local mode pushed over the
+ * shared plugin event stream (with a gentle fallback poll), and in remote
+ * mode polled through the relay.
  */
 export function useAgentRunStatus(
   agentId: string | null,
@@ -36,10 +43,17 @@ export function useAgentRunStatus(
   useEffect(() => {
     setStatus(null);
     if (!agentId || !enabled) return;
+    const localPush = getTransportConnection() === "local";
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let asking = false;
     let askSoon = false;
+    const nextInterval = (next: AgentRunStatus | null) =>
+      localPush
+        ? LOCAL_FALLBACK_POLL_MS
+        : next?.state === "starting" || next?.state === "opening"
+          ? STARTING_POLL_MS
+          : STEADY_POLL_MS;
     const poll = async () => {
       clearTimeout(timer);
       if (asking) {
@@ -59,29 +73,51 @@ export function useAgentRunStatus(
       if (next) setStatus(next);
       timer = setTimeout(
         poll,
-        askSoon
-          ? STARTING_NOTICE_MS
-          : next?.state === "starting" || next?.state === "opening"
-            ? STARTING_POLL_MS
-            : STEADY_POLL_MS,
+        askSoon ? STARTING_NOTICE_MS : nextInterval(next),
       );
     };
     pollNow.current = () => void poll();
     void poll();
-    // The open workspace starts the agent and opens sessions by itself: ask
-    // again once its request has reached the server, instead of at the next
-    // steady poll.
-    const stopListening = onAgentActivity((id) => {
-      if (id !== agentId) return;
-      if (asking) {
-        askSoon = true;
-        return;
-      }
-      clearTimeout(timer);
-      timer = setTimeout(poll, STARTING_NOTICE_MS);
-    });
+    let pluginCursor: string | undefined;
+    const stopEvents = localPush
+      ? subscribePluginEvents({
+          homeId: MAIN_CODEX_HOME_ID,
+          since: () => pluginCursor,
+          onBatch: (batch) => {
+            pluginCursor = batch.cursor;
+            if (batch.reset) {
+              void poll();
+              return;
+            }
+            for (const event of batch.events) {
+              if (
+                event.name === AGENT_STATUS_CHANGED_EVENT &&
+                event.payload &&
+                typeof event.payload === "object"
+              ) {
+                const next = event.payload as unknown as AgentRunStatus;
+                if (next.agentId === agentId) setStatus(next);
+              }
+            }
+          },
+        })
+      : null;
+    // The open workspace starts the agent and opens sessions by itself: in
+    // remote mode ask again once its request reaches the server.
+    const stopListening = localPush
+      ? null
+      : onAgentActivity((id) => {
+          if (id !== agentId) return;
+          if (asking) {
+            askSoon = true;
+            return;
+          }
+          clearTimeout(timer);
+          timer = setTimeout(poll, STARTING_NOTICE_MS);
+        });
     return () => {
-      stopListening();
+      stopEvents?.();
+      stopListening?.();
       abort.abort();
       clearTimeout(timer);
       pollNow.current = null;

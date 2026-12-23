@@ -29,6 +29,7 @@ import {
   DshHistoryBuilder,
   encodeSegment,
   findSessionFile,
+  findSessionFileAsync,
   projectKey,
   readDshHistory,
 } from "../../builtin-plugins/dsh-addition/history";
@@ -736,4 +737,113 @@ describe("DeepSeek harness addition", () => {
       assert.deepEqual(models(switched), named);
     },
   );
+
+  test("tool/result images stay placeholders and large user images keep file paths instead of inline base64", async () => {
+    const home = join(root, "large-image-home");
+    const bigSha = "b".repeat(64);
+    const toolSha = "c".repeat(64);
+    mkdirSync(join(home, "attachments", "v1", "objects", "bb"), {
+      recursive: true,
+    });
+    const bigPath = join(home, "attachments", "v1", "objects", "bb", bigSha);
+    writeFileSync(bigPath, Buffer.alloc(4096, 5));
+    // Intentionally do NOT write `toolSha`: tool/result should never read it.
+    const builder = new DshHistoryBuilder(home);
+    builder.add(
+      JSON.parse(
+        event(
+          1,
+          "user/message",
+          {
+            id: "u-img",
+            role: "user",
+            source: { kind: "user" },
+            content: [
+              {
+                type: "image",
+                attachment: {
+                  attachmentId: `sha256:${bigSha}`,
+                  mediaType: "image/png",
+                  bytes: 4096,
+                },
+              },
+            ],
+          },
+          { surfaceOp: "append" },
+        ),
+      ),
+    );
+    builder.add(
+      JSON.parse(
+        event(2, "tool/call", {
+          callId: "img-tool",
+          name: "screenshot",
+          arguments: "{}",
+        }),
+      ),
+    );
+    builder.add(
+      JSON.parse(
+        event(3, "tool/result", {
+          message: {
+            toolCallId: "img-tool",
+            isError: false,
+            content: [
+              {
+                type: "image",
+                attachment: {
+                  attachmentId: `sha256:${bigSha}`,
+                  mediaType: "image/png",
+                  bytes: 4096,
+                },
+              },
+              {
+                type: "image",
+                attachment: {
+                  attachmentId: `sha256:${toolSha}`,
+                  mediaType: "image/png",
+                  bytes: 100,
+                },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    assert.deepEqual(
+      (builder.entries[0] as { update: { content: unknown } }).update.content,
+      {
+        type: "image",
+        data: "",
+        mimeType: "image/png",
+        filePath: bigPath,
+      },
+    );
+    const toolUpdate = builder.entries[2] as {
+      update: { content: { type: string; content: unknown }[] };
+    };
+    assert.deepEqual(toolUpdate.update.content, [
+      { type: "content", content: { type: "text", text: "[Image]" } },
+      { type: "content", content: { type: "text", text: "[Image]" } },
+    ]);
+
+    // Async finder locates moved sessions using a shared project directory list.
+    const movedDir = join(home, "sessions", "--other-project--", "async-sess");
+    mkdirSync(movedDir, { recursive: true });
+    writeFileSync(join(movedDir, "session.v4.jsonl"), "");
+    let scans = 0;
+    const projectDirs = async () => {
+      scans += 1;
+      return ["--other-project--"];
+    };
+    const found = await findSessionFileAsync(
+      home,
+      "async-sess",
+      "/missing/cwd",
+      projectDirs,
+    );
+    assert.equal(found.olderOnly, false);
+    assert.equal(found.path, join(movedDir, "session.v4.jsonl"));
+    assert.equal(scans, 1);
+  });
 });
