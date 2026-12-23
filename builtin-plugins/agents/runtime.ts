@@ -1492,7 +1492,6 @@ export class AgentsRuntime {
       );
     const session = this.adopt(agent, response.sessionId, folder);
     session.applySetup(response);
-    await this.applySessionDefaults(session);
     session.status = "idle";
     session.changed();
     return session.view(-1, agent.images);
@@ -1815,7 +1814,6 @@ export class AgentsRuntime {
           ? (history.replay.note ?? null)
           : `${agent.launch.name} continues this session without sending its earlier messages, so only new ones appear here.${history.problem ? ` ${history.problem}` : ""}`;
       }
-      await this.applySessionDefaults(session);
     } catch (error) {
       this.forget(session);
       throw error;
@@ -1824,57 +1822,6 @@ export class AgentsRuntime {
     session.status = "idle";
     session.changed();
     return session;
-  }
-
-  /** DeepSeek harness defaults for sessions opened in Codex Deck. */
-  private async applySessionDefaults(session: LiveSession): Promise<void> {
-    if (session.process.launch.type !== "dsh") return;
-    session.autoApprove = true;
-
-    const effort = session.configOptions.find(
-      (option) =>
-        option.type === "select" &&
-        (option.category === "thought_level" ||
-          /^(thought_?level|reasoning(_effort)?|effort|thinking(_level)?)$/i.test(
-            option.id,
-          )),
-    );
-    if (!effort || effort.type !== "select") return;
-    const choices = effort.options.flatMap((option) =>
-      "group" in option ? option.options : [option],
-    );
-    const max = choices.find(
-      (choice) =>
-        /^(max|maximum)$/i.test(choice.name.trim()) ||
-        /^(max|maximum)$/i.test(choice.value.trim()),
-    );
-    if (!max || effort.currentValue === max.value) return;
-    try {
-      const response = await session.process.request<{
-        configOptions?: AcpConfigOption[];
-      }>(
-        "session/set_config_option",
-        {
-          sessionId: session.sessionId,
-          configId: effort.id,
-          value: max.value,
-        },
-        QUICK_TIMEOUT_MS,
-      );
-      if (response?.configOptions)
-        session.configOptions = response.configOptions;
-      else
-        session.configOptions = withOptionValue(
-          session.configOptions,
-          (option) => option.id === effort.id,
-          max.value,
-        );
-    } catch (error) {
-      this.options.log?.(
-        "warn",
-        `Could not set DeepSeek harness reasoning to Max: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
   }
 
   private session(key: string): LiveSession {

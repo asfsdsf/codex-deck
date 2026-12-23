@@ -439,11 +439,6 @@ once no turn runs.
   agent's saved rules), and approves any request already waiting. It
   approves nothing while the agent is in plan mode. The setting lives with
   the running session (`setAutoApprove`), so every page sees it.
-- **DeepSeek harness defaults.** When a DeepSeek harness session is created
-  or opened in Codex Deck, Deck selects the `Max` reasoning choice when the
-  harness advertises one and enables session-level Full Access. This applies
-  to that home’s sessions only; other agents are unchanged. Permission
-  requests are still not auto-approved while the session is in Plan mode.
 - **Plan mode.** The Plan pill and `/plan [prompt]` switch to the agent's
   plan mode (a mode named "plan"); leaving it goes back to the mode the
   session was in before (Auto, Accept edits, Turbo...), or the agent's

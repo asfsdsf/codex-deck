@@ -133,9 +133,6 @@ function configOptions(session) {
         { value: "low", name: "low" },
         { value: "medium", name: "medium" },
         { value: "high", name: "high" },
-        ...(process.env.MOCK_ACP_EFFORT_MAX === "1"
-          ? [{ value: "max", name: "Max" }]
-          : []),
       ],
     },
   ];

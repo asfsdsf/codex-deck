@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import {
-  chmodSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -959,49 +958,6 @@ describe("Agents runtime with a mock ACP agent", () => {
       done.commands.map((command) => command.name),
       ["review"],
     );
-  });
-
-  test("DeepSeek sessions default to Max reasoning and Full Access", async () => {
-    const bin = join(root, "dsh-bin");
-    mkdirSync(bin);
-    const dsh = join(bin, "dsh");
-    writeFileSync(
-      dsh,
-      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(MOCK_AGENT)}\n`,
-    );
-    chmodSync(dsh, 0o755);
-    const previousPath = process.env.PATH;
-    const previousSettings = settings;
-    process.env.PATH = `${bin}${process.platform === "win32" ? ";" : ":"}${previousPath ?? ""}`;
-    settings = {
-      homes: [
-        {
-          id: "deepseek-defaults",
-          label: "DeepSeek",
-          type: "dsh",
-          path: homeA,
-          env: { MOCK_ACP_EFFORT_MAX: "1" },
-          command: "",
-          args: [],
-          homeEnv: "",
-        },
-      ],
-    };
-    try {
-      const created = await runtimeFor().newSession(
-        "deepseek-defaults",
-        project,
-      );
-      assert.equal(
-        created.configOptions.find((option) => option.id === "effort")?.value,
-        "max",
-      );
-      assert.equal(created.autoApprove, true);
-    } finally {
-      if (previousPath === undefined) delete process.env.PATH;
-      else process.env.PATH = previousPath;
-      settings = previousSettings;
-    }
   });
 
   test("permission requests go to the first answer", async () => {
