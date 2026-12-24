@@ -75,6 +75,7 @@ interface PluginUiContributions {
   configGuide?: string;
   relatedGuideSlug?: string;
   readmeFile?: string | null;
+  configFile?: string | null;
 }
 
 const PARENT_DESCRIPTIONS = {
@@ -344,6 +345,7 @@ function emptyContributions(): PluginUiContributions {
     commands: [],
     fileViewers: [],
     readmeFile: null,
+    configFile: null,
   };
 }
 
@@ -589,13 +591,39 @@ export function scanPackageClientRegistrations(
   return out;
 }
 
-function findReadmeFile(record: PackageRecord | null): string | null {
+function findPackageDocFile(
+  record: PackageRecord | null,
+  lowerName: string,
+): string | null {
   if (!record) return null;
   const preferred = record.files.find(
-    (file) => file.toLowerCase() === "readme.md",
+    (file) => file.toLowerCase() === lowerName,
   );
   if (preferred) return preferred;
-  return record.files.find((file) => /(?:^|\/)readme\.md$/i.test(file)) ?? null;
+  const suffix = `/${lowerName}`;
+  return (
+    record.files.find((file) => file.toLowerCase().endsWith(suffix)) ?? null
+  );
+}
+
+function findReadmeFile(record: PackageRecord | null): string | null {
+  return findPackageDocFile(record, "readme.md");
+}
+
+function findConfigFile(record: PackageRecord | null): string | null {
+  return findPackageDocFile(record, "config.md");
+}
+
+function builtinDocFilePath(
+  packageRoot: string,
+  pluginId: string,
+  fileName: "README.md" | "CONFIG.md",
+): string | null {
+  if (!pluginId.startsWith("codex-deck.")) return null;
+  const slug = pluginId.slice("codex-deck.".length);
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) return null;
+  const candidate = join(packageRoot, "builtin-plugins", slug, fileName);
+  return existsSync(candidate) ? candidate : null;
 }
 
 /**
@@ -683,6 +711,12 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
       const result: PluginUiContributions = {
         ...emptyContributions(),
         ...meta,
+        readmeFile: builtinDocFilePath(packageRoot, plugin.info.id, "README.md")
+          ? "README.md"
+          : null,
+        configFile: builtinDocFilePath(packageRoot, plugin.info.id, "CONFIG.md")
+          ? "CONFIG.md"
+          : null,
       };
       scanCache.set(cacheKey, result);
       return result;
@@ -691,6 +725,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
     const entry = host.entry(plugin.info.id);
     const record = entry?.record ?? null;
     const readmeFile = findReadmeFile(record);
+    const configFile = findConfigFile(record);
     let scanned = emptyContributions();
     if (record?.manifest.client) {
       const clientPath = join(record.dir, ...record.manifest.client.split("/"));
@@ -701,6 +736,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
           scanned = {
             ...scanPackageClientRegistrations(text, plugin.info.name),
             readmeFile,
+            configFile,
           };
         }
       } catch {
@@ -708,6 +744,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
       }
     }
     scanned.readmeFile = readmeFile;
+    scanned.configFile = configFile;
     if (scanCache.size > 512) scanCache.clear();
     scanCache.set(cacheKey, scanned);
     return scanned;
@@ -1347,6 +1384,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
 
     const encodedId = encodeURIComponent(id);
     const ui = await inspectPlugin(host, plugin);
+    const entry = host.entry(id);
     const config = await host.getConfig(id).catch(() => null);
     const secretNames = await createPluginSecrets(
       join(host.dataRootOf(id), id, "secrets.json"),
@@ -1377,7 +1415,30 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
       ].join("\n"),
     ];
 
-    if (ui.configGuide) {
+    const configDocPath =
+      plugin.info.source === "package"
+        ? entry?.record && ui.configFile
+          ? join(entry.record.dir, ...ui.configFile.split("/"))
+          : null
+        : builtinDocFilePath(packageRoot, id, "CONFIG.md");
+    if (configDocPath) {
+      try {
+        const info = await stat(configDocPath);
+        const text = await readFile(configDocPath, "utf-8");
+        const truncated =
+          info.size > MAX_PLUGIN_README_BYTES
+            ? `${text.slice(0, MAX_PLUGIN_README_BYTES)}\n\n_(Truncated at ${MAX_PLUGIN_README_BYTES} bytes.)_`
+            : text.trim();
+        sections.push(
+          `_Source file: \`${ui.configFile ?? "CONFIG.md"}\`_`,
+          truncated,
+        );
+      } catch {
+        if (ui.configGuide) {
+          sections.push("## Plugin-specific configuration", ui.configGuide);
+        }
+      }
+    } else if (ui.configGuide) {
       sections.push("## Plugin-specific configuration", ui.configGuide);
     }
 
@@ -1509,11 +1570,29 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
         `This installed package does not include a \`README.md\`. Inspect its manifest and source files via \`curl -s ${buildDocUrl(origin, `/api/plugins/${encodedId}/source`, query)}\`.`,
       );
     } else {
-      sections.push(
-        plugin.info.description ||
-          `${plugin.info.name} is a built-in Codex Deck plugin.`,
-      );
-      if (ui.configGuide) sections.push(ui.configGuide);
+      const builtinReadme = builtinDocFilePath(packageRoot, id, "README.md");
+      if (builtinReadme) {
+        try {
+          const info = await stat(builtinReadme);
+          const text = await readFile(builtinReadme, "utf-8");
+          const truncated =
+            info.size > MAX_PLUGIN_README_BYTES
+              ? `${text.slice(0, MAX_PLUGIN_README_BYTES)}\n\n_(Truncated at ${MAX_PLUGIN_README_BYTES} bytes.)_`
+              : text.trim();
+          sections.push("_Source file: `README.md`_", truncated);
+        } catch {
+          sections.push(
+            plugin.info.description ||
+              `${plugin.info.name} is a built-in Codex Deck plugin.`,
+          );
+        }
+      } else {
+        sections.push(
+          plugin.info.description ||
+            `${plugin.info.name} is a built-in Codex Deck plugin.`,
+        );
+        if (ui.configGuide) sections.push(ui.configGuide);
+      }
       if (ui.relatedGuideSlug) {
         const guide = existingGuides().find(
           (g) => g.slug === ui.relatedGuideSlug,

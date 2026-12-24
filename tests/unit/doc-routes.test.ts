@@ -47,18 +47,38 @@ async function setupDocApp(t: test.TestContext) {
     "# Custom Board\n\nConfigure `columns` and `autoSync` in settings.\n",
     "utf-8",
   );
+  await writeFile(
+    join(pkgDir, "CONFIG.md"),
+    "# Configuring Custom Board\n\nSet `columns` (string[]) and `autoSync` (boolean).\n",
+    "utf-8",
+  );
 
   const host = new PluginHost({
     home: { id: "main", label: "Main", path: rootDir, isMain: true },
     deckDir,
-    builtins: DECK_BUILTIN_PLUGINS.map((meta) => ({
-      manifest: meta.manifest,
-      canDisable: meta.canDisable,
-      defaultEnabled: meta.defaultEnabled,
-      hasClient: meta.hasClient,
-      scope: meta.scope,
-      definition: { apply() {} },
-    })),
+    builtins: [
+      {
+        manifest: {
+          id: "codex-deck.core",
+          uuid: testPluginUuid("codex-deck.core"),
+          name: "Core",
+          version: "1.0.0",
+          description: "Core Codex Deck services",
+        },
+        canDisable: false,
+        defaultEnabled: true,
+        hasClient: false,
+        definition: { apply() {} },
+      },
+      ...DECK_BUILTIN_PLUGINS.map((meta) => ({
+        manifest: meta.manifest,
+        canDisable: meta.canDisable,
+        defaultEnabled: meta.defaultEnabled,
+        hasClient: meta.hasClient,
+        scope: meta.scope,
+        definition: { apply() {} },
+      })),
+    ],
   });
   t.after(() => host.stop());
   await host.start();
@@ -232,6 +252,11 @@ test("/doc/plugins/:id/config explains configuration without leaking raw config 
     cfg.text,
     /Parent: http:\/\/127\.0\.0\.1:43210\/doc\/plugins\/custom-board — /,
   );
+  assert.match(cfg.text, /_Source file: `CONFIG\.md`_/);
+  assert.match(
+    cfg.text,
+    /Set `columns` \(string\[\]\) and `autoSync` \(boolean\)\./,
+  );
   assert.match(cfg.text, /- `autoSync`: boolean/);
   assert.match(cfg.text, /- `columns`: array \(3 items\)/);
   assert.match(cfg.text, /- `apiToken`: string/);
@@ -245,6 +270,33 @@ test("/doc/plugins/:id/config explains configuration without leaking raw config 
   const readme = await getDoc("/doc/plugins/custom-board/readme");
   assert.equal(readme.status, 200);
   assert.match(readme.text, /Configure `columns` and `autoSync` in settings\./);
+});
+
+test("all 46 built-in plugins serve README.md and CONFIG.md via /doc", async (t) => {
+  const { getDoc } = await setupDocApp(t);
+  const ids = [
+    "codex-deck.core",
+    ...DECK_BUILTIN_PLUGINS.map((meta) => meta.manifest.id),
+  ];
+  assert.equal(ids.length, 46);
+  for (const id of ids) {
+    const [readme, cfg] = await Promise.all([
+      getDoc(`/doc/plugins/${id}/readme`),
+      getDoc(`/doc/plugins/${id}/config`),
+    ]);
+    assert.equal(readme.status, 200, `${id} readme should return 200`);
+    assert.match(
+      readme.text,
+      /_Source file: `README\.md`_/,
+      `${id} readme should embed builtin-plugins README.md`,
+    );
+    assert.equal(cfg.status, 200, `${id} config should return 200`);
+    assert.match(
+      cfg.text,
+      /_Source file: `CONFIG\.md`_/,
+      `${id} config should embed builtin-plugins CONFIG.md`,
+    );
+  }
 });
 
 test("unknown /doc paths return 404 Markdown with nearest valid parent link", async (t) => {

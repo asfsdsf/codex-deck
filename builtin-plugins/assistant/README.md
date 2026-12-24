@@ -1,0 +1,31 @@
+# Assistant and toasts (`codex-deck.assistant`)
+
+Provides the floating AI assistant window (`app.assistant`) and the plugin notification toast host (`app.toasts`).
+
+- **ID**: `codex-deck.assistant`
+- **Status**: Required (`canDisable: false`)
+- **Default enabled**: `true`
+- **Homes**: `codex`, `agent`, `chat`
+- **Dependencies**: None
+- **Source**: `builtin` (scope: `home`)
+
+## What it does
+
+- Renders `AiWindowHost` (`web/ai/ai-window.tsx`) in a draggable, resizable floating window (`WindowFrame`) with destination switching across Codex homes, ACP agent homes, and chat providers.
+- Binds durable assistant sessions per `(caller, assistant key, destination)` via the core `ai` service, supports unbinding/starting fresh, jumping to the full session, searching the transcript, and optionally sharing up to 3 recent turns (`bridge` service `turns` method).
+- Renders `PluginToastHost` (`web/plugin-host/toasts.tsx`) for `info`, `success`, `warning`, and `error` toasts emitted by plugins (`ctx.notify.toast` / `ctx.ui.toast`) or the host, with hover/focus timer pause.
+
+## UI & Server Surfaces
+
+- **Registered components** (`ctx.components` in `builtin-plugins/assistant/client.tsx`):
+  - `app.assistant` — `AiWindowHost` (`web/ai/ai-window.tsx`)
+  - `app.toasts` — `PluginToastHost` (`web/plugin-host/toasts.tsx`)
+- **Runtime services used**: calls core `ai` service (`destination`, `get`, etc.) and `bridge` service (`turns`) on the client; reads `ToastStore` from the plugin registry.
+- **Server routes**: None (no backend in `builtin-plugins/server.ts`).
+- **Provided/injected services**: None declared on the plugin manifest.
+
+## AI Assistant Guidance
+
+- Inspect plugin status and docs at `/doc/plugins/codex-deck.assistant` and `/doc/plugins/codex-deck.assistant/config`.
+- When launched from a surface or plugin, the assistant receives a context-specific `/doc/...` path (`resolveAssistantDocPath` in `web/ai/assistant.ts`); use relative `/api/...` and `/doc/...` paths rather than hardcoding hosts/ports.
+- Never apply reviewed `deck-action` proposals or modify plugin registry files without explicit user confirmation, and never trigger Fix dangling automatically.

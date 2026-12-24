@@ -1,0 +1,35 @@
+# Sessions (`codex-deck.sessions`)
+
+Browse, group, filter, search, and manage Codex conversations in the left pane.
+
+- **ID**: `codex-deck.sessions` (`5b82cebe-825b-4d82-b504-d498e1c439c0`)
+- **Status**: Required (`canDisable: false`, `replaceable: true`)
+- **Default enabled**: `true`
+- **Homes**: `codex` (scope: `home`)
+- **Dependencies**: None
+- **Source**: `builtin`
+
+## What it does
+
+- Renders the virtualized conversation list (`SessionList`) for the active Codex home, with inline rename, pin/unpin, read/unread receipt toggles, hover preview cards, archive, and delete confirmation.
+- Supports substring filtering across session title, project name/path, session ID, organization label, and workflow role, plus deep history search (`onDeepSearch`) via `Deep` / `Enter`.
+- Provides `NewSessionPopover` to start a session in a custom or recently active project path, and project-group menus (`New session here`, `Copy project path`, `Show only this project`).
+- Exposes extension slots and menus so other built-ins (such as `codex-deck.session-process` and `codex-deck.deep-search`) can enrich session rows.
+
+## UI & Server Surfaces
+
+- **Left pane**: `id: "sessions"`, title `"Codex"`, `order: 20` (`pane.left:codex-deck.sessions/sessions`), AI doc `/doc/plugins/codex-deck.sessions`.
+- **Slots consumed**:
+  - `session-list.status` — custom per-row status indicator (e.g. `codex-deck.session-process`).
+  - `session-list.row-badges` — extra badges rendered on session rows.
+  - `session-list.search-result` — matched message snippets under deep-search rows (e.g. `codex-deck.deep-search`).
+- **Menus consumed**: `session-row`, `project-group`.
+- **Server routes**: None under `/api/plugins/codex-deck.sessions/routes/*`; session data uses core endpoints (`/api/sessions`, `/api/sessions/stream`, `/api/sessions/search`, `/api/sessions/delta`, `/api/sessions/:id/exists`, `/api/sessions/:id`).
+
+## AI Assistant Guidance
+
+- Read live plugin metadata and docs via `/doc/plugins/codex-deck.sessions` and `/doc/plugins/codex-deck.sessions/config`.
+- Inspect sessions with `GET /api/sessions` and `GET /api/sessions/search?q=...`, or explain how to switch Codex homes using the home picker.
+- **Safety guardrails**:
+  - Never trigger `POST /api/sessions/:id/fix-dangling` automatically or in background scripts; Fix dangling is manual-only via the UI button.
+  - Never hand-edit `<home>/codex-deck/plugin-registry.json` or session `.jsonl` files.

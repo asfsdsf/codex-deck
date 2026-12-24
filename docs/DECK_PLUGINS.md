@@ -1263,9 +1263,12 @@ helpButton.onclick = () =>
   `/doc/settings/<topic>`, `/doc/homes/<kind>`, `/doc/extending/<topic>`,
   `/doc/api`, and `/doc/guides/<slug>`. URLs are generated dynamically from the
   incoming request origin (and propagate `?codexHome=<id>`), and every sub-page
-  begins with a `Parent: <url> — <one-line description>` link. Every assistant
-  preset automatically includes dynamic live documentation URLs (override the
-  topic page with `AiPreset.docPath`, e.g. `"/doc/plugins/my-plugin/config"`).
+  begins with a `Parent: <url> — <one-line description>` link. Including
+  `README.md` and `CONFIG.md` in a plugin package automatically populates
+  `/doc/plugins/<id>/readme` and `/doc/plugins/<id>/config` for its AI
+  assistant. Every assistant preset automatically includes dynamic live
+  documentation URLs (override the topic page with `AiPreset.docPath`, e.g.
+  `"/doc/plugins/my-plugin/config"`).
 - **Configuration** uses a built-in `configure` proposal for package plugins.
   The reviewed object replaces the named top-level fields while preserving
   unrelated fields. The host checks the previous configuration and the

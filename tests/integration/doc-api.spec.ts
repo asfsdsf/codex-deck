@@ -32,6 +32,8 @@ test("GET /doc serves dynamic live Markdown with Parent links, right-pane plugin
     } };`,
     "README.md":
       "# Custom Inspector\n\nSet `refreshSeconds` to tune refresh frequency.\n",
+    "CONFIG.md":
+      "# Configuring Custom Inspector\n\n- `refreshSeconds` (`number`, default `30`): polling interval in seconds.\n",
   });
 
   const savedConfig = await request.put(
@@ -78,9 +80,23 @@ test("GET /doc serves dynamic live Markdown with Parent links, right-pane plugin
   expect(cfgText).toContain(
     `Parent: ${app.baseURL}/doc/plugins/custom-inspector — `,
   );
+  expect(cfgText).toContain("_Source file: `CONFIG.md`_");
+  expect(cfgText).toContain("polling interval in seconds.");
   expect(cfgText).toContain("- `refreshSeconds`: number");
   expect(cfgText).toContain("- `apiToken`: string");
   expect(cfgText).not.toContain("do-not-leak-token-value");
+
+  // Built-in plugin README.md and CONFIG.md are also served via /doc
+  const builtinCfgRes = await request.get(
+    `${app.baseURL}/doc/plugins/codex-deck.files/config`,
+  );
+  expect(builtinCfgRes.status()).toBe(200);
+  expect(await builtinCfgRes.text()).toContain("_Source file: `CONFIG.md`_");
+  const builtinReadmeRes = await request.get(
+    `${app.baseURL}/doc/plugins/codex-deck.files/readme`,
+  );
+  expect(builtinReadmeRes.status()).toBe(200);
+  expect(await builtinReadmeRes.text()).toContain("_Source file: `README.md`_");
 
   // /doc/plugins/custom-inspector/readme serves the package README
   const readmeRes = await request.get(

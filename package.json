@@ -40,7 +40,9 @@
     "native/computer-use/Sources",
     "native/computer-use/Tests",
     "browser-control",
-    "builtin-plugins/spritecubby/office-plugin"
+    "builtin-plugins/spritecubby/office-plugin",
+    "builtin-plugins/*/README.md",
+    "builtin-plugins/*/CONFIG.md"
   ],
   "scripts": {
     "build:wire": "pnpm --dir wire build",
