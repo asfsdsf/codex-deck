@@ -37,8 +37,24 @@ Example `plugins.patch.jsonc`:
   - `POST /api/plugins/codex-deck.transport/replacement` with `{"with":"<package-id>"}` (or `{"with":null}` to restore)
   - `codex-deck plugin replace codex-deck.transport <package-id>` / `codex-deck plugin restore codex-deck.transport`
 
+## HTTP API Examples
+
+`<origin>` is the dynamic Codex Deck server URL from `/doc` (append `?codexHome=<id>` for secondary Codex homes).
+
+```bash
+# Inspect plugin state, replacement pins, and patch files
+curl -sS "<origin>/api/plugins"
+curl -sS "<origin>/api/plugins/patches"
+
+# Replace or restore codex-deck.transport (confirm with user first)
+curl -sS -X POST "<origin>/api/plugins/codex-deck.transport/replacement" \
+  -H "Content-Type: application/json" \
+  -d '{"with":"<package-id>"}'
+```
+
 ## Verification & Safety
 
-- Verify active composition and pins with `GET /api/plugins`, `GET /api/plugins/patches`, or `codex-deck plugin list --json`.
+- **AI Assistant API-first rule**: Prefer calling the documented HTTP endpoints above via `curl` (or proposing a registered `deck-action` when one exists) instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or action supports the requested operation.
+- Verify active composition and pins with `GET <origin>/api/plugins`, `GET <origin>/api/plugins/patches`, or `codex-deck plugin list --json`.
 - If a custom transport package breaks UI requests, open the app with `?safeMode=1` to run only shipped built-ins, or restore via `codex-deck plugin restore codex-deck.transport`.
 - Never manually edit internal registry files on disk or call Fix dangling automatically.

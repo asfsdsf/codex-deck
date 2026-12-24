@@ -18,13 +18,14 @@ Required UI built-in that provides the Plugins administration view for both Code
 ## UI & Server Surfaces
 
 - **View**: `plugins` (title: `"Plugins"`, view key `codex-deck.manager/plugins`, patch address `view:codex-deck.manager/plugins`).
-- **Command**: `plugins` (title: `"Plugins"`, description: `"Browse built-in and installed plugins"`, navigates to view `plugins`).
-- **HTTP routes**: None under `/api/plugins/codex-deck.manager/routes/*`. It drives the host management API at `/api/plugins` (install, fetch, patches, replacement, enabled, homes, restart, logs, source, config, secrets, toggle) and Codex marketplace endpoints (`/api/codex/plugins*`).
-- **Services**: None provided or injected.
+- **Command**: `plugins` (title: `"Plugins"`, description: `"Browse built-in and installed plugins"`, navigates to view `plugins`, patch address `command:codex-deck.manager/plugins`).
+- **Services & HTTP routes**: None provided or exposed (`ctx.provide` and `/api/plugins/codex-deck.manager/routes/*` are unused). It drives the host management API at `<origin>/api/plugins` (install, fetch, patches, replacement, enabled, homes, restart, logs, source, config, secrets, toggle) and Codex marketplace endpoints (`<origin>/api/codex/plugins*`).
 
 ## AI Assistant Guidance
 
-- Inspect all installed/built-in plugins and live states with `GET /api/plugins` or `/doc/plugins`, and check active patch overrides with `GET /api/plugins/patches` or `/doc/extending/patches`.
+All HTTP URLs below use `<origin>` (the dynamic Codex Deck server URL from `/doc`); append `?codexHome=<id>` for secondary Codex homes.
+
+- Inspect all installed/built-in plugins and live states with `GET <origin>/api/plugins` or `<origin>/doc/plugins`, and check active patch overrides with `GET <origin>/api/plugins/patches` or `<origin>/doc/extending/patches`.
 - Direct users to the **Plugins** view (`codex-deck.manager/plugins`) or `codex-deck plugin` CLI commands (`list`, `init`, `add`, `remove`, `enable`, `disable`, `replace`, `restore`, `patch`, `sdk-path`).
-- Never edit `plugin-registry.json` on disk directly; use `/api/plugins/*` endpoints, `codex-deck plugin ...` CLI commands, or `PUT /api/plugins/patches` (`codex-deck plugin patch set`) so host locks and validation stay intact.
-- Never request or echo secret values from `/api/plugins/:id/secrets` or `secrets.json`; only secret key names are exposed.
+- Never edit `plugin-registry.json` on disk directly; use `<origin>/api/plugins/*` endpoints, `codex-deck plugin ...` CLI commands, or `PUT <origin>/api/plugins/patches` (`codex-deck plugin patch set`) so host locks and validation stay intact.
+- Never request or echo secret values from `<origin>/api/plugins/:id/secrets` or `secrets.json`; only secret key names are exposed.

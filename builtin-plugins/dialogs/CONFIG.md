@@ -30,8 +30,24 @@ Supported `"ui"` patch keys per component address:
   - Or `"plugins": { "codex-deck.dialogs": { "replaceWith": "<packageId>" } }` in `plugins.patch.jsonc`
   - Shell-part built-ins keep running part-by-part under replacement, so overriding one dialog leaves the rest intact.
 
+## HTTP API Examples
+
+`<origin>` is the dynamic Codex Deck server URL from `/doc` (append `?codexHome=<id>` for secondary Codex homes).
+
+```bash
+# Inspect plugin status and current patch files
+curl -sS "<origin>/api/plugins"
+curl -sS "<origin>/api/plugins/patches"
+
+# Replace or restore codex-deck.dialogs (confirm with user first)
+curl -sS -X POST "<origin>/api/plugins/codex-deck.dialogs/replacement" \
+  -H "Content-Type: application/json" \
+  -d '{"with":"<packageId>"}'
+```
+
 ## Verification & Safety
 
-- Verify active plugins and patches via `GET /api/plugins` or `GET /api/plugins/patches`.
+- **AI Assistant API-first rule**: Prefer calling the documented HTTP endpoints above via `curl` (or proposing a registered `deck-action` when one exists) instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or action supports the requested operation.
+- Verify active plugins and patches via `GET <origin>/api/plugins` or `GET <origin>/api/plugins/patches`.
 - Confirm with the user before submitting destructive dialogs (session/terminal/workflow deletion, rewind, merge-apply, or daemon stop) or changing security-sensitive settings like permissions and MCP servers.
 - Never write directly to plugin registry files on disk.

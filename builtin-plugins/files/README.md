@@ -2,8 +2,8 @@
 
 Browse, search, edit, preview, and upload workspace files inside the right pane.
 
-- **ID**: `codex-deck.files`
-- **Required / Optional**: Optional (`canDisable: true`)
+- **ID**: `codex-deck.files` (`58a7bbe2-c49a-4d7e-82f2-384354101daf`)
+- **Required / Optional**: Optional (`canDisable: true`, `replaceable: true`)
 - **Default enabled**: `true`
 - **Homes**: `codex`, `agent`
 - **Dependencies**: None (`codex-deck.html-preview` depends on this plugin)
@@ -19,19 +19,22 @@ Browse, search, edit, preview, and upload workspace files inside the right pane.
 
 ## UI & Server Surfaces
 
+All HTTP endpoints below use `<origin>`, the dynamic Codex Deck server URL from `/doc` (append `?codexHome=<id>` for secondary Codex homes).
+
 - **Right pane**: `id: "files"`, `title: "Files"`, `order: 10`, AI doc path `/doc/plugins/codex-deck.files` (patch address `pane.right:codex-deck.files/files`).
 - **AI action**: `create-file` (creates one new UTF-8 file via `uploadWorkspaceFile` without overwriting).
-- **Provided server service**: `files` (read-only methods `list`, `stat`, `read` exposed to browsers via `POST /api/plugins/services/files/:method`; `list` caps at 1000 entries, `read` defaults to 256 KiB and caps at 2 MiB).
-- **Plugin HTTP routes** (mounted at `/api/plugins/codex-deck.files/routes/*`):
-  - `POST /api/plugins/codex-deck.files/routes/sessions/:id/file-upload`
-  - `PUT /api/plugins/codex-deck.files/routes/sessions/:id/file-content`
-  - `POST /api/plugins/codex-deck.files/routes/workflow-project/:key/file-upload` (returns `409` in remote mode)
-  - `PUT /api/plugins/codex-deck.files/routes/workflow-project/:key/file-content` (returns `409` in remote mode)
-- **Core endpoints used by the pane**: `/api/sessions/:id/file-tree`, `/api/sessions/:id/file-tree/nodes`, `/api/sessions/:id/file-search`, `/api/sessions/:id/file-content`, and `/api/workflow-project/:key/...` equivalents.
+- **Provided server service**: `files` (read-only methods `list({ threadId, path? })`, `stat({ threadId, path })`, `read({ threadId, path, maxBytes? })` exposed via `POST <origin>/api/plugins/services/files/:method`; `list` caps at `1000` entries, `read` defaults to `256 KiB` and caps at `2 MiB`).
+- **Plugin HTTP routes** (mounted at `<origin>/api/plugins/codex-deck.files/routes/*`):
+  - `POST <origin>/api/plugins/codex-deck.files/routes/sessions/:id/file-upload`
+  - `PUT <origin>/api/plugins/codex-deck.files/routes/sessions/:id/file-content`
+  - `POST <origin>/api/plugins/codex-deck.files/routes/workflow-project/:key/file-upload` (returns `409` in remote mode)
+  - `PUT <origin>/api/plugins/codex-deck.files/routes/workflow-project/:key/file-content` (returns `409` in remote mode)
+- **Core endpoints used by the pane**: `<origin>/api/sessions/:id/file-tree`, `<origin>/api/sessions/:id/file-tree/nodes`, `<origin>/api/sessions/:id/file-search`, `<origin>/api/sessions/:id/file-content`, and `<origin>/api/workflow-project/:key/...` equivalents.
 
 ## AI Assistant Guidance
 
+- Prefer calling the documented HTTP / RPC endpoints via `curl` (or proposing `create-file`) instead of using browser control (`codex-deck-browser` / clicking the UI).
 - Use relative paths from the project root; reads/writes outside the project directory or inside `.git` are rejected.
-- Inspect workspace files via `/api/sessions/<sessionId>/file-tree`, `/api/sessions/<sessionId>/file-search?q=...`, `/api/sessions/<sessionId>/file-content?path=...`, or `POST /api/plugins/services/files/read`, and fetch `/doc/plugins/codex-deck.files` when live plugin docs are needed.
-- Never overwrite existing files with `create-file` or `file-upload`; for edits via `PUT .../file-content`, always pass the exact `expectedContent` to avoid `409` conflicts.
+- Inspect workspace files via `GET <origin>/api/sessions/<sessionId>/file-tree`, `GET <origin>/api/sessions/<sessionId>/file-search?q=...`, `GET <origin>/api/sessions/<sessionId>/file-content?path=...`, or `POST <origin>/api/plugins/services/files/{list,stat,read}`. Fetch `<origin>/doc/plugins/codex-deck.files` and `/config` for live docs.
+- Never overwrite existing files with `create-file` or `file-upload`; for edits via `PUT .../file-content`, confirm with the user first and pass the exact `expectedContent` to avoid `409` conflicts.
 - Do not edit plugin registry files directly or trigger `fixDanglingTurns` ("Fix dangling") automatically.

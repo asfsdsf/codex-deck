@@ -23,8 +23,8 @@ Tracks direct child subagents spawned by the active Codex session and background
 - **Provided server services / Plugin routes**: None (client-only built-in).
 - **Host data & core APIs consumed**:
   - `GET /api/codex/threads/:id/agent-threads` (lists subagents for the thread)
-  - `GET /api/codex/threads/:id/background-terminals` and `POST /api/codex/threads/:id/background-terminals/:processId/terminate` (via `BackgroundTerminals`)
-  - Terminal runs state/output passed via `RightPaneToolProps` (`terminalRuns`, `onRefreshTerminalRuns`, `onSelectTerminalRun`)
+  - `GET /api/codex/threads/:id/background-terminals`, `POST /api/codex/threads/:id/background-terminals/:processId/terminate`, and `POST /api/sessions/:id/terminal-runs/clean` (via `BackgroundTerminals`)
+  - `GET /api/sessions/:id/terminal-runs` and `GET /api/sessions/:id/terminal-runs/:processId` (terminal runs state/output passed via `RightPaneToolProps`)
 
 ## AI Assistant Guidance
 

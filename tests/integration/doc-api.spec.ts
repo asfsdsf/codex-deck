@@ -16,7 +16,25 @@ test("GET /doc serves dynamic live Markdown with Parent links, right-pane plugin
       version: "1.0.0",
       description: "Inspects custom project metadata",
       client: "client.mjs",
+      server: "server.mjs",
     }),
+    "server.mjs": `let note = "initial";
+    export default {
+      provides: ["custom-inspector"],
+      apply(ctx) {
+        ctx.provide(
+          "custom-inspector",
+          {
+            getNote: () => ({ note }),
+            setNote: (params) => {
+              note = String(params?.text ?? "");
+              return { note };
+            },
+          },
+          { expose: ["getNote", "setNote"] },
+        );
+      },
+    };`,
     "client.mjs": `export default { apply(ctx) {
       ctx.panes.register("right", {
         id: "inspector",
@@ -85,6 +103,32 @@ test("GET /doc serves dynamic live Markdown with Parent links, right-pane plugin
   expect(cfgText).toContain("- `refreshSeconds`: number");
   expect(cfgText).toContain("- `apiToken`: string");
   expect(cfgText).not.toContain("do-not-leak-token-value");
+  expect(cfgText).toContain(
+    "## Exposed RPC service methods (callable via HTTP)",
+  );
+  expect(cfgText).toContain(
+    `POST ${app.baseURL}/api/plugins/services/custom-inspector/setNote`,
+  );
+
+  // Calling the documented RPC endpoint directly over HTTP works end-to-end
+  const setNoteRes = await request.post(
+    `${app.baseURL}/api/plugins/services/custom-inspector/setNote`,
+    { data: { params: { text: "updated via rpc" } } },
+  );
+  expect(setNoteRes.status()).toBe(200);
+  expect(await setNoteRes.json()).toEqual({
+    done: true,
+    result: { note: "updated via rpc" },
+  });
+  const getNoteRes = await request.post(
+    `${app.baseURL}/api/plugins/services/custom-inspector/getNote`,
+    { data: { params: {} } },
+  );
+  expect(getNoteRes.status()).toBe(200);
+  expect(await getNoteRes.json()).toEqual({
+    done: true,
+    result: { note: "updated via rpc" },
+  });
 
   // Built-in plugin README.md and CONFIG.md are also served via /doc
   const builtinCfgRes = await request.get(
@@ -154,5 +198,8 @@ test("GET /doc serves dynamic live Markdown with Parent links, right-pane plugin
   );
   await expect(pluginDialog).toContainText(
     `${app.baseURL}/doc/plugins/custom-inspector/config`,
+  );
+  await expect(pluginDialog).toContainText(
+    "/api/plugins/services/<service>/<method>",
   );
 });

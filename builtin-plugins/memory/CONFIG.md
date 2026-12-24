@@ -28,16 +28,55 @@
 ## Enable, Disable, and Replacement
 
 - `canDisable`: `true` | `replaceable`: `true`
-- **HTTP API**:
-  - Enable/disable: `POST /api/plugins/codex-deck.memory/enabled` with `{"enabled": true | false}`
-  - Replace/restore: `POST /api/plugins/codex-deck.memory/replacement` with `{"replaceWith": "<pluginId>" | null}`
+- **HTTP API** (`<origin>` is the dynamic Codex Deck server URL from `/doc`; append `?codexHome=<id>` for secondary Codex homes):
+  - Enable/disable *(mutating — confirm with the user before executing)*: `POST <origin>/api/plugins/codex-deck.memory/enabled` with `{"enabled": true | false}`
+  - Replace/restore *(mutating — confirm with the user before executing)*: `POST <origin>/api/plugins/codex-deck.memory/replacement` with `{"with": "<pluginId>"}` or `{"with": null}`
 - **CLI**:
   - `codex-deck plugin enable codex-deck.memory` / `codex-deck plugin disable codex-deck.memory`
   - `codex-deck plugin replace codex-deck.memory <withId>` / `codex-deck plugin restore codex-deck.memory`
 
-## Verification & Safety
+## Custom HTTP Routes (`ctx.routes`) & Codex Memory API
 
-- Verify plugin state via `GET /api/plugins` or `GET /doc/plugins/codex-deck.memory`.
-- Verify read-only endpoints: `GET /api/plugins/codex-deck.memory/routes/memories/status`, `GET /api/plugins/codex-deck.memory/routes/threads/<id>/memory`, and `GET /api/codex/memories`.
-- **Do not** call `POST /api/codex/memories/reset` without explicit user confirmation — it permanently deletes local memory files and rollout summaries.
-- **Do not** manually edit `<home>/codex-deck/plugin-registry.json`, and always supply the current `rev` from `GET /api/plugins/patches` before calling `PUT /api/plugins/patches`.
+`codex-deck.memory` exposes no RPC service (`ctx.provide`), and mounts read-only HTTP routes at `<origin>/api/plugins/codex-deck.memory/routes`:
+
+- `GET <origin>/api/plugins/codex-deck.memory/routes/memories/status` (read-only)
+  - **Response (`200`)**: `{ "v2Ready": boolean, "v2ConsolidatedThreads": number }`. Returns HTTP `501` if unavailable.
+- `GET <origin>/api/plugins/codex-deck.memory/routes/threads/:id/memory` (read-only)
+  - **Path parameter**: `:id` (thread/session ID).
+  - **Response (`200`)**: `{ "summary": string | null }`. Returns HTTP `501` if unavailable.
+- Codex Memory settings & reset routes (`api/server/settings-routes.ts`):
+  - `GET <origin>/api/codex/memories` (optional `?cwd=<path>`, read-only) — reads `useMemories` and `generateMemories`.
+  - `POST <origin>/api/codex/memories` (**mutating — require explicit user confirmation**) — body `{"useMemories": boolean, "generateMemories": boolean, "threadId"?: string}`.
+  - `POST <origin>/api/codex/memories/reset` (**destructive — require explicit user confirmation**) — permanently deletes local memory files and rollout summaries.
+
+Ready-to-run `curl` examples (replace `<origin>` with the server URL from `/doc`):
+
+```bash
+# Inspect Memory v2 readiness, per-thread memory summary, and memory settings (read-only)
+curl -sS "<origin>/api/plugins/codex-deck.memory/routes/memories/status"
+curl -sS "<origin>/api/plugins/codex-deck.memory/routes/threads/<threadId>/memory"
+curl -sS "<origin>/api/codex/memories"
+
+# Check plugin status/state and logs (read-only; never use /status or /state)
+curl -sS "<origin>/api/plugins"
+curl -sS "<origin>/api/plugins/codex-deck.memory/logs"
+
+# Update Codex memory settings (mutating: require explicit user confirmation)
+curl -sS -X POST "<origin>/api/codex/memories" \
+  -H "Content-Type: application/json" \
+  -d '{"useMemories":true,"generateMemories":true,"threadId":"<threadId>"}'
+
+# Enable/disable or replace/restore the plugin (mutating: require explicit user confirmation)
+curl -sS -X POST "<origin>/api/plugins/codex-deck.memory/enabled" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled":true}'
+curl -sS -X POST "<origin>/api/plugins/codex-deck.memory/replacement" \
+  -H "Content-Type: application/json" \
+  -d '{"with":null}'
+```
+
+## AI Assistant Guidance & Safety
+
+- **Prefer API-first over browser UI**: Always prefer calling the documented HTTP endpoints above via `curl` instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or registered `deck-action` supports the requested operation.
+- **Require explicit confirmation for mutations/destructive calls**: Never call `POST /api/codex/memories/reset` (permanently deletes local memory files and rollout summaries), `POST /api/codex/memories`, `POST .../enabled`, `POST .../replacement`, or `PUT /api/plugins/patches` without explicit user confirmation.
+- **Do not** manually edit `<home>/codex-deck/plugin-registry.json`, always supply the current `rev` from `GET /api/plugins/patches` before calling `PUT /api/plugins/patches`, and never trigger `Fix dangling` automatically (manual-only).

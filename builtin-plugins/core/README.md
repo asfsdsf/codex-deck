@@ -20,7 +20,7 @@ Required server-side built-in that provides Codex Deck's seven core plugin servi
 ## UI & Server Surfaces
 
 - **UI registrations**: None (`hasClient: false`).
-- **HTTP routes**: No `/api/plugins/codex-deck.core/routes/*` endpoints. Browser-exposed service methods are invoked via `POST /api/plugins/services/:service/:method` (with long-poll jobs at `GET` / `DELETE /api/plugins/jobs/:jobId`).
+- **HTTP routes**: No `/api/plugins/codex-deck.core/routes/*` endpoints. Browser-exposed service methods are invoked via `POST <origin>/api/plugins/services/<service>/<method>` (with long-poll jobs at `GET` / `DELETE <origin>/api/plugins/jobs/:jobId`; append `?codexHome=<id>` for secondary Codex homes).
 - **Services provided** (browser-exposed methods from `CORE_EXPOSED` in parentheses):
   - `sessions` (`state`, `turns`, `lastTurnEnd`, `items`, `tree`) — plus plugin-only `list`, `submitGuarded`, `submission`, `abandon`.
   - `bridge` (`homes`, `list`, `state`, `turns`, `messages`).
@@ -32,7 +32,7 @@ Required server-side built-in that provides Codex Deck's seven core plugin servi
 
 ## AI Assistant Guidance
 
-- Inspect plugin status and live docs via `/doc/plugins/codex-deck.core`, `/doc/plugins/codex-deck.core/config`, and `/api/plugins`.
-- Use `POST /api/plugins/services/bridge/homes`, `/bridge/list`, `/sessions/state`, or `/sessions/tree` (or `/api/sessions` and `/api/conversation/:id`) rather than reading rollout files directly; `core` intentionally withholds raw rollout file paths from plugins.
-- Guarded submissions (`sessions.submitGuarded`) require a fresh `revision` from `sessions.state`, an idle interactive session, an active session toggle, and a `failed` last turn (`expectedTurnId`).
-- Never trigger Fix dangling automatically, never bypass `codex` facade restrictions, and never edit plugin storage/registry files (`plugin-registry.json`, `plugin-data/codex-deck.core/`) directly on disk.
+- Inspect plugin status via `GET <origin>/api/plugins`, logs via `GET <origin>/api/plugins/codex-deck.core/logs`, and live docs via `<origin>/doc/plugins/codex-deck.core` and `<origin>/doc/plugins/codex-deck.core/config`.
+- Use `POST <origin>/api/plugins/services/bridge/homes`, `POST <origin>/api/plugins/services/bridge/list`, `POST <origin>/api/plugins/services/sessions/state`, or `POST <origin>/api/plugins/services/sessions/tree` (or `<origin>/api/sessions` and `<origin>/api/conversation/:id`) rather than reading rollout files directly; `core` intentionally withholds raw rollout file paths from plugins.
+- Guarded submissions (`sessions.submitGuarded`, plugin-only) require a fresh `revision` from `sessions.state`, an idle interactive session, an active session toggle, and a `failed` last turn (`expectedTurnId`).
+- Never trigger Fix dangling automatically, never bypass `codex` facade restrictions, never ask for or expose credentials, and never edit plugin storage/registry files (`plugin-registry.json`, `plugin-data/codex-deck.core/`) directly on disk.

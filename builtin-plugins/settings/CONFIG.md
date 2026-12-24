@@ -37,7 +37,24 @@ Browser-local appearance defaults managed inside the Appearance section (`web/ap
   - Or `"plugins": { "codex-deck.settings": { "replaceWith": "<packageId>" } }` in `plugins.patch.jsonc`
   - Note: Shell-part built-ins remain active part-by-part under replacement so replacing one component does not drop others if the replacement fails.
 
+## HTTP API Examples
+
+`<origin>` is the dynamic Codex Deck server URL from `/doc` (append `?codexHome=<id>` for secondary Codex homes).
+
+```bash
+# Read main Codex Deck config.toml + effective config
+curl -sS "<origin>/api/codex-deck/config"
+
+# Read an additional Codex home's config.toml overrides (translation_* and [proxy])
+curl -sS "<origin>/api/codex-deck/config/homes/<homeId>"
+
+# Inspect plugins and declarative patch files
+curl -sS "<origin>/api/plugins"
+curl -sS "<origin>/api/plugins/patches"
+```
+
 ## Verification & Safety
 
-- Verify plugin state and active patches via `GET /api/plugins` or `GET /api/plugins/patches`, and inspect `/doc/settings/config-toml` before editing `config.toml`.
+- **AI Assistant API-first rule**: Prefer calling the documented HTTP endpoints above via `curl` (or proposing a registered `deck-action` when one exists) instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation for browser-local `localStorage` preferences (`theme` / `appearance`) or when no API supports the requested operation.
+- Verify plugin state and active patches via `GET <origin>/api/plugins` or `GET <origin>/api/plugins/patches`, and inspect `/doc/settings/config-toml` before editing `config.toml`.
 - Never write directly to plugin registry files on disk or echo/reveal secrets when inspecting `config.toml` or plugin configs.

@@ -27,10 +27,34 @@ Example `plugins.patch.jsonc` override:
 ## Enable, Disable, and Replacement
 
 - `canDisable: true` and `replaceable: true` (applies to `codex` homes only; `scope: "home"`).
-- HTTP: `POST /api/plugins/codex-deck.export/enabled` with `{"enabled":true|false}`; `POST /api/plugins/codex-deck.export/replacement` with `{"with":"<pluginId>"|null}`.
-- CLI: `codex-deck plugin enable codex-deck.export` / `codex-deck plugin disable codex-deck.export` / `codex-deck plugin replace codex-deck.export <withId>` / `codex-deck plugin restore codex-deck.export`.
+- **HTTP API** (mutating — confirm with the user first):
+  - Enable/disable: `POST <origin>/api/plugins/codex-deck.export/enabled` with `{"enabled":true|false}`
+  - Replace/restore: `POST <origin>/api/plugins/codex-deck.export/replacement` with `{"with":"<replacementId>"}` or `{"with":null}`
+- **CLI**: `codex-deck plugin enable codex-deck.export` / `codex-deck plugin disable codex-deck.export` / `codex-deck plugin replace codex-deck.export <replacementId>` / `codex-deck plugin restore codex-deck.export`.
 
-## Verification & Safety
+## HTTP API & `curl` Examples
 
-- Verify plugin registration and patch state via `/doc/plugins/codex-deck.export`, `/doc/plugins/codex-deck.export/config`, or `GET /api/plugins/patches`.
-- Never modify plugin registry files directly and never trigger Fix dangling automatically.
+`codex-deck.export` is client-only: it registers **no** exposed RPC services (`ctx.provide`) and **no** custom plugin HTTP routes (`/api/plugins/codex-deck.export/routes/*`). In the browser, it fetches conversation messages from `GET <origin>/api/conversation/<sessionId>` and formats Markdown client-side. Use `<origin>` (the dynamic Codex Deck server URL from `/doc`; append `?codexHome=<id>` for secondary Codex homes):
+
+```bash
+# Check plugin status/state, logs, and active patches (read-only)
+curl -s "<origin>/api/plugins"
+curl -s "<origin>/api/plugins/codex-deck.export/logs"
+curl -s "<origin>/api/plugins/patches"
+
+# Fetch the session conversation JSON that /export formats into Markdown (read-only)
+curl -s "<origin>/api/conversation/<sessionId>"
+
+# Mutating — require explicit user confirmation before running:
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"enabled":true}' "<origin>/api/plugins/codex-deck.export/enabled"
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"with":null}' "<origin>/api/plugins/codex-deck.export/replacement"
+```
+
+## AI Assistant Guidance & Safety
+
+- **API-first rule**: Prefer calling `GET <origin>/api/conversation/<sessionId>` and the documented plugin HTTP endpoints via `curl` instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or action supports the requested operation.
+- **Confirm mutations**: Always obtain explicit user confirmation before enabling/disabling/replacing the plugin or updating `plugins.patch.jsonc`.
+- Verify plugin registration and patch state via `GET <origin>/api/plugins`, `<origin>/doc/plugins/codex-deck.export`, `<origin>/doc/plugins/codex-deck.export/config`, or `GET <origin>/api/plugins/patches`.
+- Never modify plugin registry files directly, never expose secrets or ask for API keys/tokens in chat, and never trigger `fixDanglingTurns` ("Fix dangling") automatically.

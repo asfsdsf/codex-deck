@@ -684,6 +684,52 @@ function formatPluginState(plugin: PluginSnapshot): string {
   return state.kind;
 }
 
+function renderExposedServicesSection(
+  host: PluginHost,
+  pluginId: string,
+  origin: string,
+  query: string,
+): string | null {
+  const exposed = host.services
+    .list()
+    .filter((svc) => svc.pluginId === pluginId && svc.expose.length > 0);
+  if (exposed.length === 0) return null;
+
+  const first = exposed[0];
+  const sampleUrl = buildDocUrl(
+    origin,
+    `/api/plugins/services/${encodeURIComponent(first.name)}/${encodeURIComponent(first.expose[0])}`,
+    query,
+  );
+  const jobsUrl = buildDocUrl(origin, "/api/plugins/jobs/<jobId>", query);
+
+  const lines: string[] = [
+    "Call exposed plugin service methods directly over HTTP (prefer calling these endpoints via `curl` over browser control or clicking the UI whenever a method supports the requested change):",
+    "",
+    "```bash",
+    `curl -s -X POST -H "Content-Type: application/json" \\`,
+    `  -d '{"params":{}}' \\`,
+    `  ${sampleUrl}`,
+    "```",
+    "",
+    `- **Response**: HTTP \`200\` returns \`{"done":true,"result":...}\`; long-running calls return HTTP \`202\` \`{"done":false,"jobId":"<id>"}\` (poll \`GET ${jobsUrl}\`, cancel with \`DELETE\`).`,
+  ];
+
+  for (const svc of exposed) {
+    lines.push("", `### Service \`${svc.name}\``);
+    for (const method of svc.expose) {
+      const url = buildDocUrl(
+        origin,
+        `/api/plugins/services/${encodeURIComponent(svc.name)}/${encodeURIComponent(method)}`,
+        query,
+      );
+      lines.push(`- \`${method}\` — \`POST ${url}\``);
+    }
+  }
+
+  return lines.join("\n");
+}
+
 function formatHomesList(plugin: PluginSnapshot): string {
   const active = plugin.homes.filter(
     (kind) => !plugin.disabledHomes.includes(kind),
@@ -1078,6 +1124,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
       "## Management HTTP API & CLI",
       [
         `- List live plugin snapshots: \`curl -s ${buildDocUrl(origin, "/api/plugins", query)}\``,
+        `- Call an exposed plugin RPC service: \`POST ${buildDocUrl(origin, "/api/plugins/services/<service>/<method>", query)}\` with \`{"params":{...}}\` (poll \`202\` jobs at \`GET ${buildDocUrl(origin, "/api/plugins/jobs/<jobId>", query)}\`)`,
         `- Read/write a plugin's config: \`GET\` / \`PUT ${buildDocUrl(origin, "/api/plugins/<id>/config", query)}\``,
         `- List/set secret names: \`GET\` / \`PUT ${buildDocUrl(origin, "/api/plugins/<id>/secrets", query)}\``,
         `- Read package source files: \`GET ${buildDocUrl(origin, "/api/plugins/<id>/source", query)}\` and \`?path=<file>\``,
@@ -1314,12 +1361,25 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
       );
     }
 
+    const exposedServicesSection = renderExposedServicesSection(
+      host,
+      id,
+      origin,
+      query,
+    );
+
     const sections = [
       overviewLines.join("\n"),
       ...(uiLines.length > 0
         ? ["## UI contributions", uiLines.join("\n")]
         : []),
       ...(ui.configGuide ? ["## Configuration notes", ui.configGuide] : []),
+      ...(exposedServicesSection
+        ? [
+            "## Exposed RPC service methods (callable via HTTP)",
+            exposedServicesSection,
+          ]
+        : []),
       "## Live HTTP endpoints",
       apiLines.join("\n"),
     ];
@@ -1440,6 +1500,19 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
       }
     } else if (ui.configGuide) {
       sections.push("## Plugin-specific configuration", ui.configGuide);
+    }
+
+    const exposedServicesSection = renderExposedServicesSection(
+      host,
+      id,
+      origin,
+      query,
+    );
+    if (exposedServicesSection) {
+      sections.push(
+        "## Exposed RPC service methods (callable via HTTP)",
+        exposedServicesSection,
+      );
     }
 
     if (ui.settingsPages.length > 0) {
@@ -2331,6 +2404,8 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
       "## Plugins",
       [
         `- \`GET ${buildDocUrl(origin, "/api/plugins", query)}\` — full live snapshot (plugins, states, composition, pins).`,
+        `- \`POST ${buildDocUrl(origin, "/api/plugins/services/<service>/<method>", query)}\` — invoke an exposed plugin RPC service method with JSON body \`{"params": ...}\` (\`200 {"done":true,"result":...}\` or \`202 {"done":false,"jobId":"..."}\`).`,
+        `- \`GET\` / \`DELETE ${buildDocUrl(origin, "/api/plugins/jobs/<jobId>", query)}\` — poll or cancel an async plugin service call.`,
         `- \`GET\` / \`PUT ${buildDocUrl(origin, "/api/plugins/<id>/config", query)}\` — read/write plugin config JSON.`,
         `- \`GET\` / \`PUT ${buildDocUrl(origin, "/api/plugins/<id>/secrets", query)}\` — list secret names / set secret values.`,
         `- \`GET ${buildDocUrl(origin, "/api/plugins/<id>/source", query)}\` — list/read installed package source files (\`?path=...\`).`,

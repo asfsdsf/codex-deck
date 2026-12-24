@@ -24,7 +24,7 @@ Required shell-part built-in that renders the selector for switching between Cod
 
 ## AI Assistant Guidance
 
-- Inspect configured homes and multi-home routing via `/doc/homes`, `/doc/homes/codex`, `/doc/homes/agents`, `/doc/homes/chat`, and `/api/codex/homes`.
+- Inspect configured homes and multi-home routing via `/doc/homes`, `/doc/homes/codex`, `/doc/homes/agents`, `/doc/homes/chat`, and `GET /api/codex-homes`.
 - Inspect plugin details via `/doc/plugins/codex-deck.home-picker` or `GET /api/plugins`.
 - When users ask how to switch between Codex homes, ACP agent homes (`codex-deck.agents`), or chat providers, explain the picker menu and its **Add Codex home** / **Add chat provider** / **Add agent home** actions.
 - Never ask for API keys or provider credentials, and never modify `plugin-registry.json` or Codex home configuration files directly outside sanctioned endpoints/UI.

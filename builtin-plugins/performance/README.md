@@ -25,11 +25,14 @@ Measure the active browser tab's page load, conversation rendering, long main-th
 
 - **Settings page**: `Performance` (`order: 30`; runtime settings ID defaults to `codex-deck.performance`, patch address `settings:codex-deck.performance/codex-deck.performance`; cataloged in `/doc/plugins/codex-deck.performance`)
 - **Command**: `/performance` (`id: "performance"`, "Performance") — opens Settings (`ctx.navigate.settings()`)
-- **Server HTTP routes**: None (all data remains in the browser tab and clears on page reload)
+- **Services & HTTP routes**: None (no exposed RPC services, no `/routes/*` endpoints; all data remains in the browser tab and clears on page reload)
 
 ## AI Assistant Guidance
 
+All HTTP URLs below use `<origin>` (the dynamic Codex Deck server URL from `/doc`); append `?codexHome=<id>` for secondary Codex homes.
+
 - Explain that `codex-deck.performance` is strictly per-tab and client-side: there is no backend API endpoint to read samples, and reloading the tab clears all collected metrics.
 - Point users to **Settings → Performance** (or `/performance`) to inspect `Latest`, `Median`, `P95`, and `Remote request failures since reset`, or to **Pause**/**Clear samples** while reproducing slowdowns.
+- Inspect plugin state and docs via `GET <origin>/api/plugins`, `GET <origin>/doc/plugins/codex-deck.performance`, and `GET <origin>/doc/plugins/codex-deck.performance/config`.
 - Note browser support caveats: `Long main thread task` and `JavaScript heap` only appear in browsers that expose `PerformanceObserver` `longtask` entries and `performance.memory`.
 - **Safety guardrails**: Never edit `<home>/codex-deck/plugin-registry.json` directly, and never trigger `fixDanglingTurns` automatically.

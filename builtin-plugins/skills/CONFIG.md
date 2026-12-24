@@ -26,15 +26,41 @@
 ## Enable, Disable, and Replacement
 
 - `codex-deck.skills` is optional (`canDisable: true`) and replaceable (not in `PROTECTED_PLUGINS`).
-- **HTTP API**:
-  - Enable/disable: `POST /api/plugins/codex-deck.skills/enabled` with `{"enabled":true|false}`
-  - Replace/restore: `POST /api/plugins/codex-deck.skills/replacement` with `{"with":"<packageId>"}` or `{"with":null}`
+- **HTTP API** (mutating — confirm with the user first):
+  - Enable/disable: `POST <origin>/api/plugins/codex-deck.skills/enabled` with `{"enabled":true|false}`
+  - Replace/restore: `POST <origin>/api/plugins/codex-deck.skills/replacement` with `{"with":"<replacementId>"}` or `{"with":null}`
 - **CLI**:
   - `codex-deck plugin enable codex-deck.skills` / `codex-deck plugin disable codex-deck.skills`
-  - `codex-deck plugin replace codex-deck.skills <packageId>` / `codex-deck plugin restore codex-deck.skills`
+  - `codex-deck plugin replace codex-deck.skills <replacementId>` / `codex-deck plugin restore codex-deck.skills`
 
-## Verification & Safety
+## HTTP API & `curl` Examples
 
-- Verify active plugin state with `GET /doc/plugins/codex-deck.skills` or `codex-deck plugin list --all`.
-- Verify per-skill `enabled` state with `GET /api/sessions/<sessionId>/skills` after toggling.
-- Never edit `plugin-registry.json` manually; use the HTTP endpoints or `codex-deck plugin` CLI so file locks and patch precedence are respected.
+`codex-deck.skills` is client-only: it registers **no** exposed RPC services (`ctx.provide`) and **no** custom plugin HTTP routes (`/api/plugins/codex-deck.skills/routes/*`). Use `<origin>` (the dynamic Codex Deck server URL from `/doc`; append `?codexHome=<id>` for secondary Codex homes):
+
+```bash
+# Check plugin status/state, logs, and active patches (read-only)
+curl -s "<origin>/api/plugins"
+curl -s "<origin>/api/plugins/codex-deck.skills/logs"
+curl -s "<origin>/api/plugins/patches"
+
+# List skills and parse errors for a session or local workflow project (read-only)
+curl -s "<origin>/api/sessions/<sessionId>/skills"
+curl -s "<origin>/api/workflow-project/<workflowKey>/skills"
+
+# Mutating — require explicit user confirmation before running:
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"path":"/path/to/SKILL.md","enabled":false}' \
+  "<origin>/api/sessions/<sessionId>/skills/config"
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"enabled":true}' "<origin>/api/plugins/codex-deck.skills/enabled"
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"with":null}' "<origin>/api/plugins/codex-deck.skills/replacement"
+```
+
+## AI Assistant Guidance & Safety
+
+- **API-first rule**: Prefer calling these documented HTTP endpoints via `curl` instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or action supports the requested operation.
+- **Confirm mutations**: Always ask the user to confirm the target skill path/scope or plugin change before toggling skill state (`POST .../skills/config`), toggling plugin enablement/replacement, or editing `plugins.patch.jsonc`.
+- Verify active plugin state with `GET <origin>/api/plugins`, `<origin>/doc/plugins/codex-deck.skills`, or `codex-deck plugin list --all`.
+- Verify per-skill `enabled` state with `GET <origin>/api/sessions/<sessionId>/skills` after toggling.
+- Never edit `plugin-registry.json` manually, never expose secrets or ask for API keys/tokens in chat, and never trigger `fixDanglingTurns` ("Fix dangling") automatically.

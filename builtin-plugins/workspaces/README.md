@@ -22,11 +22,13 @@ Save the active center view, project filter, selected item, session list options
 - **Settings page:** Title `"Workspaces"`, order `5` (registration ID defaults to `codex-deck.workspaces`, patch address `settings:codex-deck.workspaces/codex-deck.workspaces`).
 - **Command:** `workspaces` — title `"Workspaces"`, opens Settings (`command:codex-deck.workspaces/workspaces`).
 - **Slot:** `app.sidebar` — piece ID `workspaces`, title `"Workspaces"` (`slot.app.sidebar:codex-deck.workspaces/workspaces`), rendering `WorkspaceSwitcher`.
-- **Services & HTTP routes:** None (client-only built-in; no server module in `builtin-plugins/server.ts`).
+- **Services & HTTP routes:** None (client-only built-in; no server module in `builtin-plugins/server.ts`, no exposed RPC services, and no `/routes/*` endpoints).
 
 ## AI Assistant Guidance
 
+All HTTP URLs below use `<origin>` (the dynamic Codex Deck server URL from `/doc`); append `?codexHome=<id>` for secondary Codex homes.
+
 - Help users save or switch layouts by directing them to **Settings → Workspaces** (or the `/workspaces` command, which opens Settings) and the **Switch workspace** selector in the left sidebar (visible once at least one preset exists).
 - Explain that presets are browser- and scope-local (`localStorage`), so layouts saved in one browser or machine scope do not sync to other browsers or devices.
-- Inspect plugin state and docs via `GET /doc/plugins/codex-deck.workspaces` and `GET /doc/plugins/codex-deck.workspaces/config`.
+- Inspect plugin state and docs via `GET <origin>/api/plugins`, `GET <origin>/doc/plugins/codex-deck.workspaces`, and `GET <origin>/doc/plugins/codex-deck.workspaces/config`.
 - **Guardrails:** Never edit `plugin-registry.json` manually, never trigger Fix dangling automatically, and never alter `codex-deck.plugin-state/...` keys in `localStorage` without user confirmation.

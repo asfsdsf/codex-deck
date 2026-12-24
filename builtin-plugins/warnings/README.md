@@ -21,13 +21,15 @@ Read operational configuration warnings and deprecation notices retained in memo
 
 - **Dialog view**: `warnings` ("Retained warnings") — `view:codex-deck.warnings/warnings`
 - **Command**: `/warnings` (`id: "warnings"`, "Retained warnings") — navigates to view `warnings`
-- **Server HTTP route** (`builtin-plugins/warnings/server.ts`):
-  - `GET /api/plugins/codex-deck.warnings/routes/warnings` (optional `?threadId=<id>`)
+- **Server HTTP route** (`builtin-plugins/warnings/server.ts`, where `<origin>` is the dynamic Codex Deck server URL from `/doc`; append `?codexHome=<id>` for secondary homes):
+  - `GET <origin>/api/plugins/codex-deck.warnings/routes/warnings` (optional `?threadId=<id>`)
+- **Provided RPC services**: None
 - **Injected service**: `codex` (`CodexFacadeService.listRetainedWarnings`)
 
 ## AI Assistant Guidance
 
-- Query `GET /api/plugins/codex-deck.warnings/routes/warnings` (or append `?threadId=<id>`) to check recent `configWarning`, `deprecationNotice`, or general `warning` entries emitted during the current app-server run.
-- Pair with `/api/plugins/codex-deck.diagnostics/routes/debug-config` when troubleshooting configuration warnings so you can trace the offending key back to its configuration layer.
+- Query `GET <origin>/api/plugins/codex-deck.warnings/routes/warnings` (or append `?threadId=<id>`) to check recent `configWarning`, `deprecationNotice`, or general `warning` entries emitted during the current app-server run.
+- Check live plugin state via `GET <origin>/api/plugins` and logs via `GET <origin>/api/plugins/codex-deck.warnings/logs`.
+- Pair with `<origin>/api/plugins/codex-deck.diagnostics/routes/debug-config` when troubleshooting configuration warnings so you can trace the offending key back to its configuration layer.
 - Remember that retained warnings are in-memory for the active app-server process (capped at 256 entries) and clear on process restart.
 - **Safety guardrails**: Never edit `<home>/codex-deck/plugin-registry.json` directly, never attempt to unmask redacted fields, and never trigger `fixDanglingTurns` automatically.

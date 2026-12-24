@@ -34,5 +34,43 @@
 
 ## Verification & Safety
 
-- Verify active component replacements and patch rules via `GET /api/plugins`, `GET /api/plugins/patches`, or `/doc/plugins/codex-deck.conversation`.
-- Do not directly edit `plugin-registry.json`; use the Plugins UI, HTTP endpoints, or `codex-deck plugin` CLI.
+- `<origin>` is the dynamic Codex Deck server URL from `/doc` (append `?codexHome=<id>` to target a secondary Codex home).
+- `codex-deck.conversation` is client-only and registers no exposed RPC services (`/api/plugins/services/...`) or custom HTTP routes (`/api/plugins/codex-deck.conversation/routes/...`).
+
+### HTTP API `curl` Recipes
+
+```bash
+# Inspect plugin state, composition, and active components
+curl -s <origin>/api/plugins
+
+# Confirm empty plugin config and inspect logs
+curl -s <origin>/api/plugins/codex-deck.conversation/config
+curl -s <origin>/api/plugins/codex-deck.conversation/logs
+
+# Read plugins.patch.jsonc files (and rev tokens for PUT /api/plugins/patches)
+curl -s <origin>/api/plugins/patches
+
+# Read live conversation and plugin docs
+curl -s <origin>/doc/plugins/codex-deck.conversation
+curl -s <origin>/doc/conversation
+```
+
+Mutating calls below require explicit user confirmation before executing:
+
+```bash
+# Replace conversation shell parts with a package plugin (or restore with {"with":null})
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"with":"<pkgId>"}' \
+  <origin>/api/plugins/codex-deck.conversation/replacement
+
+# Update plugins.patch.jsonc (use rev from GET /api/plugins/patches)
+curl -s -X PUT -H "Content-Type: application/json" \
+  -d '{"scope":"home","text":"{\"ui\":{\"component.conversation.search:codex-deck.conversation/component\":{\"hidden\":true}}}","rev":"<rev>"}' \
+  <origin>/api/plugins/patches
+```
+
+## AI Assistant Guidance
+
+- Prefer calling these documented HTTP endpoints via `curl` (or proposing a registered `deck-action` when one exists) instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or action supports the requested operation.
+- Require explicit user confirmation before running mutating requests (`replacement`, `PUT /api/plugins/patches`).
+- Do not directly edit `plugin-registry.json` or Codex rollout files, and never trigger Fix dangling automatically (`fixDanglingTurns` is manual-only).

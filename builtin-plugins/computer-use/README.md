@@ -21,11 +21,12 @@ Let Codex operate macOS apps through Codex Deck's open-source native helper and 
 - **Command**: `/computer-use` (`id: "computer-use"` — navigates to Settings).
 - **Injected services**: optional `codex`.
 - **Provided service**: `codex-deck.computer-use`
-  - Browser-exposed methods (via `POST /api/plugins/services/codex-deck.computer-use/<method>`): `status`, `check`, `install`, `openPanel`, `openGuide`, `previewCursor`, `requestPermission`, `openSystemSettings`, `setSwitch`, `connectCodex`, `disconnectCodex`, `installCommandLineTools`, `setUpSigning`.
+  - Browser-exposed methods (via `POST <origin>/api/plugins/services/codex-deck.computer-use/<method>`; append `?codexHome=<id>` for secondary Codex homes): `status`, `check`, `install`, `openPanel`, `openGuide`, `previewCursor`, `requestPermission`, `openSystemSettings`, `setSwitch`, `connectCodex`, `disconnectCodex`, `installCommandLineTools`, `setUpSigning`.
 - **Plugin HTTP routes** (`/api/plugins/codex-deck.computer-use/routes/*`): None.
 
 ## AI Assistant Guidance
-- Inspect live status and docs at `/doc/plugins/codex-deck.computer-use` and `/doc/plugins/codex-deck.computer-use/config`, or query `POST /api/plugins/services/codex-deck.computer-use/status`.
+- Inspect plugin status via `GET <origin>/api/plugins`, live docs at `<origin>/doc/plugins/codex-deck.computer-use` and `<origin>/doc/plugins/codex-deck.computer-use/config`, or query `POST <origin>/api/plugins/services/codex-deck.computer-use/status` and `check`.
+- Prefer the documented HTTP/RPC endpoints over clicking the Settings UI; ask for user confirmation before running mutating or desktop-opening calls (`install`, `installCommandLineTools`, `setUpSigning`, `openPanel`, `openGuide`, `previewCursor`, `requestPermission`, `openSystemSettings`, `setSwitch`, `connectCodex`, `disconnectCodex`).
 - Note that this plugin requires macOS (`darwin`); on non-macOS hosts, `status` returns `supported: false`.
 - macOS grants Accessibility and Screen Recording to `Codex Deck Computer Use.app`, not to Codex or the terminal; recommend setting up local signing before updating so permissions are retained across rebuilds.
 - Never bypass macOS permission prompts, never auto-run destructive actions without user confirmation, never modify `plugin-registry.json`, and never trigger Fix dangling automatically.

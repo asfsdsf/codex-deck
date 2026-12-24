@@ -20,11 +20,13 @@ Keep unsent composer messages in the browser per conversation across switches an
 ## UI & Server Surfaces
 
 - **UI registrations:** None via `ctx.*` (`panes`, `views`, `settings`, `slots`, `commands`, and `fileViewers` are unused); exports `DraftScope`, `DraftMark`, `useDraftKey`, `useDraftsKept`, `readDraft`, `saveDraft`, and `clearSubmittedDraft` consumed by `web/components/message-composer.tsx`, `web/components/llm-workspace.tsx`, and `builtin-plugins/sessions/session-row.tsx`.
-- **Services & HTTP routes:** None (no server module in `builtin-plugins/server.ts`).
+- **Services & HTTP routes:** None (no server module in `builtin-plugins/server.ts`, no exposed RPC services, and no `/routes/*` endpoints).
 
 ## AI Assistant Guidance
 
+All HTTP URLs below use `<origin>` (the dynamic Codex Deck server URL from `/doc`); append `?codexHome=<id>` for secondary Codex homes.
+
 - Help users troubleshoot missing drafts by checking whether `codex-deck.drafts` is enabled in the active home, whether they switched homes/machines (`DraftScope`), or whether browser `localStorage` is restricted (which falls back to page-lifetime in-memory storage).
 - Explain that clearing a composer or submitting a message removes its `localStorage` entry unless the user already typed newer text before submission completed.
-- Inspect plugin status and docs via `GET /doc/plugins/codex-deck.drafts`, `GET /doc/plugins/codex-deck.drafts/config`, or `GET /api/plugins` (with `?codexHome=<id>` for non-main homes).
+- Inspect plugin status and docs via `GET <origin>/doc/plugins/codex-deck.drafts`, `GET <origin>/doc/plugins/codex-deck.drafts/config`, or `GET <origin>/api/plugins` (with `?codexHome=<id>` for non-main homes).
 - **Guardrails:** Never edit `<home>/codex-deck/plugin-registry.json` directly, never expose or ask for credentials, and never trigger Fix dangling (`fixDanglingTurns`) automatically.

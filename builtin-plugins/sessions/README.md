@@ -7,7 +7,7 @@ Browse, group, filter, search, and manage Codex conversations in the left pane.
 - **Default enabled**: `true`
 - **Homes**: `codex` (scope: `home`)
 - **Dependencies**: None
-- **Source**: `builtin`
+- **Source**: `builtin` (`hasClient: true`)
 
 ## What it does
 
@@ -24,12 +24,14 @@ Browse, group, filter, search, and manage Codex conversations in the left pane.
   - `session-list.row-badges` — extra badges rendered on session rows.
   - `session-list.search-result` — matched message snippets under deep-search rows (e.g. `codex-deck.deep-search`).
 - **Menus consumed**: `session-row`, `project-group`.
-- **Server routes**: None under `/api/plugins/codex-deck.sessions/routes/*`; session data uses core endpoints (`/api/sessions`, `/api/sessions/stream`, `/api/sessions/search`, `/api/sessions/delta`, `/api/sessions/:id/exists`, `/api/sessions/:id`).
+- **Services & HTTP routes**: None under `<origin>/api/plugins/codex-deck.sessions/routes/*` and no exposed RPC services; session data uses core endpoints (`<origin>/api/sessions`, `<origin>/api/sessions/stream`, `<origin>/api/sessions/search`, `<origin>/api/sessions/delta`, `<origin>/api/sessions/:id/exists`, `<origin>/api/sessions/:id`).
 
 ## AI Assistant Guidance
 
-- Read live plugin metadata and docs via `/doc/plugins/codex-deck.sessions` and `/doc/plugins/codex-deck.sessions/config`.
-- Inspect sessions with `GET /api/sessions` and `GET /api/sessions/search?q=...`, or explain how to switch Codex homes using the home picker.
+All HTTP URLs below use `<origin>` (the dynamic Codex Deck server URL from `/doc`); append `?codexHome=<id>` for secondary Codex homes.
+
+- Read live plugin metadata and docs via `GET <origin>/api/plugins`, `<origin>/doc/plugins/codex-deck.sessions`, and `<origin>/doc/plugins/codex-deck.sessions/config`.
+- Inspect sessions with `GET <origin>/api/sessions` and `GET <origin>/api/sessions/search?query=<text>` (plus optional `&includeAttachedThreads=true`), or explain how to switch Codex homes using the home picker.
 - **Safety guardrails**:
-  - Never trigger `POST /api/sessions/:id/fix-dangling` automatically or in background scripts; Fix dangling is manual-only via the UI button.
+  - Never trigger `POST <origin>/api/sessions/:id/fix-dangling` automatically or in background scripts; Fix dangling is manual-only via the UI button.
   - Never hand-edit `<home>/codex-deck/plugin-registry.json` or session `.jsonl` files.

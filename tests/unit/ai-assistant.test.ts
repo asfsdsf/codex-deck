@@ -167,6 +167,11 @@ test("assistantPreset injects dynamic /doc URLs for surfaces, plugins, settings,
     rightPreset,
     /https:\/\/deck\.example\.test\/doc\?codexHome=work/,
   );
+  assert.match(
+    rightPreset,
+    /POST \/api\/plugins\/services\/<service>\/<method>/,
+  );
+  assert.match(rightPreset, /browser control|browser automation/i);
 
   assert.equal(
     resolveAssistantDocPath({

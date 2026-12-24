@@ -28,14 +28,32 @@ Example `plugins.patch.jsonc` override:
 }
 ```
 
+## Custom HTTP Routes (`curl` Examples)
+
+`<origin>` is the dynamic Codex Deck server URL from `/doc` (append `?codexHome=<id>` for secondary Codex homes).
+
+- `GET <origin>/api/plugins/codex-deck.daybreak/routes/threads/<threadId>/daybreak[?model=<model>]` — read eligibility and current per-thread Daybreak status.
+- `POST <origin>/api/plugins/codex-deck.daybreak/routes/threads/<threadId>/daybreak` *(mutating — confirm with user first)* — body `{"enabled":true|false,"model"?:"<model>"}`.
+
+```bash
+# Check Daybreak eligibility and state for a thread
+curl -sS "<origin>/api/plugins/codex-deck.daybreak/routes/threads/<threadId>/daybreak"
+
+# Toggle Daybreak on a thread (confirm with user first)
+curl -sS -X POST "<origin>/api/plugins/codex-deck.daybreak/routes/threads/<threadId>/daybreak" \
+  -H "Content-Type: application/json" \
+  -d '{"enabled":true}'
+```
+
 ## Enable, Disable, and Replacement
 
 - `canDisable: true` and `replaceable: true` (applies to `codex` homes only; `scope: "home"`).
-- HTTP: `POST /api/plugins/codex-deck.daybreak/enabled` with `{"enabled":true|false}`; `POST /api/plugins/codex-deck.daybreak/replacement` with `{"with":"<pluginId>"|null}`.
+- HTTP: `POST <origin>/api/plugins/codex-deck.daybreak/enabled` with `{"enabled":true|false}`; `POST <origin>/api/plugins/codex-deck.daybreak/replacement` with `{"with":"<pluginId>"|null}`.
 - CLI: `codex-deck plugin enable codex-deck.daybreak` / `codex-deck plugin disable codex-deck.daybreak` / `codex-deck plugin replace codex-deck.daybreak <withId>` / `codex-deck plugin restore codex-deck.daybreak`.
 
 ## Verification & Safety
 
-- Verify active state via `GET /api/plugins/codex-deck.daybreak/routes/threads/<threadId>/daybreak` or `/doc/plugins/codex-deck.daybreak/config`.
-- Verify patch overrides via `GET /api/plugins/patches` or `codex-deck plugin patch show`.
+- **AI Assistant API-first rule**: Prefer calling the documented HTTP endpoints above via `curl` (or proposing a registered `deck-action` when one exists) instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or action supports the requested operation.
+- Verify active state via `GET <origin>/api/plugins`, `GET <origin>/api/plugins/codex-deck.daybreak/routes/threads/<threadId>/daybreak`, or `/doc/plugins/codex-deck.daybreak/config`.
+- Verify patch overrides via `GET <origin>/api/plugins/patches` or `codex-deck plugin patch show`.
 - Never edit `~/.codex/config.toml` without explicit user confirmation, never modify plugin registry files directly, and never force-enable Daybreak when `eligible` is `false`.

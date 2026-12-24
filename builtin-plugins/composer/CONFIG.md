@@ -25,5 +25,42 @@
 
 ## Verification & Safety
 
-- Verify active replacement and patch state via `GET /api/plugins`, `GET /api/plugins/patches`, or `/doc/plugins/codex-deck.composer`.
-- Do not modify `plugin-registry.json` directly or ask users for credentials or API keys when troubleshooting model/voice/translation options.
+- `<origin>` is the dynamic Codex Deck server URL from `/doc` (append `?codexHome=<id>` to target a secondary Codex home).
+- `codex-deck.composer` is client-only and registers no exposed RPC services (`/api/plugins/services/...`) or custom HTTP routes (`/api/plugins/codex-deck.composer/routes/...`).
+
+### HTTP API `curl` Recipes
+
+```bash
+# Inspect plugin state, composition, and active components
+curl -s <origin>/api/plugins
+
+# Confirm empty plugin config and inspect logs
+curl -s <origin>/api/plugins/codex-deck.composer/config
+curl -s <origin>/api/plugins/codex-deck.composer/logs
+
+# Read plugins.patch.jsonc files (and rev tokens for PUT /api/plugins/patches)
+curl -s <origin>/api/plugins/patches
+
+# Read live composer plugin docs
+curl -s <origin>/doc/plugins/codex-deck.composer
+```
+
+Mutating calls below require explicit user confirmation before executing:
+
+```bash
+# Replace composer shell parts with a package plugin (or restore with {"with":null})
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"with":"<pkgId>"}' \
+  <origin>/api/plugins/codex-deck.composer/replacement
+
+# Update plugins.patch.jsonc (use rev from GET /api/plugins/patches)
+curl -s -X PUT -H "Content-Type: application/json" \
+  -d '{"scope":"home","text":"{\"ui\":{\"component.conversation.voice:codex-deck.composer/component\":{\"hidden\":true}}}","rev":"<rev>"}' \
+  <origin>/api/plugins/patches
+```
+
+## AI Assistant Guidance
+
+- Prefer calling these documented HTTP endpoints via `curl` (or proposing a registered `deck-action` when one exists) instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or action supports the requested operation.
+- Require explicit user confirmation before running mutating requests (`replacement`, `PUT /api/plugins/patches`).
+- Do not modify `plugin-registry.json` directly, never ask users for credentials or API keys when troubleshooting model/voice/translation options, and never trigger Fix dangling automatically.

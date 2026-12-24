@@ -28,7 +28,25 @@ async function setupDocApp(t: test.TestContext) {
       version: "1.2.3",
       description: "Kanban board for workspace tasks",
       client: "client.mjs",
+      server: "server.mjs",
     }),
+    "utf-8",
+  );
+  await writeFile(
+    join(pkgDir, "server.mjs"),
+    `export default {
+      provides: ["custom-board"],
+      apply(ctx) {
+        ctx.provide(
+          "custom-board",
+          {
+            listColumns: () => ["todo", "doing", "done"],
+            setColumn: (params) => ({ saved: params }),
+          },
+          { expose: ["listColumns", "setColumn"] },
+        );
+      },
+    };`,
     "utf-8",
   );
   await writeFile(
@@ -245,6 +263,22 @@ test("/doc/plugins/:id/config explains configuration without leaking raw config 
   assert.match(detail.text, /Slot: `composer\.dock`/);
   assert.match(detail.text, /Renderer: `markdown-fence` match `kanban`/);
   assert.match(detail.text, /Menu item: `session-row`/);
+  assert.match(
+    detail.text,
+    /## Exposed RPC service methods \(callable via HTTP\)/,
+  );
+  assert.match(
+    detail.text,
+    /POST http:\/\/127\.0\.0\.1:43210\/api\/plugins\/services\/custom-board\/listColumns/,
+  );
+  assert.match(
+    detail.text,
+    /POST http:\/\/127\.0\.0\.1:43210\/api\/plugins\/services\/custom-board\/setColumn/,
+  );
+  assert.match(
+    detail.text,
+    /GET http:\/\/127\.0\.0\.1:43210\/api\/plugins\/jobs\/<jobId>/,
+  );
 
   const cfg = await getDoc("/doc/plugins/custom-board/config");
   assert.equal(cfg.status, 200);
@@ -256,6 +290,35 @@ test("/doc/plugins/:id/config explains configuration without leaking raw config 
   assert.match(
     cfg.text,
     /Set `columns` \(string\[\]\) and `autoSync` \(boolean\)\./,
+  );
+  assert.match(
+    cfg.text,
+    /## Exposed RPC service methods \(callable via HTTP\)/,
+  );
+  assert.match(
+    cfg.text,
+    /POST http:\/\/127\.0\.0\.1:43210\/api\/plugins\/services\/custom-board\/setColumn/,
+  );
+  assert.match(cfg.text, /-d '\{"params":\{\}\}'/);
+
+  const scopedCfg = await getDoc(
+    "/doc/plugins/custom-board/config?codexHome=work",
+  );
+  assert.equal(scopedCfg.status, 200);
+  assert.match(
+    scopedCfg.text,
+    /POST http:\/\/127\.0\.0\.1:43210\/api\/plugins\/services\/custom-board\/setColumn\?codexHome=work/,
+  );
+
+  const apiDoc = await getDoc("/doc/api");
+  assert.equal(apiDoc.status, 200);
+  assert.match(
+    apiDoc.text,
+    /POST http:\/\/127\.0\.0\.1:43210\/api\/plugins\/services\/<service>\/<method>/,
+  );
+  assert.match(
+    apiDoc.text,
+    /http:\/\/127\.0\.0\.1:43210\/api\/plugins\/jobs\/<jobId>/,
   );
   assert.match(cfg.text, /- `autoSync`: boolean/);
   assert.match(cfg.text, /- `columns`: array \(3 items\)/);
@@ -296,6 +359,21 @@ test("all 46 built-in plugins serve README.md and CONFIG.md via /doc", async (t)
       /_Source file: `CONFIG\.md`_/,
       `${id} config should embed builtin-plugins CONFIG.md`,
     );
+    for (const [label, body] of [
+      ["README.md", readme.text],
+      ["CONFIG.md", cfg.text],
+    ] as const) {
+      assert.doesNotMatch(
+        body,
+        /127\.0\.0\.1:12001|localhost:12001/,
+        `${id} ${label} must not hardcode localhost:12001`,
+      );
+      assert.doesNotMatch(
+        body,
+        /\/api\/plugins\/codex-deck\.[a-z0-9-]+\/(?:status|state)\b/,
+        `${id} ${label} must not reference nonexistent /api/plugins/<id>/status or /state`,
+      );
+    }
   }
 });
 

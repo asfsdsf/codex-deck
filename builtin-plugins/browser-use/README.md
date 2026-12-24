@@ -21,11 +21,11 @@ Let Codex read and operate pages in Google Chrome or Microsoft Edge through the 
 - **Command**: `/browser-use` (`id: "browser-use"` — navigates to Settings).
 - **Injected services**: optional `codex`, plus internal child `lease` on the main home.
 - **Provided service**: `codex-deck.browser-use`
-  - Browser-exposed methods (via `POST /api/plugins/services/codex-deck.browser-use/<method>`): `status`, `buildExtension`, `startBridge`, `restartBridge`, `openExtensionsPage`, `revealExtension`, `openSetupGuide`, `connectCodex`, `disconnectCodex`.
+  - Browser-exposed methods (via `POST <origin>/api/plugins/services/codex-deck.browser-use/<method>`; append `?codexHome=<id>` for secondary Codex homes): `status`, `buildExtension`, `startBridge`, `restartBridge`, `openExtensionsPage`, `revealExtension`, `openSetupGuide`, `connectCodex`, `disconnectCodex`.
 - **Plugin HTTP routes** (`/api/plugins/codex-deck.browser-use/routes/*`): None.
 
 ## AI Assistant Guidance
-- Inspect plugin details at `/doc/plugins/codex-deck.browser-use` and `/doc/plugins/codex-deck.browser-use/config`, or check live bridge/extension/Codex state via `POST /api/plugins/services/codex-deck.browser-use/status`.
-- Walk users through **Settings → Browser use**: build/load unpacked extension in Developer mode, ensure the bridge is running, and click **Connect** to register `codex-deck-browser` in Codex's `config.toml`.
+- Inspect plugin details via `GET <origin>/api/plugins`, `<origin>/doc/plugins/codex-deck.browser-use`, and `<origin>/doc/plugins/codex-deck.browser-use/config`, or check live bridge/extension/Codex state via `POST <origin>/api/plugins/services/codex-deck.browser-use/status`.
+- Prefer the documented HTTP/RPC endpoints over clicking around the Settings UI; ask for user confirmation before running mutating or desktop-opening calls (`buildExtension`, `startBridge`, `restartBridge`, `openExtensionsPage`, `revealExtension`, `openSetupGuide`, `connectCodex`, `disconnectCodex`).
 - If the side panel cannot find Codex Deck, verify the daemon is serving the default Codex home (`$CODEX_HOME` or `~/.codex`) so `deck.json` is published.
 - Never edit `plugin-registry.json` manually and never trigger Fix dangling automatically.

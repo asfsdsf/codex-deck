@@ -33,6 +33,48 @@ No plugin-level `config` keys exist. Relevant `plugins.patch.jsonc` targets:
 
 ## Verification & Safety
 
-- Verify active layout, tabs, and patches via `GET /api/plugins`, `GET /api/plugins/patches`, or `GET /doc/panes/right`.
+- `<origin>` is the dynamic Codex Deck server URL from `/doc` (append `?codexHome=<id>` to target a secondary Codex home).
+- `codex-deck.right-pane` is client-only and registers no exposed RPC services (`/api/plugins/services/...`) or custom HTTP routes (`/api/plugins/codex-deck.right-pane/routes/...`).
+
+### HTTP API `curl` Recipes
+
+```bash
+# Inspect plugin state, composition, and active panes
+curl -s <origin>/api/plugins
+
+# Confirm empty plugin config and inspect logs
+curl -s <origin>/api/plugins/codex-deck.right-pane/config
+curl -s <origin>/api/plugins/codex-deck.right-pane/logs
+
+# Read plugins.patch.jsonc files (and rev tokens for PUT /api/plugins/patches)
+curl -s <origin>/api/plugins/patches
+
+# Read live right-pane documentation (tool tabs, split/fullscreen notes)
+curl -s <origin>/doc/panes/right
+```
+
+Mutating calls below require explicit user confirmation before executing:
+
+```bash
+# Disable or re-enable right-pane
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"enabled":false}' \
+  <origin>/api/plugins/codex-deck.right-pane/enabled
+
+# Replace right-pane layout with a package plugin (or restore with {"with":null})
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"with":"<package-id>"}' \
+  <origin>/api/plugins/codex-deck.right-pane/replacement
+
+# Update plugins.patch.jsonc (use rev from GET /api/plugins/patches)
+curl -s -X PUT -H "Content-Type: application/json" \
+  -d '{"scope":"home","text":"{\"ui\":{\"pane.right:codex-deck.git/git\":{\"order\":1}}}","rev":"<rev>"}' \
+  <origin>/api/plugins/patches
+```
+
+## AI Assistant Guidance
+
+- Prefer calling these documented HTTP endpoints via `curl` (or proposing a registered `deck-action` when one exists) instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or action supports the requested operation.
+- Require explicit user confirmation before running mutating requests (`enabled`, `replacement`, `PUT /api/plugins/patches`).
 - Use `?safeMode=1` in the browser to recover if a replacement right layout fails.
-- Never edit internal registry files directly or trigger Fix dangling automatically.
+- Never edit internal registry files directly or trigger Fix dangling automatically (`fixDanglingTurns` is manual-only).

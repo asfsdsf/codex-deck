@@ -1266,8 +1266,11 @@ helpButton.onclick = () =>
   begins with a `Parent: <url> — <one-line description>` link. Including
   `README.md` and `CONFIG.md` in a plugin package automatically populates
   `/doc/plugins/<id>/readme` and `/doc/plugins/<id>/config` for its AI
-  assistant. Every assistant preset automatically includes dynamic live
-  documentation URLs (override the topic page with `AiPreset.docPath`, e.g.
+  assistant, and `/doc/plugins/<id>` + `/doc/plugins/<id>/config` automatically
+  list every exposed service RPC method
+  (`POST /api/plugins/services/<service>/<method>` with `{"params": ...}`).
+  Every assistant preset automatically includes dynamic live documentation URLs
+  (override the topic page with `AiPreset.docPath`, e.g.
   `"/doc/plugins/my-plugin/config"`).
 - **Configuration** uses a built-in `configure` proposal for package plugins.
   The reviewed object replaces the named top-level fields while preserving
