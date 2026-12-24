@@ -231,12 +231,19 @@ export default function CodexHomeSelector({
             title={selectedHome.label}
             scope="home"
             defaultHomeId={selectedHome.id}
+            docPath={
+              selectedHome.kind === "llm"
+                ? "/doc/homes/chat"
+                : selectedHome.kind === "agent"
+                  ? "/doc/homes/agents"
+                  : "/doc/homes/codex"
+            }
             preset={
               selectedHome.kind === "llm"
-                ? "Help use and troubleshoot this chat provider in Codex Deck. Explain how to start a conversation, choose models and change provider settings. Ask for non-sensitive error details and never request API keys."
+                ? "Help use and troubleshoot this chat provider in Codex Deck. Curl the live chat providers documentation URL below to inspect configured providers, endpoints, and proxy settings. Explain how to start a conversation, choose models and change provider settings. Ask for non-sensitive error details and never request API keys."
                 : selectedHome.kind === "agent"
-                  ? "Help use this agent home in Codex Deck. Explain agent sessions, connection status, sign-in and permissions. Ask for the agent type and non-sensitive error details before diagnosing."
-                  : "Help use this Codex home in Codex Deck. Explain its projects, session history, settings and how to switch homes. Do not assume the current project or read private configuration files."
+                  ? "Help use this agent home in Codex Deck. Curl the live agent homes documentation URL below to inspect configured ACP agents, settings, and guides. Explain agent sessions, connection status, sign-in and permissions. Ask for the agent type and non-sensitive error details before diagnosing."
+                  : "Help use this Codex home in Codex Deck. Curl the live Codex homes documentation URL below to inspect configured homes, multi-home routing, and per-home config overrides. Explain its projects, session history, settings and how to switch homes. Do not assume the current project or read private configuration files."
             }
             suggestions={["How do I use this home?", "Help me check my setup"]}
           />

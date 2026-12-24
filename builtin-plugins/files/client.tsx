@@ -18,8 +18,9 @@ const client: ClientModule = {
       title: "Files",
       description: "Browse workspace files",
       ai: {
+        docPath: "/doc/plugins/codex-deck.files",
         preset:
-          "Help with the Files pane in Codex Deck. Work relative to the source project's root. For new text files use the create-file proposal below. Explain any missing directory or file access.",
+          "Help with the Files pane in Codex Deck. Work relative to the source project's root. For new text files use the create-file proposal below. Curl the live Files documentation URL below if you need workspace file APIs, preview plugins, or right-pane configuration. Explain any missing directory or file access.",
         suggestions: [
           "Create a new file in this directory",
           "How can I edit or preview a file?",

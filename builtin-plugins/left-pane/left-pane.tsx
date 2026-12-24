@@ -159,7 +159,8 @@ export default function LeftPane<E extends LeftPaneEntry>(
               id="left-pane"
               title={active?.title ?? "Navigation"}
               scope="home"
-              preset="Help the user find conversations, choose a home and navigate Codex Deck's sidebar. Explain which home stores the current list."
+              docPath="/doc/panes/left"
+              preset="Help the user find conversations, choose a home, and navigate or customize Codex Deck's left pane. Curl the live left-pane documentation URL below to see all built-in and installed left-pane plugins, sidebar slots, and session-list menus. Explain which home stores the current list."
             />
           )}
         </div>

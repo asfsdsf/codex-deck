@@ -11,6 +11,8 @@ import {
   chooseAiHome,
   readAiPreset,
   readProposal,
+  resolveAssistantDocPath,
+  resolveAssistantDocUrls,
   type AiLaunch,
 } from "../../web/ai/assistant";
 
@@ -121,6 +123,72 @@ test("reopening waits for pending destination writes, including after a failed w
   assert.equal(
     await store.destination("notes", async () => value),
     "another tab",
+  );
+});
+
+test("assistantPreset injects dynamic /doc URLs for surfaces, plugins, settings, and secondary Codex homes", () => {
+  assert.throws(
+    () => readAiPreset({ preset: "Help", docPath: "/not-doc" }),
+    /docPath/,
+  );
+  assert.equal(
+    readAiPreset({ preset: "Help", docPath: "/doc/panes/right" }).docPath,
+    "/doc/panes/right",
+  );
+
+  const pluginUrls = resolveAssistantDocUrls(launch, "http://127.0.0.1:45678");
+  assert.equal(pluginUrls.root, "http://127.0.0.1:45678/doc");
+  assert.equal(
+    pluginUrls.topic,
+    "http://127.0.0.1:45678/doc/plugins/com.example.notes",
+  );
+  assert.equal(
+    pluginUrls.config,
+    "http://127.0.0.1:45678/doc/plugins/com.example.notes/config",
+  );
+
+  const rightPaneLaunch: AiLaunch = {
+    id: "right-pane",
+    title: "Workspace tools",
+    preset: "Help with right pane",
+    context: { ...context, homeId: "work", origin: "work" },
+  };
+  const rightPreset = assistantPreset(
+    rightPaneLaunch,
+    [],
+    undefined,
+    "https://deck.example.test",
+  );
+  assert.match(
+    rightPreset,
+    /https:\/\/deck\.example\.test\/doc\/panes\/right\?codexHome=work/,
+  );
+  assert.match(
+    rightPreset,
+    /https:\/\/deck\.example\.test\/doc\?codexHome=work/,
+  );
+
+  assert.equal(
+    resolveAssistantDocPath({
+      id: "settings/main/proxy",
+      context,
+    }),
+    "/doc/settings/proxy",
+  );
+  assert.equal(
+    resolveAssistantDocPath({
+      id: "settings/main/plugin-x",
+      pluginId: "my-plugin",
+      context,
+    }),
+    "/doc/plugins/my-plugin/config",
+  );
+  assert.equal(
+    resolveAssistantDocPath({
+      id: "origin",
+      context: { ...context, homeKind: "agent" },
+    }),
+    "/doc/homes/agents",
   );
 });
 

@@ -13135,11 +13135,12 @@ export default function CodexDeckApp() {
                 id={"terminal/" + (selectedTerminalId ?? "")}
                 title="Terminal"
                 pluginId="codex-deck.terminal"
+                docPath="/doc/plugins/codex-deck.terminal"
                 context={{
                   threadId: terminalComposerSessionId,
                   cwd: selectedTerminalData?.cwd ?? null,
                 }}
-                preset="Help with commands and troubleshooting in this terminal's project. Ask for output you cannot see. Do not assume you own the shared terminal."
+                preset="Help with commands and troubleshooting in this terminal's project. Curl the live Terminal documentation URL below for Codex Deck terminal APIs, shared write-ownership rules, and guides. Ask for output you cannot see. Do not assume you own the shared terminal."
               />
             )}
             {centerView === "workflow" && (
@@ -13147,12 +13148,13 @@ export default function CodexDeckApp() {
                 id="workflow"
                 title="Workflow"
                 pluginId="codex-deck.workflow"
+                docPath="/doc/plugins/codex-deck.workflow"
                 context={{
                   threadId: null,
                   workflowKey: workflowRightPaneWorkflowKey,
                   cwd: workflowRightPaneProjectPath ?? null,
                 }}
-                preset="Help plan and troubleshoot the selected Codex Deck workflow, its tasks, and its project. Ask for missing status or log details before diagnosing."
+                preset="Help plan and troubleshoot the selected Codex Deck workflow, its tasks, and its project. Curl the live Workflow documentation URL below for workflow endpoints and guides. Ask for missing status or log details before diagnosing."
               />
             )}
             {!leftLayout && (
@@ -14205,6 +14207,10 @@ export default function CodexDeckApp() {
                   title={pluginDialogEntry.title}
                   pluginId={pluginDialogEntry.pluginId}
                   source={pluginDialogEntry.source}
+                  docPath={
+                    pluginDialogEntry.ai?.docPath ??
+                    `/doc/plugins/${encodeURIComponent(pluginDialogEntry.pluginId)}`
+                  }
                   {...(pluginDialogEntry.ai ??
                     pluginPreset(
                       pluginDialogEntry.title,

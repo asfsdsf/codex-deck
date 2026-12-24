@@ -16,8 +16,9 @@ const client: ClientModule = {
       title: TITLE,
       description: DESCRIPTION,
       ai: {
+        docPath: "/doc/plugins/codex-deck.hooks",
         preset:
-          "Explain the Hooks pane, which manages automation and shows executions. Help design a hook or trace a failure from its event, match conditions and output. Confirm the intended scope and supported format before proposing configuration.",
+          "Explain the Hooks pane, which manages automation and shows executions. Help design a hook or trace a failure from its event, match conditions and output. Curl the live Hooks documentation URL below to verify hook APIs and supported configuration before proposing changes.",
         suggestions: ["Help me set up a hook", "Why didn't my hook run?"],
       },
       icon: Zap,

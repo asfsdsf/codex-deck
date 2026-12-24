@@ -1228,10 +1228,11 @@ export default function DeckPluginsDirectory({
         pluginScope={info.scope}
         source={info.source}
         scope="home"
+        docPath={spec.docPath ?? `/doc/plugins/${encodeURIComponent(info.id)}`}
         context={
           live ? undefined : { homeId, origin: homeId, homeKind: "codex" }
         }
-        preset={`${spec.preset} Version ${info.version}. Scope: ${info.scope}. State when opened: ${state.kind}.`}
+        preset={`${spec.preset} Version ${info.version}. Scope: ${info.scope}. State when opened: ${state.kind}. Curl the live plugin and configuration documentation URLs below to inspect this plugin's settings, UI contributions, HTTP APIs, and README.`}
       />
     );
   };

@@ -16,8 +16,9 @@ const client: ClientModule = {
       title: TITLE,
       description: DESCRIPTION,
       ai: {
+        docPath: "/doc/plugins/codex-deck.skills",
         preset:
-          "Help use and manage skills in Codex Deck. Explain when a skill is selected, its SKILL.md instructions and where it is installed. Ask which skill and scope the user means before suggesting changes.",
+          "Help use and manage skills in Codex Deck. Explain when a skill is selected, its SKILL.md instructions and where it is installed. Curl the live Skills documentation URL below if you need Codex Deck skills endpoints or pane details. Ask which skill and scope the user means before suggesting changes.",
         suggestions: ["Help me write a skill", "Why isn't a skill available?"],
       },
       icon: Sparkles,

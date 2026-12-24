@@ -516,6 +516,12 @@ context and system prompt once, for its own thread.
   error boundary with a retry, with unsaved-change reporting, and optionally in
   an open shadow root that mirrors the app's `data-theme`. The `--deck-*`
   tokens in `web/index.css` give pieces both themes.
+- **Live documentation (`api/server/doc-routes.ts`)**. Serves `GET /doc` and
+  nested `GET /doc/*` Markdown endpoints with dynamically resolved request
+  origins, `Parent: <url> — <description>` upward links on every sub-page, live
+  pane/plugin/home catalogs, safe config shape outlines (never echoing secret
+  values), and `?codexHome=<id>` forwarding. AI assistant instructions
+  (`web/ai/assistant.ts`) inject the dynamic `/doc` URLs for each surface.
 
 ## Invariants
 

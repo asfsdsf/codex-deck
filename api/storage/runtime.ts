@@ -850,6 +850,8 @@ export interface SystemContextResponse {
   platform: string;
   hostname: string;
   defaultShell: string | null;
+  /** Local loopback origin of this Codex Deck HTTP server, when bound to a port. */
+  localOrigin?: string;
 }
 
 export interface CodexHomeDescriptor {

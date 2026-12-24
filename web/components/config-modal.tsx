@@ -842,6 +842,12 @@ export default function ConfigModal(props: ConfigModalProps) {
               title={sectionLabel + " settings"}
               pluginId={activePluginPage?.pluginId}
               source={activePluginPage?.source}
+              docPath={
+                activePluginPage
+                  ? (activePluginPage.ai?.docPath ??
+                    `/doc/plugins/${encodeURIComponent(activePluginPage.pluginId)}/config`)
+                  : undefined
+              }
               {...(activePluginPage
                 ? (activePluginPage.ai ??
                   pluginPreset(
@@ -849,7 +855,7 @@ export default function ConfigModal(props: ConfigModalProps) {
                     activePluginPage.description,
                   ))
                 : {
-                    preset: `Help configure the ${sectionLabel} section of Codex Deck's ${scope} settings. Explain where to make changes and how to verify them. Do not request credentials, or edit config files directly.`,
+                    preset: `Help configure the ${sectionLabel} section of Codex Deck's ${scope} settings. Curl the live settings documentation URL below to verify supported keys, config priority, and HTTP endpoints before suggesting changes. Explain where to make changes and how to verify them. Do not request credentials, or edit config files directly.`,
                     suggestions: [
                       "Explain these settings",
                       "Help me set this up",

@@ -241,10 +241,11 @@ function DiffPaneContent(props: PaneContentProps) {
               id="right-pane"
               title="Workspace tools"
               scope="home"
-              preset={`Help choose and use Codex Deck's right pane tools. Tabs can be split or shown fullscreen. Available tools: ${entries.map((item) => item.title).join(", ")}.`}
+              docPath="/doc/panes/right"
+              preset={`Help choose, inspect, and customize Codex Deck's right pane tools. Curl the live right-pane documentation URL below to see all built-in and installed right-pane plugins, their states, and how to hide, rename, reorder, split, or open tabs. Tabs can be split or shown fullscreen. Currently visible tools: ${entries.map((item) => item.title).join(", ")}.`}
               suggestions={[
                 "Which tool should I open?",
-                "How do I split this pane?",
+                "What plugins are in the right pane?",
               ]}
             />
           )}

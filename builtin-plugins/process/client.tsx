@@ -20,8 +20,9 @@ const client: ClientModule = {
       title: TITLE,
       description: DESCRIPTION,
       ai: {
+        docPath: "/doc/plugins/codex-deck.process",
         preset:
-          "Help diagnose the background processes shown by Codex Deck. Ask for the relevant command and output if unavailable. Explain likely causes and safe checks before suggesting any restart or stop.",
+          "Help diagnose the background processes shown by Codex Deck. Ask for the relevant command and output if unavailable. Curl the live Process documentation URL below if you need Codex Deck process endpoints or pane settings. Explain likely causes and safe checks before suggesting any restart or stop.",
         suggestions: [
           "Why might a process be stuck?",
           "Refresh local processes every second",

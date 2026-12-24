@@ -70,6 +70,12 @@ export default function PackagePane({
             title={title}
             pluginId={layout.pluginId}
             source={layout.source}
+            docPath={
+              layout.ai?.docPath ??
+              (layout.pluginId
+                ? `/doc/plugins/${encodeURIComponent(layout.pluginId)}`
+                : `/doc/panes/${side}`)
+            }
             context={context}
             {...(layout.ai ?? pluginPreset(title))}
           />

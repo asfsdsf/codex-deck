@@ -225,6 +225,7 @@ import {
 import { INTERNAL_REMOTE_PROXY_ACCESS_HEADER } from "../remote/internal-proxy";
 import { RemoteServerClient } from "../remote/remote-server-client";
 import { registerDiffGuideRoutes } from "./diff-guide-routes";
+import { registerDocRoutes, resolveDocOrigin } from "./doc-routes";
 import { registerSystemRoutes } from "./system-routes";
 import { registerSettingsRoutes } from "./settings-routes";
 import {
@@ -2249,6 +2250,9 @@ export function createServer(options: ServerOptions) {
   configureCodexAppServerClient({ codexHome: getCodexDir(), proxy: readProxy });
   initWatcher(getCodexDir());
 
+  let boundPort = port;
+  const getLocalOrigin = () =>
+    boundPort > 0 ? `http://127.0.0.1:${boundPort}` : undefined;
   const allCodexHomes: ResolvedCodexHome[] = [
     {
       id: MAIN_CODEX_HOME_ID,
@@ -2748,16 +2752,11 @@ export function createServer(options: ServerOptions) {
   // their rollouts; the session watcher feeds the appended bytes.
   const pluginRolloutTurnEnds = createRolloutTurnEnds(pluginIngest);
 
-  app.use("/api/*", async (c, next) => {
-    if (
-      c.req.path === "/api/codex-deck/config" ||
-      c.req.path.startsWith("/api/codex-deck/config/") ||
-      c.req.path.startsWith("/api/codex-deck/hover-settings") ||
-      c.req.path.startsWith("/api/codex-deck/update")
-    ) {
-      await next();
-      return;
-    }
+  const forwardCodexHomeRequest = async (
+    c: Parameters<Parameters<typeof app.use>[1]>[0],
+    next: () => Promise<void>,
+    options: { docMode?: boolean } = {},
+  ) => {
     const homeId = c.req.query("codexHome")?.trim();
     if (!homeId || homeId === MAIN_CODEX_HOME_ID) {
       await next();
@@ -2778,7 +2777,36 @@ export function createServer(options: ServerOptions) {
     if (!homeRuntimeManager) {
       return c.json({ error: "Additional Codex homes are unavailable" }, 503);
     }
+    if (options.docMode) {
+      const originUrl = new URL(resolveDocOrigin(c));
+      const headers = new Headers(c.req.raw.headers);
+      headers.set("x-forwarded-proto", originUrl.protocol.replace(/:$/, ""));
+      headers.set("x-forwarded-host", originUrl.host);
+      headers.set("x-codex-deck-doc-home", homeId);
+      const forwarded = new Request(c.req.raw, { headers });
+      return homeRuntimeManager.fetch(homeId, forwarded);
+    }
     return homeRuntimeManager.fetch(homeId, c.req.raw);
+  };
+
+  app.use("/doc", async (c, next) =>
+    forwardCodexHomeRequest(c, next, { docMode: true }),
+  );
+  app.use("/doc/*", async (c, next) =>
+    forwardCodexHomeRequest(c, next, { docMode: true }),
+  );
+
+  app.use("/api/*", async (c, next) => {
+    if (
+      c.req.path === "/api/codex-deck/config" ||
+      c.req.path.startsWith("/api/codex-deck/config/") ||
+      c.req.path.startsWith("/api/codex-deck/hover-settings") ||
+      c.req.path.startsWith("/api/codex-deck/update")
+    ) {
+      await next();
+      return;
+    }
+    return forwardCodexHomeRequest(c, next);
   });
   // A manual mutation invalidates pending plugin automation on that session
   // (its revision changes) before the mutation runs, whichever browser sent it.
@@ -3302,7 +3330,7 @@ export function createServer(options: ServerOptions) {
     const projects = await getProjects();
     return c.json(projects);
   });
-  registerSystemRoutes(app);
+  registerSystemRoutes(app, { getLocalOrigin });
   const hoverSettingsRoutes = registerConversationHoverSettingsRoutes(
     app,
     options.conversationHoverCodexHome ?? getCodexDir(),
@@ -6755,6 +6783,11 @@ export function createServer(options: ServerOptions) {
     },
   );
 
+  registerDocRoutes(app, {
+    host: pluginHost,
+    homes: () => listOrigins(),
+  });
+
   const webDistPath = getWebDistPath();
 
   registerWebAssets(app, webDistPath);
@@ -6876,6 +6909,7 @@ export function createServer(options: ServerOptions) {
       const address = httpServer.address();
       const listeningPort =
         address && typeof address === "object" ? address.port : port;
+      boundPort = listeningPort;
       const openUrl = `http://localhost:${dev ? 12000 : listeningPort}/`;
 
       if (

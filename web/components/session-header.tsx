@@ -737,7 +737,8 @@ export function SessionHeader(props: SessionHeaderProps) {
     <AiButton
       id="conversation"
       title="Conversation"
-      preset="Help the user understand the source conversation and plan next steps. This is a separate session. Only use history they shared and ask for context if needed."
+      docPath="/doc/conversation"
+      preset="Help the user understand the source conversation and plan next steps. This is a separate session. Only use history they shared and ask for context if needed. Curl the live conversation documentation URL below if you need Codex Deck conversation APIs, workspace tools, or extension hooks."
       suggestions={["Summarize the recent work", "What should I do next?"]}
     />
   );

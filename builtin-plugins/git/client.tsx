@@ -19,8 +19,9 @@ const client: ClientModule = {
       title: TITLE,
       description: DESCRIPTION,
       ai: {
+        docPath: "/doc/plugins/codex-deck.git",
         preset:
-          "Help review the Git working tree in the source project. Distinguish staged, unstaged and untracked files. Use read-only inspection or ask for the diff. Do not stage, discard, commit or push changes without an explicit request.",
+          "Help review the Git working tree in the source project. Distinguish staged, unstaged and untracked files. Use read-only inspection or ask for the diff. Curl the live Git documentation URL below if you need Codex Deck diff APIs or Git pane details. Do not stage, discard, commit or push changes without an explicit request.",
         suggestions: [
           "Review the working tree",
           "What should I test before committing?",

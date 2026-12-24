@@ -682,6 +682,8 @@ export interface AiPreset {
   scope?: "session" | "home";
   /** A home picker id. The current origin is the default. */
   defaultHomeId?: string;
+  /** Optional `/doc/...` path on this Codex Deck server for live AI documentation. */
+  docPath?: string;
   suggestions?: string[];
   actions?: AiAction[];
 }

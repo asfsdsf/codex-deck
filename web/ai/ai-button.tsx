@@ -116,7 +116,7 @@ export function pluginPreset(
   description?: string | null,
 ): AiPreset {
   return {
-    preset: `Help the user understand, use and configure the ${title} plugin in Codex Deck. ${description ?? ""} Explain specific steps and verify supported settings before suggesting changes. Do not edit registry files directly.`,
+    preset: `Help the user understand, use and configure the ${title} plugin in Codex Deck. ${description ?? ""} Curl the plugin and configuration documentation URLs below to inspect its current capabilities, supported settings, HTTP APIs and README before suggesting changes. Explain specific steps and do not edit registry files directly.`,
     suggestions: ["What can I do here?", "Help me set this up"],
   };
 }
@@ -137,6 +137,11 @@ export function PaneAiButton({
   variant?: string;
 }) {
   const spec = entry.ai ?? pluginPreset(entry.title, entry.description);
+  const docPath =
+    spec.docPath ??
+    (entry.pluginId
+      ? `/doc/plugins/${encodeURIComponent(entry.pluginId)}`
+      : `/doc/panes/${entry.side}`);
   return (
     <AiButton
       {...spec}
@@ -144,6 +149,7 @@ export function PaneAiButton({
       title={entry.title}
       pluginId={entry.pluginId}
       source={entry.source}
+      docPath={docPath}
       preset={[spec.preset, detail].filter(Boolean).join("\n")}
       context={context}
     />

@@ -13,8 +13,9 @@ const client: ClientModule = {
       description: "Open and manage interactive terminals",
       ai: {
         scope: "home",
+        docPath: "/doc/plugins/codex-deck.terminal",
         preset:
-          "Help use Codex Deck terminals. Explain that multiple pages can see output and one holds write access at a time. Ask for the command and relevant output before diagnosing a problem.",
+          "Help use Codex Deck terminals. Explain that multiple pages can see output and one holds write access at a time. Curl the live Terminal documentation URL below for terminal APIs, write-ownership rules, and the full terminal guide. Ask for the command and relevant output before diagnosing a problem.",
         suggestions: ["How do I open a terminal?", "Why can't I type here?"],
       },
       icon: Terminal,

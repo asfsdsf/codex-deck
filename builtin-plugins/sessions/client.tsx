@@ -13,8 +13,9 @@ const client: ClientModule = {
       description: "Browse and search Codex conversations",
       ai: {
         scope: "home",
+        docPath: "/doc/plugins/codex-deck.sessions",
         preset:
-          "Help find and organize conversations in this Codex home using project grouping, search and the session list. Explain how to choose a home and start or resume a conversation.",
+          "Help find and organize conversations in this Codex home using project grouping, search and the session list. Curl the live Sessions documentation URL below to inspect session APIs, homes, and left-pane extensions. Explain how to choose a home and start or resume a conversation.",
         suggestions: [
           "How do I find an older session?",
           "How do I change homes?",

@@ -289,7 +289,7 @@ export default {
     // Route configuration proposals to this plugin's own settings service.
     const ai = {
       preset:
-        "Help with Turn notes. Its session toggle records an excerpt after each turn. Settings controls the number kept per session and optional AI summaries. Only the user can enable summaries in Settings.",
+        "Help with Turn notes. Its session toggle records an excerpt after each turn. Settings controls the number kept per session and optional AI summaries. Curl the live Turn notes documentation and configuration URLs below if you need to inspect settings or endpoints. Only the user can enable summaries in Settings.",
       suggestions: ["Keep the last 30 notes", "How do I enable summaries?"],
       actions: [
         {

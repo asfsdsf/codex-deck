@@ -1140,7 +1140,7 @@ export default {
 | `slots`, `views`, `panes`, `layouts`, `components`, `settings`, `commands`, `fileViewers`, `session`     | [Registrations](#registrations); each `register` returns a disposer.                                                                                                                                                                                                                                    |
 | `server.call(method, params?, { signal? })`                                                              | Call an exposed method of this plugin's own service (`<id>`).                                                                                                                                                                                                                                           |
 | `services.call(service, method, params?, { signal? })`                                                   | Call any exposed service method, typed for the built-in services.                                                                                                                                                                                                                                       |
-| `ai.open({ id, title, preset, scope?, defaultHomeId?, suggestions?, actions? })`                         | Open the [assistant window](#assistant-buttons-and-reviewed-actions) for this plugin.                                                                                                                                                                                                                   |
+| `ai.open({ id, title, preset, scope?, defaultHomeId?, docPath?, suggestions?, actions? })`               | Open the [assistant window](#assistant-buttons-and-reviewed-actions) for this plugin.                                                                                                                                                                                                                   |
 | `ai.toggle(options, trigger)`                                                                            | Attach an assistant to a custom button. Pass the same options as `ai.open` and the button element.                                                                                                                                                                                                      |
 | `events.on(type, listener)`                                                                              | Client events (`type`: a name, `"prefix/*"` or `"*"`); `listener(payload, event)`.                                                                                                                                                                                                                      |
 | `events.onPush(topic, listener)`                                                                         | This plugin's `ctx.ui.push(topic, payload)` messages.                                                                                                                                                                                                                                                   |
@@ -1257,6 +1257,15 @@ helpButton.onclick = () =>
   recent approvals while the plugin host stays open in this tab. Make
   writes safe to repeat after a reload or in another tab. The Files pane
   uses exclusive creation to prevent overwrites.
+- **Live documentation (`/doc`)**: Every Codex Deck server exposes dynamic
+  AI-friendly Markdown docs at `GET /doc` and nested sub-pages such as
+  `/doc/panes/right`, `/doc/plugins/<id>`, `/doc/plugins/<id>/config`,
+  `/doc/settings/<topic>`, `/doc/homes/<kind>`, `/doc/extending/<topic>`,
+  `/doc/api`, and `/doc/guides/<slug>`. URLs are generated dynamically from the
+  incoming request origin (and propagate `?codexHome=<id>`), and every sub-page
+  begins with a `Parent: <url> — <one-line description>` link. Every assistant
+  preset automatically includes dynamic live documentation URLs (override the
+  topic page with `AiPreset.docPath`, e.g. `"/doc/plugins/my-plugin/config"`).
 - **Configuration** uses a built-in `configure` proposal for package plugins.
   The reviewed object replaces the named top-level fields while preserving
   unrelated fields. The host checks the previous configuration and the

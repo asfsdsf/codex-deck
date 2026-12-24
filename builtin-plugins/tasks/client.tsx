@@ -17,8 +17,9 @@ const client: ClientModule = {
       title: "Tasks",
       description: "Subagents spawned by this session",
       ai: {
+        docPath: "/doc/plugins/codex-deck.tasks",
         preset:
-          "Help interpret the Tasks pane, which tracks subagents spawned by the source session. Explain task ownership, state and handoff. Ask for task details if they aren't available. Do not invent progress.",
+          "Help interpret the Tasks pane, which tracks subagents spawned by the source session. Explain task ownership, state and handoff. Curl the live Tasks documentation URL below if you need Codex Deck task APIs or right-pane details. Ask for task details if they aren't available. Do not invent progress.",
         suggestions: [
           "Which tasks need my attention?",
           "How do I follow a subagent?",

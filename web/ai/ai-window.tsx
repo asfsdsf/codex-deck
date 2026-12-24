@@ -38,6 +38,7 @@ import {
 import { sessionActions, type SendAction } from "./session-actions";
 import { AiComposer } from "./ai-composer";
 import { Transcript } from "./ai-transcript";
+import { getSystemContext } from "../api";
 import { createPluginApi } from "../deck-plugins-api";
 import type { PluginClientRegistry } from "../plugin-host/registry";
 import { AiIcon } from "./ai-button";
@@ -192,8 +193,27 @@ function AiChat({
   const [recent, setRecent] = useState("");
   const [loadingRecent, setLoadingRecent] = useState(false);
   const [recentError, setRecentError] = useState("");
+  const [remoteDocOrigin, setRemoteDocOrigin] = useState<string | null>(null);
   const input = useRef<MessageComposerHandle>(null);
   const actions = useMemo(() => assistantActions(launch), [launch]);
+  useEffect(() => {
+    if (launch.context.connection !== "remote") {
+      setRemoteDocOrigin(null);
+      return;
+    }
+    let cancelled = false;
+    void getSystemContext()
+      .then((info) => {
+        if (!cancelled && info.localOrigin)
+          setRemoteDocOrigin(info.localOrigin);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [launch.context.connection, launch.context.homeId]);
+  const docBaseUrl =
+    launch.context.connection === "remote" ? remoteDocOrigin : undefined;
   const group = groups.find((item) => item.kind === home?.kind) ?? groups[0];
   const waiting = !!view?.running || !!view?.waiting;
   const unavailable = !home?.available
@@ -225,7 +245,7 @@ function AiChat({
       return false;
     const ok = await send(
       { ...message, text: message.text.trim() },
-      assistantPreset(launch, actions, recent),
+      assistantPreset(launch, actions, recent, docBaseUrl),
       options,
       action,
     );
@@ -440,7 +460,7 @@ function AiChat({
       {showInfo && (
         <div className="deck-ai-info">
           <strong>Instructions for new sessions</strong>
-          <p>{assistantPreset(launch, actions, recent)}</p>
+          <p>{assistantPreset(launch, actions, recent, docBaseUrl)}</p>
         </div>
       )}
       <Transcript
