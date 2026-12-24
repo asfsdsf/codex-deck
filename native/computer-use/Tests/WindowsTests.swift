@@ -43,5 +43,40 @@ final class WindowsTests: XCTestCase {
     XCTAssertThrowsError(try point(bounds.insetBy(dx: 0, dy: 20), 12))
     XCTAssertEqual(try NativeSession.point(x: 500, y: 500, relative: true, frame: bounds, image: nil, number: 12),
                    CGPoint(x: 250, y: 140))
+    let window = WindowTarget(element: AXUIElementCreateApplication(111), frame: bounds, number: 12)
+    XCTAssertEqual(window.localPoint(CGPoint(x: 140, y: 60)), CGPoint(x: 40, y: 20))
+  }
+
+  func testBackgroundKeyboardFocusPolicy() throws {
+    // Background app with matching main/focused window is allowed.
+    XCTAssertNoThrow(try WindowFocusPolicy.checkKeyboardTarget(
+      appTerminated: false, appActive: false, system: false,
+      hasSelectedWindow: true, selectedMinimized: false,
+      hasActiveWindow: true, selectedMatchesActive: true, visibleWindowCount: 2))
+    // Background app omitting AXFocusedWindow/AXMainWindow with one visible window is allowed.
+    XCTAssertNoThrow(try WindowFocusPolicy.checkKeyboardTarget(
+      appTerminated: false, appActive: false, system: false,
+      hasSelectedWindow: true, selectedMinimized: false,
+      hasActiveWindow: false, selectedMatchesActive: false, visibleWindowCount: 1))
+    // Background app omitting active window with multiple visible windows is rejected.
+    XCTAssertThrowsError(try WindowFocusPolicy.checkKeyboardTarget(
+      appTerminated: false, appActive: false, system: false,
+      hasSelectedWindow: true, selectedMinimized: false,
+      hasActiveWindow: false, selectedMatchesActive: false, visibleWindowCount: 2))
+    // Mismatched document in same app is rejected.
+    XCTAssertThrowsError(try WindowFocusPolicy.checkKeyboardTarget(
+      appTerminated: false, appActive: false, system: false,
+      hasSelectedWindow: true, selectedMinimized: false,
+      hasActiveWindow: true, selectedMatchesActive: false, visibleWindowCount: 2))
+    // Minimized window is rejected.
+    XCTAssertThrowsError(try WindowFocusPolicy.checkKeyboardTarget(
+      appTerminated: false, appActive: false, system: false,
+      hasSelectedWindow: true, selectedMinimized: true,
+      hasActiveWindow: true, selectedMatchesActive: true, visibleWindowCount: 1))
+    // System keyboard input still requires the app to be frontmost.
+    XCTAssertThrowsError(try WindowFocusPolicy.checkKeyboardTarget(
+      appTerminated: false, appActive: false, system: true,
+      hasSelectedWindow: true, selectedMinimized: false,
+      hasActiveWindow: true, selectedMatchesActive: true, visibleWindowCount: 1))
   }
 }

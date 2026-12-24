@@ -1,9 +1,34 @@
 import AppKit
 import QuartzCore
 
+enum StopMatch {
+  static func shouldStop(
+    keyCode: UInt16,
+    modifiers: NSEvent.ModifierFlags,
+    sourcePid: Int64?,
+    selfPid: pid_t,
+    bannerVisible: Bool,
+    targetPid: pid_t?,
+    frontmostPid: pid_t?,
+    systemInput: Bool
+  ) -> Bool {
+    guard keyCode == 53, bannerVisible else { return false }
+    // Never stop on Esc events synthesized by this helper itself.
+    if let sourcePid, sourcePid == Int64(selfPid) { return false }
+    let relevant = modifiers.intersection([.command, .control, .option, .shift])
+    // Control+Option+Esc always stops Codex, even when working in a background app.
+    if relevant == [.control, .option] { return true }
+    // Plain Esc stops Codex when it is operating on the frontmost app, using
+    // system input, or showing a preview — never when the user presses Esc in
+    // a different foreground app.
+    guard relevant.isEmpty else { return false }
+    return systemInput || targetPid == nil || frontmostPid == targetPid
+  }
+}
+
 /// The visual trace of what Codex does: an animated pointer that travels to
 /// each target, a ripple on clicks, a highlight around the element, and a
-/// banner naming the app with "Esc to stop". Everything is click-through and
+/// banner naming the app with stop shortcut. Everything is click-through and
 /// excluded from screen capture.
 final class Overlay {
   static let shared = Overlay()
@@ -27,6 +52,8 @@ final class Overlay {
   private var monitors: [Any] = []
   private let stopLock = NSLock()
   private var stoppedAt: Date?
+  private var activeTargetPid: pid_t?
+  private var activeSystemInput = false
 
   /// True for a short while after the user pressed Esc.
   var isStopped: Bool {
@@ -45,7 +72,19 @@ final class Overlay {
   func installKeyMonitor() {
     guard monitors.isEmpty else { return }
     let handler: (NSEvent) -> Void = { [weak self] event in
-      guard event.keyCode == 53, let self, self.banner?.isVisible == true else { return }
+      guard let self else { return }
+      let sourcePid = event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID)
+      let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      guard StopMatch.shouldStop(
+        keyCode: event.keyCode,
+        modifiers: event.modifierFlags,
+        sourcePid: sourcePid,
+        selfPid: getpid(),
+        bannerVisible: self.banner?.isVisible == true,
+        targetPid: self.activeTargetPid,
+        frontmostPid: frontmost,
+        systemInput: self.activeSystemInput
+      ) else { return }
       self.userStopped()
     }
     if let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: handler) {
@@ -116,7 +155,7 @@ final class Overlay {
   /// Waits for the travel so the action lands when the pointer arrives.
   func show(
     _ effect: Effect, at point: CGPoint, highlight: CGRect? = nil, appName: String?,
-    enabled: Bool
+    targetPid: pid_t? = nil, systemInput: Bool = false, enabled: Bool
   ) {
     guard enabled else { return }
     let travel: TimeInterval = onMain {
@@ -151,7 +190,7 @@ final class Overlay {
       }
       if case .drag(let end) = effect { current = end } else { current = point }
       if let appName {
-        showBanner(on: screen, appName: appName)
+        showBanner(on: screen, appName: appName, targetPid: targetPid, systemInput: systemInput)
       }
       return duration
     }
@@ -196,29 +235,40 @@ final class Overlay {
   }
 
   /// The banner alone, for observations ("Codex is looking at Safari").
-  func observing(appName: String, enabled: Bool) {
+  func observing(appName: String, targetPid: pid_t? = nil, systemInput: Bool = false, enabled: Bool) {
     guard enabled else { return }
     onMain {
       installKeyMonitor()
       let screen = NSScreen.main ?? NSScreen.screens.first
-      if let screen { showBanner(on: screen, appName: appName) }
+      if let screen {
+        showBanner(on: screen, appName: appName, targetPid: targetPid, systemInput: systemInput)
+      }
       scheduleHide(after: 2.6)
     }
   }
 
-  private func showBanner(on screen: NSScreen, appName: String) {
+  private func showBanner(on screen: NSScreen, appName: String, targetPid: pid_t?, systemInput: Bool) {
+    activeTargetPid = targetPid
+    activeSystemInput = systemInput
     if banner == nil {
       banner = BannerWindow()
       if capturable { banner?.sharingType = .readOnly }
     }
+    let foreground = systemInput || targetPid == nil
+      || NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid
     banner?.place(on: screen)
-    banner?.show(text: "Codex is using \(appName)", detail: "Esc to stop", tone: .active)
+    banner?.show(
+      text: "Codex is using \(appName)",
+      detail: foreground ? "Esc to stop" : "⌃⌥Esc to stop",
+      tone: .active)
   }
 
   private func scheduleHide(after delay: TimeInterval) {
     hideWork?.cancel()
     let work = DispatchWorkItem { [weak self] in
       guard let self else { return }
+      self.activeTargetPid = nil
+      self.activeSystemInput = false
       for (_, window) in self.windows { window.cursor.fadeOut() }
       self.banner?.hide()
     }

@@ -63,9 +63,12 @@ Two built-in plugins set them up, each with a page under **Settings**
 - **Window selection.** `app.getWindows()` lists window IDs, titles, bounds,
   focus and minimized status. Pass the exact ID to `app.getWindow(id)`.
   Screenshots match both the owning process and WindowServer number. A stale
-  selection fails. Use `win.show()` to restore and raise a window, then
-  verify focus before keyboard input. `app.pressKey()` uses the app's current
-  focus. A window-specific key or paste fails if another window has focus.
+  selection fails. `win.show()` is a no-op when the window is already visible
+  and active in its app; when it restores or unhides a background window, it
+  returns foreground focus to the user's previous app if macOS shifted it.
+  `app.pressKey()` uses the app's current focus. A window-specific key or
+  paste checks the app's focused/main window and fails if another document in
+  that app has focus.
 - **Multiple documents.** Keep one object per window. Each retains its own
   elements, diff baseline, last screenshot and pointer. Reordering windows
   preserves their handles. Closing a window or resetting the connection
@@ -83,9 +86,16 @@ Two built-in plugins set them up, each with a page under **Settings**
   updated and moved rows. The first read, changed options and incomplete
   observations return full trees. Omit `showDiff` for a fresh full view.
 - **Background first.** `invoke` uses AXPress. Keys and pointer events default
-  to process delivery. `useSystemInput: true` requires a frontmost target and
-  sends real mouse or keyboard events. Pixel coordinates refer to the most
-  recent screenshot. Relative coordinates use thousandths from 0 through 999.
+  to isolated `.privateState` process/window delivery (using SkyLight window
+  routing when available) so the user's live modifiers and cursor do not
+  collide with background actions. `paste` invokes the app's standard Edit →
+  Paste AX menu item when available, marks the temporary pasteboard item as
+  `org.nspasteboard.TransientType`, and restores the user's clipboard as soon
+  as the target reads the promised data. `useSystemInput: true` requires a
+  frontmost target, checks that the user is not holding conflicting keys or
+  mouse buttons, and sends real mouse or keyboard events. Pixel coordinates
+  refer to the most recent screenshot. Relative coordinates use thousandths
+  from 0 through 999.
 - **Idle checks.** In the helper panel, choose **Desktop activity → Idle
   checks**. Set the event scope, quiet period and maximum wait independently
   for showing a window (500 ms quiet, 2 s wait, keyboard), activating an app
@@ -112,10 +122,13 @@ Two built-in plugins set them up, each with a page under **Settings**
   and the helper panel. Turning it off stops current streams. The agent can
   still request individual screenshots through `getScreenshot()`.
 - **What the user sees.** A blue pointer tagged "Codex" glides to each target
-  and ripples on clicks, the target is outlined, and a banner says "Codex is
-  using Safari · Esc to stop". Esc stops Codex: actions fail for 20 seconds
-  with a message telling Codex to ask the user. The overlay never appears in
-  Codex's screenshots. It can be turned off (Show Codex's pointer).
+  and ripples on clicks, the target is outlined, and a banner shows what Codex
+  is working on. Plain **Esc** stops Codex when it is operating on the
+  frontmost app or using system input (so pressing Esc in another app while
+  Codex works in the background does not abort it); **⌃⌥Esc** stops Codex from
+  anywhere even during background work. Stopping makes actions fail for 20
+  seconds with a message telling Codex to ask the user. The overlay never
+  appears in Codex's screenshots. It can be turned off (Show Codex's pointer).
 - **Panel and permission guide.** Double-clicking the app, or **Open panel**,
   shows its panel: the Computer apps, Browser and pointer switches, the
   permissions, other agents (below), and a guided browser-extension setup with

@@ -57,12 +57,20 @@ final class DesktopActivity {
   private let lock = NSLock()
   private let now: () -> TimeInterval
   private let secondsSince: (CGEventType) -> TimeInterval
+  private let deliver: (CGEvent) -> Void
+  private let postSlack: TimeInterval
   private var posts: [CGEventType: (until: TimeInterval, user: TimeInterval?)] = [:]
 
-  init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-       secondsSince: @escaping (CGEventType) -> TimeInterval = { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }) {
+  init(
+    now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    secondsSince: @escaping (CGEventType) -> TimeInterval = { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) },
+    deliver: @escaping (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) },
+    postSlack: TimeInterval = 0.03
+  ) {
     self.now = now
     self.secondsSince = secondsSince
+    self.deliver = deliver
+    self.postSlack = postSlack
   }
 
   private func userTime(_ type: CGEventType) -> TimeInterval? {
@@ -80,9 +88,11 @@ final class DesktopActivity {
     let types = Self.keys.contains(event.type) ? [Self.any, event.type] : [Self.any]
     let before = types.map(userTime)
     event.timestamp = DispatchTime.now().uptimeNanoseconds
-    event.post(tap: .cghidEventTap)
-    let after = now()
-    for (type, time) in zip(types, before) { posts[type] = (after, time) }
+    deliver(event)
+    // WindowServer updates HID idle timers asynchronously after post(tap:), so
+    // allow a short delivery margin so our own event is not misread as user input.
+    let until = now() + postSlack
+    for (type, time) in zip(types, before) { posts[type] = (until, time) }
   }
 
   func age(_ scope: IdlePolicy.Events) -> TimeInterval? {
@@ -100,7 +110,10 @@ final class DesktopActivity {
     let quiet = Double(policy.quietForMs) / 1000
     while true {
       try check()
-      if quiet == 0 || (age(policy.events) ?? -1) >= quiet { return }
+      if quiet == 0 { return }
+      // `nil` means no observed user input (for example before the first user
+      // event or when only our own posts occurred), so treat it as quiet.
+      guard let elapsed = age(policy.events), elapsed < quiet else { return }
       let remaining = end - now()
       guard remaining > 0 else { throw HelperError("user-active", "Desktop is active. Ask the user to pause before trying again.") }
       sleep(min(remaining, 0.05))

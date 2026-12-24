@@ -17,6 +17,40 @@ final class IdleChecksTests: XCTestCase {
     XCTAssertEqual(time, 1.0)
   }
 
+  func testNilAgeIsTreatedAsQuiet() throws {
+    var slept = 0.0
+    let policy = IdlePolicy(quietForMs: 500, maxWaitMs: 1000, events: .all)
+    try DesktopActivity.wait(policy, check: {}, now: { slept }, age: { _ in nil }, sleep: { slept += $0 })
+    XCTAssertEqual(slept, 0.0)
+  }
+
+  func testOwnSystemPostWithinDeliverySlackIsIgnored() throws {
+    var currentTime = 10.0
+    var lastEventAt = 1.0
+    let activity = DesktopActivity(
+      now: { currentTime },
+      secondsSince: { _ in currentTime - lastEventAt },
+      deliver: { _ in
+        // Simulate WindowServer processing our posted CGEvent 10ms later.
+        lastEventAt = 10.01
+      },
+      postSlack: 0.03
+    )
+    let event = try XCTUnwrap(CGEvent(
+      mouseEventSource: CGEventSource(stateID: .privateState),
+      mouseType: .leftMouseDown,
+      mouseCursorPosition: .zero,
+      mouseButton: .left
+    ))
+    activity.post(event)
+    currentTime = 10.02
+    XCTAssertEqual(try XCTUnwrap(activity.age(.all)), 9.02, accuracy: 0.001)
+    // A real user event after the post slack window resets activity immediately.
+    lastEventAt = 10.05
+    currentTime = 10.06
+    XCTAssertEqual(try XCTUnwrap(activity.age(.all)), 0.01, accuracy: 0.001)
+  }
+
   func testConfigurationAndLegacySettings() throws {
     let legacy = Data(#"{"computerUse":false,"browser":true,"showCursor":false}"#.utf8)
     let settings = try JSONDecoder().decode(HelperSettings.self, from: legacy)

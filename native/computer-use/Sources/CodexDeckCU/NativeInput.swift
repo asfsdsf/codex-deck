@@ -1,20 +1,223 @@
 import AppKit
 
+/// Supplies paste data lazily so the helper can restore the user's clipboard as
+/// soon as the target app consumes the paste instead of holding a hardcoded sleep.
+private final class PasteDataProvider: NSObject, NSPasteboardItemDataProvider {
+  enum State { case pending, supplied, failed, closed }
+
+  private let data: Data
+  private let type: NSPasteboard.PasteboardType
+  private let condition = NSCondition()
+  private var state: State = .pending
+  private var suppliedBeforeDispatch = false
+  private var dispatched = false
+
+  init(data: Data, type: NSPasteboard.PasteboardType) {
+    self.data = data
+    self.type = type
+  }
+
+  func markDispatched() {
+    condition.lock()
+    dispatched = true
+    condition.unlock()
+  }
+
+  func close() {
+    condition.lock()
+    if state == .pending { state = .closed }
+    condition.broadcast()
+    condition.unlock()
+  }
+
+  func pasteboard(
+    _ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType
+  ) {
+    condition.lock()
+    defer {
+      condition.broadcast()
+      condition.unlock()
+    }
+    guard state == .pending else { return }
+    let ok = type == self.type && item.setData(data, forType: type)
+    if ok {
+      state = .supplied
+      if !dispatched { suppliedBeforeDispatch = true }
+    } else {
+      state = .failed
+    }
+  }
+
+  func wait(timeout: TimeInterval, check: () throws -> Void) throws -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while true {
+      try check()
+      condition.lock()
+      let current = state
+      let early = suppliedBeforeDispatch
+      if current == .pending {
+        let now = Date()
+        if now >= deadline {
+          state = .closed
+          condition.unlock()
+          return false
+        }
+        if Thread.isMainThread {
+          condition.unlock()
+          RunLoop.current.run(mode: .default, before: min(deadline, now.addingTimeInterval(0.025)))
+        } else {
+          condition.wait(until: min(deadline, now.addingTimeInterval(0.025)))
+          condition.unlock()
+        }
+        continue
+      }
+      condition.unlock()
+      switch current {
+      case .supplied:
+        // If a clipboard manager ignored TransientType and read before Paste
+        // was dispatched, keep the bytes briefly so the target app reads them.
+        if early { Thread.sleep(forTimeInterval: 0.12) }
+        return true
+      case .failed:
+        throw HelperError("clipboard", "Could not supply paste data.")
+      case .closed, .pending:
+        return false
+      }
+    }
+  }
+}
+
+/// Manages temporary clipboard replacement with ownership verification,
+/// `org.nspasteboard.TransientType` marking (so clipboard managers skip it),
+/// and immediate restoration after consumption.
+final class ClipboardPaste {
+  static let shared = ClipboardPaste()
+  static let ownerType = NSPasteboard.PasteboardType("dev.codexdeck.computer-use.clipboard-owner")
+  static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+
+  private struct SavedItem {
+    let entries: [(NSPasteboard.PasteboardType, Data)]
+  }
+
+  private let pasteboard: NSPasteboard
+
+  init(pasteboard: NSPasteboard = .general) {
+    self.pasteboard = pasteboard
+  }
+
+  func perform(
+    text: String,
+    format: String,
+    timeout: TimeInterval = 0.6,
+    checkBeforeDispatch: () throws -> Void,
+    checkWhileWaiting: () throws -> Void,
+    dispatch: () throws -> Void
+  ) throws {
+    guard ["html", "text"].contains(format) else {
+      throw HelperError("invalid-input", "Use text or html.")
+    }
+    let pasteType: NSPasteboard.PasteboardType = format == "html" ? .html : .string
+    let payload = Data(text.utf8)
+    let (originalCount, saved): (Int, [SavedItem]) = try onMain {
+      let count = self.pasteboard.changeCount
+      var budget = 16 * 1024 * 1024
+      let items: [SavedItem] = try (self.pasteboard.pasteboardItems ?? []).map { item in
+        var entries: [(NSPasteboard.PasteboardType, Data)] = []
+        for type in item.types {
+          guard let data = item.data(forType: type), data.count <= budget else {
+            throw HelperError("clipboard", "Cannot preserve the current clipboard. Use typeText instead.")
+          }
+          budget -= data.count
+          entries.append((type, data))
+        }
+        return SavedItem(entries: entries)
+      }
+      return (count, items)
+    }
+    try checkBeforeDispatch()
+
+    let ownerToken = Data(UUID().uuidString.utf8)
+    let provider = PasteDataProvider(data: payload, type: pasteType)
+    let ownedCount: Int = try onMain {
+      guard self.pasteboard.changeCount == originalCount else {
+        throw HelperError("clipboard", "Clipboard changed.")
+      }
+      let item = NSPasteboardItem()
+      guard item.setDataProvider(provider, forTypes: [pasteType]),
+        item.setData(ownerToken, forType: Self.ownerType),
+        item.setData(Data(), forType: Self.transientType)
+      else {
+        throw HelperError("clipboard", "Could not prepare paste data.")
+      }
+      self.pasteboard.clearContents()
+      guard self.pasteboard.writeObjects([item]) else {
+        self.restore(saved)
+        throw HelperError("clipboard", "Could not set paste data.")
+      }
+      return self.pasteboard.changeCount
+    }
+
+    let stillOwned: () -> Bool = {
+      onMain {
+        self.pasteboard.changeCount == ownedCount
+          && self.pasteboard.data(forType: Self.ownerType) == ownerToken
+      }
+    }
+
+    defer {
+      provider.close()
+      onMain {
+        if self.pasteboard.changeCount == ownedCount
+          && self.pasteboard.data(forType: Self.ownerType) == ownerToken
+        {
+          self.restore(saved)
+        }
+      }
+    }
+
+    try checkBeforeDispatch()
+    guard stillOwned() else { throw HelperError("clipboard", "Clipboard changed before paste.") }
+    provider.markDispatched()
+    try dispatch()
+    let consumed = try provider.wait(timeout: timeout) {
+      try checkWhileWaiting()
+      guard stillOwned() else { throw HelperError("clipboard", "Clipboard changed during paste.") }
+    }
+    if !consumed {
+      throw HelperError(
+        "clipboard",
+        "Paste was dispatched, but the app did not read the clipboard. Check the focused text input and observe before retrying."
+      )
+    }
+  }
+
+  private func restore(_ saved: [SavedItem]) {
+    pasteboard.clearContents()
+    guard !saved.isEmpty else { return }
+    let restored: [NSPasteboardItem] = saved.map { original in
+      let item = NSPasteboardItem()
+      for (type, data) in original.entries {
+        _ = item.setData(data, forType: type)
+      }
+      return item
+    }
+    _ = pasteboard.writeObjects(restored)
+  }
+}
+
 extension NativeSession {
-  private func checkSystemIdle() throws {
-    var policy = (HelperSettings.load().idleChecks ?? IdleChecks()).systemInput
-    policy.maxWaitMs = 0
+  private func waitSystemIdle() throws {
+    let policy = (HelperSettings.load().idleChecks ?? IdleChecks()).systemInput
     try DesktopActivity.wait(policy, check: checkActive)
   }
 
-  private func pause(milliseconds: Double, system: Bool) throws {
+  private func pause(milliseconds: Double) throws {
     let until = ProcessInfo.processInfo.systemUptime + milliseconds / 1000
     while true {
       let remaining = until - ProcessInfo.processInfo.systemUptime
       guard remaining > 0 else { break }
       Thread.sleep(forTimeInterval: min(remaining, 0.05))
       try checkActive()
-      if system { try checkSystemIdle() }
     }
   }
 
@@ -29,21 +232,44 @@ extension NativeSession {
     }
   }
 
-  func keyboard(_ method: NativeMethod, _ p: JSONObject, _ target: AppTarget, _ window: WindowTarget?) throws {
+  func keyboard(
+    _ method: NativeMethod, _ p: JSONObject, _ target: AppTarget, _ window: WindowTarget?,
+    _ windows: [WindowTarget]
+  ) throws {
     let system = p.bool("useSystemInput") == true
+    let isRelease = method == .sendKeyEvent && p.string("direction") == "up"
     let pid = target.pid
     func check() throws {
       try checkActive()
-      try target.checkKeyboardTarget(window, system: system)
+      if !isRelease {
+        try target.checkKeyboardTarget(window, among: windows, system: system)
+      }
     }
     try check()
-    if system, method != .sendKeyEvent || p.string("direction") != "up" { try checkSystemIdle() }
+    if system && !isRelease { try waitSystemIdle() }
+    let baseFlags = heldKeyFlags(pid: pid, system: system)
+    let ownedKeys = system ? heldSystemKeys() : []
     if method == .typeText || method == .paste {
       guard let text = p["text"] as? String, text.utf8.count <= 256 * 1024 else {
         throw HelperError("invalid-input", "Expected text up to 256 KiB.")
       }
-      if method == .typeText { try Input.type(text, pid: pid, check: check) }
-      else { try paste(text, format: p.string("format") ?? "text", pid: pid, check: check) }
+      if method == .typeText {
+        try Input.type(text, pid: pid, foreground: system, baseFlags: baseFlags, check: check)
+      } else {
+        let menuItem = AX.findPasteMenuItem(of: target.root, pid: pid)
+        try ClipboardPaste.shared.perform(
+          text: text,
+          format: p.string("format") ?? "text",
+          checkBeforeDispatch: check,
+          checkWhileWaiting: checkActive
+        ) {
+          if let menuItem {
+            try AX.perform(menuItem, kAXPressAction)
+          } else {
+            try Input.pressKey("cmd+v", pid: pid, foreground: false, check: check)
+          }
+        }
+      }
       return
     }
     let key = try p.requireString("key")
@@ -52,52 +278,36 @@ extension NativeSession {
       guard modifiers.allSatisfy({ Input.modifiers[$0.lowercased()] != nil }) else {
         throw HelperError("invalid-input", "Unknown key modifier.")
       }
-      try Input.pressKey((modifiers + [key]).joined(separator: "+"), pid: pid, foreground: system)
+      try Input.pressKey(
+        (modifiers + [key]).joined(separator: "+"), pid: pid, foreground: system,
+        baseFlags: baseFlags, ownedKeys: ownedKeys, check: check)
       return
     }
-    let keys: [String: CGKeyCode] = ["command": 55, "cmd": 55, "shift": 56, "option": 58, "alt": 58,
-                                    "control": 59, "ctrl": 59, "fn": 63]
-    let code = try keys[key.lowercased()] ?? Input.parse(key).0
-    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
-          let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else {
+    let code = try Input.modifierKeys[key.lowercased()]?.code ?? Input.parse(key).0
+    let direction = try p.requireString("direction")
+    if system && direction == "down" {
+      try Input.requireReleasedKeys([code], except: ownedKeys)
+    }
+    let source = Input.eventSource(foreground: system)
+    guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else {
       throw HelperError("internal", "Could not create a key event.")
     }
-    try toggle("key/\(pid)/\(code)/\(system)", p.requireString("direction"),
-               down: { Input.deliver(down, pid: pid, foreground: system) },
-               up: { Input.deliver(up, pid: pid, foreground: system) })
-  }
-
-  private func paste(_ text: String, format: String, pid: pid_t, check: () throws -> Void) throws {
-    guard ["html", "text"].contains(format) else { throw HelperError("invalid-input", "Use text or html.") }
-    let board = NSPasteboard.general
-    let original = board.changeCount
-    var budget = 16 * 1024 * 1024
-    let saved = try (board.pasteboardItems ?? []).map { item in
-      let copy = NSPasteboardItem()
-      for type in item.types {
-        guard let data = item.data(forType: type), data.count <= budget, copy.setData(data, forType: type) else {
-          throw HelperError("clipboard", "Cannot preserve the current clipboard. Use typeText instead.")
-        }
-        budget -= data.count
-      }
-      return copy
-    }
-    try checkActive()
-    guard board.changeCount == original else { throw HelperError("clipboard", "Clipboard changed.") }
-    var owned = board.clearContents()
-    defer {
-      if board.changeCount == owned {
-        board.clearContents()
-        if !saved.isEmpty { board.writeObjects(saved) }
-      }
-    }
-    guard board.setString(text, forType: format == "html" ? .html : .string) else {
-      throw HelperError("clipboard", "Could not set paste data.")
-    }
-    owned = board.changeCount
-    try check()
-    try Input.pressKey("cmd+v", pid: pid)
-    Thread.sleep(forTimeInterval: 0.3)
+    let flag = Input.modifierFlag(for: code) ?? []
+    let currentFlags = system ? CGEventSource.flagsState(.combinedSessionState) : baseFlags
+    down.flags = currentFlags.union(flag)
+    up.flags = currentFlags.subtracting(flag)
+    let keyID = "key/\(pid)/\(code)/\(system)"
+    try toggle(
+      keyID, direction,
+      down: {
+        Input.deliver(down, pid: pid, foreground: system)
+        self.heldKeys[keyID] = HeldKey(pid: pid, code: code, flag: flag, system: system)
+      },
+      up: {
+        self.heldKeys.removeValue(forKey: keyID)
+        Input.deliver(up, pid: pid, foreground: system)
+      })
   }
 
   static func point(x: Double, y: Double, relative: Bool, frame: CGRect, image: ImageMapping?, number: CGWindowID) throws -> CGPoint {
@@ -118,6 +328,7 @@ extension NativeSession {
 
   func pointer(_ method: NativeMethod, _ p: JSONObject, _ target: AppTarget, _ window: WindowTarget) throws {
     let system = p.bool("useSystemInput") == true
+    let isRelease = method == .toggleMouse && p.string("direction") == "up"
     let pid = target.pid
     let surface = target.surfaces.state(window)
     let buttonName = p.string("mouseButton") ?? "left"
@@ -127,8 +338,9 @@ extension NativeSession {
     let key = "mouse/\(pid)/\(surface.id)/\(buttonName)/\(system)"
     let count = try p.integer("clickCount", default: 1, range: 1...2)
     let hold = try p.integer("holdMs", default: 35, range: 0...5000)
+    let modifierNames = p["modifiers"] as? [String] ?? []
     var flags: CGEventFlags = []
-    for modifier in p["modifiers"] as? [String] ?? [] {
+    for modifier in modifierNames {
       guard let flag = Input.modifiers[modifier.lowercased()] else { throw HelperError("invalid-input", "Unknown modifier.") }
       flags.insert(flag)
     }
@@ -150,56 +362,129 @@ extension NativeSession {
     } else { start = try point("x", "y") }
     guard window.frame.contains(start) else { throw HelperError("invalid-input", "Point outside the selected window.") }
     let end = method == .drag ? try point("toX", "toY") : start
+    if method == .drag {
+      guard window.frame.contains(end) else { throw HelperError("invalid-input", "Drag target outside the selected window.") }
+    }
+
+    // For system input, check idle and button state before flashing the overlay
+    // so we do not distract the user when the desktop is busy.
+    if system && !isRelease {
+      try waitSystemIdle()
+      if method != .mouseMove {
+        try Input.requireReleasedButtons(except: heldSystemButtons())
+      }
+      try window.validate(target, systemPoint: start)
+    }
+
     let effect: Overlay.Effect = method == .drag ? .drag(to: end) : method == .mouseMove ? .move :
       method == .scroll ? .scroll("scroll") : .click(count: count)
-    Overlay.shared.show(effect, at: start, highlight: element.flatMap(AX.frame), appName: target.name, enabled: cursor)
+    Overlay.shared.show(
+      effect, at: start, highlight: element.flatMap(AX.frame), appName: target.name,
+      targetPid: target.pid, systemInput: system, enabled: cursor)
     try checkActive()
-    if system, method != .toggleMouse || p.string("direction") != "up" { try checkSystemIdle() }
-    try window.validate(target, systemPoint: system ? start : nil)
-    func event(_ type: CGEventType, _ point: CGPoint, _ count: Int = 1) throws -> CGEvent {
-      try Input.mouse(type, at: point, button: button, windowID: window.number, flags: flags, count: count)
+    if system && !isRelease {
+      try waitSystemIdle()
+      if method != .mouseMove {
+        try Input.requireReleasedButtons(except: heldSystemButtons())
+      }
+    }
+    if !isRelease {
+      try window.validate(target, systemPoint: system ? start : nil)
+    }
+    let group = Input.clickGroup()
+    func event(
+      _ type: CGEventType, _ point: CGPoint, _ count: Int = 1, subtype: Int64 = 3, number: Int64? = nil
+    ) throws -> CGEvent {
+      let eventFlags = system ? flags.union(CGEventSource.flagsState(.combinedSessionState)) : flags
+      return try Input.mouse(
+        type, at: point, local: window.localPoint(point), button: button, pid: pid,
+        windowID: window.number, flags: eventFlags, count: count, group: group, subtype: subtype,
+        number: number, foreground: system)
     }
     func send(_ event: CGEvent) { Input.deliver(event, pid: pid, foreground: system) }
     switch method {
     case .mouseMove:
-      send(try event(held[key] == nil ? .mouseMoved : dragged, start))
+      send(try event(held[key] == nil ? .mouseMoved : dragged, start, 0))
       surface.pointer = start
     case .toggleMouse:
-      let release = try event(up, start)
-      try toggle(key, p.requireString("direction"), down: { send(try event(down, start)) }, up: {
-        release.location = surface.pointer ?? start
-        send(release)
-      })
+      let direction = try p.requireString("direction")
+      try toggle(
+        key, direction,
+        down: {
+          send(try event(down, start, 1))
+          self.heldButtons[key] = HeldButton(button: button, system: system)
+        },
+        up: {
+          self.heldButtons.removeValue(forKey: key)
+          let latest = surface.pointer ?? start
+          if let release = try? event(up, latest, 1) {
+            send(release)
+          }
+        })
     case .click:
       if let element, !system, flags.isEmpty, count == 1, button == .left, p["holdMs"] == nil,
          AX.actions(element).contains(kAXPressAction) { try AX.perform(element, kAXPressAction); return }
+      var releaseMods: (() -> Void)?
+      defer { releaseMods?() }
+      if system && !modifierNames.isEmpty {
+        releaseMods = try Input.pressSystemModifiers(
+          modifierNames, ownedKeys: heldSystemKeys(), check: checkActive)
+      }
+      // Prime window-local tracking before clicking so background AppKit and
+      // Electron windows process the press at the right coordinates.
+      send(try event(.mouseMoved, start, 0, subtype: 3, number: button == .left ? 2 : nil))
+      try pause(milliseconds: 12)
       for index in 1...count {
         try checkActive()
-        if system { try checkSystemIdle(); try window.validate(target, systemPoint: start) }
-        let release = try event(up, start, index)
-        send(try event(down, start, index))
-        defer { send(release) }
-        try pause(milliseconds: Double(hold), system: system)
+        if system { try window.validate(target, systemPoint: start) }
+        do {
+          let release = try event(up, start, index, subtype: 3, number: button == .left ? 3 : nil)
+          send(try event(down, start, index, subtype: 3, number: button == .left ? 3 : nil))
+          defer { send(release) }
+          try pause(milliseconds: Double(hold))
+        }
+        if index < count { try pause(milliseconds: 60) }
       }
     case .drag:
       let steps = try p.integer("steps", default: 24, range: 1...240)
       let duration = try p.integer("durationMs", default: 300, range: 1...5000)
-      let release = try event(up, start)
-      send(try event(down, start))
-      defer { send(release) }
+      var releaseMods: (() -> Void)?
+      defer { releaseMods?() }
+      if system && !modifierNames.isEmpty {
+        releaseMods = try Input.pressSystemModifiers(
+          modifierNames, ownedKeys: heldSystemKeys(), check: checkActive)
+      }
+      send(try event(.mouseMoved, start, 0, subtype: 3))
+      try pause(milliseconds: 12)
+      var releasePoint = start
+      var previous = start
+      send(try event(down, start, 1, subtype: 0))
+      defer {
+        if let release = try? event(up, releasePoint, 1, subtype: 0) {
+          send(release)
+        }
+      }
       for step in 1...steps {
-        try pause(milliseconds: Double(duration) / Double(steps), system: system)
+        try pause(milliseconds: Double(duration) / Double(steps))
         let t = CGFloat(step) / CGFloat(steps)
         let next = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
         try window.validate(target, systemPoint: system ? next : nil)
-        send(try event(dragged, next))
-        release.location = next
+        let movement = try event(dragged, next, 1, subtype: 0)
+        if system {
+          movement.setIntegerValueField(.mouseEventDeltaX, value: Int64(next.x.rounded() - previous.x.rounded()))
+          movement.setIntegerValueField(.mouseEventDeltaY, value: Int64(next.y.rounded() - previous.y.rounded()))
+        }
+        send(movement)
+        releasePoint = next
+        previous = next
       }
     case .scroll:
       let dx = try p.integer("deltaLinesX", default: 0, range: -10...10)
       let dy = try p.integer("deltaLinesY", default: 0, range: -10...10)
       guard dx != 0 || dy != 0 else { throw HelperError("invalid-input", "Expected a non-zero scroll delta.") }
-      try Input.scroll(at: start, dx: Int32(dx), dy: Int32(dy), pid: pid, windowID: window.number)
+      try Input.scroll(
+        at: start, local: window.localPoint(start), dx: Int32(dx), dy: Int32(dy),
+        pid: pid, windowID: window.number)
     default: throw HelperError("internal", "Unexpected pointer method.")
     }
   }

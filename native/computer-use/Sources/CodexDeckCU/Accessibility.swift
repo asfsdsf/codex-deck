@@ -105,6 +105,46 @@ enum AX {
     return AXUIElementGetPid(element, &pid) == .success ? pid : nil
   }
 
+  /// Enables accessibility trees in Electron/Chromium apps without toggling
+  /// system-wide VoiceOver behaviors.
+  static func enableManualAccessibility(_ app: AXUIElement) {
+    _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+  }
+
+  /// Finds the app's unique enabled standard Paste menu item (Command+V with
+  /// no extra modifiers) so background pastes can invoke it through AX instead
+  /// of relying on a synthetic Cmd+V key event.
+  static func findPasteMenuItem(
+    of app: AXUIElement, pid targetPid: pid_t, maxNodes: Int = 500, maxDepth: Int = 6
+  ) -> AXUIElement? {
+    guard let bar = element(app, kAXMenuBarAttribute) else { return nil }
+    var queue: [(AXUIElement, Int)] = [(bar, 0)]
+    var seen = Set<ElementIdentity>()
+    var found: AXUIElement?
+    while !queue.isEmpty {
+      let (node, depth) = queue.removeFirst()
+      guard seen.count < maxNodes, depth <= maxDepth else { return nil }
+      guard seen.insert(ElementIdentity(element: node)).inserted else { continue }
+      if string(node, kAXRoleAttribute) == "AXMenuItem",
+        string(node, "AXMenuItemCmdChar")?.lowercased() == "v",
+        let modifiers = copy(node, "AXMenuItemCmdModifiers") as? NSNumber,
+        modifiers.intValue == 0,
+        (copy(node, kAXEnabledAttribute) as? Bool) != false,
+        pid(node) == targetPid,
+        actions(node).contains(kAXPressAction)
+      {
+        if found != nil { return nil }  // ambiguous
+        found = node
+      }
+      if depth < maxDepth {
+        for child in elements(node, kAXChildrenAttribute) {
+          queue.append((child, depth + 1))
+        }
+      }
+    }
+    return found
+  }
+
   /// Display text for an AX value of any type.
   static func describeValue(_ value: CFTypeRef?) -> String? {
     guard let value else { return nil }

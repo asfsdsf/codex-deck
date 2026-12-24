@@ -171,9 +171,9 @@ func blocking<T>(_ operation: @escaping () async throws -> T) throws -> T {
 }
 
 /// Runs a closure on the main thread and returns its value.
-func onMain<T>(_ work: () -> T) -> T {
-  if Thread.isMainThread { return work() }
-  return DispatchQueue.main.sync(execute: work)
+func onMain<T>(_ work: () throws -> T) rethrows -> T {
+  if Thread.isMainThread { return try work() }
+  return try DispatchQueue.main.sync(execute: work)
 }
 
 extension Dictionary where Key == String, Value == Any {
