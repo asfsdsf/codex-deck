@@ -1,3 +1,9 @@
+import {
+  MessageComposer,
+  CodexComposerCard,
+  VoiceSessionBar,
+  VoiceSettings,
+} from "../shell-parts";
 import { useEffect, useRef, useState } from "react";
 import type {
   CodexCollaborationModeOption,
@@ -18,13 +24,8 @@ import {
   setCodexPermissions,
 } from "../api";
 import { apiCodexHomeId } from "../codex-home-scope";
-import { CodexComposerCard } from "../components/codex-composer-card";
 import type { ComposerCardHandle } from "../components/composer-card";
-import MessageComposer, {
-  type MessageComposerSubmitPayload,
-} from "../components/message-composer";
-import VoiceSessionBar from "../components/voice-session-bar";
-import VoiceSettings from "../components/voice-settings";
+import { type MessageComposerSubmitPayload } from "../components/message-composer";
 import { getVoiceController } from "../voice/voice-controller";
 import { composerAudioInput } from "../voice/voice-support";
 import {

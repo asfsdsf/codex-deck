@@ -4,6 +4,7 @@
  */
 import type {
   AiPreset,
+  AppControllerRegistration,
   CommandRunInput,
   DeckContext,
   FileViewerProps,
@@ -15,11 +16,13 @@ import type {
   SessionTipProps,
   SessionToggleIndicator,
   SlotProps,
+  TransportRegistration,
   UiIsolation,
   UiPiece,
   ViewProps,
 } from "../../plugin-sdk";
 import type { PluginListResponse } from "../../api/plugins/http-types";
+import { PROTECTED_PLUGINS, type UiPatch } from "../../api/plugins/composition";
 import { derived, EntryStore, ValueStore, type Readable } from "./store";
 
 export interface PluginEntryBase {
@@ -119,13 +122,105 @@ export interface PluginSessionTipEntry extends PluginEntryBase {
   isolation: UiIsolation;
 }
 
-/** Package panes are namespaced; built-in pane keys are their bare ids. */
+/** One implementation of a part of the app (`ctx.components`). */
+export interface PluginComponentEntry extends PluginEntryBase {
+  name: string;
+  priority: number;
+  component: UiPiece<never>;
+  isolation: UiIsolation;
+}
+
+/** One transport / live-connection layer (`ctx.transport`). */
+export interface PluginTransportEntry extends PluginEntryBase {
+  id: string;
+  priority: number;
+  create: TransportRegistration["create"];
+}
+
+/** One app state / actions controller layer (`ctx.app`). */
+export interface PluginAppControllerEntry extends PluginEntryBase {
+  id: string;
+  priority: number;
+  actions?: AppControllerRegistration["actions"];
+  transformState?: AppControllerRegistration["transformState"];
+}
+
+/** Shell views whose data the app passes only to the built-in itself. */
+const OWN_PANE_KEYS: ReadonlySet<string> = new Set(["terminal", "workflow"]);
+
+/**
+ * Package panes are namespaced; built-in pane keys are their bare ids. A
+ * package that replaces a built-in takes over the key of the pane it
+ * registers under the same id, so file links and saved layouts still open it.
+ */
 export function paneKey(
   pluginId: string,
   source: PluginSource,
   id: string,
+  replaces: readonly string[] = [],
 ): string {
-  return source === "builtin" ? id : `plugin:${pluginId}/${id}`;
+  return source === "builtin" ||
+    (!OWN_PANE_KEYS.has(id) && replaces.includes(`codex-deck.${id}`))
+    ? id
+    : `plugin:${pluginId}/${id}`;
+}
+
+export type UiPatches = Readonly<Record<string, UiPatch>>;
+
+/** How patch files name a contribution. */
+export function uiAddress(kind: string, pluginId: string, id: string): string {
+  return `${kind}:${pluginId}/${id}`;
+}
+
+type Patchable = PluginEntryBase & {
+  id?: string;
+  title?: string | null;
+  label?: string;
+  order?: number;
+  priority?: number;
+};
+
+/** Entries as the patch files want them; unpatched ones keep their identity. */
+export function patchEntries<E extends PluginEntryBase>(
+  entries: readonly E[],
+  patches: UiPatches,
+  addressOf: (entry: E) => string,
+): readonly E[] {
+  return entries.flatMap((entry) => {
+    const patch = patches[addressOf(entry)];
+    // The Plugins window is how a bad patch gets undone.
+    if (!patch || PROTECTED_PLUGINS.has(entry.pluginId)) return [entry];
+    if (patch.hidden) return [];
+    const target = entry as Patchable;
+    return [
+      {
+        ...entry,
+        ...(patch.title === undefined
+          ? {}
+          : target.label === undefined
+            ? { title: patch.title }
+            : { label: patch.title }),
+        ...(patch.order === undefined || target.order === undefined
+          ? {}
+          : { order: patch.order }),
+        ...(patch.priority === undefined || target.priority === undefined
+          ? {}
+          : { priority: patch.priority }),
+      },
+    ];
+  });
+}
+
+/** Highest priority first; ties prefer packages over built-ins, then newest. */
+function byPriority<E extends PluginEntryBase & { priority: number }>(
+  entries: readonly E[],
+): readonly E[] {
+  return [...entries].sort(
+    (a, b) =>
+      b.priority - a.priority ||
+      Number(a.source === "builtin") - Number(b.source === "builtin") ||
+      b.seq - a.seq,
+  );
 }
 
 export function viewKey(pluginId: string, id: string): string {
@@ -210,36 +305,111 @@ export class ContributionStores {
   readonly toggles = new EntryStore<PluginSessionToggleEntry>();
   readonly tips = new EntryStore<PluginSessionTipEntry>();
 
+  readonly components = new EntryStore<PluginComponentEntry>();
+  readonly transports = new EntryStore<PluginTransportEntry>();
+  readonly appControllers = new EntryStore<PluginAppControllerEntry>();
+  /** Changes from the patch files, by contribution address. */
+  readonly patches = new ValueStore<UiPatches>({});
+
   readonly sortedPanes: Record<PaneSide, Readable<readonly PluginPaneEntry[]>> =
     {
-      left: derived([this.panes.left], byOrder),
-      right: derived([this.panes.right], byOrder),
+      left: this.patched(this.panes.left, "pane.left", byOrder),
+      right: this.patched(this.panes.right, "pane.right", byOrder),
     };
   readonly layout: Record<PaneSide, Readable<PluginLayoutEntry | null>> = {
-    left: derived([this.layouts.left], pickLayout),
-    right: derived([this.layouts.right], pickLayout),
+    left: this.patched(this.layouts.left, "layout.left", pickLayout),
+    right: this.patched(this.layouts.right, "layout.right", pickLayout),
   };
-  readonly sortedSettings = derived([this.settings], (entries) =>
+  readonly sortedSettings = this.patched(this.settings, "settings", (entries) =>
     [...entries].sort(
       (a, b) => a.order - b.order || a.title.localeCompare(b.title),
     ),
   );
-  readonly uniqueCommands = derived([this.commands], uniqueCommands);
-  readonly sortedFileViewers = derived([this.fileViewers], byOrder);
+  readonly patchedViews = this.patched(
+    this.views,
+    "view",
+    (entries) => entries,
+  );
+  readonly uniqueCommands = this.patched(
+    this.commands,
+    "command",
+    uniqueCommands,
+  );
+  readonly sortedFileViewers = this.patched(
+    this.fileViewers,
+    "file-viewer",
+    byOrder,
+  );
+  readonly patchedToggles = this.patched(
+    this.toggles,
+    "toggle",
+    (entries) => entries,
+  );
+  readonly patchedTips = this.patched(this.tips, "tip", (entries) => entries);
+  readonly sortedTransports = this.patched(
+    this.transports,
+    "transport",
+    byPriority,
+  );
+  readonly sortedAppControllers = this.patched(
+    this.appControllers,
+    "app",
+    byPriority,
+  );
 
   private readonly slotViews = new Map<
     string,
     Readable<readonly PluginSlotEntry[]>
   >();
+  private readonly componentViews = new Map<
+    string,
+    Readable<readonly PluginComponentEntry[]>
+  >();
+
+  private patched<E extends PluginEntryBase, R>(
+    store: Readable<readonly E[]>,
+    kind: string,
+    select: (entries: readonly E[]) => R,
+  ): Readable<R> {
+    return derived([store, this.patches], (entries, patches) =>
+      select(
+        patchEntries(entries, patches, (entry) =>
+          uiAddress(
+            kind,
+            entry.pluginId,
+            (entry as { id?: string }).id ?? kind.split(".")[0],
+          ),
+        ),
+      ),
+    );
+  }
 
   /** Entries of one slot in render order (a cached store per slot name). */
   slot(name: string): Readable<readonly PluginSlotEntry[]> {
     let view = this.slotViews.get(name);
     if (!view) {
-      view = derived([this.slots], (entries) =>
+      view = this.patched(this.slots, `slot.${name}`, (entries) =>
         byOrder(entries.filter((entry) => entry.slot === name)),
       );
       this.slotViews.set(name, view);
+    }
+    return view;
+  }
+
+  /** Implementations of one part of the app, the one to render first. */
+  component(name: string): Readable<readonly PluginComponentEntry[]> {
+    let view = this.componentViews.get(name);
+    if (!view) {
+      view = derived([this.components, this.patches], (entries, patches) =>
+        byPriority(
+          patchEntries(
+            entries.filter((entry) => entry.name === name),
+            patches,
+            (entry) => uiAddress("component", entry.pluginId, name),
+          ),
+        ),
+      );
+      this.componentViews.set(name, view);
     }
     return view;
   }

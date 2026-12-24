@@ -30,6 +30,7 @@ const MANIFEST_KEYS = [
   "server",
   "client",
   "homes",
+  "replaces",
 ] as const;
 
 const DEPENDENCY_KEYS = [
@@ -428,6 +429,7 @@ export function parsePluginManifest(
   const server = readEntryPath(source, "server");
   const client = readEntryPath(source, "client");
   const homes = readHomes(source.homes);
+  const replaces = readReplaces(source.replaces, id);
 
   return {
     id,
@@ -440,7 +442,24 @@ export function parsePluginManifest(
     ...(server === undefined ? {} : { server }),
     ...(client === undefined ? {} : { client }),
     ...(homes === undefined ? {} : { homes }),
+    ...(replaces === undefined ? {} : { replaces }),
   };
+}
+
+/** `replaces`: ids of the plugins this one can stand in for. */
+function readReplaces(value: unknown, ownId: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value) ||
+    value.length > PLUGIN_MAX_DEPENDENCIES ||
+    value.some((id) => !isValidPluginId(id) || id === ownId) ||
+    new Set(value).size !== value.length
+  )
+    throw invalid(
+      "replaces",
+      "Plugin manifest replaces must list other plugins' ids, each once.",
+    );
+  return value.length ? [...(value as string[])] : undefined;
 }
 
 /** `homes`: some of "codex", "agent" and "chat", each once. */

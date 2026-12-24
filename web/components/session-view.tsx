@@ -1,3 +1,4 @@
+import { PluginHookWaitingBanner } from "../shell-parts";
 import {
   useEffect,
   useState,
@@ -27,10 +28,7 @@ import type {
 } from "@codex-deck/api";
 import MessageBlock, { type PlanProposalAction } from "./message-block";
 import { useConversationHome } from "./conversation-canvas";
-import {
-  PluginHookWaitingBanner,
-  type PluginHookWaitBannerProps,
-} from "./deck-plugin-contributions";
+import { type PluginHookWaitBannerProps } from "./deck-plugin-contributions";
 import { PendingElicitations } from "./pending-elicitations";
 import { PendingUserInputRequests } from "./pending-user-input-requests";
 import { PendingApprovalRequests } from "./pending-approval-requests";

@@ -20,6 +20,10 @@ import {
   CODEX_HOME_RUNTIME_MAIN_HOME_ENV,
 } from "./codex-home-runtime-manager";
 import { startCodexHomeRuntimeWorker } from "./codex-home-runtime-worker";
+import { dumpPlugins } from "./plugins/dump";
+import { globalPluginDeckDir } from "./plugins/paths";
+import { DECK_BUILTIN_PLUGINS } from "../builtin-plugins/catalog";
+import { coreBuiltinMeta } from "../builtin-plugins/core/server";
 import { buildCodexHomeRegistry } from "./codex-home-registry";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -74,6 +78,14 @@ program
   .option("--dev", "Enable CORS for development")
   .option("--no-open", "Do not open browser automatically")
   .option(
+    "--safe-mode",
+    "Run only the built-in plugins as shipped, ignoring packages, patch files and replacements (env: CODEXDECK_SAFE_MODE=1)",
+  )
+  .option(
+    "--dump-plugins",
+    "Print the plugins the Codex home in --dir would run and which file decided it, as JSON, and exit",
+  )
+  .option(
     "--remote-server-url <url>",
     "Attach this codex-deck process to a remote codex-deck server (env: CODEXDECK_REMOTE_SERVER_URL)",
   )
@@ -115,6 +127,8 @@ const rawOpts = program.opts<{
   dir: string;
   dev: boolean;
   open: boolean;
+  safeMode?: boolean;
+  dumpPlugins?: boolean;
   remoteServerUrl?: string;
   remoteUsername?: string;
   remotePassword?: string;
@@ -168,7 +182,7 @@ const startupConfig = loadCodexDeckStartupConfig({
 });
 const { config } = startupConfig;
 if (!isRuntimeChild) {
-  if (startupConfig.path) {
+  if (startupConfig.path && !rawOpts.dumpPlugins) {
     console.log(`Loaded config from ${startupConfig.path}`);
   }
   for (const warning of startupConfig.warnings) {
@@ -183,6 +197,21 @@ const opts = resolveCodexDeckOptions(
   },
   config,
 );
+
+if (rawOpts.dumpPlugins) {
+  const dump = await dumpPlugins({
+    deckDir: join(opts.dir, "codex-deck"),
+    globalDeckDir: globalPluginDeckDir(opts.dir),
+    builtins: [coreBuiltinMeta, ...DECK_BUILTIN_PLUGINS],
+  });
+  await new Promise<void>((resolve) => {
+    process.stdout.write(`${JSON.stringify(dump, null, 2)}\n`, () => resolve());
+  });
+  process.exit(0);
+}
+
+// The runtimes of other Codex homes inherit it.
+if (rawOpts.safeMode) process.env.CODEXDECK_SAFE_MODE = "1";
 
 if (process.env.CODEXDECK_REMOTE_ACCESS_PASSWORD?.trim()) {
   console.error(

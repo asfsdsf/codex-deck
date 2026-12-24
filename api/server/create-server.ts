@@ -2740,6 +2740,7 @@ export function createServer(options: ServerOptions) {
     ],
     runnerLock: { port },
     proxy: readProxy,
+    safeMode: process.env.CODEXDECK_SAFE_MODE === "1",
   });
   const pluginFirstMessage = new FirstMessageJobs(pluginHost);
   const pluginIngest = createPluginIngest(pluginHost);

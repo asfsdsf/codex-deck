@@ -46,6 +46,9 @@ export interface PluginMountProps<P> {
   className?: string;
   /** Shown while a lazy React piece loads. */
   fallback?: ReactNode;
+  /** Rendered instead of the error card when the piece fails. */
+  errorFallback?: ReactNode;
+  onError?(error: unknown): void;
 }
 
 export function isMountable<P>(piece: UiPiece<P>): piece is Mountable<P> {
@@ -70,6 +73,8 @@ function toHandle<P>(result: unknown): MountHandle<P> {
 interface BoundaryProps {
   pluginId?: string;
   resetKey: unknown;
+  errorFallback?: ReactNode;
+  onError?(error: unknown): void;
   children: ReactNode;
 }
 
@@ -107,6 +112,7 @@ class PluginErrorBoundary extends Component<BoundaryProps, BoundaryState> {
       error,
       info.componentStack,
     );
+    this.props.onError?.(error);
   }
 
   render(): ReactNode {
@@ -115,6 +121,7 @@ class PluginErrorBoundary extends Component<BoundaryProps, BoundaryState> {
       return (
         <Fragment key={this.state.attempt}>{this.props.children}</Fragment>
       );
+    if (this.props.errorFallback !== undefined) return this.props.errorFallback;
     return (
       <div
         role="alert"
@@ -159,12 +166,19 @@ export function PluginMount<P>({
   pluginId,
   className,
   fallback,
+  errorFallback,
+  onError,
 }: PluginMountProps<P>) {
   const registry = usePluginRegistry();
   const ctx = pluginId && registry ? registry.contextOf(pluginId) : null;
   return (
     <PluginCtxProvider ctx={ctx}>
-      <PluginErrorBoundary pluginId={pluginId} resetKey={piece}>
+      <PluginErrorBoundary
+        pluginId={pluginId}
+        resetKey={piece}
+        errorFallback={errorFallback}
+        onError={onError}
+      >
         <MountBody
           piece={piece}
           props={props}

@@ -141,6 +141,8 @@ test("double clicking a collapsed group expands it without entering view mode", 
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await ui.selectSession("Review the launch checklist");
+  // The run is folded into its summary line first.
+  await page.getByRole("button", { name: /^Ran a command/ }).click();
   const collapsedGroup = page
     .locator('[data-conversation-click-action="true"]')
     .first();

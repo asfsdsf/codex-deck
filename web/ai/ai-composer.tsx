@@ -1,3 +1,4 @@
+import { MessageComposer } from "../shell-parts";
 import type { SendAction } from "./session-actions";
 import { useRef, useState, type ComponentProps, type Ref } from "react";
 import type { CodexHomeDescriptor } from "@codex-deck/api";
@@ -14,7 +15,7 @@ import {
   LlmComposerToolbar,
   LlmReplyStatus,
 } from "../components/llm-composer-toolbar";
-import MessageComposer, {
+import {
   type MessageComposerHandle,
   type MessageComposerSubmitPayload,
 } from "../components/message-composer";

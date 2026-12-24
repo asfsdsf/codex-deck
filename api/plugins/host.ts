@@ -4,11 +4,19 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import type { CodexDeckProxyConfig } from "../config";
 import {
-  blockedPlugins,
   describeDependencyProblem,
   evaluateDependencies,
   type DependencyCandidate,
 } from "./dependencies";
+import {
+  PROTECTED_PLUGINS,
+  composePlugins,
+  mergeConfig,
+  type CompositionProblem,
+  type PluginComposition,
+  type UiPatch,
+} from "./composition";
+import { PluginPatchStore, type PluginPatchFile } from "./patches";
 import { PluginError, pluginErrorBody, pluginErrorStatus } from "./errors";
 import { PluginEventBus } from "./events";
 import { createProxyFetch, type PluginFetch } from "./fetch";
@@ -102,6 +110,11 @@ export interface PluginHostOptions {
   runnerLock?: { port?: number | null } | false;
   runner?: boolean;
   proxy?: () => CodexDeckProxyConfig | undefined;
+  /**
+   * Run only the built-ins, as shipped: no packages, patch files or
+   * replacements. For getting back in after a customization went wrong.
+   */
+  safeMode?: boolean;
   bus?: PluginEventBus;
   logs?: PluginLogs;
   now?: () => number;
@@ -146,6 +159,8 @@ interface Unit {
   activatedOrder: number;
   config: unknown;
   hash: string;
+  /** The plugins it was started in place of. */
+  replaces: readonly string[];
 }
 
 const HOST_ID = "codex-deck.host";
@@ -212,6 +227,12 @@ export class PluginHost {
   private packageErrors: Array<{ id: string; dir: string; error: string }> = [];
   /** Enabled plugins that cannot run because of their dependencies. */
   private blocked = new Set<string>();
+  /** Patch files, lowest layer first. */
+  readonly patches: readonly PluginPatchStore[];
+  /** Replaced plugin -> the plugin running instead, as last reconciled. */
+  private replaced: ReadonlyMap<string, string> = new Map();
+  /** What browsers were last told about the composition. */
+  private compositionKey: string | null = null;
   /** Whether each plugin without a server half was enabled at the last reconcile. */
   private clientOnlyEnabled = new Map<string, boolean>();
   /** Kinds of home each plugin is turned off for (the registry's, cached). */
@@ -268,6 +289,10 @@ export class PluginHost {
     this.globalRegistry = global
       ? new PluginRegistry(join(global.deckDir, "plugin-registry.json"))
       : null;
+    this.patches = [
+      ...(global ? [new PluginPatchStore("global", global.deckDir)] : []),
+      new PluginPatchStore("home", options.deckDir),
+    ];
     this.globalLoader = global
       ? new PackageLoader({
           pluginsDir: join(global.deckDir, "plugins"),
@@ -326,6 +351,30 @@ export class PluginHost {
       : this.loader;
   }
 
+  get safeMode(): boolean {
+    return this.options.safeMode === true;
+  }
+
+  private get loadsPackages(): boolean {
+    return this.options.packages !== false && !this.safeMode;
+  }
+
+  /** The plugins this one runs instead of. */
+  private replacesOf(id: string): string[] {
+    return [...this.replaced]
+      .flatMap(([target, by]) => (by === id ? [target] : []))
+      .sort();
+  }
+
+  /**
+   * The plugin whose server half runs for `id`. A client-only replacement
+   * keeps the original's server half (and, in browsers, the reverse).
+   */
+  private serverOf(id: string, replaced = this.replaced): string {
+    const by = replaced.get(id);
+    return by && this.entries.get(by)?.definition ? by : id;
+  }
+
   get isRunner(): boolean {
     return this.leaseDispose !== null;
   }
@@ -375,7 +424,7 @@ export class PluginHost {
     }
     await this.serialize(() => this.refreshEntries());
     if (this.options.watch !== false) {
-      if (this.options.packages !== false)
+      if (this.loadsPackages)
         for (const loader of [this.loader, this.globalLoader])
           if (loader)
             this.cleanup.push(
@@ -506,7 +555,7 @@ export class PluginHost {
         });
       }
     if (!changed) await this.adoptSplitBuiltins();
-    if (this.options.packages !== false) await this.refreshPackages();
+    if (this.loadsPackages) await this.refreshPackages();
     await this.reconcileNow();
   }
 
@@ -637,7 +686,13 @@ export class PluginHost {
     }
   }
 
-  private async enabledMap(): Promise<Map<string, boolean>> {
+  /**
+   * What runs in this home: the registry's choices with the patch files on
+   * top. `enable` previews plugins as if the registry had them enabled.
+   */
+  private async compose(
+    enable: Iterable<string> = [],
+  ): Promise<PluginComposition> {
     let stored: Record<string, PluginRegistryEntry> = {};
     try {
       stored = await this.registry.read();
@@ -649,28 +704,61 @@ export class PluginHost {
         entry.disabledHomes ? [[id, entry.disabledHomes]] : [],
       ),
     );
-    const result = new Map<string, boolean>();
-    for (const entry of this.entries.values())
-      result.set(
-        entry.id,
-        !entry.canDisable ||
+    const forced = new Set(enable);
+    const layers = this.safeMode
+      ? []
+      : await Promise.all(this.patches.map((patch) => patch.layer()));
+    const composition = composePlugins(
+      [...this.entries.values()].map((entry) => ({
+        id: entry.id,
+        uuid: entry.manifest.uuid,
+        name: entry.manifest.name,
+        version: entry.manifest.version,
+        scope: entry.scope,
+        source: entry.source,
+        dependencies: entry.manifest.dependencies ?? [],
+        canDisable: entry.canDisable,
+        enabled:
+          !entry.canDisable ||
+          forced.has(entry.id) ||
           (stored[entry.id]?.enabled ?? entry.defaultEnabled),
-      );
-    return result;
+        replacedBy: this.safeMode ? null : stored[entry.id]?.replacedBy,
+        broken: this.brokenReason(entry),
+      })),
+      layers,
+    );
+    for (const { file, error } of layers)
+      if (error)
+        composition.problems.unshift({
+          pluginId: HOST_ID,
+          message: `${file} is not used as it is now: ${error}`,
+        });
+    return composition;
   }
 
-  /** Every plugin of the home, as dependencies see it. */
-  private candidates(enabled: Map<string, boolean>): DependencyCandidate[] {
-    return [...this.entries.values()].map((entry) => ({
-      id: entry.id,
-      uuid: entry.manifest.uuid,
-      name: entry.manifest.name,
-      version: entry.manifest.version,
-      scope: entry.scope,
-      source: entry.source,
-      enabled: enabled.get(entry.id) ?? false,
-      dependencies: entry.manifest.dependencies ?? [],
-    }));
+  /** Why a plugin cannot stand in for another right now, if it cannot. */
+  private brokenReason(entry: Entry): string | null {
+    if (entry.loadError) return entry.loadError;
+    const state = this.units.get(entry.id)?.state;
+    return state?.kind === "failed" && state.nextRetryAt === null
+      ? state.error
+      : null;
+  }
+
+  /** Browsers refetch when a patch or replacement changes what they show. */
+  private announceComposition(composition: PluginComposition): void {
+    const key = JSON.stringify([
+      composition.ui,
+      [...composition.replaced],
+      [...composition.pins],
+      composition.problems,
+    ]);
+    const before = this.compositionKey;
+    this.compositionKey = key;
+    if (before === null || before === key) return;
+    for (const problem of composition.problems)
+      this.logs.add(problem.pluginId, "warn", "composition", problem.message);
+    this.bus.publish("plugin/composition-changed", {}, { client: true });
   }
 
   /** Which enabled, unblocked plugins follow each plugin's session toggle. */
@@ -752,12 +840,14 @@ export class PluginHost {
   private desiredUnits(
     enabled: Map<string, boolean>,
     blocked: ReadonlySet<string>,
+    replaced: ReadonlyMap<string, string>,
   ): Set<string> {
     const desired = new Set<string>();
     for (const entry of this.entries.values())
       if (
         enabled.get(entry.id) &&
         !blocked.has(entry.id) &&
+        this.serverOf(entry.id, replaced) === entry.id &&
         entry.definition &&
         !entry.loadError
       )
@@ -769,9 +859,9 @@ export class PluginHost {
   }
 
   /** Each plugin's stored configuration and origin, from the registry of its scope. */
-  private async configMap(): Promise<
-    Record<string, { config?: Json; origin?: PluginPackageOrigin }>
-  > {
+  private async configMap(
+    patches: ReadonlyMap<string, Json[]>,
+  ): Promise<Record<string, { config?: Json; origin?: PluginPackageOrigin }>> {
     type Stored = Record<
       string,
       { config?: Json; origin?: PluginPackageOrigin }
@@ -781,7 +871,7 @@ export class PluginHost {
     try {
       home = await this.registry.read();
     } catch {
-      /* reported by enabledMap */
+      /* reported by compose */
     }
     if (this.globalRegistry)
       try {
@@ -793,20 +883,27 @@ export class PluginHost {
     for (const entry of this.entries.values()) {
       const stored = entry.scope === "global" ? global : home;
       if (stored[entry.id]) result[entry.id] = stored[entry.id];
+      for (const patch of patches.get(entry.id) ?? [])
+        result[entry.id] = {
+          ...result[entry.id],
+          config: mergeConfig(result[entry.id]?.config, patch),
+        };
     }
     return result;
   }
 
   private async reconcileNow(): Promise<void> {
     if (this.stopped) return;
-    const enabled = await this.enabledMap();
-    const configs = await this.configMap();
-    const blocked = blockedPlugins(this.candidates(enabled));
+    const composition = await this.compose();
+    const { enabled, blocked, replaced } = composition;
+    const configs = await this.configMap(composition.config);
+    this.replaced = replaced;
+    this.announceComposition(composition);
     this.updateBlocked(blocked);
     this.toggleFollowers = this.followersIndex(enabled, blocked);
     this.announceClientOnly(enabled, blocked);
     for (let round = 0; round < 32; round++) {
-      const desired = this.desiredUnits(enabled, blocked);
+      const desired = this.desiredUnits(enabled, blocked, replaced);
       // 1. Stop units that should not run as they are.
       const stale = new Set<Unit>();
       for (const unit of this.units.values()) {
@@ -821,6 +918,8 @@ export class PluginHost {
           !entry ||
           entry.hash !== unit.hash ||
           changedConfig ||
+          (!unit.parent &&
+            this.replacesOf(unit.key).join() !== unit.replaces.join()) ||
           [...unit.inject.required, ...unit.inject.optional].some(
             (name) =>
               (this.services.tokenOf(name) ?? null) !==
@@ -956,6 +1055,7 @@ export class PluginHost {
       activatedOrder: 0,
       config: configs[key]?.config ?? null,
       hash: entry.hash,
+      replaces: [],
     };
     this.units.set(key, unit);
     return unit;
@@ -981,6 +1081,9 @@ export class PluginHost {
 
   private async activate(unit: Unit): Promise<void> {
     const generation = ++unit.generation;
+    unit.replaces = unit.parent
+      ? unit.parent.replaces
+      : this.replacesOf(unit.key);
     unit.abort = new AbortController();
     unit.disposers = [];
     unit.routes = null;
@@ -1044,7 +1147,9 @@ export class PluginHost {
       attempts: unit.attempts,
       nextRetryAt: unit.retryAt,
     });
-    if (!exhausted) {
+    // A replacement that gave up hands its place back.
+    if (exhausted) this.schedule();
+    else {
       const timer = setTimeout(() => {
         this.timers.delete(timer);
         this.schedule();
@@ -1144,6 +1249,7 @@ export class PluginHost {
       source: entry.source,
       scope: entry.scope,
       hash: entry.hash,
+      replaces: unit.replaces,
     };
     let routes: Hono | null = null;
     const ctx: PluginContext = {
@@ -1188,7 +1294,7 @@ export class PluginHost {
       veto: (name, listener, options) =>
         track(this.bus.registerVeto(owner, name, listener as never, options)),
       emit: (name, payload, options) => {
-        if (!name.startsWith(`${owner}/`))
+        if (![owner, ...unit.replaces].some((id) => name.startsWith(`${id}/`)))
           throw new PluginError(
             "invalid-input",
             `Plugin events must be named "${owner}/<name>".`,
@@ -1211,11 +1317,14 @@ export class PluginHost {
         if (
           entry.source === "package" &&
           name !== owner &&
-          !name.startsWith(`${owner}.`)
+          !name.startsWith(`${owner}.`) &&
+          !unit.replaces.some((id) =>
+            this.entries.get(id)?.definition?.provides?.includes(name),
+          )
         )
           throw new PluginError(
             "invalid-input",
-            `Package services must be named "${owner}" or "${owner}.<name>".`,
+            `Package services must be named "${owner}" or "${owner}.<name>", or be a service of a plugin it replaces.`,
           );
         if (!live())
           throw new PluginError("canceled", "The plugin is no longer active.");
@@ -1300,6 +1409,7 @@ export class PluginHost {
       activatedOrder: 0,
       config: undefined,
       hash: parent.hash,
+      replaces: parent.replaces,
     };
     parent.children.add(child);
     this.units.set(key, child);
@@ -1347,11 +1457,17 @@ export class PluginHost {
     for (const other of ids)
       if (!this.entries.has(other))
         throw new PluginError("not-found", `Unknown plugin ${other}.`);
+    const current = await this.compose(enabled ? ids : []);
+    for (const other of ids) {
+      const file = current.pins.get(other)?.enabled;
+      if (file)
+        throw new PluginError(
+          "conflict",
+          `${this.entries.get(other)!.manifest.name} is turned on or off by ${file}. Change it there.`,
+        );
+    }
     if (enabled) {
-      const map = await this.enabledMap();
-      for (const other of ids) map.set(other, true);
-      const candidates = this.candidates(map);
-      const blocked = blockedPlugins(candidates);
+      const { candidates, blocked } = current;
       for (const other of ids) {
         if (!blocked.has(other)) continue;
         const target = this.entries.get(other)!;
@@ -1390,6 +1506,63 @@ export class PluginHost {
   }
 
   /**
+   * Run `by` instead of a plugin, or the plugin itself again (`null`). The
+   * replacement must be installed, enabled and able to run.
+   */
+  async setReplacement(id: string, by: string | null): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry) throw new PluginError("not-found", `Unknown plugin ${id}.`);
+    const file = (await this.compose()).pins.get(id)?.replaceWith;
+    if (file)
+      throw new PluginError(
+        "conflict",
+        `What runs instead of ${entry.manifest.name} is set by ${file}. Change it there.`,
+      );
+    if (by !== null) {
+      const stand = this.entries.get(by);
+      if (!stand) throw new PluginError("not-found", `Unknown plugin ${by}.`);
+      if (PROTECTED_PLUGINS.has(id))
+        throw new PluginError(
+          "not-permitted",
+          `${entry.manifest.name} cannot be replaced.`,
+        );
+      if (!stand.manifest.replaces?.includes(id))
+        throw new PluginError(
+          "not-permitted",
+          `${stand.manifest.name} does not say it can replace ${entry.manifest.name}.`,
+        );
+      if (this.replaced.has(by))
+        throw new PluginError(
+          "conflict",
+          `${stand.manifest.name} is itself replaced.`,
+        );
+    }
+    await this.registry.setReplacement(id, by);
+    await this.reconcile();
+  }
+
+  /** The patch files as they are on disk. */
+  readPatches(): Promise<PluginPatchFile[]> {
+    return Promise.all(this.patches.map((patch) => patch.read()));
+  }
+
+  /** Save one patch file and apply it. */
+  async writePatch(
+    scope: PluginScope,
+    text: string,
+    expectedRev: string,
+  ): Promise<void> {
+    const store = this.patches.find((patch) => patch.scope === scope);
+    if (!store)
+      throw new PluginError(
+        "not-permitted",
+        "This Codex Deck has no patch file for all Codex homes.",
+      );
+    await store.write(text, expectedRev);
+    await this.reconcile();
+  }
+
+  /**
    * Whether a plugin serves a kind of home: its manifest supports the kind
    * and the user did not turn it off for it. (A Codex home turns a plugin
    * off with `setEnabled`; this does not read that.)
@@ -1422,7 +1595,7 @@ export class PluginHost {
         `${entry.manifest.name} does not support ${kind === "agent" ? "agent homes" : "chat providers"}.`,
       );
     await this.registry.setHomeEnabled(id, kind, enabled);
-    await this.enabledMap();
+    await this.compose();
     this.bus.publish(
       "plugin/state-changed",
       { pluginId: id, state: this.units.get(id)?.state.kind ?? "active" },
@@ -1446,8 +1619,7 @@ export class PluginHost {
     manifest: PluginManifest,
     scope: PluginScope,
   ): Promise<PluginDependencyState[]> {
-    const enabled = await this.enabledMap();
-    const candidates = this.candidates(enabled).filter(
+    const candidates = (await this.compose()).candidates.filter(
       (candidate) => candidate.id !== manifest.id,
     );
     candidates.push({
@@ -1535,7 +1707,8 @@ export class PluginHost {
 
   /** Dispatch a request to a plugin's routes (path already relative to /routes). */
   async fetchRoute(id: string, request: Request): Promise<Response> {
-    const unit = this.units.get(id);
+    // The app's own requests to a built-in reach the plugin in its place.
+    const unit = this.units.get(this.serverOf(id));
     // `new Response`, not `Response.json`: once @hono/node-server replaced the
     // global Response, the static helper builds an instance of the original
     // class, which the HTTP layer would not recognise as a response.
@@ -1579,17 +1752,23 @@ export class PluginHost {
     plugins: PluginSnapshot[];
     packageErrors: Array<{ id: string; dir: string; error: string }>;
     runner: { holder: boolean; pid: number | null };
+    composition: {
+      ui: Record<string, UiPatch>;
+      problems: CompositionProblem[];
+      safeMode: boolean;
+    };
   }> {
-    const enabled = await this.enabledMap();
-    const stored = await this.configMap();
-    const candidates = this.candidates(enabled);
-    const blocked = blockedPlugins(candidates);
+    const composition = await this.compose();
+    const { candidates, blocked, replaced } = composition;
+    const stored = await this.configMap(composition.config);
     const plugins: PluginSnapshot[] = [];
     for (const entry of this.entries.values()) {
       const unit = this.units.get(entry.id);
-      const isEnabled = enabled.get(entry.id) ?? false;
+      const isEnabled = composition.own.get(entry.id) ?? false;
+      const by = replaced.get(entry.id);
       let state: PluginState;
-      if (!isEnabled) state = { kind: "disabled" };
+      if (by) state = { kind: "replaced", by };
+      else if (!isEnabled) state = { kind: "disabled" };
       else if (blocked.has(entry.id)) state = { kind: "blocked" };
       else if (entry.loadError)
         state = {
@@ -1611,6 +1790,9 @@ export class PluginHost {
           source: entry.source,
           scope: entry.scope,
           hash: entry.hash,
+          replaces: [...replaced]
+            .flatMap(([id, stand]) => (stand === entry.id ? [id] : []))
+            .sort(),
         },
         enabled: isEnabled,
         canDisable: entry.canDisable,
@@ -1635,6 +1817,9 @@ export class PluginHost {
         disabledHomes: (this.disabledHomes.get(entry.id) ?? []).filter((kind) =>
           pluginHomes(entry.manifest).includes(kind),
         ),
+        canReplace: [...(entry.manifest.replaces ?? [])],
+        replaceable: !PROTECTED_PLUGINS.has(entry.id),
+        pins: composition.pins.get(entry.id) ?? {},
       });
     }
     plugins.sort((left, right) => left.info.id.localeCompare(right.info.id));
@@ -1646,6 +1831,11 @@ export class PluginHost {
       plugins,
       packageErrors: this.packageErrors,
       runner: { holder: this.isRunner, pid: runnerPid },
+      composition: {
+        ui: composition.ui,
+        problems: composition.problems,
+        safeMode: this.safeMode,
+      },
     };
   }
 }

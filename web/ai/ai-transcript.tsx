@@ -1,3 +1,4 @@
+import { SessionView, ConversationCanvas } from "../shell-parts";
 import { pendingMessages } from "./session-actions";
 import {
   useCallback,
@@ -8,9 +9,7 @@ import {
 import { ArrowUpRight, Check } from "lucide-react";
 import type { ConversationMessage } from "@codex-deck/api";
 import type { AiAction, AiSessionView } from "../../plugin-sdk";
-import ConversationCanvas from "../components/conversation-canvas";
 import type { MessageComposerSubmitPayload } from "../components/message-composer";
-import SessionView from "../components/session-view";
 import { usePluginRegistry, useReadable } from "../plugin-host/react";
 import { readProposal, type AiLaunch, type AiProposal } from "./assistant";
 

@@ -115,6 +115,7 @@ export interface WebTransport {
     handlers: ConversationHoverSettingsHandlers,
   ) => () => void;
   requestJson: <T>(url: string, init?: RequestInit) => Promise<T>;
+  requestCodexSnapshot?: <T>(url: string, init?: RequestInit) => Promise<T>;
   subscribeCodexDeckUpdateOutput: (
     handlers: CodexDeckUpdateOutputStreamHandlers,
   ) => () => void;

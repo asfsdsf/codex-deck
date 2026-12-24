@@ -20,6 +20,7 @@ import { panePlugins } from "./panes/manifests";
 import { performancePlugin } from "./performance/manifest";
 import { recapPlugin } from "./recap/manifest";
 import { sessionProcessPlugin } from "./session-process/manifest";
+import { shellPartPlugins } from "./shell-parts";
 import { spritecubbyPlugin } from "./spritecubby/manifest";
 import { translationPlugin } from "./translation/manifest";
 import { turnChangesPlugin } from "./turn-changes/manifest";
@@ -32,6 +33,7 @@ import { workspacesPlugin } from "./workspaces/manifest";
 /** Shared metadata only; never imports server code into the browser. */
 export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   managerPlugin,
+  ...shellPartPlugins,
   ...panePlugins,
   draftsPlugin,
   deepSearchPlugin,

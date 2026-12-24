@@ -70,6 +70,7 @@ React 19 SPA built with Vite 6 + Tailwind CSS 4.
 
 - **`app.tsx`** — React entry point; `app/codex-deck-app.tsx` is the main orchestrator: three-pane layout (session list | conversation | diff/files), local/remote connection mode, message composer, model/plan mode selection, and live-update integration.
 - **`components/`** — Session list, session view, diff pane, message block, markdown renderer, and `tool-renderers/` for specific tool output (bash, edit, read, search, tasks, etc.).
+- **`shell-parts.tsx`** — The conversation, composer, home picker, Settings and some dialogs as replaceable parts, implemented by built-ins (`builtin-plugins/shell-parts.ts`). Render these instead of importing the components directly, so plugins that replace them apply; keep their DOM structure, which installed plugins query.
 - **`api.ts`** — Browser API wrapper. Chooses local vs remote transport, exposes remote login/admin helpers, and notifies conversation subscribers after mutating calls.
 - **`transport/`** — Unified browser transport abstraction. `local.ts` uses EventSource against `/api/*`; `remote.ts` adapts the same UI to a remote CLI via encrypted polling.
 - **`remote-client.ts`** — Browser-side remote auth/session client. Handles OPAQUE-based login, encrypted relay RPCs, saved remote login restore, and remote machine selection.

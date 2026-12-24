@@ -20,6 +20,8 @@ import {
   type PluginJobResponse,
   type PluginListResponse,
   type PluginLogsResponse,
+  type PluginPatchesResponse,
+  type PluginPatchWriteRequest,
   type PluginSecretsResponse,
   type PluginServiceCallRequest,
   type PluginServiceCallResponse,
@@ -67,6 +69,14 @@ export interface PluginApi {
     kind: "agent" | "chat",
     enabled: boolean,
   ): Promise<PluginOkResponse>;
+  /** Run another plugin instead of this one; null runs it again. */
+  setReplacement(
+    pluginId: string,
+    by: string | null,
+  ): Promise<PluginOkResponse>;
+  /** The `plugins.patch.jsonc` files, lowest layer first. */
+  readPatches(): Promise<PluginPatchesResponse>;
+  writePatch(request: PluginPatchWriteRequest): Promise<PluginPatchesResponse>;
   restart(pluginId: string): Promise<PluginOkResponse>;
   logs(pluginId: string, after?: number): Promise<PluginLogsResponse>;
   source(pluginId: string): Promise<PluginSourceResponse>;
@@ -188,6 +198,13 @@ export function createPluginApi(
         url(plugin(pluginId, "/homes")),
         json("POST", { kind, enabled }),
       ),
+    setReplacement: (pluginId, by) =>
+      requestJson(
+        url(plugin(pluginId, "/replacement")),
+        json("POST", { with: by }),
+      ),
+    readPatches: () => requestJson(url("/patches")),
+    writePatch: (request) => requestJson(url("/patches"), json("PUT", request)),
     restart: (pluginId) =>
       requestJson(url(plugin(pluginId, "/restart")), json("POST", {})),
     logs: (pluginId, after) =>

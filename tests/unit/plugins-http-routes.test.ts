@@ -977,3 +977,67 @@ test("install for all homes is refused without global plugins", async (t) => {
   });
   assert.equal(refused.status, 403, refused.text);
 });
+
+test("patch files are read and saved over HTTP, and a stale save is a conflict", async (t) => {
+  const s = await setup(t, [builtin("demo", { apply() {} })], { global: {} });
+  const read = await s.call("GET", "/patches");
+  assert.equal(read.status, 200);
+  assert.deepEqual(
+    read.body.files.map((file: any) => [file.scope, file.exists]),
+    [
+      ["global", false],
+      ["home", false],
+    ],
+  );
+  const rev = read.body.files[1].rev;
+  const text = `{ "plugins": { "demo": { "enabled": false } } }`;
+  const saved = await s.call("PUT", "/patches", { scope: "home", text, rev });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.files[1].text, text);
+  const list = (await s.call("GET", "")).body as PluginListResponse;
+  assert.equal(list.plugins[0].enabled, false);
+  assert.ok(list.plugins[0].pins?.enabled?.endsWith("plugins.patch.jsonc"));
+
+  const stale = await s.call("PUT", "/patches", { scope: "home", text, rev });
+  assert.equal(stale.status, 409);
+  const wrong = await s.call("PUT", "/patches", {
+    scope: "home",
+    text: "{",
+    rev: saved.body.files[1].rev,
+  });
+  assert.equal(wrong.status, 400);
+  const pinned = await s.call("POST", "/demo/enabled", { enabled: true });
+  assert.equal(pinned.status, 409);
+});
+
+test("a replacement is picked over HTTP and must say it can replace the plugin", async (t) => {
+  const s = await setup(t, [
+    builtin("demo", { apply() {} }),
+    builtin("other", { apply() {} }),
+  ]);
+  const files = packageFiles("1.0.0", "one");
+  const manifest = JSON.parse(
+    Buffer.from(files[0].contentBase64, "base64").toString(),
+  );
+  files[0].contentBase64 = Buffer.from(
+    JSON.stringify({ ...manifest, replaces: ["demo"] }),
+  ).toString("base64");
+  assert.equal((await s.call("POST", "/install", { files })).status, 200);
+  const state = async (id: string) =>
+    ((await s.call("GET", "")).body as PluginListResponse).plugins.find(
+      (plugin) => plugin.info.id === id,
+    )!.state;
+
+  const refused = await s.call("POST", "/other/replacement", {
+    with: "pkg-demo",
+  });
+  assert.ok(refused.status >= 400);
+  assert.equal(
+    (await s.call("POST", "/demo/replacement", { with: "pkg-demo" })).status,
+    200,
+  );
+  assert.deepEqual(await state("demo"), { kind: "replaced", by: "pkg-demo" });
+  // Uninstalling the replacement brings the original back.
+  assert.equal((await s.call("DELETE", "/pkg-demo")).status, 200);
+  assert.equal((await state("demo")).kind, "active");
+});

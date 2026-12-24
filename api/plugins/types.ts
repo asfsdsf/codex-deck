@@ -102,6 +102,11 @@ export interface PluginManifest {
    * A plugin that reads Codex rollouts or drives Codex declares `["codex"]`.
    */
   homes?: PluginHomeKind[];
+  /**
+   * Plugins this one is written to stand in for (ids). The user chooses
+   * whether it does; `ctx.plugin.replaces` lists the ones it replaces now.
+   */
+  replaces?: string[];
 }
 
 export type PluginSource = "builtin" | "package";
@@ -156,6 +161,11 @@ export interface PluginInfo {
   scope: PluginScope;
   /** Content hash of the package files ("builtin" for built-ins). */
   hash: string;
+  /**
+   * Plugins this one runs instead of. It may provide their services and emit
+   * their events, and their routes reach this plugin.
+   */
+  replaces?: readonly string[];
 }
 
 export interface PluginHomeInfo {
@@ -228,6 +238,8 @@ export interface PluginEventMap {
   "plugin/toggle-default-changed": { pluginId: string; enabled: boolean };
   "plugin/config-changed": { pluginId: string };
   "plugin/state-changed": { pluginId: string; state: PluginState["kind"] };
+  /** A patch file or a replacement changed what runs or how it is shown. */
+  "plugin/composition-changed": Record<string, never>;
   "runner/changed": { holder: boolean; pid: number | null };
   /** Delivered only to the plugin that owns the status. */
   "ui/status-action": { threadId: string; actionId: string };
@@ -612,6 +624,8 @@ export type PluginState =
   | { kind: "disabled" }
   /** Enabled, but a dependency is missing, incompatible or not running. */
   | { kind: "blocked" }
+  /** Another plugin runs in its place. */
+  | { kind: "replaced"; by: string }
   | { kind: "waiting"; missing: string[] }
   | { kind: "activating" }
   | { kind: "active"; since: number }
@@ -645,4 +659,10 @@ export interface PluginSnapshot {
    * providers: a Codex home turns a plugin off with `enabled`.
    */
   disabledHomes: PluginHomeKind[];
+  /** Plugins its manifest says it can stand in for. */
+  canReplace?: string[];
+  /** Whether another plugin may stand in for it. */
+  replaceable?: boolean;
+  /** The patch files that fix its enablement, replacement or configuration. */
+  pins?: { enabled?: string; replaceWith?: string; config?: string[] };
 }

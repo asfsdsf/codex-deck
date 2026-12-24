@@ -59,9 +59,14 @@ export function pluginSourceUrl(
  * the package hash, so lazily loaded assets reload too.
  */
 export function pluginClientRevision(snapshot: PluginSnapshot): string {
-  return snapshot.info.source === "builtin"
-    ? `builtin@${snapshot.info.hash}`
-    : `${snapshot.clientRev ?? ""}@${snapshot.info.hash}`;
+  const rev =
+    snapshot.info.source === "builtin"
+      ? `builtin@${snapshot.info.hash}`
+      : `${snapshot.clientRev ?? ""}@${snapshot.info.hash}`;
+  // What it replaces decides what it registers.
+  return snapshot.info.replaces?.length
+    ? `${rev}+${snapshot.info.replaces.join("+")}`
+    : rev;
 }
 
 export function decodeBase64(base64: string): Uint8Array<ArrayBuffer> {

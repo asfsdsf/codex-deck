@@ -19,6 +19,8 @@ import {
   type PluginClientRegistryOptions,
 } from "./registry";
 
+export * from "./component";
+export * from "./composition-runtime";
 export * from "./contributions";
 export * from "./context";
 export * from "./events";
@@ -39,6 +41,14 @@ export interface PluginHostOptions extends Partial<
   connection?: DeckConnection;
 }
 
+/** Whether the page was opened with `?safeMode=1`. */
+export function isSafeModePage(): boolean {
+  return (
+    typeof location !== "undefined" &&
+    new URLSearchParams(location.search).get("safeMode") === "1"
+  );
+}
+
 /** A registry wired to the plugin HTTP API and the active transport. */
 export function createPluginHost(
   options: PluginHostOptions = {},
@@ -47,6 +57,7 @@ export function createPluginHost(
   return new PluginClientRegistry({
     ...options,
     homeId,
+    safeMode: options.safeMode ?? isSafeModePage(),
     api: options.api ?? createPluginApi(homeId),
     apiForHome: options.apiForHome ?? createPluginApi,
     connection: options.connection ?? getTransportConnection(),

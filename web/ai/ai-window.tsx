@@ -1,3 +1,4 @@
+import { OperationalNotices, SessionSearchBar } from "../shell-parts";
 import {
   useEffect,
   useMemo,
@@ -29,11 +30,9 @@ import {
 import { parseSessionKey } from "../../builtin-plugins/agents/types";
 import { useConversationSearch } from "../app/use-conversation-search";
 import { usePageFullscreen } from "../hooks/use-page-fullscreen";
-import OperationalNotices from "../components/operational-notices";
 import {
   ConversationMenu,
   ConversationSearchButton,
-  SessionSearchBar,
   type ConversationActions,
 } from "../components/session-header";
 import { sessionActions, type SendAction } from "./session-actions";

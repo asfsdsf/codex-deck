@@ -304,7 +304,21 @@ function DiffPaneContent(props: PaneContentProps) {
           <PluginMount
             key={`${props.homeId}:${entry.key}`}
             piece={entry.component}
-            props={{ context: paneContext, active: true, close: closePane }}
+            props={{
+              context: paneContext,
+              active: true,
+              close: closePane,
+              ...(mode === "files"
+                ? {
+                    file: selectedFilePath
+                      ? {
+                          path: selectedFilePath,
+                          line: props.targetLineNumber ?? null,
+                        }
+                      : null,
+                  }
+                : {}),
+            }}
             isolation={entry.isolation}
             pluginId={entry.pluginId}
             className="right-pane__plugin"

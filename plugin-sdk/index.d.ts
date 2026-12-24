@@ -123,6 +123,7 @@ export type {
 } from "../builtin-plugins/turn-changes/types";
 export type {
   CodexHookRun,
+  Session,
   SessionGitGraphResponse,
   SessionGitPatchResponse,
   SessionGitStatusResponse,
@@ -133,6 +134,25 @@ export type {
   WorkflowDetailResponse,
   WorkflowSummary,
 } from "../api/storage";
+export type {
+  CodexDeckUpdateOutputStreamHandlers,
+  ConversationHoverSettingsHandlers,
+  ConversationStreamBatch,
+  ConversationStreamHandlers,
+  ConversationStreamPhase,
+  ConversationStreamSubscriptionOptions,
+  PluginEventsSubscriptionOptions,
+  SessionsStreamHandlers,
+  TerminalStreamHandlers,
+  TerminalStreamSubscriptionOptions,
+  TerminalsStreamHandlers,
+  WebTransport as DeckTransport,
+  WorkflowDaemonStatusStreamHandlers,
+  WorkflowDetailStreamHandlers,
+  WorkflowsStreamHandlers,
+} from "../web/transport/types";
+import type { Session } from "../api/storage";
+import type { WebTransport } from "../web/transport/types";
 
 /** Identity helper that types a server plugin definition. */
 export declare function definePlugin<C = unknown>(
@@ -228,6 +248,11 @@ export interface ViewProps {
   close(): void;
   /** Report unsaved edits so leaving the surface asks first. */
   setDirty(dirty: boolean): void;
+  /**
+   * Set on a right pane that took the Files built-in's place: the file a link
+   * in the app asked for.
+   */
+  file?: { path: string; line: number | null } | null;
 }
 
 /** Extra props each slot receives. Extend by declaration merging. */
@@ -297,6 +322,66 @@ export interface LayoutProps {
   side: PaneSide;
   [key: string]: unknown;
 }
+
+/**
+ * Parts of the app and the props plugins can rely on. A part receives more:
+ * everything its shipped version gets, which can change between versions.
+ * Dialogs (`dialog.*`) get only such props. Extend by declaration merging.
+ */
+export interface DeckComponentPropsMap {
+  "app.home-picker": {
+    homes: ReadonlyArray<{ id: string; label: string; kind?: string }>;
+    selectedHomeId: string;
+    onSelectHome(homeId: string): void;
+    onAddHome(): void;
+  };
+  "app.settings": { open: boolean; onClose(): void };
+  "app.notices": { threadId: string | null };
+  "app.pet": { onClose(): void };
+  "conversation.header": {
+    session: { id: string; display: string; project: string };
+    onCopySessionId(sessionId: string): void;
+    onToggleConversationSearch(): void;
+    onToggleTheme(): void;
+  };
+  "conversation.search": {
+    query: string;
+    onChangeQuery(query: string): void;
+    onClose(): void;
+  };
+  "conversation.side-chats": {
+    parentId: string;
+    activeId: string;
+    onSelect(threadId: string): void;
+  };
+  "conversation.view": { sessionId: string; projectPath?: string | null };
+  "conversation.empty": Record<never, never>;
+  "conversation.composer": {
+    sessionId: string | null;
+    isGeneratingForSelectedSession: boolean;
+    isSendingLocked: boolean;
+    /** Resolves to whether the message was taken. `images` are data URLs. */
+    onSendMessage(message: {
+      text: string;
+      images: string[];
+    }): Promise<boolean>;
+    onStopConversation?(): Promise<void>;
+  };
+}
+
+export type DeckComponentName = keyof DeckComponentPropsMap | (string & {});
+
+export type DeckComponentProps<N extends string = DeckComponentName> =
+  (N extends keyof DeckComponentPropsMap
+    ? DeckComponentPropsMap[N]
+    : Record<string, unknown>) & {
+    context: DeckContext | null;
+    /**
+     * Draw the version this one covers (in the end the shipped one) into
+     * `el`, with some props changed if given. Dispose removes it.
+     */
+    renderNext(el: HTMLElement, props?: Record<string, unknown>): Dispose;
+  };
 
 /* ------------------------------------------------------------------ */
 /* Registrations                                                      */
@@ -405,6 +490,18 @@ export interface PaneRegistration extends PieceOptions {
   requiresSession?: boolean;
   /** Runs each time the user opens the pane (for example to refresh it). */
   onOpen?(context: DeckContext): void | Promise<void>;
+}
+
+/** Implements a part of the app, once per plugin and part. */
+export interface ComponentRegistration<
+  N extends string = DeckComponentName,
+> extends PieceOptions {
+  component: UiPiece<DeckComponentProps<N>>;
+  /**
+   * The highest renders (default 0; ties prefer packages, then the newest).
+   * If it fails, the next one does.
+   */
+  priority?: number;
 }
 
 /** Replaces a whole side of the app; the highest priority wins. */
@@ -569,6 +666,152 @@ export interface ClientContextStore {
   subscribe(listener: (context: DeckContext) => void): Dispose;
 }
 
+/* ------------------------------------------------------------------ */
+/* Transport and app state / actions composition                      */
+/* ------------------------------------------------------------------ */
+
+export interface DeckTransportMeta {
+  connection: DeckConnection;
+  homeId: string;
+}
+
+/** Wraps or replaces the browser's transport and live-stream layer. */
+export interface TransportRegistration {
+  /** Unique within this plugin; defaults to `"transport"`. */
+  id?: string;
+  /**
+   * Highest priority runs outermost (default 0; ties prefer packages, then the
+   * newest). Patchable as `transport:<plugin id>/<id>`.
+   */
+  priority?: number;
+  /**
+   * Return a full or partial `DeckTransport` override wrapping `next`. Omitted
+   * methods delegate automatically to `next`.
+   */
+  create(next: WebTransport, meta: DeckTransportMeta): Partial<WebTransport>;
+}
+
+export interface ClientTransportApi {
+  register(registration: TransportRegistration): Dispose;
+}
+
+export type DeckCenterView = "session" | "workflow" | "terminal";
+
+export interface DeckHomeSummary {
+  id: string;
+  label: string;
+  kind?: "codex" | "agent" | "llm";
+  available?: boolean;
+}
+
+export type DeckAppSession = Session & Record<string, unknown>;
+
+/** Observable state of the browser shell. */
+export interface DeckAppState {
+  homeId: string;
+  homeKind: PluginHomeKind;
+  origin: string;
+  connection: DeckConnection;
+  visible: boolean;
+  centerView: DeckCenterView;
+  sessions: readonly DeckAppSession[];
+  loadingSessions: boolean;
+  selectedSessionId: string | null;
+  homes: readonly DeckHomeSummary[];
+  activeTurn: { sessionId: string; turnId: string | null } | null;
+  sendingMessage: boolean;
+  stoppingTurn: boolean;
+  model: string | null;
+  effort: string | null;
+  collaborationMode: string | null;
+  interactionError: string | null;
+}
+
+export interface DeckSendMessageInput {
+  text: string;
+  images?: string[];
+  /** Target session; defaults to the active composer session. */
+  sessionId?: string | null;
+  /**
+   * `"default"` sends (or steers a running turn), `"queue"` holds the message
+   * until the turn settles, and `"interrupt"` stops the running turn first.
+   */
+  mode?: "default" | "queue" | "interrupt";
+  collaborationMode?: string;
+  cwd?: string | null;
+  bypassQueue?: boolean;
+  steerActiveTurn?: boolean;
+}
+
+export interface DeckCreateSessionInput {
+  cwd?: string;
+  initialDraft?: string;
+  model?: string | null;
+  effort?: string | null;
+  /** Whether to select the new session immediately (defaults to true). */
+  select?: boolean;
+}
+
+export interface DeckAppActions {
+  selectSession(sessionId: string): void;
+  createSession(input?: DeckCreateSessionInput): Promise<boolean>;
+  selectHome(homeId: string): void;
+  selectCenterView(view: DeckCenterView): void;
+  sendMessage(input: DeckSendMessageInput): Promise<boolean>;
+  stopTurn(sessionId?: string | null): Promise<void>;
+  setInteractionError(error: string | null): void;
+  navigate: {
+    session(threadId: string, options?: NavigateSessionOptions): void;
+    pane(side: PaneSide, id: string): boolean;
+    view(id: string, args?: string): void;
+    settings(id?: string): void;
+  };
+}
+
+export type DeckAppActionOverrides = Partial<
+  Omit<DeckAppActions, "navigate">
+> & {
+  navigate?: Partial<DeckAppActions["navigate"]>;
+};
+
+/** Wraps or replaces the shell's state transforms and core actions. */
+export interface AppControllerRegistration {
+  /** Unique within this plugin; defaults to `"controller"`. */
+  id?: string;
+  /**
+   * Highest priority runs outermost for actions and last for state transforms
+   * (default 0; ties prefer packages, then the newest). Patchable as
+   * `app:<plugin id>/<id>`.
+   */
+  priority?: number;
+  /**
+   * Wrap or replace any subset of `DeckAppActions`; omitted methods delegate
+   * automatically to `next`.
+   */
+  actions?(
+    next: DeckAppActions,
+    api: { getState(): DeckAppState },
+  ): DeckAppActionOverrides;
+  /**
+   * Synchronously transform the observable `DeckAppState` (for example
+   * filtering, sorting or annotating `sessions`). Errors keep `state`.
+   */
+  transformState?(state: DeckAppState): DeckAppState;
+}
+
+export interface ClientAppStateStore {
+  get(): DeckAppState;
+  subscribe(listener: (state: DeckAppState) => void): Dispose;
+}
+
+export interface ClientAppApi {
+  readonly state: ClientAppStateStore;
+  /** Invoke the composed shell actions (including any registered wrappers). */
+  readonly actions: DeckAppActions;
+  /** Register state transforms and/or action wrappers/replacements. */
+  register(registration: AppControllerRegistration): Dispose;
+}
+
 /** Browser-local state (localStorage) scoped to this Codex home and plugin. */
 export interface ClientState {
   get<T = Json>(key: string): T | undefined;
@@ -615,6 +858,17 @@ export interface ClientContext {
       registration: LayoutRegistration<P>,
     ): Dispose;
   };
+  /** Replace or wrap a part of the app, such as `"conversation.header"`. */
+  readonly components: {
+    register<N extends DeckComponentName>(
+      name: N,
+      registration: ComponentRegistration<N>,
+    ): Dispose;
+  };
+  /** Wrap or replace HTTP requests and live-update stream connections. */
+  readonly transport: ClientTransportApi;
+  /** Read, transform, wrap or replace the shell's state and core actions. */
+  readonly app: ClientAppApi;
   readonly settings: { register(registration: SettingsRegistration): Dispose };
   readonly commands: { register(registration: CommandRegistration): Dispose };
   readonly fileViewers: {

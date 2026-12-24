@@ -66,6 +66,12 @@ import {
   originLabel,
   useDependencyPlan,
 } from "./deck-plugin-dependencies";
+import {
+  CompositionNotices,
+  PatchFilesCard,
+  ReplacementCard,
+  replacementOf,
+} from "./deck-plugin-composition";
 import { PluginSourceForm } from "./deck-plugin-source-form";
 import {
   AllHomesBadge,
@@ -164,6 +170,7 @@ async function readPluginPackage(
 
 const pluginRuntimeStatuses = [
   "Active",
+  "Replaced",
   "Needs plugins",
   "Waiting",
   "Starting",
@@ -216,6 +223,8 @@ export function pluginStateBadge(
   if (!plugin.enabled || plugin.state.kind === "disabled")
     return { label: "Disabled", tone: "idle" };
   switch (plugin.state.kind) {
+    case "replaced":
+      return { label: "Replaced", tone: "idle" };
     case "blocked":
       return { label: "Needs plugins", tone: "warn" };
     case "waiting":
@@ -848,9 +857,11 @@ export default function DeckPluginsDirectory({
 
   useEffect(() => {
     if (!live?.hub) return;
-    const stops = ["plugin/state-changed", "plugin/config-changed"].map(
-      (type) => live.hub!.on({ pluginId: null, type, listener: refresh }),
-    );
+    const stops = [
+      "plugin/state-changed",
+      "plugin/config-changed",
+      "plugin/composition-changed",
+    ].map((type) => live.hub!.on({ pluginId: null, type, listener: refresh }));
     return () => stops.forEach((stop) => stop());
   }, [live, refresh]);
 
@@ -1233,6 +1244,10 @@ export default function DeckPluginsDirectory({
       const badge = pluginStateBadge(selected, failedClient);
       const opens =
         selected.enabled && state.kind !== "blocked" ? opensFor(info.id) : [];
+      const stoodInFor = plugins.filter(
+        (plugin) => replacementOf(plugin) === info.id,
+      );
+      const enabledPin = selected.pins?.enabled;
       const dependents = dependentsOf(selected, plugins);
       const runningDependents = dependents.filter(
         (plugin) => plugin.enabled && plugin.state.kind !== "blocked",
@@ -1371,6 +1386,20 @@ export default function DeckPluginsDirectory({
               ))}
             </div>
           )}
+          <ReplacementCard
+            plugin={selected}
+            plugins={plugins}
+            busy={busy}
+            onOpen={openPlugin}
+            onReplace={(target, by) =>
+              void run(async () => {
+                await api.setReplacement(target.info.id, by?.info.id ?? null);
+                return by
+                  ? `${by.info.name} runs instead of ${target.info.name}.`
+                  : `${target.info.name} runs again.`;
+              })
+            }
+          />
           <HomeKindsCard
             plugin={selected}
             busy={busy}
@@ -1455,27 +1484,32 @@ export default function DeckPluginsDirectory({
             </Callout>
           )}
           <div className="flex flex-wrap gap-2">
-            {selected.enabled && state.kind !== "blocked" && (
-              <button
-                type="button"
-                className={secondaryButton}
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    await api.restart(info.id);
-                    return `Restarted ${info.name}.`;
-                  })
-                }
-              >
-                <RotateCcw className="size-3.5" aria-hidden="true" />
-                Restart
-              </button>
-            )}
+            {selected.enabled &&
+              state.kind !== "blocked" &&
+              state.kind !== "replaced" && (
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await api.restart(info.id);
+                      return `Restarted ${info.name}.`;
+                    })
+                  }
+                >
+                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                  Restart
+                </button>
+              )}
             {selected.canDisable && (
               <button
                 type="button"
                 className={secondaryButton}
-                disabled={busy || enablePromptFor === info.id}
+                disabled={
+                  busy || enablePromptFor === info.id || Boolean(enabledPin)
+                }
+                title={enabledPin ? `Set by ${enabledPin}` : undefined}
                 onClick={() => {
                   if (!selected.enabled) requestEnable(selected);
                   else if (runningDependents.length)
@@ -1515,6 +1549,12 @@ export default function DeckPluginsDirectory({
               </span>
             )}
           </div>
+          {stoodInFor.length > 0 && info.source === "package" && (
+            <p className="text-xs text-zinc-500">
+              If it is disabled, uninstalled or fails to start,{" "}
+              {names(stoodInFor.map((plugin) => plugin.info.name))} runs again.
+            </p>
+          )}
           {showLogs && <PluginLogs load={() => api.logs(info.id)} />}
         </div>
       );
@@ -1536,6 +1576,17 @@ export default function DeckPluginsDirectory({
         as trusted code in Codex Deck.
       </p>
       {sourceForm}
+      <CompositionNotices
+        composition={data?.composition}
+        pageSafeMode={live?.safeMode ?? false}
+      />
+      <PatchFilesCard
+        api={api}
+        onApplied={() => {
+          refresh();
+          void live?.refresh().catch(() => {});
+        }}
+      />
       {packageErrors.map((problem) => (
         <p
           key={problem.dir}

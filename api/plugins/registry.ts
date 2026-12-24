@@ -30,6 +30,8 @@ export interface PluginRegistryEntry {
   origin?: PluginPackageOrigin;
   /** Agent homes and chat providers the plugin is turned off for. */
   disabledHomes?: PluginHomeKind[];
+  /** The plugin chosen in the Plugins window to run instead of this one. */
+  replacedBy?: string;
 }
 
 function readDisabledHomes(value: unknown): PluginHomeKind[] | undefined {
@@ -183,6 +185,9 @@ export class PluginRegistry {
         ...(entry.config === undefined ? {} : { config: entry.config as Json }),
         ...(origin ? { origin } : {}),
         ...(disabledHomes ? { disabledHomes } : {}),
+        ...(isValidPluginId(entry.replacedBy)
+          ? { replacedBy: entry.replacedBy }
+          : {}),
       };
     }
     return result;
@@ -241,6 +246,22 @@ export class PluginRegistry {
         changed = true;
       }
       return changed;
+    });
+  }
+
+  /** Choose the plugin that runs instead of this one; `null` clears it. */
+  async setReplacement(id: string, by: string | null): Promise<void> {
+    requireId(id);
+    if (by !== null) requireId(by);
+    await this.update((plugins) => {
+      const entry = plugins[id];
+      if ((entry?.replacedBy ?? null) === by) return false;
+      const rest = { ...entry };
+      if (by === null) delete rest.replacedBy;
+      else rest.replacedBy = by;
+      if (Object.keys(rest).length) plugins[id] = rest;
+      else delete plugins[id];
+      return true;
     });
   }
 

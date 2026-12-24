@@ -12,15 +12,20 @@ export const coreManifest = {
   author: "Codex Deck",
 };
 
+/** What composing the plugins needs to know of the core. */
+export const coreBuiltinMeta = {
+  manifest: coreManifest,
+  canDisable: false,
+  defaultEnabled: true,
+};
+
 /** The required built-in that provides the core services to every plugin. */
 export function coreBuiltin<H extends CoreCodexHome>(
   deps: CoreDeps<H>,
 ): BuiltinPlugin {
   return {
-    manifest: coreManifest,
+    ...coreBuiltinMeta,
     definition: createCorePlugin(deps),
-    canDisable: false,
-    defaultEnabled: true,
     hasClient: false,
   };
 }

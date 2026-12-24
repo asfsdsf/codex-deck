@@ -11,14 +11,22 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import type { ClientContext, DeckContext, PaneSide } from "../../plugin-sdk";
 import type {
+  ClientContext,
+  DeckAppState,
+  DeckContext,
+  PaneSide,
+} from "../../plugin-sdk";
+import type {
+  PluginAppControllerEntry,
   PluginCommandEntry,
+  PluginComponentEntry,
   PluginFileViewerEntry,
   PluginLayoutEntry,
   PluginPaneEntry,
   PluginSettingsEntry,
   PluginSlotEntry,
+  PluginTransportEntry,
   PluginViewEntry,
 } from "./contributions";
 import type {
@@ -100,6 +108,17 @@ export function useSlotEntries(
   );
 }
 
+/** Implementations of a part of the app, the one to render first. */
+export function useComponentEntries(
+  name: string,
+  override?: RegistryOverride,
+): readonly PluginComponentEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginComponentEntry[]>(
+    registry ? registry.stores.component(name) : NONE,
+  );
+}
+
 export function usePaneEntries(
   side: PaneSide,
   override?: RegistryOverride,
@@ -172,7 +191,7 @@ export function useViews(
 ): readonly PluginViewEntry[] {
   const registry = useRegistry(override);
   return useReadable<readonly PluginViewEntry[]>(
-    registry ? registry.stores.views : NONE,
+    registry ? registry.stores.patchedViews : NONE,
   );
 }
 
@@ -200,4 +219,29 @@ export function usePluginToasts(
 ): readonly DeckToast[] {
   const registry = useRegistry(override);
   return useReadable<readonly DeckToast[]>(registry ? registry.toasts : NONE);
+}
+
+export function useAppState(override?: RegistryOverride): DeckAppState | null {
+  const registry = useRegistry(override);
+  return useReadable<DeckAppState | null>(
+    registry ? registry.appState : NO_VALUE,
+  );
+}
+
+export function useAppControllers(
+  override?: RegistryOverride,
+): readonly PluginAppControllerEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginAppControllerEntry[]>(
+    registry ? registry.stores.sortedAppControllers : NONE,
+  );
+}
+
+export function useTransportEntries(
+  override?: RegistryOverride,
+): readonly PluginTransportEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginTransportEntry[]>(
+    registry ? registry.stores.sortedTransports : NONE,
+  );
 }

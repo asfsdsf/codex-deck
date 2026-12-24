@@ -39,6 +39,7 @@ export const PLUGIN_RESERVED_IDS: ReadonlySet<string> = new Set([
   "first-message",
   "install",
   "jobs",
+  "patches",
   "services",
 ]);
 

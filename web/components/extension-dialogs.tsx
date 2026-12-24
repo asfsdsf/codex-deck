@@ -1,7 +1,7 @@
 import CodexAccount from "./codex-account";
 import AppsAdmin from "./apps-admin";
 import ImportMigration from "./import-migration";
-import NativeDialog from "./native-dialog";
+import { NativeDialog } from "../shell-parts";
 import PluginsAdmin from "./plugins-admin";
 import PresetsAdmin from "./presets-admin";
 

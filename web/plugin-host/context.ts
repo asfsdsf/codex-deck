@@ -6,9 +6,14 @@
 import type {
   AiAssistantOptions,
   AiPreset,
+  AppControllerRegistration,
   ClientContext,
   ClientState,
   CommandRegistration,
+  ComponentRegistration,
+  DeckAppActions,
+  DeckAppState,
+  DeckComponentName,
   DeckContext,
   Dispose,
   FileViewerProps,
@@ -24,6 +29,7 @@ import type {
   SettingsRegistration,
   SlotProps,
   SlotRegistration,
+  TransportRegistration,
   UiIsolation,
   UiPiece,
   ViewProps,
@@ -46,7 +52,7 @@ import {
   type StateEventSource,
   type StateStorage,
 } from "./state";
-import type { ToastStore, ValueStore } from "./store";
+import type { Readable, ToastStore, ValueStore } from "./store";
 
 /** App actions behind `ctx.navigate`, keyed by registry keys. */
 export interface DeckNavigator {
@@ -58,7 +64,7 @@ export interface DeckNavigator {
   session(threadId: string, options?: { homeId?: string; cwd?: string }): void;
   pane(side: PaneSide, key: string): boolean;
   view(key: string, args?: string): void;
-  settings(id: string): void;
+  settings(id?: string): void;
 }
 
 /** What the registry offers each context. */
@@ -69,12 +75,14 @@ export interface ClientContextHost {
   readonly sessionUi: SessionUiStore;
   readonly toasts: ToastStore;
   readonly deckContext: ValueStore<DeckContext>;
+  readonly appState: Readable<DeckAppState>;
   readonly loader: PluginModuleLoader;
   readonly hub: PluginEventHub | null;
   readonly stateStorage?: StateStorage | null;
   readonly stateEvents?: StateEventSource | null;
   nextSeq(): number;
   navigator(): DeckNavigator;
+  appActions(): DeckAppActions;
   callService(input: PluginServiceCallInput): Promise<unknown>;
   /** A plugin callback failed outside `apply` (logged and shown as a toast). */
   reportError(plugin: PluginInfo, error: unknown, where: string): void;
@@ -357,7 +365,7 @@ export function createClientContext(
           const onOpen = registration.onOpen;
           return host.stores.panes[side].add({
             ...base(),
-            key: paneKey(pluginId, plugin.source, id),
+            key: paneKey(pluginId, plugin.source, id, plugin.replaces),
             ...assistantOf(registration.ai),
             side,
             id,
@@ -399,6 +407,114 @@ export function createClientContext(
               "layout component",
             ),
             isolation: isolationOf(registration.isolation),
+          });
+        });
+      },
+    },
+
+    components: {
+      register<N extends DeckComponentName>(
+        name: N,
+        registration: ComponentRegistration<N>,
+      ) {
+        return register(() => {
+          const id = requireText(name, "component name");
+          return host.stores.components.add({
+            ...base(),
+            key: `${id}:${pluginId}`,
+            name: id,
+            priority: order(registration.priority, "component priority"),
+            component: requirePiece<never>(
+              registration.component as unknown as UiPiece<never>,
+              "component",
+            ),
+            isolation: isolationOf(registration.isolation),
+          });
+        });
+      },
+    },
+
+    transport: {
+      register(registration: TransportRegistration) {
+        return register(() => {
+          const id =
+            registration.id === undefined
+              ? "transport"
+              : requireText(registration.id, "transport id");
+          if (typeof registration.create !== "function")
+            throw new TypeError("transport create must be a function.");
+          return host.stores.transports.add({
+            ...base(),
+            key: `${pluginId}/${id}`,
+            id,
+            priority: order(registration.priority, "transport priority"),
+            create: registration.create,
+          });
+        });
+      },
+    },
+
+    app: {
+      state: {
+        get: () => host.appState.getSnapshot(),
+        subscribe(listener) {
+          return register(() =>
+            host.appState.subscribe(() => {
+              try {
+                listener(host.appState.getSnapshot());
+              } catch (error) {
+                host.reportError(plugin, error, "app state listener");
+              }
+            }),
+          );
+        },
+      },
+      actions: {
+        selectSession: (sessionId) =>
+          host.appActions().selectSession(requireText(sessionId, "sessionId")),
+        createSession: (input) => host.appActions().createSession(input),
+        selectHome: (homeId) =>
+          host.appActions().selectHome(requireText(homeId, "homeId")),
+        selectCenterView: (view) => host.appActions().selectCenterView(view),
+        sendMessage: (input) => host.appActions().sendMessage(input),
+        stopTurn: (sessionId) => host.appActions().stopTurn(sessionId),
+        setInteractionError: (error) =>
+          host.appActions().setInteractionError(error),
+        navigate: {
+          session: (threadId, options) =>
+            host.appActions().navigate.session(threadId, options),
+          pane: (side, id) => host.appActions().navigate.pane(side, id),
+          view: (id, args) => host.appActions().navigate.view(id, args),
+          settings: (id) => host.appActions().navigate.settings(id),
+        },
+      },
+      register(registration: AppControllerRegistration) {
+        return register(() => {
+          const id =
+            registration.id === undefined
+              ? "controller"
+              : requireText(registration.id, "app controller id");
+          if (
+            registration.actions !== undefined &&
+            typeof registration.actions !== "function"
+          )
+            throw new TypeError("app actions must be a function.");
+          if (
+            registration.transformState !== undefined &&
+            typeof registration.transformState !== "function"
+          )
+            throw new TypeError("app transformState must be a function.");
+          if (!registration.actions && !registration.transformState)
+            throw new TypeError(
+              "app controller must provide actions and/or transformState.",
+            );
+          return host.stores.appControllers.add({
+            ...base(),
+            key: `${pluginId}/${id}`,
+            id,
+            priority: order(registration.priority, "app controller priority"),
+            actions: registration.actions,
+            transformState: registration.transformState,
           });
         });
       },
@@ -614,7 +730,7 @@ export function createClientContext(
         });
       },
       pane(side, id) {
-        const entries = host.stores.panes[side]?.getSnapshot() ?? [];
+        const entries = host.stores.sortedPanes[side]?.getSnapshot() ?? [];
         const entry =
           entries.find(
             (item) => item.pluginId === pluginId && item.id === id,
@@ -622,7 +738,7 @@ export function createClientContext(
         return entry ? host.navigator().pane(side, entry.key) : false;
       },
       view(id, args) {
-        const entries = host.stores.views.getSnapshot();
+        const entries = host.stores.patchedViews.getSnapshot();
         const entry =
           entries.find(
             (item) => item.pluginId === pluginId && item.id === id,

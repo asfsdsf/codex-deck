@@ -1,3 +1,4 @@
+import { ThemeToggleButton as ThemeButton } from "../shell-parts";
 import {
   useEffect,
   useId,
@@ -711,7 +712,7 @@ export function SessionHeader(props: SessionHeaderProps) {
           <div className="flex items-center gap-2 shrink-0">
             {assistant}
             {searchButton}
-            <ThemeToggleButton
+            <ThemeButton
               resolvedTheme={resolvedTheme}
               onToggleTheme={onToggleTheme}
             />

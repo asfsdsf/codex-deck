@@ -26,6 +26,7 @@ import {
   type PluginJobResponse,
   type PluginListResponse,
   type PluginLogsResponse,
+  type PluginPatchesResponse,
   type PluginSecretsResponse,
   type PluginServiceCallResponse,
   type PluginSourceFileResponse,
@@ -407,6 +408,7 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
         plugins: snapshot.plugins,
         packageErrors: snapshot.packageErrors,
         runner: snapshot.runner,
+        composition: snapshot.composition,
         sessionUi,
       };
     }),
@@ -729,6 +731,40 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
         }
       await host.registry.remove(id).catch(() => undefined);
       host.logs.clear(id);
+      return { ok: true };
+    }),
+  );
+
+  app.get(
+    `${base}/patches`,
+    handle(
+      async (_c, host): Promise<PluginPatchesResponse> => ({
+        files: await host.readPatches(),
+      }),
+    ),
+  );
+
+  app.put(
+    `${base}/patches`,
+    handle(async (c, host): Promise<PluginPatchesResponse> => {
+      const input = await readBody(c, CONFIG_BODY);
+      if (typeof input.text !== "string" || typeof input.rev !== "string")
+        throw new PluginError("invalid-input", "text and rev are required.");
+      await host.writePatch(parseScope(input.scope), input.text, input.rev);
+      return { files: await host.readPatches() };
+    }),
+  );
+
+  app.post(
+    `${base}/:id/replacement`,
+    handle(async (c, host) => {
+      const input = await readBody(c, SMALL_BODY);
+      if (input.with !== null && typeof input.with !== "string")
+        throw new PluginError(
+          "invalid-input",
+          "with must be a plugin id or null.",
+        );
+      await host.setReplacement(param(c, "id"), input.with);
       return { ok: true };
     }),
   );

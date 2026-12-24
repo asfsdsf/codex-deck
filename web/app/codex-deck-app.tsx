@@ -10,7 +10,16 @@ import {
 import { Puzzle } from "lucide-react";
 import { createPluginApi } from "../deck-plugins-api";
 import type { FirstMessageJobResponse } from "../../api/plugins/http-types";
-import type { DeckNavigator } from "../plugin-host/context";
+import type {
+  DeckAppActions,
+  DeckAppSession,
+  DeckAppState,
+  DeckCreateSessionInput,
+  DeckSendMessageInput,
+} from "../../plugin-sdk";
+import { bindTransportRegistry } from "../transport";
+import { applyAppStateTransforms } from "../plugin-host/composition-runtime";
+import { errorMessage, type DeckNavigator } from "../plugin-host/context";
 import type {
   PluginPaneEntry,
   SessionUiSnapshot,
@@ -34,6 +43,7 @@ import { PluginMount } from "../plugin-host/mount";
 import type { WorkspacePlugins } from "../components/workspace-plugins";
 import {
   PluginRegistryProvider,
+  useAppControllers,
   useCommands,
   useDeckContext,
   useLayout,
@@ -49,33 +59,72 @@ import type {
   PluginReconcileSnapshot,
 } from "../plugin-host/registry";
 import { DeckSlot } from "../plugin-host/slot";
+import { DeckComponent } from "../plugin-host/component";
+import {
+  FullscreenToggleButton,
+  NativeDialog,
+  ThemeToggleButton,
+  AgentWorkspace,
+  LlmWorkspace,
+  AiWindowHost,
+  PluginToastHost,
+  NewSessionPopover,
+  ConversationCanvas,
+  DiffGuideViewer,
+  DeckPluginSessionTips,
+  PluginHookWaitingBanner,
+  HeldElsewhereNotice,
+  CodexComposerCard,
+  VoiceSessionBar,
+  IdeContextIndicator,
+  ThreadAttachments,
+  AutoReviewDenials,
+  DiffSkillInstallDialog,
+  ExtensionDialogs,
+  McpAdmin,
+  OrganizationDialogBody,
+  PermissionsPanel,
+  VoiceSettings,
+  WorktreePanel,
+  EmptyHeader,
+  TerminalHeader,
+  WorkflowHeader,
+  CodexHomeSelector,
+  ConfigModal,
+  ConversationRewindDialog,
+  EmptyConversation,
+  MemoriesModal,
+  MessageComposer,
+  OperationalNotices,
+  PetCompanion,
+  PetPicker,
+  ReviewModal,
+  SessionDeleteDialog,
+  SessionHeader,
+  SessionSearchBar,
+  SessionView,
+  SideChatTabs,
+} from "../shell-parts";
+import type { AgentActivityEntry } from "../../builtin-plugins/dialogs/agents";
+import type { TokenUsageSummary } from "../../builtin-plugins/dialogs/session-status";
 import type { DeckContext, PluginHomeKind } from "../../plugin-sdk";
 import type { TurnEndAnchor } from "../turn-end-anchors";
 import type { Readable } from "../plugin-host/store";
-import { PluginToastHost } from "../plugin-host/toasts";
-import { AiWindowHost } from "../ai/ai-window";
 import { AiButton, pluginPreset } from "../ai/ai-button";
 import { createPluginHost } from "../plugin-host";
 import { setBuiltinShellActions } from "../plugins/builtin-shell";
 import {
-  DeckPluginSessionTips,
   buildDeckPluginSessionRowExtensions,
   describeFirstMessageWait,
-  PluginHookWaitingBanner,
   type FirstMessageWait,
   type PluginHookWaitBannerProps,
 } from "../components/deck-plugin-contributions";
 import type { PlanProposalAction } from "../components/message-block";
-import PermissionsPanel from "../components/permissions-panel";
-import WorktreePanel from "../components/worktree-panel";
-import { AutoReviewDenials } from "../components/auto-review";
 import {
   FULL_ACCESS_CONFIRMATION,
   parsePermissionArgs,
 } from "../permission-args";
-import VoiceSessionBar from "../components/voice-session-bar";
 import { copyTextToClipboard } from "../clipboard";
-import VoiceSettings from "../components/voice-settings";
 import { getVoiceController } from "../voice/voice-controller";
 import {
   composerAudioInput,
@@ -83,25 +132,16 @@ import {
   parseVoiceCommandArgs,
   VOICE_USAGE,
 } from "../voice/voice-support";
-import NativeDialog from "../components/native-dialog";
-import ExtensionDialogs, {
-  type ExtensionDialogState,
-} from "../components/extension-dialogs";
-import ThreadAttachments from "../components/thread-attachments";
-import McpAdmin from "../components/mcp-admin";
-import OrganizationDialogBody, {
+import { type ExtensionDialogState } from "../components/extension-dialogs";
+import {
   getOrganizationDialogForCommand,
   getOrganizationDialogTitle,
   isOrganizationDialogKind,
   type OrganizationDialogKind,
 } from "../components/organization-dialog";
-import OperationalNotices from "../components/operational-notices";
-import ConversationCanvas from "../components/conversation-canvas";
-import SideChatTabs from "../components/side-chat-tabs";
 import { publishCodexRuntimeEvent } from "../codex-runtime-events";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
 import { useThreadWriter } from "../hooks/use-thread-writer";
-import { HeldElsewhereNotice } from "../components/held-elsewhere-notice";
 import {
   mergeSharedQueueIntoPending,
   sharedQueueItemIdFromPendingId,
@@ -154,38 +194,17 @@ import type {
   WorkflowSummary,
   WorkflowTaskSummary,
 } from "@codex-deck/api";
-import {
-  Circle,
-  CircleDot,
-  Search,
-  Plus,
-  ChevronLeft,
-  Send,
-  Clock3,
-  OctagonX,
-  Activity,
-  ExternalLink,
-} from "lucide-react";
+import { Search, Plus, ChevronLeft } from "lucide-react";
 import { reconcilePendingTurnWithThreadState } from "../utils";
 import {
   isKnownSessionSelection,
   normalizeSessionSelectionId,
   resolveSessionSelection,
 } from "../session-selection";
-import { NewSessionPopover } from "../../builtin-plugins/sessions/new-session-popover";
 import type SessionListComponent from "../../builtin-plugins/sessions/session-list";
 import type { SessionStatusOrigin } from "../../builtin-plugins/sessions/types";
-import SessionDeleteDialog, {
-  type SessionDeleteMode,
-} from "../components/session-delete-dialog";
-import SessionView, {
-  getConversationActivityDetails,
-} from "../components/session-view";
-import {
-  DiffGuideViewer,
-  DiffSkillInstallDialog,
-} from "../components/diff-guide-viewer";
-import LatestSessionMessageBox from "../components/latest-session-message-box";
+import { type SessionDeleteMode } from "../components/session-delete-dialog";
+import { getConversationActivityDetails } from "../components/session-view";
 import type { LeftPaneProps } from "../../builtin-plugins/left-pane/left-pane";
 import PackagePane from "../plugins/package-pane";
 import PluginMainPane from "../plugins/plugin-main-pane";
@@ -196,30 +215,17 @@ import type {
 } from "../../builtin-plugins/right-pane/types";
 import type TerminalViewComponent from "../../builtin-plugins/terminal/terminal-view";
 import type WorkflowViewComponent from "../../builtin-plugins/workflow/workflow-view";
-import CodexHomeSelector, {
-  type HomeRunStatus,
-} from "../components/codex-home-selector";
-import { LlmWorkspace } from "../components/llm-workspace";
-import { AgentWorkspace } from "../../builtin-plugins/agents/workspace";
+import { type HomeRunStatus } from "../components/codex-home-selector";
 import { parseSessionKey } from "../../builtin-plugins/agents/types";
 import { useAgentRunStatus } from "../../builtin-plugins/agents/run-status";
-import {
-  FullscreenToggleButton,
-  SessionHeader,
-  SessionSearchBar,
-  ThemeToggleButton,
-} from "../components/session-header";
 import { subscribeOriginsChanged } from "../transport";
-import { CodexComposerCard } from "../components/codex-composer-card";
 import type { ComposerCardHandle } from "../components/composer-card";
 import CenteredConfirmDialog from "../components/centered-confirm-dialog";
 import {
   getTurnPromptText,
   type ConversationTurnAction,
 } from "../conversation-turn-actions";
-import ConversationRewindDialog from "../components/conversation-rewind-dialog";
 import { requestComposerDraft } from "../composer-draft-requests";
-import { PetCompanion, PetPicker } from "../components/pet-companion";
 import {
   EMPTY_NEW_SESSION_CWD_STATE,
   clearNewSessionCwdForProjectSelection,
@@ -230,7 +236,6 @@ import {
 import { usePageVisibility } from "../hooks/use-page-visibility";
 import { useCodexMemories } from "../hooks/use-codex-memories";
 import { useIdeContext } from "../hooks/use-ide-context";
-import { IdeContextIndicator } from "../components/ide-context-indicator";
 import { useCodexPets } from "../hooks/use-codex-pets";
 import { useSessionHooksPane } from "../hooks/use-session-hooks-pane";
 import {
@@ -477,7 +482,7 @@ import {
   createSettleChimeTracker,
   playSessionSettleChime,
 } from "../session-settle-chime";
-import MessageComposer, {
+import {
   composerShellClass,
   type MessageComposerSubmitPayload,
 } from "../components/message-composer";
@@ -493,12 +498,9 @@ import {
   buildRemoteAdminUrl,
 } from "../remote-login";
 
-const ConfigModal = lazy(() => import("../components/config-modal"));
 const DeckPluginsDirectory = lazy(
   () => import("../components/deck-plugins-directory"),
 );
-const MemoriesModal = lazy(() => import("../components/memories-modal"));
-const ReviewModal = lazy(() => import("../components/review-modal"));
 
 type LeftPaneComponent = ComponentType<LeftPaneProps<PluginPaneEntry>>;
 type RightPaneComponent = ComponentType<RightPaneProps>;
@@ -742,12 +744,6 @@ function daemonCommandText(details: Record<string, unknown>): string {
 
 type CollaborationModeKey = string;
 
-interface TokenUsageSummary {
-  inputTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-}
-
 interface PendingTurn {
   sessionId: string;
   turnId: string | null;
@@ -759,14 +755,6 @@ const EMPTY_SHARED_QUEUE_ITEMS: CodexQueuedMessage[] = [];
 interface SideThreadState {
   parentThreadId: string;
   attached?: boolean;
-}
-
-interface AgentActivityEntry {
-  id: string;
-  timestamp: number;
-  label: string;
-  detail: string | null;
-  tone: "info" | "success" | "warning";
 }
 
 interface ConnectionFailureNotice {
@@ -941,21 +929,6 @@ function toSessionFromThreadSummary(thread: CodexThreadSummary): Session {
     project,
     projectName: project ? getPathBaseName(project) : "",
   };
-}
-
-function formatThreadStatus(status: CodexThreadSummary["status"]): string {
-  switch (status) {
-    case "active":
-      return "active";
-    case "idle":
-      return "idle";
-    case "systemError":
-      return "system error";
-    case "notLoaded":
-      return "not loaded";
-    default:
-      return "unknown";
-  }
 }
 
 function homeScopedStorageKey(baseKey: string, homeId: string): string {
@@ -1725,14 +1698,17 @@ export default function CodexDeckApp() {
       homeId: pluginRegistryHomeId,
       connection: pluginConnection,
     });
+    const unbindTransport = bindTransportRegistry(registry);
     void registry.reconcile(initialBuiltinSnapshot(), builtinClientModules);
     void registry.start(builtinClientModules);
     setPluginRegistry(registry);
     return () => {
+      unbindTransport();
       setPluginRegistry((current) => (current === registry ? null : current));
       void registry.dispose();
     };
   }, [pluginRegistryHomeId, configScopeKey, pluginConnection]);
+  const appControllers = useAppControllers(pluginRegistry);
   const pluginSnapshotLoaded = useReadable(
     pluginRegistry?.snapshotLoaded ?? NOT_LOADED,
   );
@@ -1795,6 +1771,13 @@ export default function CodexDeckApp() {
   const SessionListView = shellComponent<SessionListProps>(
     leftEntries.find((entry) => entry.key === "sessions"),
   );
+  // A package in the Sessions built-in's place lists the sessions itself.
+  const replacedSessionList =
+    centerView === "session"
+      ? leftEntries.find(
+          (entry) => entry.key === "sessions" && entry.source !== "builtin",
+        )
+      : undefined;
   const TerminalView = shellComponent<TerminalViewProps>(
     leftEntries.find((entry) => entry.key === "terminal"),
   );
@@ -2409,7 +2392,7 @@ export default function CodexDeckApp() {
     selectedRemoteMachine,
   ]);
 
-  const handleSelectCodexHome = useCallback(
+  const selectCodexHomeBase = useCallback(
     (homeId: string) => {
       const target = codexHomes.find((home) => home.id === homeId);
       if (!target?.available || target.id === selectedCodexHomeId) {
@@ -2418,6 +2401,17 @@ export default function CodexDeckApp() {
       resetHomeBrowsingState(target.id);
     },
     [codexHomes, resetHomeBrowsingState, selectedCodexHomeId],
+  );
+
+  const handleSelectCodexHome = useCallback(
+    (homeId: string) => {
+      if (pluginRegistry) {
+        pluginRegistry.appActions().selectHome(homeId);
+        return;
+      }
+      selectCodexHomeBase(homeId);
+    },
+    [pluginRegistry, selectCodexHomeBase],
   );
 
   // Keep the address naming the selected home. It replaces the history entry,
@@ -2868,7 +2862,7 @@ export default function CodexDeckApp() {
     [showCommandNoticeForDuration],
   );
 
-  const sessionsWithThreadNames = useMemo(
+  const rawSessionsWithThreadNames = useMemo(
     () =>
       sessions.map((session) => {
         const override = threadNameOverrides[session.id]?.trim();
@@ -2906,6 +2900,99 @@ export default function CodexDeckApp() {
       diffGuidesBySession,
     ],
   );
+
+  const activeAppModel = useMemo(
+    () =>
+      nonCodexOrigin
+        ? null
+        : collaborationModes.find((mode) => mode.mode === selectedModeKey)
+            ?.model ||
+          selectedModelId ||
+          null,
+    [collaborationModes, nonCodexOrigin, selectedModeKey, selectedModelId],
+  );
+  const appHomeSummaries = useMemo(
+    () =>
+      codexHomes.map((home) => ({
+        id: home.id,
+        label: home.label,
+        kind: home.kind,
+        available: home.available,
+      })),
+    [codexHomes],
+  );
+  const baseAppState = useMemo<DeckAppState>(
+    () => ({
+      homeId: pluginRegistryHomeId ?? selectedCodexHomeId,
+      homeKind,
+      origin: selectedCodexHomeId,
+      connection: pluginConnection,
+      visible: isPageVisible,
+      centerView,
+      sessions: rawSessionsWithThreadNames as readonly DeckAppSession[],
+      loadingSessions: loading,
+      selectedSessionId: selectedSession,
+      homes: appHomeSummaries,
+      activeTurn: pendingTurn
+        ? { sessionId: pendingTurn.sessionId, turnId: pendingTurn.turnId }
+        : null,
+      sendingMessage,
+      stoppingTurn,
+      model: activeAppModel,
+      effort: nonCodexOrigin ? null : selectedEffort || null,
+      collaborationMode: nonCodexOrigin ? null : selectedModeKey || null,
+      interactionError,
+    }),
+    [
+      pluginRegistryHomeId,
+      selectedCodexHomeId,
+      homeKind,
+      pluginConnection,
+      isPageVisible,
+      centerView,
+      rawSessionsWithThreadNames,
+      loading,
+      selectedSession,
+      appHomeSummaries,
+      pendingTurn,
+      sendingMessage,
+      stoppingTurn,
+      activeAppModel,
+      nonCodexOrigin,
+      selectedEffort,
+      selectedModeKey,
+      interactionError,
+    ],
+  );
+  const { state: composedAppState, errors: appStateTransformErrors } =
+    useMemo(() => {
+      const errors: Array<{ pluginId: string; error: unknown; where: string }> =
+        [];
+      const state = applyAppStateTransforms(
+        baseAppState,
+        appControllers,
+        (entry, error, where) => {
+          errors.push({ pluginId: entry.pluginId, error, where });
+        },
+      );
+      return { state, errors };
+    }, [baseAppState, appControllers]);
+  const reportedTransformErrorsRef = useRef(new Set<string>());
+  useEffect(() => {
+    reportedTransformErrorsRef.current.clear();
+  }, [appControllers]);
+  useEffect(() => {
+    pluginRegistry?.setAppState(baseAppState);
+    if (!pluginRegistry) return;
+    for (const item of appStateTransformErrors) {
+      const key = `${item.pluginId}:${errorMessage(item.error)}`;
+      if (reportedTransformErrorsRef.current.has(key)) continue;
+      reportedTransformErrorsRef.current.add(key);
+      pluginRegistry.reportPluginError(item.pluginId, item.error, item.where);
+    }
+  }, [pluginRegistry, baseAppState, appStateTransformErrors]);
+  const sessionsWithThreadNames =
+    composedAppState.sessions as typeof rawSessionsWithThreadNames;
 
   const selectedSessionData = useMemo(() => {
     if (!selectedSession) {
@@ -5671,12 +5758,16 @@ export default function CodexDeckApp() {
 
   const handleSelectSession = useCallback(
     (sessionId: string) => {
+      if (pluginRegistry) {
+        pluginRegistry.appActions().selectSession(sessionId);
+        return;
+      }
       selectSessionIfAvailable(sessionId);
     },
-    [selectSessionIfAvailable],
+    [pluginRegistry, selectSessionIfAvailable],
   );
 
-  const handleSelectCodex = useCallback(() => {
+  const selectCodexBase = useCallback(() => {
     sessionSelectionRequestIdRef.current += 1;
     setCenterView("session");
     setInteractionError(null);
@@ -5685,7 +5776,15 @@ export default function CodexDeckApp() {
     }
   }, [sidePanesCoverPage]);
 
-  const handleSelectWorkflow = useCallback(
+  const handleSelectCodex = useCallback(() => {
+    if (pluginRegistry) {
+      pluginRegistry.appActions().selectCenterView("session");
+      return;
+    }
+    selectCodexBase();
+  }, [pluginRegistry, selectCodexBase]);
+
+  const selectWorkflowBase = useCallback(
     (workflowKey?: string) => {
       sessionSelectionRequestIdRef.current += 1;
       if (workflowKey) {
@@ -5701,6 +5800,17 @@ export default function CodexDeckApp() {
       }
     },
     [sidePanesCoverPage, selectedWorkflowKey, workflows],
+  );
+
+  const handleSelectWorkflow = useCallback(
+    (workflowKey?: string) => {
+      if (!workflowKey && pluginRegistry) {
+        pluginRegistry.appActions().selectCenterView("workflow");
+        return;
+      }
+      selectWorkflowBase(workflowKey);
+    },
+    [pluginRegistry, selectWorkflowBase],
   );
 
   const handleOpenWorkflowForSession = useCallback(() => {
@@ -5721,7 +5831,7 @@ export default function CodexDeckApp() {
     handleSelectWorkflow(selectedSessionWorkflowMatch.workflow.key);
   }, [handleSelectWorkflow, selectedSessionWorkflowMatch]);
 
-  const handleSelectTerminal = useCallback(
+  const selectTerminalBase = useCallback(
     (terminalId?: string) => {
       setPendingTerminalSelectionId(null);
       if (terminalId) {
@@ -5736,6 +5846,17 @@ export default function CodexDeckApp() {
       }
     },
     [sidePanesCoverPage, selectedTerminalId, terminals],
+  );
+
+  const handleSelectTerminal = useCallback(
+    (terminalId?: string) => {
+      if (!terminalId && pluginRegistry) {
+        pluginRegistry.appActions().selectCenterView("terminal");
+        return;
+      }
+      selectTerminalBase(terminalId);
+    },
+    [pluginRegistry, selectTerminalBase],
   );
 
   useNotificationNavigation({
@@ -5847,8 +5968,16 @@ export default function CodexDeckApp() {
     [sidePanesCoverPage, newSessionCwd, terminalCurrentCwd],
   );
 
-  const handleCreateSession = useCallback(
-    async (cwdOverride?: string, initialDraft?: string): Promise<boolean> => {
+  const createSessionBase = useCallback(
+    async (
+      cwdOverride?: string,
+      initialDraft?: string,
+      options?: {
+        model?: string | null;
+        effort?: string | null;
+        select?: boolean;
+      },
+    ): Promise<boolean> => {
       const normalizedOverride =
         typeof cwdOverride === "string" ? cwdOverride.trim() : "";
       const cwd =
@@ -5866,11 +5995,16 @@ export default function CodexDeckApp() {
       setCreatingSession(true);
       setInteractionError(null);
 
+      const model =
+        options?.model !== undefined ? options.model : selectedModelId;
+      const effort =
+        options?.effort !== undefined ? options.effort : selectedEffort;
+
       try {
         const created = await createCodexThread({
           cwd,
-          ...(selectedModelId ? { model: selectedModelId } : {}),
-          ...(selectedEffort ? { effort: selectedEffort } : {}),
+          ...(model ? { model } : {}),
+          ...(effort ? { effort: effort as CodexReasoningEffort } : {}),
         });
         if (codexHomeGenerationRef.current !== generation) {
           return false;
@@ -5904,10 +6038,12 @@ export default function CodexDeckApp() {
         freshSessionIdsRef.current.add(created.threadId);
         firstMessageHookDoneSessionsRef.current.delete(created.threadId);
         if (initialDraft) requestComposerDraft(created.threadId, initialDraft);
-        setSelectedSession(created.threadId);
-        setCenterView("session");
-        if (sidePanesCoverPage) {
-          setSidebarCollapsed(true);
+        if (options?.select !== false) {
+          setSelectedSession(created.threadId);
+          setCenterView("session");
+          if (sidePanesCoverPage) {
+            setSidebarCollapsed(true);
+          }
         }
         return true;
       } catch (error) {
@@ -5930,6 +6066,19 @@ export default function CodexDeckApp() {
       sidePanesCoverPage,
       sessionCurrentCwd,
     ],
+  );
+
+  const handleCreateSession = useCallback(
+    (cwdOverride?: string, initialDraft?: string): Promise<boolean> => {
+      if (pluginRegistry) {
+        return pluginRegistry.appActions().createSession({
+          ...(cwdOverride !== undefined ? { cwd: cwdOverride } : {}),
+          ...(initialDraft !== undefined ? { initialDraft } : {}),
+        });
+      }
+      return createSessionBase(cwdOverride, initialDraft);
+    },
+    [pluginRegistry, createSessionBase],
   );
 
   const selectLeftEntry = useCallback(
@@ -8591,20 +8740,93 @@ export default function CodexDeckApp() {
       stoppingTurn,
     ],
   );
+  const sendAppMessageBase = useCallback(
+    async (input: DeckSendMessageInput): Promise<boolean> => {
+      const payload: MessageComposerSubmitPayload = {
+        text: input.text,
+        images: input.images ?? [],
+      };
+      const mode = input.mode ?? "default";
+      const hasCustomTargets =
+        input.sessionId !== undefined ||
+        input.collaborationMode !== undefined ||
+        input.cwd !== undefined ||
+        input.bypassQueue !== undefined ||
+        input.steerActiveTurn !== undefined;
+      if (!hasCustomTargets) {
+        return submitSelectedSessionMessage(payload, mode);
+      }
+      const targetSessionId = input.sessionId ?? activeComposerSessionId;
+      if (mode === "interrupt") {
+        if (!targetSessionId || sendingMessage || stoppingTurn) {
+          return false;
+        }
+        if (!(await interruptRunningTurnForSession(targetSessionId))) {
+          return false;
+        }
+      }
+      return sendMessageText(payload, {
+        ...(input.sessionId !== undefined
+          ? { sessionIdOverride: input.sessionId }
+          : {}),
+        ...(input.collaborationMode !== undefined
+          ? {
+              modeOverride: input.collaborationMode as CollaborationModeKey,
+            }
+          : {}),
+        ...(input.cwd !== undefined ? { cwdOverride: input.cwd } : {}),
+        ...(input.bypassQueue !== undefined
+          ? { bypassQueue: input.bypassQueue }
+          : mode === "interrupt"
+            ? { bypassQueue: true }
+            : {}),
+        ...(input.steerActiveTurn !== undefined
+          ? { steerActiveTurn: input.steerActiveTurn }
+          : {}),
+        ...(mode === "queue" ? { intent: "queue" } : {}),
+      });
+    },
+    [
+      activeComposerSessionId,
+      interruptRunningTurnForSession,
+      sendMessageText,
+      sendingMessage,
+      stoppingTurn,
+      submitSelectedSessionMessage,
+    ],
+  );
   const handleSendMessage = useCallback(
     (payload: MessageComposerSubmitPayload) =>
-      submitSelectedSessionMessage(payload),
-    [submitSelectedSessionMessage],
+      pluginRegistry
+        ? pluginRegistry.appActions().sendMessage({
+            text: payload.text,
+            images: payload.images,
+            mode: "default",
+          })
+        : submitSelectedSessionMessage(payload),
+    [pluginRegistry, submitSelectedSessionMessage],
   );
   const handleQueueMessage = useCallback(
     (payload: MessageComposerSubmitPayload) =>
-      submitSelectedSessionMessage(payload, "queue"),
-    [submitSelectedSessionMessage],
+      pluginRegistry
+        ? pluginRegistry.appActions().sendMessage({
+            text: payload.text,
+            images: payload.images,
+            mode: "queue",
+          })
+        : submitSelectedSessionMessage(payload, "queue"),
+    [pluginRegistry, submitSelectedSessionMessage],
   );
   const handleInterruptAndSendMessage = useCallback(
     (payload: MessageComposerSubmitPayload) =>
-      submitSelectedSessionMessage(payload, "interrupt"),
-    [submitSelectedSessionMessage],
+      pluginRegistry
+        ? pluginRegistry.appActions().sendMessage({
+            text: payload.text,
+            images: payload.images,
+            mode: "interrupt",
+          })
+        : submitSelectedSessionMessage(payload, "interrupt"),
+    [pluginRegistry, submitSelectedSessionMessage],
   );
 
   // Mirror Codex CLI: an async answer is delivered right away, steering the
@@ -10322,7 +10544,7 @@ export default function CodexDeckApp() {
           return;
         }
         setChatOpenRequest({ originId, conversationId });
-        handleSelectCodexHome(originId);
+        selectCodexHomeBase(originId);
         return;
       }
       // An agent session (`<agent home>/<session>`) opens in its agent home:
@@ -10353,7 +10575,7 @@ export default function CodexDeckApp() {
           id: Date.now(),
         });
         if (agentHome.id !== selectedCodexHomeId)
-          handleSelectCodexHome(agentHome.id);
+          selectCodexHomeBase(agentHome.id);
         return;
       }
       // A global plugin's session can live in another Codex home.
@@ -10365,9 +10587,9 @@ export default function CodexDeckApp() {
           );
           return;
         }
-        handleSelectCodexHome(home.id);
+        selectCodexHomeBase(home.id);
       }
-      handleSelectSession(threadId);
+      selectSessionIfAvailable(threadId);
     },
     pane: (side, key) => {
       if (side === "right") {
@@ -10396,7 +10618,7 @@ export default function CodexDeckApp() {
     view: (key, args) => setPluginDialog({ key, args }),
     settings: (id) => {
       closePluginDialog();
-      setConfigPluginPage(id);
+      setConfigPluginPage(id ?? null);
       setConfigModalAction("settings");
     },
   };
@@ -10721,8 +10943,70 @@ export default function CodexDeckApp() {
     if (!selectedSession) {
       return;
     }
+    if (pluginRegistry) {
+      await pluginRegistry.appActions().stopTurn(selectedSession);
+      return;
+    }
     await stopConversationForSession(selectedSession);
-  }, [selectedSession, stopConversationForSession]);
+  }, [pluginRegistry, selectedSession, stopConversationForSession]);
+
+  // `ctx.app.actions`: the shipped app actions behind a stable ref so
+  // `codex-deck.state` and package controllers can wrap or replace them.
+  const pluginAppActionsRef = useRef<DeckAppActions | null>(null);
+  pluginAppActionsRef.current = {
+    selectSession: (sessionId) => selectSessionIfAvailable(sessionId),
+    createSession: (input?: DeckCreateSessionInput) =>
+      createSessionBase(input?.cwd, input?.initialDraft, {
+        model: input?.model,
+        effort: input?.effort,
+        select: input?.select,
+      }),
+    selectHome: (homeId) => selectCodexHomeBase(homeId),
+    selectCenterView: (view) => {
+      if (view === "workflow") selectWorkflowBase();
+      else if (view === "terminal") selectTerminalBase();
+      else selectCodexBase();
+    },
+    sendMessage: (input) => sendAppMessageBase(input),
+    stopTurn: (sessionId) =>
+      stopConversationForSession(
+        sessionId === undefined ? selectedSession : sessionId,
+      ),
+    setInteractionError: (error) => setInteractionError(error),
+    navigate: {
+      session: (threadId, options) =>
+        pluginNavigationRef.current?.session(threadId, options),
+      pane: (side, key) =>
+        pluginNavigationRef.current?.pane(side, key) ?? false,
+      view: (key, args) => pluginNavigationRef.current?.view(key, args),
+      settings: (id) => pluginNavigationRef.current?.settings(id),
+    },
+  };
+  useEffect(() => {
+    if (!pluginRegistry) return;
+    const actions = pluginAppActionsRef;
+    pluginRegistry.setBaseAppActions({
+      selectSession: (sessionId) => actions.current?.selectSession(sessionId),
+      createSession: (input) =>
+        actions.current?.createSession(input) ?? Promise.resolve(false),
+      selectHome: (homeId) => actions.current?.selectHome(homeId),
+      selectCenterView: (view) => actions.current?.selectCenterView(view),
+      sendMessage: (input) =>
+        actions.current?.sendMessage(input) ?? Promise.resolve(false),
+      stopTurn: (sessionId) =>
+        actions.current?.stopTurn(sessionId) ?? Promise.resolve(),
+      setInteractionError: (error) =>
+        actions.current?.setInteractionError(error),
+      navigate: {
+        session: (threadId, options) =>
+          actions.current?.navigate.session(threadId, options),
+        pane: (side, key) => actions.current?.navigate.pane(side, key) ?? false,
+        view: (key, args) => actions.current?.navigate.view(key, args),
+        settings: (id) => actions.current?.navigate.settings(id),
+      },
+    });
+    return () => pluginRegistry.setBaseAppActions(null);
+  }, [pluginRegistry]);
 
   useEffect(() => {
     if (!selectedSession || !isPageVisible || centerView !== "session") {
@@ -12566,6 +12850,19 @@ export default function CodexDeckApp() {
                 className="h-full min-h-0 overflow-auto"
               />
             )
+          ) : replacedSessionList && deckContext ? (
+            <PluginMount
+              key={selectedCodexHomeId + ":" + replacedSessionList.key}
+              piece={replacedSessionList.component}
+              props={{
+                context: deckContext,
+                active: !sidebarCollapsed,
+                close: () => {},
+              }}
+              isolation={replacedSessionList.isolation}
+              pluginId={replacedSessionList.pluginId}
+              className="h-full min-h-0 overflow-auto"
+            />
           ) : SessionListView ? (
             <Suspense fallback={<PanelLoading />}>
               <SessionListView
@@ -12804,70 +13101,21 @@ export default function CodexDeckApp() {
         >
           <div className="flex min-h-[34px] items-center gap-3">
             {centerView === "terminal" ? (
-              <>
-                <div className="min-w-0 flex-1 text-sm text-zinc-300">
-                  {selectedTerminalData?.cwd?.trim() ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopyProjectPath(selectedTerminalData.cwd)
-                      }
-                      className="max-w-full truncate text-left text-sm text-zinc-300 transition-colors hover:text-zinc-100"
-                      title={`Copy project path: ${selectedTerminalData.cwd}`}
-                      aria-label="Copy project path"
-                    >
-                      {selectedTerminalData.display || "Terminal"}
-                    </button>
-                  ) : (
-                    selectedTerminalData?.display || "Terminal"
-                  )}
-                </div>
-                <ThemeToggleButton
-                  resolvedTheme={resolvedTheme}
-                  onToggleTheme={handleToggleTheme}
-                />
-                <FullscreenToggleButton />
-              </>
+              <TerminalHeader
+                terminal={selectedTerminalData ?? null}
+                onCopyProjectPath={handleCopyProjectPath}
+                resolvedTheme={resolvedTheme}
+                onToggleTheme={handleToggleTheme}
+              />
             ) : centerView === "workflow" ? (
-              <>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm text-zinc-100">
-                    {selectedWorkflowSummary?.title || "Workflow"}
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
-                    {workflowRightPaneProjectPath ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleCopyProjectPath(workflowRightPaneProjectPath)
-                        }
-                        className="max-w-[18rem] truncate text-left transition-colors hover:text-zinc-300"
-                        title={`Copy project path: ${workflowRightPaneProjectPath}`}
-                        aria-label="Copy project path"
-                      >
-                        {selectedWorkflowSummary?.projectName ||
-                          getPathBaseName(workflowRightPaneProjectPath)}
-                      </button>
-                    ) : (
-                      <span>
-                        {selectedWorkflowSummary?.projectName ||
-                          "No workflow selected"}
-                      </span>
-                    )}
-                    {selectedWorkflowSummary ? (
-                      <span>{selectedWorkflowSummary.status}</span>
-                    ) : null}
-                    {workflowDaemonStatus?.state ? (
-                      <span>{`daemon ${workflowDaemonStatus.state}`}</span>
-                    ) : null}
-                  </div>
-                </div>
-                <ThemeToggleButton
-                  resolvedTheme={resolvedTheme}
-                  onToggleTheme={handleToggleTheme}
-                />
-                <FullscreenToggleButton />
-              </>
+              <WorkflowHeader
+                workflow={selectedWorkflowSummary}
+                projectPath={workflowRightPaneProjectPath}
+                daemonState={workflowDaemonStatus?.state ?? null}
+                onCopyProjectPath={handleCopyProjectPath}
+                resolvedTheme={resolvedTheme}
+                onToggleTheme={handleToggleTheme}
+              />
             ) : selectedSessionData ? (
               <SessionHeader
                 session={selectedSessionData}
@@ -12877,14 +13125,10 @@ export default function CodexDeckApp() {
                 onToggleConversationSearch={search.toggle}
               />
             ) : (
-              <>
-                <div className="flex-1" />
-                <ThemeToggleButton
-                  resolvedTheme={resolvedTheme}
-                  onToggleTheme={handleToggleTheme}
-                />
-                <FullscreenToggleButton />
-              </>
+              <EmptyHeader
+                resolvedTheme={resolvedTheme}
+                onToggleTheme={handleToggleTheme}
+              />
             )}
             {centerView === "terminal" && (
               <AiButton
@@ -12956,147 +13200,34 @@ export default function CodexDeckApp() {
         )}
 
         {showCollabModePicker && (
-          <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center">
-            <div className="w-full max-w-md rounded-xl border border-zinc-700 bg-zinc-900/95 shadow-2xl backdrop-blur">
-              <div className="border-b border-zinc-800 px-4 py-3">
-                <div className="text-sm font-semibold text-zinc-100">
-                  Collaboration Mode
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Choose the mode used for the next message.
-                </div>
-              </div>
-              <div className="max-h-72 space-y-2 overflow-y-auto p-4">
-                {modePickerOptions.map((option) => {
-                  const isSelected = selectedModeKey === option.mode;
-                  return (
-                    <button
-                      key={option.mode}
-                      type="button"
-                      onClick={() => handleSelectCollaborationMode(option.mode)}
-                      className={`flex w-full items-center justify-between rounded border px-3 py-2 text-left text-sm transition-colors ${
-                        isSelected
-                          ? "border-blue-500/50 bg-blue-500/20 text-blue-100"
-                          : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:bg-zinc-800/80"
-                      }`}
-                    >
-                      <span>{option.label}</span>
-                      {isSelected ? (
-                        <CircleDot className="h-4 w-4" />
-                      ) : (
-                        <Circle className="h-4 w-4 text-zinc-600" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex justify-end border-t border-zinc-800 px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => setShowCollabModePicker(false)}
-                  className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
+          <DeckComponent
+            name="dialog.collaboration-mode"
+            props={{
+              modePickerOptions,
+              selectedModeKey,
+              handleSelectCollaborationMode,
+              setShowCollabModePicker,
+            }}
+          />
         )}
 
         {showStatusModal && (
-          <div
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center"
-            onClick={(event) => {
-              if (event.target === event.currentTarget) {
-                setShowStatusModal(false);
-              }
+          <DeckComponent
+            name="dialog.session-status"
+            props={{
+              setShowStatusModal,
+              effectiveModelLabel,
+              effectiveReasoningEffort,
+              selectedModeLabel,
+              statusFastModeLabel,
+              statusProviderRows,
+              contextWindowText,
+              contextModelWindow,
+              statusTokenUsage,
+              activeComposerSessionData,
+              activeComposerSessionId,
             }}
-          >
-            <div className="w-full max-w-lg rounded-xl border border-zinc-700 bg-zinc-900/95 shadow-2xl backdrop-blur">
-              <div className="border-b border-zinc-800 px-4 py-3">
-                <div className="text-sm font-semibold text-zinc-100">
-                  Session Status
-                </div>
-              </div>
-              <div className="space-y-2 p-4 text-xs text-zinc-300">
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Model</span>
-                  <span className="text-right">
-                    {effectiveModelLabel || "Unavailable"}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Reasoning effort</span>
-                  <span className="text-right">
-                    {effectiveReasoningEffort || "Unavailable"}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Collaboration mode</span>
-                  <span className="text-right">{selectedModeLabel}</span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Service tier</span>
-                  <span className="text-right">{statusFastModeLabel}</span>
-                </div>
-                {statusProviderRows.map((row) => (
-                  <div key={row.label} className="flex justify-between gap-3">
-                    <span className="text-zinc-500">{row.label}</span>
-                    <span className="max-w-[70%] break-all text-right">
-                      {row.value}
-                    </span>
-                  </div>
-                ))}
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Context</span>
-                  <span className="text-right">{contextWindowText}</span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Model context window</span>
-                  <span className="text-right">
-                    {typeof contextModelWindow === "number"
-                      ? TOKEN_COUNT_FORMATTER.format(contextModelWindow)
-                      : "Unavailable"}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Token usage</span>
-                  <span className="text-right">
-                    {statusTokenUsage
-                      ? `${TOKEN_COUNT_FORMATTER.format(statusTokenUsage.totalTokens)} total (${TOKEN_COUNT_FORMATTER.format(statusTokenUsage.inputTokens)} input + ${TOKEN_COUNT_FORMATTER.format(statusTokenUsage.outputTokens)} output)`
-                      : "Unavailable"}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Project path</span>
-                  <span className="max-w-[70%] break-all text-right">
-                    {activeComposerSessionData?.project || "Unavailable"}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Thread ID</span>
-                  <span className="max-w-[70%] break-all text-right">
-                    {activeComposerSessionId || "Unavailable"}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-3">
-                  <span className="text-zinc-500">Session ID</span>
-                  <span className="max-w-[70%] break-all text-right">
-                    {activeComposerSessionId || "Unavailable"}
-                  </span>
-                </div>
-              </div>
-              <div className="flex justify-end border-t border-zinc-800 px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => setShowStatusModal(false)}
-                  className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
+          />
         )}
 
         {extensionDialog && (
@@ -13252,327 +13383,43 @@ export default function CodexDeckApp() {
         </Suspense>
 
         {showRenameModal && (
-          <div
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center"
-            onClick={(event) => {
-              if (event.target !== event.currentTarget || renamingSession) {
-                return;
-              }
-              setShowRenameModal(false);
+          <DeckComponent
+            name="dialog.rename-session"
+            props={{
+              renamingSession,
+              setShowRenameModal,
+              renameDraft,
+              setRenameDraft,
+              handleConfirmRename,
             }}
-          >
-            <div className="w-full max-w-md rounded-xl border border-zinc-700 bg-zinc-900/95 shadow-2xl backdrop-blur">
-              <div className="border-b border-zinc-800 px-4 py-3">
-                <div className="text-sm font-semibold text-zinc-100">
-                  Rename Thread
-                </div>
-              </div>
-              <div className="space-y-3 p-4">
-                <input
-                  value={renameDraft}
-                  onChange={(event) => {
-                    setRenameDraft(event.target.value);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" || renamingSession) {
-                      return;
-                    }
-                    event.preventDefault();
-                    void handleConfirmRename();
-                  }}
-                  disabled={renamingSession}
-                  autoFocus
-                  placeholder="Enter a new thread name"
-                  className="w-full rounded border border-zinc-700 bg-zinc-900/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none"
-                />
-              </div>
-              <div className="flex justify-end gap-2 border-t border-zinc-800 px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowRenameModal(false);
-                  }}
-                  disabled={renamingSession}
-                  className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleConfirmRename();
-                  }}
-                  disabled={renamingSession}
-                  className="h-8 rounded border border-blue-600/70 bg-blue-600/30 px-3 text-xs text-blue-100 transition-colors hover:bg-blue-600/40 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {renamingSession ? "Renaming..." : "Rename"}
-                </button>
-              </div>
-            </div>
-          </div>
+          />
         )}
 
         {showAgentPicker && (
-          <div
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center"
-            onClick={(event) => {
-              if (event.target === event.currentTarget) {
-                setShowAgentPicker(false);
-                setAgentPickerRootThreadId(null);
-                setSelectedAgentThreadId(null);
-              }
+          <DeckComponent
+            name="dialog.agents"
+            props={{
+              setShowAgentPicker,
+              setAgentPickerRootThreadId,
+              setSelectedAgentThreadId,
+              agentPickerRootThreadId,
+              loadingAgentThreads,
+              agentThreads,
+              agentThreadsError,
+              selectedAgentThreadId,
+              handleInspectAgentThread,
+              selectedAgentThread,
+              handleOpenAgentTranscript,
+              agentActionDraft,
+              setAgentActionDraft,
+              agentActionBusy,
+              handleAgentAction,
+              agentWaitConfig,
+              agentWaitTimeoutMs,
+              setAgentWaitTimeoutMs,
+              selectedAgentActivity,
             }}
-          >
-            <div className="w-full max-w-4xl rounded-xl border border-zinc-700 bg-zinc-900/95 shadow-2xl backdrop-blur">
-              <div className="border-b border-zinc-800 px-4 py-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-sm font-semibold text-zinc-100">
-                    Multi-agents
-                  </div>
-                  <Activity className="h-4 w-4 text-cyan-300" />
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Descendants of{" "}
-                  {agentPickerRootThreadId || "the selected thread"}.
-                </div>
-              </div>
-              <div className="grid max-h-[min(70vh,44rem)] min-h-0 gap-4 overflow-y-auto p-4 md:grid-cols-[minmax(0,1fr)_minmax(18rem,0.85fr)]">
-                <div className="min-w-0 space-y-2">
-                  {loadingAgentThreads ? (
-                    <div className="rounded border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-400">
-                      Loading agent threads...
-                    </div>
-                  ) : agentThreads.length === 0 ? (
-                    <div className="rounded border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-400">
-                      {agentThreadsError || "No agents available yet."}
-                    </div>
-                  ) : (
-                    agentThreads.map((thread) => {
-                      const label =
-                        thread.name?.trim() ||
-                        thread.agentNickname?.trim() ||
-                        thread.preview.trim() ||
-                        thread.threadId;
-                      const subtitleParts = [
-                        thread.agentRole?.trim() || null,
-                        thread.agentNickname?.trim() || null,
-                        formatThreadStatus(thread.status),
-                        thread.canAcceptDirectInput === false
-                          ? "parent-controlled"
-                          : null,
-                      ].filter((value): value is string => !!value);
-                      const isCurrent =
-                        selectedAgentThreadId === thread.threadId;
-
-                      return (
-                        <button
-                          key={thread.threadId}
-                          type="button"
-                          onClick={() => handleInspectAgentThread(thread)}
-                          className={`w-full rounded border px-3 py-2 text-left transition-colors ${
-                            isCurrent
-                              ? "border-blue-500/50 bg-blue-500/20 text-blue-100"
-                              : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:bg-zinc-800/80"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="min-w-0 truncate text-sm">
-                              {label}
-                            </span>
-                            {isCurrent ? (
-                              <CircleDot className="h-4 w-4 shrink-0" />
-                            ) : (
-                              <Circle className="h-4 w-4 shrink-0 text-zinc-600" />
-                            )}
-                          </div>
-                          <div className="mt-1 text-[11px] text-zinc-400">
-                            {subtitleParts.join(" | ")}
-                          </div>
-                          <div className="mt-1 break-all text-[11px] text-zinc-500">
-                            {thread.agentPath || thread.threadId}
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-
-                <div className="min-w-0 rounded border border-zinc-800 bg-zinc-950/45 p-3">
-                  {!selectedAgentThread ? (
-                    <div className="flex min-h-48 items-center justify-center text-center text-xs text-zinc-500">
-                      Select an agent to inspect activity or send a
-                      parent-mediated action.
-                    </div>
-                  ) : (
-                    <>
-                      <div className="border-b border-zinc-800 pb-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-medium text-zinc-100">
-                              {selectedAgentThread.name?.trim() ||
-                                selectedAgentThread.agentNickname?.trim() ||
-                                "Sub-agent"}
-                            </div>
-                            <div className="mt-1 break-all font-mono text-[11px] text-cyan-300">
-                              {selectedAgentThread.agentPath ||
-                                selectedAgentThread.threadId}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <span className="text-[11px] text-zinc-400">
-                              {formatThreadStatus(selectedAgentThread.status)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenAgentTranscript(selectedAgentThread)
-                              }
-                              className="inline-flex h-7 items-center gap-1 rounded border border-cyan-700/60 bg-cyan-700/20 px-2 text-[11px] text-cyan-100 transition-colors hover:bg-cyan-700/30"
-                              title="Open the sub-agent transcript"
-                            >
-                              <ExternalLink
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5"
-                              />
-                              Open transcript
-                            </button>
-                          </div>
-                        </div>
-                        <div className="mt-2 text-[11px] text-zinc-500">
-                          Parent:{" "}
-                          {selectedAgentThread.parentThreadId || "unknown"}
-                        </div>
-                        {selectedAgentThread.canAcceptDirectInput === false && (
-                          <div className="mt-2 text-[11px] text-amber-300">
-                            Parent-controlled. Direct input is disabled.
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="mt-3 space-y-2">
-                        <textarea
-                          value={agentActionDraft}
-                          onChange={(event) =>
-                            setAgentActionDraft(event.target.value)
-                          }
-                          rows={3}
-                          placeholder="Message or follow-up task for this agent"
-                          className="w-full resize-y rounded border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 outline-none placeholder:text-zinc-500 focus:border-cyan-500/70"
-                        />
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            disabled={agentActionBusy !== null}
-                            onClick={() =>
-                              void handleAgentAction("send_message")
-                            }
-                            className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-cyan-700/60 bg-cyan-700/25 px-2 text-xs text-cyan-100 hover:bg-cyan-700/35 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            <Send className="h-3.5 w-3.5" />
-                            Send message
-                          </button>
-                          <button
-                            type="button"
-                            disabled={agentActionBusy !== null}
-                            onClick={() =>
-                              void handleAgentAction("followup_task")
-                            }
-                            className="inline-flex h-8 items-center justify-center gap-1.5 rounded border border-blue-700/60 bg-blue-700/25 px-2 text-xs text-blue-100 hover:bg-blue-700/35 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            <Send className="h-3.5 w-3.5" />
-                            Follow up
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Clock3 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                          <input
-                            type="number"
-                            min={agentWaitConfig.minTimeoutMs}
-                            max={agentWaitConfig.maxTimeoutMs}
-                            step={1000}
-                            value={agentWaitTimeoutMs}
-                            onChange={(event) =>
-                              setAgentWaitTimeoutMs(event.target.value)
-                            }
-                            aria-label="Wait timeout in milliseconds"
-                            className="h-8 min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-100 outline-none focus:border-cyan-500/70"
-                          />
-                          <button
-                            type="button"
-                            disabled={agentActionBusy !== null}
-                            onClick={() => void handleAgentAction("wait")}
-                            className="inline-flex h-8 items-center gap-1.5 rounded border border-zinc-700 bg-zinc-800 px-2.5 text-xs text-zinc-200 hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            <Clock3 className="h-3.5 w-3.5" />
-                            Wait
-                          </button>
-                          <button
-                            type="button"
-                            disabled={agentActionBusy !== null}
-                            onClick={() =>
-                              void handleAgentAction("interrupt_agent")
-                            }
-                            className="inline-flex h-8 items-center gap-1.5 rounded border border-amber-700/60 bg-amber-700/20 px-2.5 text-xs text-amber-100 hover:bg-amber-700/30 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            <OctagonX className="h-3.5 w-3.5" />
-                            Interrupt
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="mt-4">
-                        <div className="mb-2 text-[11px] font-medium uppercase tracking-[0.12em] text-zinc-500">
-                          Recent activity
-                        </div>
-                        {selectedAgentActivity.length === 0 ? (
-                          <div className="text-xs text-zinc-600">
-                            No live activity received yet.
-                          </div>
-                        ) : (
-                          <div className="max-h-36 space-y-1.5 overflow-y-auto">
-                            {[...selectedAgentActivity]
-                              .reverse()
-                              .map((entry) => (
-                                <div
-                                  key={entry.id}
-                                  className="text-[11px] text-zinc-400"
-                                >
-                                  <span
-                                    className={
-                                      entry.tone === "warning"
-                                        ? "text-amber-300"
-                                        : entry.tone === "success"
-                                          ? "text-emerald-300"
-                                          : "text-cyan-300"
-                                    }
-                                  >
-                                    {entry.label}
-                                  </span>
-                                  {entry.detail ? ` · ${entry.detail}` : ""}
-                                </div>
-                              ))}
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-              <div className="flex justify-end border-t border-zinc-800 px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAgentPicker(false);
-                    setAgentPickerRootThreadId(null);
-                    setSelectedAgentThreadId(null);
-                  }}
-                  className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
+          />
         )}
 
         {deleteSessionTargetId && (
@@ -13612,110 +13459,32 @@ export default function CodexDeckApp() {
         )}
 
         {deleteWorkflowTargetId && (
-          <CenteredConfirmDialog
-            tone="danger"
-            title="Delete this workflow?"
-            message="This will delete the workflow file, remove mirrored registry and session-index entries, and clean up related codex-deck task worktrees and branches when they belong to this workflow. You can also delete the bound session, scheduler session, and task sessions in the same action."
-          >
-            <p className="mt-2 break-all text-[11px] text-zinc-500">
-              {deleteWorkflowTargetData?.title ?? deleteWorkflowTargetId}
-            </p>
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeleteWorkflowTargetId(null)}
-                disabled={deletingWorkflow || workflowActionBusy}
-                className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleConfirmDeleteWorkflow();
-                }}
-                disabled={deletingWorkflow || workflowActionBusy}
-                className="h-8 rounded border border-red-600/70 bg-red-700/25 px-3 text-xs text-red-100 transition-colors hover:bg-red-700/35 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {workflowDeleteMode === "workflow"
-                  ? "Deleting..."
-                  : "Delete workflow only"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleConfirmDeleteWorkflow({ deleteSessions: true });
-                }}
-                disabled={deletingWorkflow || workflowActionBusy}
-                className="h-8 rounded border border-red-600/70 bg-red-700/25 px-3 text-xs text-red-100 transition-colors hover:bg-red-700/35 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {workflowDeleteMode === "workflow-and-sessions"
-                  ? "Deleting..."
-                  : "Delete workflow + sessions"}
-              </button>
-            </div>
-          </CenteredConfirmDialog>
+          <DeckComponent
+            name="dialog.delete-workflow"
+            props={{
+              deleteWorkflowTargetData,
+              deleteWorkflowTargetId,
+              setDeleteWorkflowTargetId,
+              deletingWorkflow,
+              workflowActionBusy,
+              handleConfirmDeleteWorkflow,
+              workflowDeleteMode,
+            }}
+          />
         )}
 
         {deleteTerminalTargetId && (
-          <CenteredConfirmDialog
-            tone="danger"
-            title="Terminate this terminal?"
-            message={
-              deleteTerminalTargetData?.boundSessionId?.trim()
-                ? "This will terminate the terminal process and remove it from the shared terminal list. You can also delete its bound session in the same action."
-                : "This will terminate the terminal process and remove it from the shared terminal list."
-            }
-          >
-            <p className="mt-2 break-all text-[11px] text-zinc-500">
-              {deleteTerminalTargetData?.cwd ?? deleteTerminalTargetId}
-            </p>
-            {deleteTerminalTargetData?.boundSessionId?.trim() ? (
-              <p className="mt-2 break-all text-[11px] text-zinc-500">
-                Bound session: {deleteTerminalTargetData.boundSessionId.trim()}
-              </p>
-            ) : null}
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeleteTerminalTargetId(null)}
-                disabled={deletingTerminal}
-                className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleConfirmDeleteTerminal();
-                }}
-                disabled={deletingTerminal}
-                className="h-8 rounded border border-red-600/70 bg-red-700/25 px-3 text-xs text-red-100 transition-colors hover:bg-red-700/35 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {terminalDeleteMode === "terminal"
-                  ? "Terminating..."
-                  : deleteTerminalTargetData?.boundSessionId?.trim()
-                    ? "Terminate only"
-                    : "Terminate"}
-              </button>
-              {deleteTerminalTargetData?.boundSessionId?.trim() ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleConfirmDeleteTerminal({
-                      deleteBoundSession: true,
-                    });
-                  }}
-                  disabled={deletingTerminal}
-                  className="h-8 rounded border border-red-600/70 bg-red-700/25 px-3 text-xs text-red-100 transition-colors hover:bg-red-700/35 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {terminalDeleteMode === "terminal-and-session"
-                    ? "Terminating..."
-                    : "Terminate + delete bound session"}
-                </button>
-              ) : null}
-            </div>
-          </CenteredConfirmDialog>
+          <DeckComponent
+            name="dialog.delete-terminal"
+            props={{
+              deleteTerminalTargetData,
+              deleteTerminalTargetId,
+              setDeleteTerminalTargetId,
+              deletingTerminal,
+              handleConfirmDeleteTerminal,
+              terminalDeleteMode,
+            }}
+          />
         )}
 
         {showFixDanglingConfirm && fixDanglingTargetSessionId && (
@@ -13755,34 +13524,14 @@ export default function CodexDeckApp() {
         )}
 
         {showWorkflowDangerConfirm && (
-          <CenteredConfirmDialog
-            tone="danger"
-            title={showWorkflowDangerConfirm.title}
-            message={showWorkflowDangerConfirm.message}
-          >
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowWorkflowDangerConfirm(null)}
-                disabled={workflowActionBusy}
-                className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const confirm = showWorkflowDangerConfirm;
-                  setShowWorkflowDangerConfirm(null);
-                  confirm?.onConfirm();
-                }}
-                disabled={workflowActionBusy}
-                className="h-8 rounded border border-red-600/70 bg-red-700/25 px-3 text-xs text-red-100 transition-colors hover:bg-red-700/35 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {workflowActionBusy ? "Working..." : "Proceed"}
-              </button>
-            </div>
-          </CenteredConfirmDialog>
+          <DeckComponent
+            name="dialog.workflow-confirm"
+            props={{
+              showWorkflowDangerConfirm,
+              setShowWorkflowDangerConfirm,
+              workflowActionBusy,
+            }}
+          />
         )}
 
         {diffSkillInstallProject && (
@@ -13804,400 +13553,64 @@ export default function CodexDeckApp() {
           )}
 
         {workflowSkillInstallPrompt && (
-          <div
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center"
-            onClick={(event) => {
-              if (event.target !== event.currentTarget) {
-                return;
-              }
-              resolveWorkflowSkillInstallPrompt("cancel");
+          <DeckComponent
+            name="dialog.workflow-skill"
+            props={{
+              resolveWorkflowSkillInstallPrompt,
+              workflowSkillInstallPrompt,
             }}
-          >
-            <div className="w-full max-w-md rounded-xl border border-zinc-700 bg-zinc-900/95 shadow-2xl backdrop-blur">
-              <div className="border-b border-zinc-800 px-4 py-3">
-                <div className="text-sm font-semibold text-zinc-100">
-                  Install codex-deck-flow skill?
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  This workflow needs the `codex-deck-flow` skill before
-                  creating and binding its first chat session.
-                </div>
-              </div>
-              <div className="space-y-3 p-4">
-                <label className="space-y-1 text-xs text-zinc-400">
-                  <span>Project Path</span>
-                  <textarea
-                    value={workflowSkillInstallPrompt.projectRoot}
-                    readOnly
-                    rows={1}
-                    wrap="off"
-                    className="w-full resize-none overflow-x-auto overflow-y-hidden rounded border border-dashed border-zinc-800/70 bg-zinc-950/40 px-3 py-1.5 text-xs text-zinc-400 focus:outline-none font-mono cursor-default caret-transparent"
-                  />
-                </label>
-                <div className="text-xs leading-relaxed text-zinc-300">
-                  Choose where to install the skill before sending the workflow
-                  bootstrap message.
-                </div>
-              </div>
-              <div className="flex flex-wrap justify-end gap-2 border-t border-zinc-800 px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => resolveWorkflowSkillInstallPrompt("cancel")}
-                  className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80"
-                >
-                  Cancel init
-                </button>
-                <button
-                  type="button"
-                  onClick={() => resolveWorkflowSkillInstallPrompt("global")}
-                  className="h-8 rounded border border-amber-600/70 bg-amber-600/15 px-3 text-xs text-amber-100 transition-colors hover:bg-amber-600/25"
-                >
-                  Install globally
-                </button>
-                <button
-                  type="button"
-                  onClick={() => resolveWorkflowSkillInstallPrompt("local")}
-                  className="h-8 rounded border border-cyan-600/70 bg-cyan-600/20 px-3 text-xs text-cyan-100 transition-colors hover:bg-cyan-600/30"
-                >
-                  Install locally
-                </button>
-              </div>
-            </div>
-          </div>
+          />
         )}
 
         {terminalSkillInstallPrompt && (
-          <div
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center"
-            onClick={(event) => {
-              if (event.target !== event.currentTarget) {
-                return;
-              }
-              resolveTerminalSkillInstallPrompt("cancel");
+          <DeckComponent
+            name="dialog.terminal-skill"
+            props={{
+              resolveTerminalSkillInstallPrompt,
+              terminalSkillInstallPrompt,
             }}
-          >
-            <div className="w-full max-w-md rounded-xl border border-zinc-700 bg-zinc-900/95 shadow-2xl backdrop-blur">
-              <div className="border-b border-zinc-800 px-4 py-3">
-                <div className="text-sm font-semibold text-zinc-100">
-                  Install codex-deck-terminal skill?
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Terminal chat init needs the `codex-deck-terminal` skill
-                  before sending the first bound-session message.
-                </div>
-              </div>
-              <div className="space-y-3 p-4">
-                <label className="space-y-1 text-xs text-zinc-400">
-                  <span>Project Path</span>
-                  <textarea
-                    value={terminalSkillInstallPrompt.projectRoot}
-                    readOnly
-                    rows={1}
-                    wrap="off"
-                    className="w-full resize-none overflow-x-auto overflow-y-hidden rounded border border-dashed border-zinc-800/70 bg-zinc-950/40 px-3 py-1.5 text-xs text-zinc-400 focus:outline-none font-mono cursor-default caret-transparent"
-                  />
-                </label>
-                <div className="text-xs leading-relaxed text-zinc-300">
-                  Choose where to install the skill before sending the terminal
-                  bootstrap message.
-                </div>
-              </div>
-              <div className="flex flex-wrap justify-end gap-2 border-t border-zinc-800 px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => resolveTerminalSkillInstallPrompt("cancel")}
-                  className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80"
-                >
-                  Cancel init
-                </button>
-                <button
-                  type="button"
-                  onClick={() => resolveTerminalSkillInstallPrompt("global")}
-                  className="h-8 rounded border border-amber-600/70 bg-amber-600/15 px-3 text-xs text-amber-100 transition-colors hover:bg-amber-600/25"
-                >
-                  Install globally
-                </button>
-                <button
-                  type="button"
-                  onClick={() => resolveTerminalSkillInstallPrompt("local")}
-                  className="h-8 rounded border border-cyan-600/70 bg-cyan-600/20 px-3 text-xs text-cyan-100 transition-colors hover:bg-cyan-600/30"
-                >
-                  Install locally
-                </button>
-              </div>
-            </div>
-          </div>
+          />
         )}
 
         {showWorkflowCreateModal && (
-          <div
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-4 sm:items-center"
-            onClick={(event) => {
-              if (
-                event.target !== event.currentTarget ||
-                workflowActionBusy ||
-                isWorkflowCreateImportedDraftReview
-              ) {
-                return;
-              }
-              closeWorkflowCreateModal({ resetFields: true });
+          <DeckComponent
+            name="dialog.new-workflow"
+            props={{
+              workflowActionBusy,
+              isWorkflowCreateImportedDraftReview,
+              closeWorkflowCreateModal,
+              setWorkflowCreateMode,
+              workflowCreateMode,
+              isWorkflowCreateChatWaiting,
+              workflowCreateWaitingDotCount,
+              workflowCreateChatInput,
+              setWorkflowCreateChatInput,
+              handleAbortWorkflowCreateChat,
+              handleSendWorkflowCreateChatMessage,
+              workflowCreateChatPreviewMessage,
+              workflowCreateChatSessionId,
+              workflowCreateChatPendingTurnId,
+              handleFilePathLinkClick,
+              workflowCreateImportedDraft,
+              workflowCreateTitle,
+              setWorkflowCreateTitle,
+              workflowCreateRequest,
+              setWorkflowCreateRequest,
+              workflowCreateId,
+              setWorkflowCreateId,
+              workflowCreateTargetBranch,
+              setWorkflowCreateTargetBranch,
+              workflowCreateTaskCount,
+              setWorkflowCreateTaskCount,
+              workflowCreateMaxParallel,
+              setWorkflowCreateMaxParallel,
+              workflowCreateTasksJson,
+              setWorkflowCreateTasksJson,
+              workflowCreateSequential,
+              setWorkflowCreateSequential,
+              handleCreateWorkflow,
             }}
-          >
-            <div className="flex h-[min(40rem,calc(100vh-2rem))] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900/95 shadow-2xl backdrop-blur">
-              <div className="border-b border-zinc-800 px-4 py-3">
-                <div className="text-sm font-semibold text-zinc-100">
-                  New Workflow
-                </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Create a codex-deck-flow workflow in the current repository.
-                </div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setWorkflowCreateMode("chat")}
-                    disabled={workflowActionBusy}
-                    className={`rounded border px-3 py-1.5 text-xs transition-colors ${
-                      workflowCreateMode === "chat"
-                        ? "border-cyan-500/70 bg-cyan-600/20 text-cyan-100"
-                        : "border-zinc-700 bg-zinc-900/70 text-zinc-300 hover:bg-zinc-800/80"
-                    } disabled:cursor-not-allowed disabled:opacity-50`}
-                  >
-                    Chat to create workflow
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWorkflowCreateMode("manual")}
-                    disabled={workflowActionBusy}
-                    className={`rounded border px-3 py-1.5 text-xs transition-colors ${
-                      workflowCreateMode === "manual"
-                        ? "border-cyan-500/70 bg-cyan-600/20 text-cyan-100"
-                        : "border-zinc-700 bg-zinc-900/70 text-zinc-300 hover:bg-zinc-800/80"
-                    } disabled:cursor-not-allowed disabled:opacity-50`}
-                  >
-                    Manually create workflow
-                  </button>
-                </div>
-              </div>
-              {workflowCreateMode === "chat" ? (
-                <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-                  <div className="rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-2 text-xs leading-relaxed text-zinc-300">
-                    Chat with codex-deck-flow to draft a workflow.
-                  </div>
-                  <label className="space-y-1 text-xs text-zinc-400">
-                    <span>Message</span>
-                    {isWorkflowCreateChatWaiting ? (
-                      <div
-                        aria-live="polite"
-                        className="flex h-28 w-full items-start rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-100"
-                      >
-                        <div className="workflow-create-waiting-content flex items-center gap-2.5 pt-0.5">
-                          <span className="thinking-dot shrink-0" />
-                          <span className="text-zinc-200">
-                            {`Waiting for codex-deck-flow reply and creating workflow${".".repeat(workflowCreateWaitingDotCount)}`}
-                          </span>
-                        </div>
-                      </div>
-                    ) : (
-                      <textarea
-                        value={workflowCreateChatInput}
-                        onChange={(event) =>
-                          setWorkflowCreateChatInput(event.target.value)
-                        }
-                        rows={4}
-                        className="h-28 w-full resize-none overflow-y-auto rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none"
-                        placeholder="Describe the workflow you want codex-deck-flow to create"
-                      />
-                    )}
-                  </label>
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (workflowActionBusy) {
-                          void handleAbortWorkflowCreateChat();
-                          return;
-                        }
-                        closeWorkflowCreateModal({ resetFields: true });
-                      }}
-                      className={`h-8 rounded border px-3 text-xs transition-colors ${
-                        workflowActionBusy
-                          ? "border-red-600/70 bg-red-700/25 text-red-100 hover:bg-red-700/35"
-                          : "border-zinc-700 bg-zinc-800/80 text-zinc-200 hover:bg-zinc-700/80"
-                      }`}
-                    >
-                      {workflowActionBusy ? "Abort" : "Cancel"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void handleSendWorkflowCreateChatMessage();
-                      }}
-                      disabled={
-                        workflowActionBusy || !workflowCreateChatInput.trim()
-                      }
-                      className="h-8 rounded border border-cyan-600/70 bg-cyan-600/20 px-3 text-xs text-cyan-100 transition-colors hover:bg-cyan-600/30 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {workflowActionBusy && workflowCreateMode === "chat"
-                        ? "Sending..."
-                        : "Send"}
-                    </button>
-                  </div>
-                  <LatestSessionMessageBox
-                    message={workflowCreateChatPreviewMessage}
-                    sessionId={workflowCreateChatSessionId}
-                    emptyText={
-                      workflowCreateChatPendingTurnId
-                        ? "Waiting for codex-deck-flow reply..."
-                        : workflowCreateChatSessionId
-                          ? "No assistant reply matched the current workflow-creation turn yet."
-                          : "No session messages yet."
-                    }
-                    onFilePathLinkClick={handleFilePathLinkClick}
-                  />
-                </div>
-              ) : (
-                <div className="flex min-h-0 flex-1 flex-col">
-                  <div className="min-h-0 flex-1 overflow-y-auto p-4">
-                    <div className="grid gap-3 md:grid-cols-2">
-                      {workflowCreateImportedDraft ? (
-                        <div className="rounded-lg border border-cyan-700/40 bg-cyan-950/20 px-3 py-2 text-xs leading-relaxed text-cyan-100 md:col-span-2">
-                          This workflow draft already exists at{" "}
-                          {workflowCreateImportedDraft.workflowPath}. The fields
-                          below are read-only for review. Create Workflow will
-                          bind the chat session and approve the existing draft
-                          instead of creating another workflow file.
-                        </div>
-                      ) : null}
-                      <label className="space-y-1 text-xs text-zinc-400 md:col-span-2">
-                        <span>Title</span>
-                        <input
-                          value={workflowCreateTitle}
-                          onChange={(event) =>
-                            setWorkflowCreateTitle(event.target.value)
-                          }
-                          disabled={!!workflowCreateImportedDraft}
-                          className="w-full rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                          placeholder="Workflow title"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs text-zinc-400 md:col-span-2">
-                        <span>Request</span>
-                        <textarea
-                          value={workflowCreateRequest}
-                          onChange={(event) =>
-                            setWorkflowCreateRequest(event.target.value)
-                          }
-                          rows={5}
-                          disabled={!!workflowCreateImportedDraft}
-                          className="h-40 w-full resize-none overflow-y-auto rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                          placeholder="Describe the workflow goal"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs text-zinc-400">
-                        <span>Workflow ID</span>
-                        <input
-                          value={workflowCreateId}
-                          onChange={(event) =>
-                            setWorkflowCreateId(event.target.value)
-                          }
-                          disabled={!!workflowCreateImportedDraft}
-                          className="w-full rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                          placeholder="Optional"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs text-zinc-400">
-                        <span>Target branch</span>
-                        <input
-                          value={workflowCreateTargetBranch}
-                          onChange={(event) =>
-                            setWorkflowCreateTargetBranch(event.target.value)
-                          }
-                          disabled={!!workflowCreateImportedDraft}
-                          className="w-full rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                          placeholder="Optional; current branch by default"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs text-zinc-400">
-                        <span>Task count</span>
-                        <input
-                          value={workflowCreateTaskCount}
-                          onChange={(event) =>
-                            setWorkflowCreateTaskCount(event.target.value)
-                          }
-                          disabled={!!workflowCreateImportedDraft}
-                          className="w-full rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                          placeholder="1"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs text-zinc-400">
-                        <span>Max parallel</span>
-                        <input
-                          value={workflowCreateMaxParallel}
-                          onChange={(event) =>
-                            setWorkflowCreateMaxParallel(event.target.value)
-                          }
-                          disabled={!!workflowCreateImportedDraft}
-                          className="w-full rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                          placeholder="1"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs text-zinc-400 md:col-span-2">
-                        <span>Authored tasks JSON</span>
-                        <textarea
-                          value={workflowCreateTasksJson}
-                          onChange={(event) =>
-                            setWorkflowCreateTasksJson(event.target.value)
-                          }
-                          rows={8}
-                          disabled={!!workflowCreateImportedDraft}
-                          className="h-52 w-full resize-none overflow-y-auto rounded border border-zinc-700 bg-zinc-950/70 px-3 py-2 font-mono text-xs text-zinc-100 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                          placeholder="Optional JSON array of tasks"
-                        />
-                      </label>
-                      <label className="inline-flex items-center gap-2 text-xs text-zinc-300 md:col-span-2">
-                        <input
-                          type="checkbox"
-                          checked={workflowCreateSequential}
-                          onChange={(event) =>
-                            setWorkflowCreateSequential(event.target.checked)
-                          }
-                          disabled={!!workflowCreateImportedDraft}
-                          className="h-4 w-4 rounded border-zinc-700 bg-zinc-950 disabled:cursor-not-allowed disabled:opacity-60"
-                        />
-                        Create default tasks as a sequential dependency chain
-                      </label>
-                    </div>
-                  </div>
-                  <div className="flex justify-end gap-2 border-t border-zinc-800 px-4 py-3">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        closeWorkflowCreateModal({ resetFields: true })
-                      }
-                      disabled={workflowActionBusy}
-                      className={`h-8 rounded border px-3 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                        workflowCreateImportedDraft
-                          ? "border-red-600/70 bg-red-700/25 text-red-100 hover:bg-red-700/35"
-                          : "border-zinc-700 bg-zinc-800/80 text-zinc-200 hover:bg-zinc-700/80"
-                      }`}
-                    >
-                      {workflowCreateImportedDraft ? "Abort" : "Cancel"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void handleCreateWorkflow();
-                      }}
-                      disabled={workflowActionBusy}
-                      className="h-8 rounded border border-cyan-600/70 bg-cyan-600/20 px-3 text-xs text-cyan-100 transition-colors hover:bg-cyan-600/30 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {workflowActionBusy ? "Creating..." : "Create workflow"}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+          />
         )}
 
         <div className="flex-1 overflow-hidden">
@@ -14628,16 +14041,7 @@ export default function CodexDeckApp() {
               })}
             </div>
           ) : (
-            <div className="flex h-full items-center justify-center text-zinc-600">
-              <div className="text-center">
-                <div className="text-base mb-2 text-zinc-500">
-                  Select a session
-                </div>
-                <div className="text-sm text-zinc-600">
-                  Choose a session from the list to view the conversation
-                </div>
-              </div>
-            </div>
+            <EmptyConversation />
           )}
         </div>
         {deckContext && (

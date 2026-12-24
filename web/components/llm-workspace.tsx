@@ -1,4 +1,11 @@
 import {
+  MessageComposer,
+  SessionHeader,
+  SessionSearchBar,
+  SessionView,
+  ConversationCanvas,
+} from "../shell-parts";
+import {
   useEffect,
   useMemo,
   useRef,
@@ -22,18 +29,13 @@ import { requestJson } from "../transport";
 import { createWakeablePollingSubscription } from "../transport/shared";
 import { useEventSource } from "../hooks/use-event-source";
 import { usePageVisibility } from "../hooks/use-page-visibility";
-import SessionView, {
+import {
   type SessionSearchStatus,
   type SessionViewHandle,
 } from "./session-view";
-import {
-  SessionHeader,
-  SessionSearchBar,
-  type SessionHeaderProps,
-} from "./session-header";
-import ConversationCanvas from "./conversation-canvas";
+import { type SessionHeaderProps } from "./session-header";
 import { readDraft, useDraftKey } from "../../builtin-plugins/drafts/drafts";
-import MessageComposer, {
+import {
   composerShellClass,
   type MessageComposerSubmitPayload,
 } from "./message-composer";

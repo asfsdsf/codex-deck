@@ -1,4 +1,14 @@
 import {
+  MessageComposer,
+  SessionHeader,
+  SessionSearchBar,
+  SessionView,
+  NewSessionPopover,
+  ConversationCanvas,
+  FullscreenToggleButton,
+  ThemeToggleButton,
+} from "../../web/shell-parts";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -17,20 +27,12 @@ import type {
 import LeftPane from "../left-pane/left-pane";
 import SessionList, { type SessionListItem } from "../sessions/session-list";
 import type { SessionStatusOrigin } from "../sessions/types";
-import { NewSessionPopover } from "../sessions/new-session-popover";
-import SessionView, {
+import {
   type SessionSearchStatus,
   type SessionViewHandle,
 } from "../../web/components/session-view";
+import { type SessionHeaderProps } from "../../web/components/session-header";
 import {
-  FullscreenToggleButton,
-  SessionHeader,
-  SessionSearchBar,
-  ThemeToggleButton,
-  type SessionHeaderProps,
-} from "../../web/components/session-header";
-import ConversationCanvas from "../../web/components/conversation-canvas";
-import MessageComposer, {
   composerShellClass,
   type MessageComposerSubmitPayload,
 } from "../../web/components/message-composer";

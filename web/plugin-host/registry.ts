@@ -7,11 +7,15 @@
  *
  * Contributions live in per-kind stores readable with useSyncExternalStore.
  */
+import { SHELL_PART_PLUGINS } from "../../builtin-plugins/shell-parts";
 import type {
   ClientContext,
   ClientModule,
+  DeckAppActions,
+  DeckAppState,
   DeckConnection,
   DeckContext,
+  DeckTransportMeta,
   PaneSide,
   PluginHomeKind,
   PluginInfo,
@@ -19,6 +23,14 @@ import type {
   PluginSnapshot,
   PluginSource,
 } from "../../plugin-sdk";
+import type { WebTransport } from "../transport/types";
+import {
+  applyAppStateTransforms,
+  composeAppActions,
+  composeTransport,
+  defaultAppState,
+  noopAppActions,
+} from "./composition-runtime";
 import type {
   PluginEventsResponse,
   PluginListResponse,
@@ -81,6 +93,7 @@ export interface PluginReconcileSnapshot {
   plugins: PluginSnapshot[];
   cursor?: string;
   sessionUi?: PluginListResponse["sessionUi"];
+  composition?: PluginListResponse["composition"];
 }
 
 export type PluginClientStatus = "loading" | "active" | "error";
@@ -138,6 +151,11 @@ export interface PluginClientRegistryOptions {
   /** Initial app context (theme, mobile, ...). */
   context?: Partial<DeckContext>;
   applyTimeoutMs?: number;
+  /**
+   * Run only the built-ins, as shipped, in this page (`?safeMode=1`): the way
+   * back in when a plugin or patch broke the app's own interface.
+   */
+  safeMode?: boolean;
   /** Delay before an event-triggered snapshot refetch. */
   refreshDelayMs?: number;
 }
@@ -194,6 +212,8 @@ export class PluginClientRegistry {
   readonly sessionUi = new SessionUiStore();
   readonly toasts = new ToastStore();
   readonly context: ValueStore<DeckContext>;
+  readonly baseAppState: ValueStore<DeckAppState>;
+  readonly appState: Readable<DeckAppState>;
   readonly loader: PluginModuleLoader;
   readonly hub: PluginEventHub | null;
   /** Client module instances and their state, in apply order. */
@@ -207,6 +227,7 @@ export class PluginClientRegistry {
 
   private readonly api: PluginRegistryApi;
   private readonly apiForHome?: PluginClientRegistryOptions["apiForHome"];
+  readonly safeMode: boolean;
   private readonly applyTimeoutMs: number;
   private readonly refreshDelayMs: number;
   private readonly stateStorage: StateStorage | null | undefined;
@@ -215,6 +236,7 @@ export class PluginClientRegistry {
   private builtins: BuiltinClientModules = {};
   private lastSnapshot: PluginReconcileSnapshot | null = null;
   private navigatorValue: Partial<DeckNavigator> | null = null;
+  private baseAppActionsValue: Partial<DeckAppActions> | null = null;
   private seq = 0;
   private pending: {
     snapshot: PluginReconcileSnapshot;
@@ -230,6 +252,7 @@ export class PluginClientRegistry {
     this.homeId = options.homeId;
     this.api = options.api;
     this.apiForHome = options.apiForHome;
+    this.safeMode = options.safeMode === true;
     this.applyTimeoutMs = options.applyTimeoutMs ?? DEFAULT_APPLY_TIMEOUT_MS;
     this.refreshDelayMs = options.refreshDelayMs ?? REFRESH_DELAY_MS;
     this.stateStorage = options.stateStorage;
@@ -250,6 +273,16 @@ export class PluginClientRegistry {
       connection: options.connection ?? "local",
       ...options.context,
     });
+    this.baseAppState = new ValueStore<DeckAppState>(
+      defaultAppState(options.homeId, options.connection ?? "local"),
+    );
+    this.appState = derived(
+      [this.baseAppState, this.stores.sortedAppControllers],
+      (state, controllers) =>
+        applyAppStateTransforms(state, controllers, (entry, error, where) =>
+          this.reportPluginError(entry.pluginId, error, where),
+        ),
+    );
     this.hub = options.subscribeEvents
       ? new PluginEventHub({
           subscribe: options.subscribeEvents,
@@ -261,7 +294,7 @@ export class PluginClientRegistry {
     this.listenToHostEvents();
 
     this.sessionToggles = derived(
-      [this.stores.toggles, this.sessionUi],
+      [this.stores.patchedToggles, this.sessionUi],
       (toggles, ui) =>
         toggles.map((entry) => {
           const state = ui[entry.pluginId];
@@ -276,13 +309,15 @@ export class PluginClientRegistry {
           };
         }),
     );
-    this.sessionTips = derived([this.stores.tips, this.sessionUi], (tips, ui) =>
-      tips.map((entry) => ({
-        ...entry,
-        statuses: ui[entry.pluginId]?.statuses ?? {},
-        runAction: (threadId: string, actionId: string) =>
-          this.runStatusAction(entry.pluginId, threadId, actionId),
-      })),
+    this.sessionTips = derived(
+      [this.stores.patchedTips, this.sessionUi],
+      (tips, ui) =>
+        tips.map((entry) => ({
+          ...entry,
+          statuses: ui[entry.pluginId]?.statuses ?? {},
+          runAction: (threadId: string, actionId: string) =>
+            this.runStatusAction(entry.pluginId, threadId, actionId),
+        })),
     );
   }
 
@@ -377,6 +412,75 @@ export class PluginClientRegistry {
     this.navigatorValue = navigator;
   }
 
+  /** Update the raw shell state; `appState` applies registered `transformState` layers. */
+  setAppState(state: DeckAppState): void {
+    this.baseAppState.set(state);
+  }
+
+  /** Provide the shipped shell actions behind `ctx.app.actions` and `ctx.navigate`. */
+  setBaseAppActions(actions: Partial<DeckAppActions> | null): void {
+    this.baseAppActionsValue = actions;
+  }
+
+  /** Composed shell actions, with registered `ctx.app` wrappers applied outermost-first. */
+  appActions(): DeckAppActions {
+    const fallback = noopAppActions();
+    const base = this.baseAppActionsValue;
+    const nav = this.navigatorValue;
+    const shipped: DeckAppActions = {
+      selectSession: base?.selectSession ?? fallback.selectSession,
+      createSession: base?.createSession ?? fallback.createSession,
+      selectHome: base?.selectHome ?? fallback.selectHome,
+      selectCenterView: base?.selectCenterView ?? fallback.selectCenterView,
+      sendMessage: base?.sendMessage ?? fallback.sendMessage,
+      stopTurn: base?.stopTurn ?? fallback.stopTurn,
+      setInteractionError:
+        base?.setInteractionError ?? fallback.setInteractionError,
+      navigate: {
+        session:
+          nav?.session ?? base?.navigate?.session ?? fallback.navigate.session,
+        pane: nav?.pane ?? base?.navigate?.pane ?? fallback.navigate.pane,
+        view: nav?.view ?? base?.navigate?.view ?? fallback.navigate.view,
+        settings:
+          nav?.settings ??
+          base?.navigate?.settings ??
+          fallback.navigate.settings,
+      },
+    };
+    const controllers = this.stores.sortedAppControllers.getSnapshot();
+    if (controllers.length === 0) return shipped;
+    return composeAppActions(
+      shipped,
+      controllers,
+      () => this.appState.getSnapshot(),
+      (entry, error, where) =>
+        this.reportPluginError(entry.pluginId, error, where),
+    );
+  }
+
+  /** Compose registered `ctx.transport` layers over `base`. */
+  composeTransportFor(
+    base: WebTransport,
+    meta: DeckTransportMeta,
+  ): WebTransport {
+    const entries = this.stores.sortedTransports.getSnapshot();
+    if (entries.length === 0) return base;
+    return composeTransport(base, entries, meta, (entry, error, where) =>
+      this.reportPluginError(entry.pluginId, error, where),
+    );
+  }
+
+  /** Report a runtime failure attributed to a plugin id. */
+  reportPluginError(pluginId: string, error: unknown, where: string): void {
+    console.error(`Plugin ${pluginId} ${where} failed:`, error);
+    this.toasts.push({
+      tone: "error",
+      title: this.pluginName(pluginId),
+      message: errorMessage(error),
+      pluginId,
+    });
+  }
+
   /** The context of a running plugin (for usePluginCtx). */
   contextOf(pluginId: string): ClientContext | null {
     const instance = this.instances.get(pluginId);
@@ -448,6 +552,8 @@ export class PluginClientRegistry {
   ): Promise<void> {
     this.builtins = builtins;
     this.lastSnapshot = snapshot;
+    if (snapshot.composition && !this.safeMode)
+      this.stores.patches.set(snapshot.composition.ui);
     if (snapshot.sessionUi) this.sessionUi.replace(snapshot.sessionUi);
     this.hub?.adoptCursor(snapshot.cursor);
 
@@ -455,8 +561,17 @@ export class PluginClientRegistry {
     for (const plugin of snapshot.plugins) {
       const { id, source } = plugin.info;
       // A plugin blocked by its dependencies runs no client module either.
-      if (!plugin.enabled || plugin.state.kind === "blocked" || wanted.has(id))
-        continue;
+      if (wanted.has(id) || (this.safeMode && source !== "builtin")) continue;
+      if (plugin.state.kind === "replaced") {
+        // Without a client half in its place, the original's own runs.
+        // The app's parts are covered one by one, so their built-in stays.
+        if (
+          SHELL_PART_PLUGINS.has(id)
+            ? !plugin.enabled
+            : this.standsIn(snapshot, plugin.state.by)
+        )
+          continue;
+      } else if (!plugin.enabled || plugin.state.kind === "blocked") continue;
       if (source === "builtin" ? !builtins[id] : !plugin.hasClient) continue;
       wanted.set(id, { snapshot: plugin, rev: pluginClientRevision(plugin) });
     }
@@ -517,6 +632,18 @@ export class PluginClientRegistry {
     this.publish();
   }
 
+  /** Whether a replacement's client module runs in place of the original's. */
+  private standsIn(snapshot: PluginReconcileSnapshot, by: string): boolean {
+    if (this.safeMode) return false;
+    const plugin = snapshot.plugins.find((item) => item.info.id === by);
+    if (!plugin?.hasClient) return false;
+    const instance = this.instances.get(by);
+    return !(
+      instance?.status === "error" &&
+      instance.rev === pluginClientRevision(plugin)
+    );
+  }
+
   private async applyInstance(
     instance: PluginInstance,
     module: ClientModule,
@@ -550,6 +677,12 @@ export class PluginClientRegistry {
     instance.error = errorMessage(error);
     await instance.handle.dispose();
     this.publish();
+    // The plugins it stood in for take their places back.
+    if (instance.snapshot.info.replaces?.length && this.lastSnapshot) {
+      this.pending ??= { snapshot: this.lastSnapshot, builtins: this.builtins };
+      if (!this.running)
+        void this.reconcile(this.pending.snapshot, this.pending.builtins);
+    }
   }
 
   private async disposeInstance(instance: PluginInstance): Promise<void> {
@@ -600,14 +733,14 @@ export class PluginClientRegistry {
     );
   }
 
-  /** The app's navigation actions (no-ops until `setNavigator`). */
+  /** The app's navigation actions (routed through composed `ctx.app` layers). */
   navigator(): DeckNavigator {
-    const navigator = this.navigatorValue;
+    const navigate = this.appActions().navigate;
     return {
-      session: (threadId, options) => navigator?.session?.(threadId, options),
-      pane: (side: PaneSide, key) => navigator?.pane?.(side, key) ?? false,
-      view: (key, args) => navigator?.view?.(key, args),
-      settings: (id) => navigator?.settings?.(id),
+      session: (threadId, options) => navigate.session(threadId, options),
+      pane: (side: PaneSide, key) => navigate.pane(side, key),
+      view: (key, args) => navigate.view(key, args),
+      settings: (id) => navigate.settings(id),
     };
   }
 
@@ -643,12 +776,14 @@ export class PluginClientRegistry {
       sessionUi: this.sessionUi,
       toasts: this.toasts,
       deckContext: this.context,
+      appState: this.appState,
       loader: this.loader,
       hub: this.hub,
       stateStorage: this.stateStorage,
       stateEvents: this.stateEvents,
       nextSeq: () => ++this.seq,
       navigator: () => this.navigator(),
+      appActions: () => this.appActions(),
       callService: (input: PluginServiceCallInput) => this.callService(input),
       reportError: (plugin: PluginInfo, error: unknown, where: string) => {
         console.error(`Plugin ${plugin.id} ${where} failed:`, error);
@@ -741,6 +876,11 @@ export class PluginClientRegistry {
     hub.on({
       pluginId: null,
       type: "plugin/state-changed",
+      listener: () => this.scheduleRefresh(),
+    });
+    hub.on({
+      pluginId: null,
+      type: "plugin/composition-changed",
       listener: () => this.scheduleRefresh(),
     });
   }

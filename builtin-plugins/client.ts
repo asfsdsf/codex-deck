@@ -8,6 +8,16 @@ import type { BuiltinClientModules } from "../web/plugin-host/loader";
  */
 export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.manager": () => import("./manager/client"),
+  "codex-deck.conversation": () => import("./conversation/client"),
+  "codex-deck.composer": () => import("./composer/client"),
+  "codex-deck.home-picker": () => import("./home-picker/client"),
+  "codex-deck.settings": () => import("./settings/client"),
+  "codex-deck.dialogs": () => import("./dialogs/client"),
+  "codex-deck.assistant": () => import("./assistant/client"),
+  "codex-deck.workspace-views": () => import("./workspace-views/client"),
+  "codex-deck.pets": () => import("./pets/client"),
+  "codex-deck.transport": () => import("./transport/client"),
+  "codex-deck.state": () => import("./state/client"),
   "codex-deck.left-pane": () => import("./left-pane/client"),
   "codex-deck.right-pane": () => import("./right-pane/client"),
   "codex-deck.terminal": () => import("./terminal/client"),

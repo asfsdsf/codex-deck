@@ -32,6 +32,7 @@ use the test kit.
 - [Errors](#errors)
 - [Lifecycle](#lifecycle)
 - [Client modules](#client-modules)
+- [Changing what ships](#changing-what-ships)
 - [First-message transforms](#first-message-transforms)
 - [HTTP endpoints](#http-endpoints)
 - [Testing](#testing)
@@ -51,8 +52,11 @@ the same server context and the
 same client context. A built-in differs only
 in where its code comes from (bundled with Codex Deck), in its client pieces
 (React components instead of mountables), and in being allowed to provide
-services under any name. Core, the plugin manager and Sessions are required;
-every other built-in can be disabled per Codex home.
+services under any name. The conversation view, the composer, the home picker,
+Settings and the dialogs are built-ins too. Those, the
+assistant window, the agent and chat workspaces, Core, the plugin manager and Sessions are required; every other built-in can be disabled per
+Codex home. Every built-in except Core and the plugin manager can also be
+[replaced, configured or rearranged](#changing-what-ships).
 
 **Plugins are trusted, in-process code.** A server module is imported into the
 Codex Deck process that serves the Codex home and runs with the daemon user's
@@ -149,20 +153,21 @@ ln -s "$PWD/hello-deck" ~/.codex/codex-deck/plugins/hello-deck
 `plugin.json` holds package metadata only. Every contribution is registered in
 code. Unknown keys are rejected.
 
-| Field          | Required | Rules                                                                                                                   |
-| -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `id`           | yes      | 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or digit. Must equal the folder name. `codex-deck.` is reserved.     |
-| `uuid`         | yes      | A UUID (`uuidgen`, `crypto.randomUUID()`) that identifies the plugin forever: keep it in every version. See below.      |
-| `name`         | yes      | Nonempty, at most 80 characters.                                                                                        |
-| `version`      | yes      | A semantic version such as `1.0.0` or `1.0.0-beta.1`.                                                                   |
-| `description`  | yes      | Nonempty, at most 400 characters.                                                                                       |
-| `author`       | no       | At most 80 characters.                                                                                                  |
-| `dependencies` | no       | Plugins this one needs, by UUID, with a version range and where to import them from. See [Dependencies](#dependencies). |
-| `homes`        | no       | The kinds of home the plugin works in: some of `"codex"`, `"agent"`, `"chat"`. Omitted means all. See below.            |
-| `server`       | no       | Relative POSIX path to a `.mjs`/`.js` file in the package whose default export is a [definition](#server-definition).   |
-| `client`       | no       | Relative POSIX path to a `.mjs`/`.js` [client module](#client-modules).                                                 |
+| Field          | Required | Rules                                                                                                                                             |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`           | yes      | 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or digit. Must equal the folder name. `codex-deck.` is reserved.                               |
+| `uuid`         | yes      | A UUID (`uuidgen`, `crypto.randomUUID()`) that identifies the plugin forever: keep it in every version. See below.                                |
+| `name`         | yes      | Nonempty, at most 80 characters.                                                                                                                  |
+| `version`      | yes      | A semantic version such as `1.0.0` or `1.0.0-beta.1`.                                                                                             |
+| `description`  | yes      | Nonempty, at most 400 characters.                                                                                                                 |
+| `author`       | no       | At most 80 characters.                                                                                                                            |
+| `dependencies` | no       | Plugins this one needs, by UUID, with a version range and where to import them from. See [Dependencies](#dependencies).                           |
+| `homes`        | no       | The kinds of home the plugin works in: some of `"codex"`, `"agent"`, `"chat"`. Omitted means all. See below.                                      |
+| `server`       | no       | Relative POSIX path to a `.mjs`/`.js` file in the package whose default export is a [definition](#server-definition).                             |
+| `client`       | no       | Relative POSIX path to a `.mjs`/`.js` [client module](#client-modules).                                                                           |
+| `replaces`     | no       | Ids of plugins this one can [stand in for](#replacing-a-plugin), for example `["codex-deck.files"]`. It replaces nothing until the user picks it. |
 
-The ids `events`, `fetch`, `first-message`, `install`, `jobs` and `services`
+The ids `events`, `fetch`, `first-message`, `install`, `jobs`, `patches` and `services`
 are reserved by the HTTP API.
 
 **`id` and `uuid`.** The `id` names the plugin inside a Codex home: its
@@ -1127,7 +1132,7 @@ export default {
 | Member                                                                                                   | Purpose                                                                                                                                                                                                                                                                                                 |
 | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `plugin`, `signal`, `effect(setup)`                                                                      | As on the server; everything registered is released when the instance is disposed.                                                                                                                                                                                                                      |
-| `slots`, `views`, `panes`, `layouts`, `settings`, `commands`, `fileViewers`, `session`                   | [Registrations](#registrations); each `register` returns a disposer.                                                                                                                                                                                                                                    |
+| `slots`, `views`, `panes`, `layouts`, `components`, `settings`, `commands`, `fileViewers`, `session`     | [Registrations](#registrations); each `register` returns a disposer.                                                                                                                                                                                                                                    |
 | `server.call(method, params?, { signal? })`                                                              | Call an exposed method of this plugin's own service (`<id>`).                                                                                                                                                                                                                                           |
 | `services.call(service, method, params?, { signal? })`                                                   | Call any exposed service method, typed for the built-in services.                                                                                                                                                                                                                                       |
 | `ai.open({ id, title, preset, scope?, defaultHomeId?, suggestions?, actions? })`                         | Open the [assistant window](#assistant-buttons-and-reviewed-actions) for this plugin.                                                                                                                                                                                                                   |
@@ -1257,19 +1262,23 @@ helpButton.onclick = () =>
 
 ### Registrations
 
-| Kind     | Call                                                                                                                 | Where it appears                                                                                                                                                                                                                                                                                                                                                |
-| -------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Slot     | `slots.register(slot, { id, component, order?, title? })`                                                            | Inside an app surface, see the slots below. Pieces receive `{ context, slot, setDirty }`.                                                                                                                                                                                                                                                                       |
-| View     | `views.register({ ai?, id, title, description?, component })`                                                        | A dialog opened with `navigate.view(id, args)`. Receives `ViewProps`.                                                                                                                                                                                                                                                                                           |
-| Pane     | `panes.register(side, { ai?, id, title, description?, icon?, order?, component, main?, requiresSession?, onOpen? })` | `"left"`: a left-pane navigation entry. `"right"`: a right-pane tool. Panes stay mounted while hidden (`active` is false). A left pane's `main` is shown in the center of the app while the pane is open, as Terminal and Workflow are, with `component` in the left pane; it stays mounted once shown.                                                         |
-| Layout   | `layouts.register(side, { ai?, component, priority? })`                                                              | Replaces a whole side of the app; the highest priority wins (ties: packages, then the newest). Receives `{ context, side, active, close }`.                                                                                                                                                                                                                     |
-| Settings | `settings.register({ ai?, id?, title, description?, icon?, order?, component })`                                     | A section of **Settings**, listed with `icon` (default: a package); `navigate.settings()` opens it. Receives `ViewProps`. A package plugin's page is listed under **Current home settings** when an additional Codex home is selected, since the plugin is installed in that home; for the main home, and for a built-in, it is listed under **Main settings**. |
-| Command  | `commands.register({ id, title, description, run, supportsInlineArgs?, requiresSession? })`                          | `/<id>` in the composer; `run({ args, context })`. The app's own commands keep their names; among plugins the first registration wins.                                                                                                                                                                                                                          |
-| Viewer   | `fileViewers.register({ id, extensions, component, title?, order? })`                                                | Renders text files whose names end with one of `extensions` (for example `[".html"]`) in the Files pane, as its first mode (`title`, default "Preview"); **Code** and **Edit** stay available. Among matching viewers the lowest `order` wins. See below.                                                                                                       |
-| Toggle   | `session.toggle({ label, icon?, indicator? })`                                                                       | A per-session switch; see below.                                                                                                                                                                                                                                                                                                                                |
-| Tip      | `session.tip({ component? })`                                                                                        | This plugin's status for the selected session; see below.                                                                                                                                                                                                                                                                                                       |
+| Kind      | Call                                                                                                                 | Where it appears                                                                                                                                                                                                                                                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Slot      | `slots.register(slot, { id, component, order?, title? })`                                                            | Inside an app surface, see the slots below. Pieces receive `{ context, slot, setDirty }`.                                                                                                                                                                                                                                                                       |
+| View      | `views.register({ ai?, id, title, description?, component })`                                                        | A dialog opened with `navigate.view(id, args)`. Receives `ViewProps`.                                                                                                                                                                                                                                                                                           |
+| Pane      | `panes.register(side, { ai?, id, title, description?, icon?, order?, component, main?, requiresSession?, onOpen? })` | `"left"`: a left-pane navigation entry. `"right"`: a right-pane tool. Panes stay mounted while hidden (`active` is false). A left pane's `main` is shown in the center of the app while the pane is open, as Terminal and Workflow are, with `component` in the left pane; it stays mounted once shown.                                                         |
+| Layout    | `layouts.register(side, { ai?, component, priority? })`                                                              | Replaces a whole side of the app; the highest priority wins (ties: packages, then the newest). Receives `{ context, side, active, close }`.                                                                                                                                                                                                                     |
+| Settings  | `settings.register({ ai?, id?, title, description?, icon?, order?, component })`                                     | A section of **Settings**, listed with `icon` (default: a package); `navigate.settings()` opens it. Receives `ViewProps`. A package plugin's page is listed under **Current home settings** when an additional Codex home is selected, since the plugin is installed in that home; for the main home, and for a built-in, it is listed under **Main settings**. |
+| Command   | `commands.register({ id, title, description, run, supportsInlineArgs?, requiresSession? })`                          | `/<id>` in the composer; `run({ args, context })`. The app's own commands keep their names; among plugins the first registration wins.                                                                                                                                                                                                                          |
+| Viewer    | `fileViewers.register({ id, extensions, component, title?, order? })`                                                | Renders text files whose names end with one of `extensions` (for example `[".html"]`) in the Files pane, as its first mode (`title`, default "Preview"); **Code** and **Edit** stay available. Among matching viewers the lowest `order` wins. See below.                                                                                                       |
+| Toggle    | `session.toggle({ label, icon?, indicator? })`                                                                       | A per-session switch; see below.                                                                                                                                                                                                                                                                                                                                |
+| Tip       | `session.tip({ component? })`                                                                                        | This plugin's status for the selected session; see below.                                                                                                                                                                                                                                                                                                       |
+| Part      | `components.register(name, { component, priority? })`                                                                | Replaces or wraps [a part of the app](#replacing-a-part-of-the-app), such as the conversation header.                                                                                                                                                                                                                                                           |
+| Transport | `transport.register({ id?, priority?, create(next, meta) })`                                                         | Wraps or replaces [HTTP requests and live streams](#replacing-transport-and-state).                                                                                                                                                                                                                                                                             |
+| State/App | `app.register({ id?, priority?, transformState?, actions? })`                                                        | Observes/transforms [app state and wraps or replaces core actions](#replacing-transport-and-state) (`selectSession`, `sendMessage`, `stopTurn`, `selectHome`, `navigate`, …).                                                                                                                                                                                   |
 
-`ViewProps` are `{ context, args?, active, close(), setDirty(dirty) }`.
+`ViewProps` are `{ context, args?, active, close(), setDirty(dirty), file? }`.
+`file` is set only on a right pane that took the Files built-in's place.
 `setDirty(true)` reports unsaved edits, so leaving the surface asks first.
 Every registration with a `component` also takes
 [`isolation`](#ui-pieces-react-or-mount).
@@ -1465,6 +1474,230 @@ Browsers close their event connection while the tab is hidden and resume from
 their last cursor; when the server cannot replay the gap, `onResync` listeners
 run and the app reloads its plugin snapshot.
 
+## Changing what ships
+
+Nothing here edits Codex Deck's own files, so it survives updates. From the
+smallest change to the largest:
+
+| Change                                                   | How                                                             |
+| -------------------------------------------------------- | --------------------------------------------------------------- |
+| Turn a built-in off                                      | Plugins window, or `enabled` in a patch file                    |
+| Configure one; hide, rename or reorder what it adds      | [a patch file](#patch-files)                                    |
+| Change one part of the app, keeping or wrapping the rest | [`ctx.components`](#replacing-a-part-of-the-app)                |
+| Wrap or replace transport, live streams, state or sends  | [`ctx.transport` and `ctx.app`](#replacing-transport-and-state) |
+| Swap a whole built-in, server included                   | [a plugin that replaces it](#replacing-a-plugin)                |
+
+### Patch files
+
+`<home>/codex-deck/plugins.patch.jsonc` changes the plugins of one Codex home,
+`<main home>/codex-deck/global/plugins.patch.jsonc` those of every home. They
+are JSON with comments and trailing commas:
+
+```jsonc
+{
+  "plugins": {
+    "codex-deck.pets": { "enabled": false },
+    // Merged into the saved configuration; null removes a key.
+    "my-plugin": { "config": { "limit": 5 } },
+    "codex-deck.files": { "replaceWith": "my-files" },
+  },
+  "ui": {
+    "pane.right:codex-deck.files/files": { "title": "Project", "order": 5 },
+    "command:my-plugin/hello": { "hidden": true },
+  },
+}
+```
+
+Edit them in **Plugins → Edit patch files** or on disk; a running Codex Deck
+picks up a change on disk within about five seconds. Later layers win: a
+plugin's own defaults, the choices made in the Plugins window, the file for
+all homes, the home's file. What a file sets cannot be changed in the window,
+which names the file instead. A file that stops parsing keeps its last working
+contents (built-ins and packages keep running), and entries that cannot apply,
+such as a plugin that is not installed, are listed in the window.
+
+A `ui` address is `<kind>:<plugin id>/<id>`; each entry takes `hidden`,
+`order`, `priority` (layouts and parts) and `title`:
+
+| Kind                                         | Id                                                                                             |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `pane.left`, `pane.right`                    | the pane's                                                                                     |
+| `slot.<slot>`                                | the piece's, as in `slot.app.sidebar:my-plugin/badge`                                          |
+| `view`, `settings`, `command`, `file-viewer` | the registration's                                                                             |
+| `layout.left`, `layout.right`                | `layout`                                                                                       |
+| `toggle`, `tip`                              | `toggle`, `tip`                                                                                |
+| `component`                                  | the part's name, as in `component:my-plugin/conversation.header`                               |
+| `transport`                                  | the transport registration's `id` (default `transport`), as in `transport:my-plugin/transport` |
+| `app`                                        | the controller registration's `id` (default `controller`), as in `app:my-plugin/controller`    |
+
+### Replacing a part of the app
+
+`ctx.components.register(name, { component, priority? })` draws one part of the
+app. The highest priority renders; ties prefer packages over built-ins, then
+the newest. The piece gets the app's props for that part, plus `context` and
+`renderNext(el, props?)`, which draws the version it covers into `el`, with
+some props changed if given, and returns a `Dispose`:
+
+```js
+export default {
+  apply(ctx) {
+    ctx.components.register("conversation.header", {
+      component: {
+        mount(el, props) {
+          const note = document.createElement("div");
+          const shipped = document.createElement("div");
+          note.textContent = props.session.project;
+          el.append(note, shipped);
+          const stop = props.renderNext(shipped);
+          return {
+            update(next) {
+              note.textContent = next.session.project;
+            },
+            dispose: stop,
+          };
+        },
+      },
+    });
+  },
+};
+```
+
+If the piece throws, the version it covers shows instead and a toast says so,
+so the shipped interface always comes back.
+
+| Part                                                                                                   | What it is                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `conversation.canvas`                                                                                  | The surface around a conversation, with its view mode                                                                                                                                                                                                                                                                                                                    |
+| `conversation.header`                                                                                  | The bar above a conversation                                                                                                                                                                                                                                                                                                                                             |
+| `conversation.search`                                                                                  | Its find bar                                                                                                                                                                                                                                                                                                                                                             |
+| `conversation.side-chats`                                                                              | The side chat tabs                                                                                                                                                                                                                                                                                                                                                       |
+| `conversation.view`                                                                                    | The messages                                                                                                                                                                                                                                                                                                                                                             |
+| `conversation.empty`, `conversation.empty-header`                                                      | The center and its bar while no session is selected                                                                                                                                                                                                                                                                                                                      |
+| `conversation.diff-guide`                                                                              | The diff guide viewer                                                                                                                                                                                                                                                                                                                                                    |
+| `conversation.plugin-tips`                                                                             | Plugins' status tips for the session                                                                                                                                                                                                                                                                                                                                     |
+| `conversation.composer`                                                                                | The message box                                                                                                                                                                                                                                                                                                                                                          |
+| `conversation.composer-card`                                                                           | The Codex toolbar of the message box (model, effort, permissions)                                                                                                                                                                                                                                                                                                        |
+| `conversation.voice`, `conversation.ide-context`, `conversation.hook-wait`, `conversation.held-notice` | Bars and notices around the message box                                                                                                                                                                                                                                                                                                                                  |
+| `terminal.header`, `workflow.header`                                                                   | The bars above a terminal and a workflow                                                                                                                                                                                                                                                                                                                                 |
+| `app.agent-workspace`, `app.chat-workspace`                                                            | The whole page area of an agent home and a chat provider                                                                                                                                                                                                                                                                                                                 |
+| `app.assistant`                                                                                        | The assistant window                                                                                                                                                                                                                                                                                                                                                     |
+| `app.toasts`                                                                                           | The page's short messages                                                                                                                                                                                                                                                                                                                                                |
+| `app.new-session`                                                                                      | The New popover of the left pane's lists                                                                                                                                                                                                                                                                                                                                 |
+| `app.home-picker`                                                                                      | The home picker at the top of the left pane                                                                                                                                                                                                                                                                                                                              |
+| `app.notices`                                                                                          | Running and retained notices of a conversation                                                                                                                                                                                                                                                                                                                           |
+| `app.settings`                                                                                         | The Settings window                                                                                                                                                                                                                                                                                                                                                      |
+| `app.dialog-frame`                                                                                     | The frame around the app's own dialogs                                                                                                                                                                                                                                                                                                                                   |
+| `app.theme-button`, `app.fullscreen-button`                                                            | The header buttons for the theme and full screen                                                                                                                                                                                                                                                                                                                         |
+| `app.pet`                                                                                              | The companion on the page                                                                                                                                                                                                                                                                                                                                                |
+| `dialog.<name>`                                                                                        | `agents`, `attachments`, `auto-review`, `collaboration-mode`, `delete-session`, `delete-terminal`, `delete-workflow`, `diff-skill`, `extensions`, `mcp`, `memories`, `new-workflow`, `organization`, `permissions`, `pets`, `rename-session`, `review`, `rewind`, `session-status`, `terminal-skill`, `voice-settings`, `workflow-confirm`, `workflow-skill`, `worktree` |
+
+The same parts are used in Codex conversations, agent homes, chat providers
+and the assistant window, so check `context.homeKind` where that matters.
+`DeckComponentPropsMap` in `plugin-sdk/index.d.ts` types the props that stay
+stable. A part receives more than those (everything its shipped version gets,
+and all props of the parts not typed there), which can change between versions; prefer
+wrapping with `renderNext` to reimplementing.
+
+### Replacing transport and state
+
+Two required built-ins, `codex-deck.transport` and `codex-deck.state`, expose
+the browser's connections, observable session state and core actions so plugins
+can wrap or replace them too:
+
+- **`ctx.transport.register({ id?, priority?, create(next, meta) })`** wraps or
+  replaces HTTP JSON requests (`requestJson`, `requestCodexSnapshot`) and live
+  subscriptions (`subscribeSessionsStream`, `subscribeConversationStream`,
+  `subscribeTerminalsStream`, `subscribeTerminalStream`,
+  `subscribeWorkflowsStream`, `subscribePluginEvents`, and so on). Return any
+  subset of `DeckTransport` methods; omitted methods delegate to `next`. Higher
+  `priority` runs outermost (ties prefer packages over built-ins, then newest).
+  Active streams rebind automatically when a package transport loads, updates or
+  unloads. If a package layer fails on plugin-management routes (`/api/plugins`,
+  patches, replacements) or throws synchronously, Codex Deck reports an error
+  toast and falls back to `next`.
+- **`ctx.app.state`** (`get()`, `subscribe(fn)`) exposes the live shell state
+  (`sessions`, `selectedSessionId`, `homes`, `centerView`, `activeTurn`,
+  `sendingMessage`, `stoppingTurn`, `model`, `effort`, `collaborationMode`,
+  `interactionError`).
+- **`ctx.app.actions`** invokes the composed core actions (`selectSession`,
+  `createSession`, `selectHome`, `selectCenterView`, `sendMessage`, `stopTurn`,
+  `setInteractionError`, and `navigate`).
+- **`ctx.app.register({ id?, priority?, transformState?, actions? })`** lets a
+  plugin synchronously transform `DeckAppState` (for example filtering, sorting
+  or annotating `sessions`) and wrap or replace any subset of `DeckAppActions`
+  by delegating to `next`. `sendMessage` fails closed if a plugin wrapper throws
+  so an unvalidated message is not sent; navigation, selection, stop and
+  `transformState` errors report a toast and fall back cleanly.
+
+```js
+export default {
+  apply(ctx) {
+    ctx.transport.register({
+      create(next) {
+        return {
+          async requestJson(url, init) {
+            return next.requestJson(url, init);
+          },
+        };
+      },
+    });
+    ctx.app.register({
+      transformState(state) {
+        return state;
+      },
+      actions(next, { getState }) {
+        return {
+          async sendMessage(input) {
+            if (!input.text.trim()) return false;
+            return next.sendMessage(input);
+          },
+        };
+      },
+    });
+  },
+};
+```
+
+Remote sign-in (which runs before remote plugins load) and the "Fix dangling"
+confirmation (manual-click only) intentionally stay in the app shell.
+
+### Replacing a plugin
+
+A plugin that lists ids in `replaces` can run instead of those plugins. The
+user picks it on its page in the Plugins window (**Use instead of …**), or
+names it in `replaceWith` in a patch file, which works for any installed
+plugin.
+
+- The original stops; plugins that depend on it are served by the replacement.
+- The replacement may provide the original's services (`ctx.provide("git", …)`),
+  emit its `<id>/…` events, and receives requests to its
+  `/api/plugins/<id>/routes`. `ctx.plugin.replaces` lists what it stands in for
+  right now.
+- Each half is replaced on its own: a replacement without a `server` module
+  leaves the original's server half running, and one without a `client` module
+  leaves its interface.
+- The built-ins that hold parts of the app (Conversation, Message composer,
+  Dialogs and so on) keep running under a replacement, which covers them part
+  by part. What it does not draw stays as shipped.
+- A pane registered under the id of the built-in's pane takes its place, so
+  file links and saved layouts open it. A right pane in the place of Files gets
+  the linked file as `file: { path, line }`. Terminal and Workflow panes keep
+  their own keys.
+- The original comes back when the replacement is disabled, uninstalled,
+  blocked by a dependency, or fails to start five times; its interface also
+  comes back when only the client module fails.
+- Core and the plugin manager cannot be replaced, and a replaced plugin cannot
+  replace another.
+
+### When something breaks
+
+- Add `?safeMode=1` to the page's address to load only the built-in client
+  modules, as shipped. Open **Plugins** there to undo the change.
+- Start Codex Deck with `--safe-mode` (or `CODEXDECK_SAFE_MODE=1`) to run no
+  package, patch file or replacement on the server either.
+- `codex-deck --dump-plugins --dir <home>` prints what a home would run and
+  which file decided it, as JSON, without running package code.
+
 ## First-message transforms
 
 When the user sends the first message of a new session, Codex Deck runs the
@@ -1601,6 +1834,9 @@ the whole API works over the remote relay.
 | POST   | `/:id/status-action`               | `{ threadId, actionId }` → owner-only `ui/status-action`                                                                         |
 | GET    | `/:id/client`                      | A package's client module: `{ rev, code }`                                                                                       |
 | GET    | `/:id/assets/<path>`               | A package file: `{ mime, base64 }`                                                                                               |
+| GET    | `/patches`                         | The patch files: `{ files: [{ scope, file, exists, text, rev, error }] }`                                                        |
+| PUT    | `/patches`                         | Save one: `{ scope, text, rev }`; a `rev` that is no longer current is a `conflict`, empty text removes the file                 |
+| POST   | `/:id/replacement`                 | `{ with: "<plugin id>" \| null }`: run another plugin instead, or this one again                                                 |
 | any    | `/:id/routes/*`                    | The plugin's `ctx.routes` (503 while it is not active)                                                                           |
 
 In local mode, browsers receive client events on the shared session stream

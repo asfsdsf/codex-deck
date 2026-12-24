@@ -5,6 +5,7 @@
  * Every path below is relative to PLUGIN_API_BASE and honours the usual
  * `?codexHome=<id>` forwarding to non-main Codex homes.
  */
+import type { CompositionProblem, UiPatch } from "./composition";
 import type { PluginErrorCode } from "./errors";
 import type {
   Json,
@@ -35,6 +36,12 @@ export interface PluginListResponse {
   plugins: PluginSnapshot[];
   packageErrors: Array<{ id: string; dir: string; error: string }>;
   runner: { holder: boolean; pid: number | null };
+  /** Patches of UI contributions, and what could not be applied. */
+  composition?: {
+    ui: Record<string, UiPatch>;
+    problems: CompositionProblem[];
+    safeMode: boolean;
+  };
   /**
    * Session toggles and status tips per plugin id: the sessions the user
    * turned on (`toggles`) and off (`off`), and whether the others are on
@@ -104,6 +111,29 @@ export interface PluginFetchResponse {
 export interface PluginEnabledRequest {
   enabled: boolean;
   alsoEnable?: string[];
+}
+
+/** POST /:id/replacement: run another plugin instead; null undoes it. */
+export interface PluginReplacementRequest {
+  with: string | null;
+}
+
+/** GET /patches: the patch files, lowest layer first. */
+export interface PluginPatchesResponse {
+  files: Array<{
+    scope: PluginScope;
+    file: string;
+    exists: boolean;
+    text: string;
+    rev: string;
+    error: string | null;
+  }>;
+}
+/** PUT /patches: `rev` is the one the edit started from. */
+export interface PluginPatchWriteRequest {
+  scope: PluginScope;
+  text: string;
+  rev: string;
 }
 
 /** POST /:id/restart -> { ok: true } */

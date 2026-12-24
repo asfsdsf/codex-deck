@@ -3,7 +3,6 @@ import { ChevronRight, CircleAlert } from "lucide-react";
 import type { CodexOperationalNotification } from "@codex-deck/api";
 import { getCodexOperationalNotifications } from "../api";
 import { subscribeCodexRuntimeEvents } from "../codex-runtime-events";
-import "./operational-notices.css";
 
 function merge(
   current: CodexOperationalNotification[],
