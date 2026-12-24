@@ -196,6 +196,13 @@ export function originLabel(
       ? "Not recorded (a folder chosen in the browser, or placed on disk)"
       : "A folder chosen in this browser";
   if (origin.kind === "path") return origin.path;
+  if (origin.kind === "npm") {
+    const version =
+      origin.version && !origin.spec.includes(`@${origin.version}`)
+        ? ` · v${origin.version}`
+        : "";
+    return `${describeSource(origin)}${version}`;
+  }
   const commit =
     origin.commit && origin.commit !== origin.ref
       ? ` · commit ${origin.commit.slice(0, 7)}`

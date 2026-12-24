@@ -7,7 +7,7 @@
  * endpoint next to the shared local SSE stream (see `pluginSseBatch`).
  */
 import { randomUUID } from "node:crypto";
-import { access, stat } from "node:fs/promises";
+import { access, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context, Hono } from "hono";
 import { PluginError, pluginErrorBody, pluginErrorStatus } from "./errors";
@@ -45,6 +45,7 @@ import {
 import { createPluginSecrets } from "./secrets";
 import {
   fetchPluginPackage,
+  installPluginNpmDependencies,
   parsePackageOrigin,
   parsePackageSource,
 } from "./source";
@@ -507,12 +508,27 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
         ? ((await host.registry.read())[id]?.enabled ?? true)
         : true;
       if (unmet.length) await host.registry.setEnabled(id, false);
+      let installedDir: string | null = null;
+      let replacedExisting = false;
       try {
-        await installPluginPackage(
+        const installed = await installPluginPackage(
           scope === "global" ? host.globalDeckDir! : deps.deckDir,
           upload,
         );
+        installedDir = installed.dir;
+        replacedExisting = installed.replaced;
+        if (origin?.kind === "npm") {
+          await installPluginNpmDependencies(installed.dir, {
+            registry: origin.registry,
+            signal: c.req.raw.signal,
+          });
+        }
       } catch (error) {
+        if (installedDir && !replacedExisting) {
+          await rm(installedDir, { recursive: true, force: true }).catch(
+            () => undefined,
+          );
+        }
         if (unmet.length)
           await host.registry.setEnabled(id, wasEnabled).catch(() => undefined);
         throw error;

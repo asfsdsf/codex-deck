@@ -40,6 +40,8 @@ const DEPENDENCY_KEYS = [
   "git",
   "ref",
   "directory",
+  "npm",
+  "registry",
   "path",
   "toggle",
 ] as const;
@@ -54,6 +56,14 @@ const GIT_URL_PATTERN =
   /^(?:(?:https?|ssh|git|file):\/\/\S+|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:\S+)$/i;
 /** Branch, tag or commit names: no spaces, no leading "-", no "..". */
 const GIT_REF_PATTERN = /^(?!-)(?!.*\.\.)[A-Za-z0-9._\/-]{1,255}$/;
+/**
+ * npm package specs: unscoped or `@scope/name`, optional `@range/tag`,
+ * optional `npm:` prefix, or a local `.tgz`/`.tar.gz` archive path.
+ */
+const NPM_PACKAGE_PATTERN =
+  /^(?:npm:)?(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[^\s\u0000-\u001f\u007f]+)?$/i;
+const NPM_TARBALL_PATTERN = /\.(?:tgz|tar\.gz)$/i;
+const HTTP_URL_PATTERN = /^https?:\/\/\S+$/i;
 
 /** Package path segments that are never part of a plugin package. */
 export const PLUGIN_PACKAGE_IGNORED_NAMES: ReadonlySet<string> = new Set([
@@ -89,6 +99,28 @@ export function isGitUrl(value: string): boolean {
 
 export function isValidGitRef(value: string): boolean {
   return GIT_REF_PATTERN.test(value) && !value.endsWith("/");
+}
+
+/** Whether `value` looks like an npm package spec or local `.tgz`/`.tar.gz` tarball. */
+export function isValidNpmSpec(value: string): boolean {
+  if (
+    !value ||
+    value.length > 512 ||
+    value.startsWith("-") ||
+    CONTROL_CHARACTERS.test(value)
+  )
+    return false;
+  if (NPM_TARBALL_PATTERN.test(value)) return !/\s/.test(value);
+  return NPM_PACKAGE_PATTERN.test(value);
+}
+
+/** Whether `value` is an http(s) npm registry URL. */
+export function isValidNpmRegistryUrl(value: string): boolean {
+  return (
+    value.length <= 1024 &&
+    !CONTROL_CHARACTERS.test(value) &&
+    HTTP_URL_PATTERN.test(value)
+  );
 }
 
 /** A relative POSIX folder inside a repository; null when it is not one. */
@@ -131,27 +163,42 @@ export function dependencySource(
       ...(dependency.ref ? { ref: dependency.ref } : {}),
       ...(dependency.directory ? { directory: dependency.directory } : {}),
     };
+  if (dependency.npm)
+    return {
+      kind: "npm",
+      spec: dependency.npm,
+      ...(dependency.registry ? { registry: dependency.registry } : {}),
+      ...(dependency.directory ? { directory: dependency.directory } : {}),
+    };
   if (dependency.path) return { kind: "path", path: dependency.path };
   return null;
 }
 
 /**
- * Whether a source can be fetched: Git sources and absolute paths always;
- * a relative path only next to a known origin (a folder chosen in the
- * browser has none).
+ * Whether a source can be fetched: Git sources, npm packages and absolute paths
+ * always; a relative path only next to a known folder or Git origin.
  */
 export function canResolveSource(
   source: PluginPackageSource | null,
   origin: PluginPackageSource | null,
 ): boolean {
   if (!source) return false;
-  if (source.kind === "git") return true;
-  return isAbsoluteSourcePath(source.path) || origin !== null;
+  if (source.kind === "git" || source.kind === "npm") return true;
+  return (
+    isAbsoluteSourcePath(source.path) ||
+    (origin !== null && origin.kind !== "npm")
+  );
 }
 
 /** A short label for a source: `github.com/me/plugin @ v1.2 · plugins/a`. */
 export function describeSource(source: PluginPackageSource): string {
   if (source.kind === "path") return source.path;
+  if (source.kind === "npm") {
+    const base = source.spec.startsWith("npm:")
+      ? source.spec
+      : `npm:${source.spec}`;
+    return source.directory ? `${base} · ${source.directory}` : base;
+  }
   const url = source.url
     .replace(/^[a-z+]+:\/\//i, "")
     .replace(/^[^@/]+@/, "")
@@ -293,14 +340,19 @@ function readDependency(
   const git = readOptionalText(source, "git", 1024, label);
   const ref = readOptionalText(source, "ref", 255, label);
   const directoryText = readOptionalText(source, "directory", 512, label);
+  const npm = readOptionalText(source, "npm", 512, label);
+  const registry = readOptionalText(source, "registry", 1024, label);
   const path = readOptionalText(source, "path", 1024, label);
   if (source.toggle !== undefined && typeof source.toggle !== "boolean") {
     throw invalid(`${field}.toggle`, `${label} toggle must be true or false.`);
   }
-  if (git !== undefined && path !== undefined) {
+  const sourceCount = [git, npm, path].filter(
+    (item) => item !== undefined,
+  ).length;
+  if (sourceCount > 1) {
     throw invalid(
       field,
-      `${label} can name a git repository or a path, not both.`,
+      `${label} can name at most one source (git, npm, or path).`,
     );
   }
   if (git !== undefined && !isGitUrl(git)) {
@@ -309,8 +361,26 @@ function readDependency(
       `${label} git must be a repository URL (https://, ssh://, git://, file:// or user@host:path).`,
     );
   }
-  if ((ref !== undefined || directoryText !== undefined) && git === undefined) {
-    throw invalid(field, `${label} ref and directory need a git repository.`);
+  if (npm !== undefined && !isValidNpmSpec(npm)) {
+    throw invalid(
+      `${field}.npm`,
+      `${label} npm must be a valid npm package spec (such as "@scope/plugin@^1.0.0").`,
+    );
+  }
+  if (ref !== undefined && git === undefined) {
+    throw invalid(field, `${label} ref needs a git repository.`);
+  }
+  if (registry !== undefined && npm === undefined) {
+    throw invalid(field, `${label} registry needs an npm source.`);
+  }
+  if (registry !== undefined && !isValidNpmRegistryUrl(registry)) {
+    throw invalid(
+      `${field}.registry`,
+      `${label} registry must be an http:// or https:// URL.`,
+    );
+  }
+  if (directoryText !== undefined && git === undefined && npm === undefined) {
+    throw invalid(field, `${label} directory needs a git or npm source.`);
   }
   if (ref !== undefined && !isValidGitRef(ref)) {
     throw invalid(
@@ -324,7 +394,7 @@ function readDependency(
     if (normalized === null) {
       throw invalid(
         `${field}.directory`,
-        `${label} directory must be a relative folder inside the repository (no "..").`,
+        `${label} directory must be a relative folder inside the package (no "..").`,
       );
     }
     directory = normalized || undefined;
@@ -335,6 +405,8 @@ function readDependency(
     ...(version === undefined ? {} : { version }),
     ...(git === undefined ? {} : { git }),
     ...(ref === undefined ? {} : { ref }),
+    ...(npm === undefined ? {} : { npm }),
+    ...(registry === undefined ? {} : { registry }),
     ...(directory === undefined ? {} : { directory }),
     ...(path === undefined ? {} : { path }),
     ...(source.toggle === true ? { toggle: true } : {}),

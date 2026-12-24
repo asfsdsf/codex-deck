@@ -1,6 +1,7 @@
+// @ts-self-types="../dist/plugin-testing.d.ts"
 /**
- * Plugin test kit. Run `pnpm build:server` in the Codex Deck checkout first;
- * plugin tests import this file by path, e.g.
- *   const { createTestHarness } = await import(`${process.env.CODEX_DECK_DIR}/plugin-sdk/testing.mjs`);
+ * Plugin test kit (exported as `codex-deck/plugin-sdk/testing`).
+ * In a git checkout, run `pnpm build:server` first; in an npm install,
+ * `dist/plugin-testing.js` is already built.
  */
 export * from "../dist/plugin-testing.js";

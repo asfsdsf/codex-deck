@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "baseUrl": ".",
+    "paths": {
+      "@codex-deck/api": ["./api/storage.ts"],
+      "@zuoyehaoduoa/wire": ["./wire/src/index.ts"]
+    }
+  },
+  "include": ["plugin-sdk/entry.ts", "plugin-sdk/index.d.ts"]
+}

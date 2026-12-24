@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import {
   lstat,
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -22,6 +23,8 @@ import {
   isAbsoluteSourcePath,
   isGitUrl,
   isValidGitRef,
+  isValidNpmRegistryUrl,
+  isValidNpmSpec,
   normalizeRepositoryDirectory,
 } from "./manifest";
 import {
@@ -68,7 +71,8 @@ function optionalText(value: unknown, field: string): string | undefined {
 
 /** Validate a source from a request. */
 export function parsePackageSource(value: unknown): PluginPackageSource {
-  if (!isObject(value)) throw invalid("Name a Git repository or a folder.");
+  if (!isObject(value))
+    throw invalid("Name an npm package, a Git repository, or a folder.");
   if (value.kind === "git") {
     const url = optionalText(value.url, "The repository URL");
     if (!url || !isGitUrl(url))
@@ -95,13 +99,39 @@ export function parsePackageSource(value: unknown): PluginPackageSource {
       ...(directory ? { directory } : {}),
     };
   }
+  if (value.kind === "npm") {
+    const spec = optionalText(value.spec, "The npm package");
+    if (!spec || !isValidNpmSpec(spec))
+      throw invalid(
+        'Enter an npm package spec (such as "@scope/my-plugin@^1.0.0") or a .tgz archive path.',
+      );
+    const registry = optionalText(value.registry, "The npm registry URL");
+    if (registry !== undefined && !isValidNpmRegistryUrl(registry))
+      throw invalid("The npm registry must be an http:// or https:// URL.");
+    const directoryText = optionalText(value.directory, "The folder");
+    let directory: string | undefined;
+    if (directoryText !== undefined) {
+      const normalized = normalizeRepositoryDirectory(directoryText);
+      if (normalized === null)
+        throw invalid(
+          'The folder must be a relative path inside the package (no "..").',
+        );
+      directory = normalized || undefined;
+    }
+    return {
+      kind: "npm",
+      spec,
+      ...(registry ? { registry } : {}),
+      ...(directory ? { directory } : {}),
+    };
+  }
   if (value.kind === "path") {
     const path = optionalText(value.path, "The folder");
     if (!path || /[\u0000-\u001f\u007f]/.test(path))
       throw invalid("Enter the folder of a plugin package.");
     return { kind: "path", path };
   }
-  throw invalid('A source kind must be "git" or "path".');
+  throw invalid('A source kind must be "git", "npm", or "path".');
 }
 
 /** Validate an origin from a request; null when there is none. */
@@ -115,6 +145,14 @@ export function parsePackageOrigin(value: unknown): PluginPackageOrigin | null {
     /^[0-9a-f]{7,64}$/i.test(commit)
   )
     return { ...source, commit: commit.toLowerCase() };
+  const version = isObject(value) ? value.version : undefined;
+  if (
+    source.kind === "npm" &&
+    typeof version === "string" &&
+    version.trim().length > 0 &&
+    version.length <= 64
+  )
+    return { ...source, version: version.trim() };
   return source;
 }
 
@@ -135,10 +173,21 @@ export function resolvePackageSource(
   home: string = homedir(),
 ): PluginPackageSource {
   if (source.kind === "git") return source;
+  if (source.kind === "npm") {
+    if (/\.(?:tgz|tar\.gz)$/i.test(source.spec)) {
+      const expanded = expandHome(source.spec, home);
+      if (isAbsoluteSourcePath(source.spec) || isAbsolute(expanded))
+        return { ...source, spec: resolve(expanded) };
+      if (relativeTo?.kind === "path")
+        return { ...source, spec: resolve(relativeTo.path, expanded) };
+      return { ...source, spec: resolve(expanded) };
+    }
+    return source;
+  }
   const path = expandHome(source.path, home);
   if (isAbsoluteSourcePath(source.path) || isAbsolute(path))
     return { kind: "path", path: resolve(path) };
-  if (!relativeTo)
+  if (!relativeTo || relativeTo.kind === "npm")
     throw invalid(
       `The relative path "${source.path}" can only be used when the plugin naming it was imported from a folder path or a Git repository.`,
     );
@@ -330,6 +379,235 @@ function toPackage(
   return upload;
 }
 
+function runCommand(
+  command: string,
+  args: string[],
+  options: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    timeoutMs: number;
+    missingMessage: string;
+  },
+): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env ?? process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (error: Error | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolvePromise(stdout);
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      finish(
+        new PluginError(
+          "timeout",
+          `${command} did not finish within ${Math.round(options.timeoutMs / 1000)} seconds.`,
+        ),
+      );
+    }, options.timeoutMs);
+    const abort = () => {
+      child.kill("SIGTERM");
+      finish(new PluginError("canceled", "The operation was canceled."));
+    };
+    options.signal?.addEventListener("abort", abort, { once: true });
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(-4000);
+    });
+    child.on("error", (error) =>
+      finish(
+        new PluginError(
+          "upstream",
+          (error as NodeJS.ErrnoException).code === "ENOENT"
+            ? options.missingMessage
+            : error.message,
+        ),
+      ),
+    );
+    child.on("close", (code) => {
+      if (code === 0) finish(null);
+      else {
+        const detail = stderr
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(-3)
+          .join(" ");
+        finish(
+          new PluginError(
+            "upstream",
+            detail || `${command} exited with ${code}.`,
+          ),
+        );
+      }
+    });
+  });
+}
+
+function npmEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    NPM_CONFIG_UPDATE_NOTIFIER: "false",
+    NPM_CONFIG_FUND: "false",
+    NPM_CONFIG_AUDIT: "false",
+  };
+}
+
+/**
+ * Install production npm dependencies declared in `<pluginDir>/package.json`
+ * (with lifecycle scripts disabled) so `PackageLoader` can link `node_modules`
+ * into the plugin's runtime snapshot. Returns true when dependencies were installed.
+ */
+export async function installPluginNpmDependencies(
+  pluginDir: string,
+  options: { registry?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<boolean> {
+  const pkgPath = join(pluginDir, "package.json");
+  let raw: string;
+  try {
+    raw = await readFile(pkgPath, "utf8");
+  } catch {
+    return false;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!isObject(parsed) || !isObject(parsed.dependencies)) return false;
+  if (Object.keys(parsed.dependencies).length === 0) return false;
+  const args = [
+    "install",
+    "--omit=dev",
+    "--no-audit",
+    "--no-fund",
+    "--ignore-scripts",
+    ...(options.registry ? ["--registry", options.registry] : []),
+  ];
+  await runCommand("npm", args, {
+    cwd: pluginDir,
+    env: npmEnv(),
+    signal: options.signal,
+    timeoutMs: options.timeoutMs ?? PLUGIN_GIT_TIMEOUT_MS,
+    missingMessage: "npm is not installed on the Codex Deck machine.",
+  });
+  return true;
+}
+
+async function fetchNpmPluginPackage(
+  source: Extract<PluginPackageSource, { kind: "npm" }>,
+  options: FetchPluginPackageOptions,
+): Promise<FetchedPluginPackage> {
+  const timeoutMs = options.timeoutMs ?? PLUGIN_GIT_TIMEOUT_MS;
+  const staging = await mkdtemp(join(tmpdir(), "codex-deck-npm-plugin-"));
+  try {
+    const cleanSpec = source.spec.startsWith("npm:")
+      ? source.spec.slice(4)
+      : source.spec;
+    let tarballPath: string;
+    if (/\.(?:tgz|tar\.gz)$/i.test(cleanSpec)) {
+      const info = await stat(cleanSpec).catch(() => null);
+      if (!info?.isFile())
+        throw new PluginError("not-found", `${cleanSpec} is not a file.`);
+      tarballPath = cleanSpec;
+    } else {
+      const args = [
+        "pack",
+        cleanSpec,
+        "--pack-destination",
+        staging,
+        "--ignore-scripts",
+        ...(source.registry ? ["--registry", source.registry] : []),
+      ];
+      try {
+        await runCommand("npm", args, {
+          cwd: staging,
+          env: npmEnv(),
+          signal: options.signal,
+          timeoutMs,
+          missingMessage: "npm is not installed on the Codex Deck machine.",
+        });
+      } catch (error) {
+        throw new PluginError(
+          (error as PluginError).code ?? "upstream",
+          `Could not fetch npm package ${source.spec}: ${(error as Error).message}`,
+        );
+      }
+      const packed = (await readdir(staging)).filter((name) =>
+        name.endsWith(".tgz"),
+      );
+      if (!packed.length)
+        throw new PluginError(
+          "upstream",
+          `npm pack did not produce a tarball for ${source.spec}.`,
+        );
+      tarballPath = join(staging, packed[0]);
+    }
+
+    const unpacked = join(staging, "unpacked");
+    await mkdir(unpacked, { recursive: true });
+    await runCommand("tar", ["-xzf", tarballPath, "-C", unpacked], {
+      cwd: staging,
+      signal: options.signal,
+      timeoutMs,
+      missingMessage: "tar is not installed on the Codex Deck machine.",
+    });
+
+    const pkgSubdir = join(unpacked, "package");
+    const packageRoot = (await stat(pkgSubdir).catch(() => null))?.isDirectory()
+      ? pkgSubdir
+      : unpacked;
+
+    let resolvedVersion: string | undefined;
+    try {
+      const pkgJson = JSON.parse(
+        await readFile(join(packageRoot, "package.json"), "utf8"),
+      ) as unknown;
+      if (isObject(pkgJson) && typeof pkgJson.version === "string") {
+        resolvedVersion = pkgJson.version.trim() || undefined;
+      }
+    } catch {
+      // Optional package.json
+    }
+
+    const folder = source.directory
+      ? join(packageRoot, ...source.directory.split("/"))
+      : packageRoot;
+    const where = source.directory
+      ? `The folder ${source.directory} of npm:${cleanSpec}`
+      : `npm:${cleanSpec}`;
+    const files = await readPackageFolder(folder).catch((error) => {
+      if ((error as PluginError).code === "not-found")
+        throw new PluginError("not-found", `${where} does not exist.`);
+      throw error;
+    });
+    return {
+      upload: toPackage(files, where),
+      files,
+      origin: {
+        ...source,
+        ...(resolvedVersion ? { version: resolvedVersion } : {}),
+      },
+    };
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
 /** Read the package a source names. */
 export async function fetchPluginPackage(
   source: PluginPackageSource,
@@ -347,6 +625,9 @@ export async function fetchPluginPackage(
       files,
       origin: resolved,
     };
+  }
+  if (resolved.kind === "npm") {
+    return fetchNpmPluginPackage(resolved, options);
   }
   const timeoutMs = options.timeoutMs ?? PLUGIN_GIT_TIMEOUT_MS;
   const checkout = await mkdtemp(join(tmpdir(), "codex-deck-plugin-"));

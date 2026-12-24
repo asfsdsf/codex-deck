@@ -21,6 +21,7 @@ import {
 } from "./codex-home-runtime-manager";
 import { startCodexHomeRuntimeWorker } from "./codex-home-runtime-worker";
 import { dumpPlugins } from "./plugins/dump";
+import { registerPluginCliCommands } from "./plugins/cli";
 import { globalPluginDeckDir } from "./plugins/paths";
 import { DECK_BUILTIN_PLUGINS } from "../builtin-plugins/catalog";
 import { coreBuiltinMeta } from "../builtin-plugins/core/server";
@@ -112,8 +113,7 @@ program
   .option(
     "--remote-pinned-opaque-server-key <publicKey>",
     "Pinned remote OPAQUE server public key. Refuse login if bootstrap key differs. (env: CODEXDECK_REMOTE_PINNED_OPAQUE_SERVER_KEY)",
-  )
-  .parse();
+  );
 
 function deriveMachineId(codexDir: string): string {
   return createHash("sha256")
@@ -122,241 +122,257 @@ function deriveMachineId(codexDir: string): string {
     .slice(0, 24);
 }
 
-const rawOpts = program.opts<{
-  port: string;
-  dir: string;
-  dev: boolean;
-  open: boolean;
-  safeMode?: boolean;
-  dumpPlugins?: boolean;
-  remoteServerUrl?: string;
-  remoteUsername?: string;
-  remotePassword?: string;
-  remoteSetupToken?: string;
-  remoteMachineId?: string;
-  remotePinnedRealmId?: string;
-  remotePinnedOpaqueServerKey?: string;
-}>();
-
-function isCliProvided(name: string): boolean {
-  return program.getOptionValueSource(name) === "cli";
-}
-
-const cliOptions: CodexDeckCliOptions = {
-  port: isCliProvided("port") ? rawOpts.port : undefined,
-  dir: isCliProvided("dir") ? rawOpts.dir : undefined,
-  dev: isCliProvided("dev") ? rawOpts.dev : undefined,
-  open: isCliProvided("open") ? rawOpts.open : undefined,
-  remoteServerUrl: isCliProvided("remoteServerUrl")
-    ? rawOpts.remoteServerUrl
-    : undefined,
-  remoteUsername: isCliProvided("remoteUsername")
-    ? rawOpts.remoteUsername
-    : undefined,
-  remotePassword: isCliProvided("remotePassword")
-    ? rawOpts.remotePassword
-    : undefined,
-  remoteSetupToken: isCliProvided("remoteSetupToken")
-    ? rawOpts.remoteSetupToken
-    : undefined,
-  remoteMachineId: isCliProvided("remoteMachineId")
-    ? rawOpts.remoteMachineId
-    : undefined,
-  remotePinnedRealmId: isCliProvided("remotePinnedRealmId")
-    ? rawOpts.remotePinnedRealmId
-    : undefined,
-  remotePinnedOpaqueServerKey: isCliProvided("remotePinnedOpaqueServerKey")
-    ? rawOpts.remotePinnedOpaqueServerKey
-    : undefined,
-};
-
-const isRuntimeChild =
-  process.env[CODEX_HOME_RUNTIME_CHILD_ENV]?.trim() === "1";
-// A Codex home runtime serves the home in its `--dir`, but its settings come
-// from the main config, as they do for the daemon that started it.
-const runtimeMainCodexHome = isRuntimeChild
-  ? process.env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV]?.trim() || undefined
-  : undefined;
-const startupConfig = loadCodexDeckStartupConfig({
-  cliDir: runtimeMainCodexHome ?? cliOptions.dir,
-});
-const { config } = startupConfig;
-if (!isRuntimeChild) {
-  if (startupConfig.path && !rawOpts.dumpPlugins) {
-    console.log(`Loaded config from ${startupConfig.path}`);
-  }
-  for (const warning of startupConfig.warnings) {
-    console.warn(warning);
-  }
-}
-
-const opts = resolveCodexDeckOptions(
-  {
-    ...cliOptions,
-    dir: isRuntimeChild ? cliOptions.dir : startupConfig.mainCodexHome.path,
+registerPluginCliCommands(program, {
+  packageRoot: join(__dirname, ".."),
+  builtins: [coreBuiltinMeta, ...DECK_BUILTIN_PLUGINS],
+  resolveCodexDir: (cliDir?: string) => {
+    const startup = loadCodexDeckStartupConfig({ cliDir });
+    return startup.mainCodexHome.path;
   },
-  config,
-);
+});
 
-if (rawOpts.dumpPlugins) {
-  const dump = await dumpPlugins({
-    deckDir: join(opts.dir, "codex-deck"),
-    globalDeckDir: globalPluginDeckDir(opts.dir),
-    builtins: [coreBuiltinMeta, ...DECK_BUILTIN_PLUGINS],
-  });
-  await new Promise<void>((resolve) => {
-    process.stdout.write(`${JSON.stringify(dump, null, 2)}\n`, () => resolve());
-  });
-  process.exit(0);
-}
+async function runServer(): Promise<void> {
+  const rawOpts = program.opts<{
+    port: string;
+    dir: string;
+    dev: boolean;
+    open: boolean;
+    safeMode?: boolean;
+    dumpPlugins?: boolean;
+    remoteServerUrl?: string;
+    remoteUsername?: string;
+    remotePassword?: string;
+    remoteSetupToken?: string;
+    remoteMachineId?: string;
+    remotePinnedRealmId?: string;
+    remotePinnedOpaqueServerKey?: string;
+  }>();
 
-// The runtimes of other Codex homes inherit it.
-if (rawOpts.safeMode) process.env.CODEXDECK_SAFE_MODE = "1";
-
-if (process.env.CODEXDECK_REMOTE_ACCESS_PASSWORD?.trim()) {
-  console.error(
-    "CODEXDECK_REMOTE_ACCESS_PASSWORD has been removed. Use CODEXDECK_REMOTE_PASSWORD.",
-  );
-  process.exit(1);
-}
-
-if (
-  opts.remoteServerUrl &&
-  (!opts.remoteSetupToken || !opts.remoteUsername || !opts.remotePassword)
-) {
-  console.error(
-    "Remote mode requires --remote-setup-token, --remote-username, and --remote-password.",
-  );
-  process.exit(1);
-}
-
-const homeRegistry = isRuntimeChild
-  ? []
-  : buildCodexHomeRegistry({
-      mainCodexHome: opts.dir,
-      mainConfig: config,
-    });
-const additionalCodexHomes = homeRegistry.filter((home) => !home.isMain);
-for (const home of additionalCodexHomes) {
-  if (!home.available) {
-    console.warn(
-      `Codex home ${home.id} is unavailable: ${home.unavailableReason || "unknown reason"}`,
-    );
-    continue;
+  function isCliProvided(name: string): boolean {
+    return program.getOptionValueSource(name) === "cli";
   }
-  const warning = describeIgnoredHomeConfigKeys(
-    getCodexDeckHomeConfigPath(home.path),
-    loadCodexDeckHomeConfig(home.path),
-    "additional",
-  );
-  if (warning) {
-    console.warn(warning);
-  }
-}
 
-const server = createServer({
-  port: opts.port,
-  appVersion: getVersion(),
-  codexDir: opts.dir,
-  codexDirSource: isRuntimeChild
-    ? undefined
-    : startupConfig.mainCodexHome.source,
-  conversationHoverCodexHome: isRuntimeChild
+  const cliOptions: CodexDeckCliOptions = {
+    port: isCliProvided("port") ? rawOpts.port : undefined,
+    dir: isCliProvided("dir") ? rawOpts.dir : undefined,
+    dev: isCliProvided("dev") ? rawOpts.dev : undefined,
+    open: isCliProvided("open") ? rawOpts.open : undefined,
+    remoteServerUrl: isCliProvided("remoteServerUrl")
+      ? rawOpts.remoteServerUrl
+      : undefined,
+    remoteUsername: isCliProvided("remoteUsername")
+      ? rawOpts.remoteUsername
+      : undefined,
+    remotePassword: isCliProvided("remotePassword")
+      ? rawOpts.remotePassword
+      : undefined,
+    remoteSetupToken: isCliProvided("remoteSetupToken")
+      ? rawOpts.remoteSetupToken
+      : undefined,
+    remoteMachineId: isCliProvided("remoteMachineId")
+      ? rawOpts.remoteMachineId
+      : undefined,
+    remotePinnedRealmId: isCliProvided("remotePinnedRealmId")
+      ? rawOpts.remotePinnedRealmId
+      : undefined,
+    remotePinnedOpaqueServerKey: isCliProvided("remotePinnedOpaqueServerKey")
+      ? rawOpts.remotePinnedOpaqueServerKey
+      : undefined,
+  };
+
+  const isRuntimeChild =
+    process.env[CODEX_HOME_RUNTIME_CHILD_ENV]?.trim() === "1";
+  // A Codex home runtime serves the home in its `--dir`, but its settings come
+  // from the main config, as they do for the daemon that started it.
+  const runtimeMainCodexHome = isRuntimeChild
     ? process.env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV]?.trim() || undefined
-    : undefined,
-  hostname: "0.0.0.0",
-  runtimeEntryPath: isRuntimeChild ? undefined : __filename,
-  warmAppServer: true,
-  additionalCodexHomes,
-  dev: opts.dev,
-  open: isRuntimeChild ? false : opts.open,
-  remoteServerUrl: isRuntimeChild ? undefined : opts.remoteServerUrl,
-  remoteUsername: isRuntimeChild ? undefined : opts.remoteUsername,
-  remotePassword: isRuntimeChild ? undefined : opts.remotePassword,
-  remoteSetupToken: isRuntimeChild ? undefined : opts.remoteSetupToken,
-  remoteMachineId: isRuntimeChild
-    ? undefined
-    : opts.remoteMachineId || deriveMachineId(opts.dir),
-  remotePinnedRealmId: isRuntimeChild ? undefined : opts.remotePinnedRealmId,
-  remotePinnedOpaqueServerPublicKey: isRuntimeChild
-    ? undefined
-    : opts.remotePinnedOpaqueServerKey,
-});
+    : undefined;
+  const startupConfig = loadCodexDeckStartupConfig({
+    cliDir: runtimeMainCodexHome ?? cliOptions.dir,
+  });
+  const { config } = startupConfig;
+  if (!isRuntimeChild) {
+    if (startupConfig.path && !rawOpts.dumpPlugins) {
+      console.log(`Loaded config from ${startupConfig.path}`);
+    }
+    for (const warning of startupConfig.warnings) {
+      console.warn(warning);
+    }
+  }
 
-// A runtime child gets the same grace period its parent waits before sending
-// SIGKILL. The daemon waits longer so its runtime children can finish theirs.
-const SHUTDOWN_TIMEOUT_MS = isRuntimeChild ? 5_000 : 10_000;
+  const opts = resolveCodexDeckOptions(
+    {
+      ...cliOptions,
+      dir: isRuntimeChild ? cliOptions.dir : startupConfig.mainCodexHome.path,
+    },
+    config,
+  );
 
-let shuttingDown = false;
-const shutdown = async (exitCode: number) => {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const stopped = await Promise.race([
-    Promise.resolve()
-      .then(() => server.stop())
-      .then(
-        () => true,
-        (error: unknown) => {
-          console.error(`Failed to stop server: ${toErrorMessage(error)}`);
-          return true;
-        },
-      ),
-    new Promise<false>((resolve) => {
-      timeout = setTimeout(() => resolve(false), SHUTDOWN_TIMEOUT_MS);
-    }),
-  ]);
-  clearTimeout(timeout);
-  if (!stopped) {
+  if (rawOpts.dumpPlugins) {
+    const dump = await dumpPlugins({
+      deckDir: join(opts.dir, "codex-deck"),
+      globalDeckDir: globalPluginDeckDir(opts.dir),
+      builtins: [coreBuiltinMeta, ...DECK_BUILTIN_PLUGINS],
+    });
+    await new Promise<void>((resolveWrite) => {
+      process.stdout.write(`${JSON.stringify(dump, null, 2)}\n`, () =>
+        resolveWrite(),
+      );
+    });
+    process.exit(0);
+  }
+
+  // The runtimes of other Codex homes inherit it.
+  if (rawOpts.safeMode) process.env.CODEXDECK_SAFE_MODE = "1";
+
+  if (process.env.CODEXDECK_REMOTE_ACCESS_PASSWORD?.trim()) {
     console.error(
-      `Server did not stop within ${SHUTDOWN_TIMEOUT_MS} ms; exiting anyway.`,
+      "CODEXDECK_REMOTE_ACCESS_PASSWORD has been removed. Use CODEXDECK_REMOTE_PASSWORD.",
     );
+    process.exit(1);
   }
-  process.exit(exitCode);
-};
-process.on("SIGINT", () => {
-  console.log("\nShutting down...");
-  void shutdown(0);
-});
-process.on("SIGTERM", () => {
-  void shutdown(0);
-});
 
-failPluginForError = (error) => server.failPluginForError(error);
+  if (
+    opts.remoteServerUrl &&
+    (!opts.remoteSetupToken || !opts.remoteUsername || !opts.remotePassword)
+  ) {
+    console.error(
+      "Remote mode requires --remote-setup-token, --remote-username, and --remote-password.",
+    );
+    process.exit(1);
+  }
 
-const startup = isRuntimeChild
-  ? server.initialize().then(() =>
-      startCodexHomeRuntimeWorker(
-        {
-          fetch: (request) => server.app.fetch(request),
-        },
-        {
-          onDisconnect: () => {
-            console.error(
-              `Codex home runtime for ${opts.dir} lost its parent daemon; shutting down.`,
-            );
-            return shutdown(0);
+  const homeRegistry = isRuntimeChild
+    ? []
+    : buildCodexHomeRegistry({
+        mainCodexHome: opts.dir,
+        mainConfig: config,
+      });
+  const additionalCodexHomes = homeRegistry.filter((home) => !home.isMain);
+  for (const home of additionalCodexHomes) {
+    if (!home.available) {
+      console.warn(
+        `Codex home ${home.id} is unavailable: ${home.unavailableReason || "unknown reason"}`,
+      );
+      continue;
+    }
+    const warning = describeIgnoredHomeConfigKeys(
+      getCodexDeckHomeConfigPath(home.path),
+      loadCodexDeckHomeConfig(home.path),
+      "additional",
+    );
+    if (warning) {
+      console.warn(warning);
+    }
+  }
+
+  const server = createServer({
+    port: opts.port,
+    appVersion: getVersion(),
+    codexDir: opts.dir,
+    codexDirSource: isRuntimeChild
+      ? undefined
+      : startupConfig.mainCodexHome.source,
+    conversationHoverCodexHome: isRuntimeChild
+      ? process.env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV]?.trim() || undefined
+      : undefined,
+    hostname: "0.0.0.0",
+    runtimeEntryPath: isRuntimeChild ? undefined : __filename,
+    warmAppServer: true,
+    additionalCodexHomes,
+    dev: opts.dev,
+    open: isRuntimeChild ? false : opts.open,
+    remoteServerUrl: isRuntimeChild ? undefined : opts.remoteServerUrl,
+    remoteUsername: isRuntimeChild ? undefined : opts.remoteUsername,
+    remotePassword: isRuntimeChild ? undefined : opts.remotePassword,
+    remoteSetupToken: isRuntimeChild ? undefined : opts.remoteSetupToken,
+    remoteMachineId: isRuntimeChild
+      ? undefined
+      : opts.remoteMachineId || deriveMachineId(opts.dir),
+    remotePinnedRealmId: isRuntimeChild ? undefined : opts.remotePinnedRealmId,
+    remotePinnedOpaqueServerPublicKey: isRuntimeChild
+      ? undefined
+      : opts.remotePinnedOpaqueServerKey,
+  });
+
+  // A runtime child gets the same grace period its parent waits before sending
+  // SIGKILL. The daemon waits longer so its runtime children can finish theirs.
+  const SHUTDOWN_TIMEOUT_MS = isRuntimeChild ? 5_000 : 10_000;
+
+  let shuttingDown = false;
+  const shutdown = async (exitCode: number) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const stopped = await Promise.race([
+      Promise.resolve()
+        .then(() => server.stop())
+        .then(
+          () => true,
+          (error: unknown) => {
+            console.error(`Failed to stop server: ${toErrorMessage(error)}`);
+            return true;
           },
-        },
-      ),
-    )
-  : server.start().then(() => {});
+        ),
+      new Promise<false>((resolveTimeout) => {
+        timeout = setTimeout(() => resolveTimeout(false), SHUTDOWN_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(timeout);
+    if (!stopped) {
+      console.error(
+        `Server did not stop within ${SHUTDOWN_TIMEOUT_MS} ms; exiting anyway.`,
+      );
+    }
+    process.exit(exitCode);
+  };
+  process.on("SIGINT", () => {
+    console.log("\nShutting down...");
+    void shutdown(0);
+  });
+  process.on("SIGTERM", () => {
+    void shutdown(0);
+  });
 
-startup.catch((err) => {
-  const message = toErrorMessage(err);
-  if (isRuntimeChild && process.send && process.connected) {
-    process.send(
-      {
-        type: "codex-home-runtime-startup-error",
-        error: message,
-      },
-      undefined,
-      undefined,
-      () => {},
-    );
-  }
-  console.error(`Failed to start server: ${message}`);
-  // initialize() may already have started watchers, plugin workers and
-  // background Codex home runtimes; release them before exiting.
-  void shutdown(1);
-});
+  failPluginForError = (error) => server.failPluginForError(error);
+
+  const startup = isRuntimeChild
+    ? server.initialize().then(() =>
+        startCodexHomeRuntimeWorker(
+          {
+            fetch: (request) => server.app.fetch(request),
+          },
+          {
+            onDisconnect: () => {
+              console.error(
+                `Codex home runtime for ${opts.dir} lost its parent daemon; shutting down.`,
+              );
+              return shutdown(0);
+            },
+          },
+        ),
+      )
+    : server.start().then(() => {});
+
+  startup.catch((err) => {
+    const message = toErrorMessage(err);
+    if (isRuntimeChild && process.send && process.connected) {
+      process.send(
+        {
+          type: "codex-home-runtime-startup-error",
+          error: message,
+        },
+        undefined,
+        undefined,
+        () => {},
+      );
+    }
+    console.error(`Failed to start server: ${message}`);
+    // initialize() may already have started watchers, plugin workers and
+    // background Codex home runtimes; release them before exiting.
+    void shutdown(1);
+  });
+}
+
+program.action(runServer);
+await program.parseAsync(process.argv);

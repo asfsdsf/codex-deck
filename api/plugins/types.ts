@@ -36,14 +36,22 @@ export interface PluginDefinition<C = unknown> {
 
 /**
  * Where a plugin package comes from: a Git repository (a branch, tag or
- * commit, and a folder inside it), or a folder on the Codex Deck machine.
+ * commit, and a folder inside it), an npm package spec or tarball, or a folder
+ * on the Codex Deck machine.
  */
 export type PluginPackageSource =
   | { kind: "git"; url: string; ref?: string; directory?: string }
-  | { kind: "path"; path: string };
+  | { kind: "path"; path: string }
+  | { kind: "npm"; spec: string; registry?: string; directory?: string };
 
-/** Where an installed package was imported from; `commit` for Git sources. */
-export type PluginPackageOrigin = PluginPackageSource & { commit?: string };
+/**
+ * Where an installed package was imported from; `commit` for Git sources,
+ * `version` for resolved npm packages.
+ */
+export type PluginPackageOrigin = PluginPackageSource & {
+  commit?: string;
+  version?: string;
+};
 
 /** One entry of `plugin.json` `dependencies`. */
 export interface PluginDependency {
@@ -57,8 +65,12 @@ export interface PluginDependency {
   git?: string;
   /** …at this branch, tag or commit (default branch when omitted)… */
   ref?: string;
-  /** …from this folder of the repository (its root when omitted). */
+  /** …from this folder of the repository (or npm package) when not at root. */
   directory?: string;
+  /** An npm package spec (for example `@scope/my-plugin@^1.0.0`) to import from… */
+  npm?: string;
+  /** …from a custom npm registry URL (default npm registry when omitted). */
+  registry?: string;
   /**
    * Or a folder on the Codex Deck machine: absolute, `~/…`, or relative to
    * where the dependent plugin was imported from.

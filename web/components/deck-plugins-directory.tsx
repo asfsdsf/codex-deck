@@ -798,7 +798,7 @@ function EnablePrompt({
               onClick={onImportSource}
             >
               <GitBranch className="size-3.5" aria-hidden="true" />
-              Import from Git or path
+              Import from npm, Git or path
             </button>
           </>
         )}
@@ -1176,7 +1176,7 @@ export default function DeckPluginsDirectory({
         }}
       >
         <GitBranch className="size-4" aria-hidden="true" />
-        Import from Git or path
+        Import from npm, Git or path
       </button>
       <button
         type="button"

@@ -110,11 +110,14 @@ test("plugin.json dependencies: ranges, sources and their rules", () => {
     [{ uuid: UUID.base, version: ">=banana" }, /version/],
     [{ uuid: UUID.base, git: "-upload-pack=x" }, /repository URL/],
     [{ uuid: UUID.base, git: "ext::sh -c x" }, /repository URL/],
-    [{ uuid: UUID.base, path: "/a", git: "https://x/y.git" }, /not both/],
-    [{ uuid: UUID.base, ref: "main" }, /need a git repository/],
+    [
+      { uuid: UUID.base, path: "/a", git: "https://x/y.git" },
+      /at most one source/,
+    ],
+    [{ uuid: UUID.base, ref: "main" }, /needs a git repository/],
     [
       { uuid: UUID.base, git: "https://x/y.git", directory: "../up" },
-      /inside the repository/,
+      /inside the package/,
     ],
     [{ uuid: UUID.base, git: "https://x/y.git", ref: "--force" }, /ref/],
     [{ uuid: UUID.base, url: "https://x" }, /unknown keys: url/],

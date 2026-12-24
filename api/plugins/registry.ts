@@ -57,6 +57,14 @@ function readOrigin(value: unknown): PluginPackageOrigin | undefined {
       ...(isText(value.directory) ? { directory: value.directory } : {}),
       ...(isText(value.commit) ? { commit: value.commit } : {}),
     };
+  if (value.kind === "npm" && isText(value.spec))
+    return {
+      kind: "npm",
+      spec: value.spec,
+      ...(isText(value.registry) ? { registry: value.registry } : {}),
+      ...(isText(value.directory) ? { directory: value.directory } : {}),
+      ...(isText(value.version) ? { version: value.version } : {}),
+    };
   return undefined;
 }
 

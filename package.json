@@ -8,9 +8,32 @@
     "codex-deck": "dist/index.js"
   },
   "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./plugin-sdk": {
+      "types": "./dist/plugin-sdk/index.d.ts",
+      "import": "./dist/plugin-sdk/index.js"
+    },
+    "./plugin-sdk/testing": {
+      "types": "./dist/plugin-testing.d.ts",
+      "import": "./dist/plugin-testing.js"
+    },
+    "./docs/*": "./docs/*",
+    "./examples/*": "./examples/*",
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
-    "plugin-sdk",
+    "plugin-sdk/index.mjs",
+    "plugin-sdk/testing.mjs",
+    "plugin-sdk/README.md",
+    "docs/DECK_PLUGINS.md",
+    "docs/PLUGIN_ARCHITECTURE.md",
+    "docs/ACP_AGENTS.md",
+    "examples/deck-plugins",
     "scripts/install-daemon.sh",
     "scripts/build-computer-use.mjs",
     "native/computer-use/Package.swift",
@@ -24,7 +47,8 @@
     "dev": "concurrently \"pnpm dev:web\" \"pnpm dev:server\"",
     "dev:server": "tsx watch api/index.ts --dev",
     "dev:web": "vite --config web/vite.config.ts",
-    "build": "pnpm build:server && pnpm build:web && pnpm build:extension",
+    "build": "pnpm build:server && pnpm build:sdk && pnpm build:web && pnpm build:extension",
+    "build:sdk": "node scripts/build-plugin-sdk.mjs",
     "build:extension": "pnpm exec tsc -p browser-extension/tsconfig.json && node browser-extension/build.mjs",
     "build:computer-use": "node scripts/build-computer-use.mjs",
     "build:packages": "./scripts/build-packages.sh",

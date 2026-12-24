@@ -146,9 +146,19 @@ export function installedDependencies(
             ? { directory: state.source.directory }
             : {}),
         }
-      : state.source
-        ? { path: state.source.path }
-        : {}),
+      : state.source?.kind === "npm"
+        ? {
+            npm: state.source.spec,
+            ...(state.source.registry
+              ? { registry: state.source.registry }
+              : {}),
+            ...(state.source.directory
+              ? { directory: state.source.directory }
+              : {}),
+          }
+        : state.source
+          ? { path: state.source.path }
+          : {}),
   }));
 }
 
@@ -158,6 +168,13 @@ function sourceOf(dependency: PluginDependency): PluginPackageSource | null {
       kind: "git",
       url: dependency.git,
       ...(dependency.ref ? { ref: dependency.ref } : {}),
+      ...(dependency.directory ? { directory: dependency.directory } : {}),
+    };
+  if (dependency.npm)
+    return {
+      kind: "npm",
+      spec: dependency.npm,
+      ...(dependency.registry ? { registry: dependency.registry } : {}),
       ...(dependency.directory ? { directory: dependency.directory } : {}),
     };
   return dependency.path ? { kind: "path", path: dependency.path } : null;

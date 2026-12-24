@@ -39,7 +39,7 @@ Codex capabilities:
 - **Plan actions** - Use Plan mode and apply plan proposals.
 - **Async questions** - Answer multiple pending questions while Codex keeps working, with choice and free-text replies.
 - **`/`, `@`, and `$` support** - Use slash commands, file mentions, and skill mentions in the composer (similar to Codex CLI).
-- **Unified plugins** - The /plugins floating window lists Codex CLI marketplace plugins and Codex Deck plugin manifests, labeled by system. Codex Deck manifests are managed in the selected Codex home's data directory. Codex Deck's own features are built-in plugins, small enough to turn off one at a time (Drafts, Deep search, Workspaces, Performance, Workflow notifications and more). A built-in that needs another, such as Workflow notifications with Notifications and Workflow, pauses while that one is off. Your own plugins and patch files can also replace, wrap, configure, hide or reorder almost anything that ships, without touching Codex Deck's files, and `?safeMode=1` always brings the shipped interface back. [Plugin guide](docs/DECK_PLUGINS.md#changing-what-ships)
+- **Unified plugins** - The /plugins floating window lists Codex CLI marketplace plugins and Codex Deck plugin manifests, labeled by system. Codex Deck manifests are managed in the selected Codex home's data directory. Codex Deck's own features are built-in plugins, small enough to turn off one at a time (Drafts, Deep search, Workspaces, Performance, Workflow notifications and more). A built-in that needs another, such as Workflow notifications with Notifications and Workflow, pauses while that one is off. Your own plugins (installed from npm, Git, or a local folder via the UI or `codex-deck plugin ...`, with bundled `codex-deck/plugin-sdk` types and docs) and patch files can also replace, wrap, configure, hide or reorder almost anything that ships, without touching Codex Deck's files, and `?safeMode=1` always brings the shipped interface back. [Plugin guide](docs/DECK_PLUGINS.md#changing-what-ships)
 - **Computer and browser use** - Open source computer use for Codex: a native macOS helper (Swift) that operates apps in the background with a visible "Codex" pointer, and a Chrome/Edge extension that operates pages and adds a Codex chat to the browser's side panel. Settings → Computer use and Browser use install them, guide the macOS permissions and connect them to Codex. [Computer use](docs/COMPUTER_USE.md)
 - **SpriteCubby office** - Run a [SpriteCubby](docs/SPRITECUBBY.md) pixel office of agents from a folder or Git repository (branch, tag or commit) and open it from the left pane. Its Codex agents share their sessions with the Codex pane through Codex Deck's own app-server, so either side can send, steer or stop, and you jump between an agent and its conversation in one click.
 - **Live session list** - Real-time session updates grouped by project or date, sorted by last activity or creation time, with pins, search, project and status filters, and rows that call out sessions waiting for an approval or an answer. Hover a row for its full title, path and times; the row's `…` or right-click menu pins, renames, archives, copies IDs and paths, marks read or unread, and switches plugin session toggles. The Terminal and Workflow lists in the left pane work the same way, with their own filters (workflows by running, draft or failed), pins and **New** button.
@@ -280,6 +280,10 @@ Options:
   --safe-mode          Run only the built-in plugins, as shipped
   --dump-plugins       Print the plugins the home would run, as JSON, and exit
   -h, --help           Show help
+
+Subcommands:
+  plugin <cmd>         Manage plugins (list, init, add, remove, enable, disable,
+                       replace, restore, patch, sdk-path); run `codex-deck plugin --help`
 ```
 
 ### Config file

@@ -4,7 +4,7 @@
  * chosen in the browser. Remembering the source lets relative dependency
  * paths in its plugin.json be followed.
  */
-import { FolderOpen, GitBranch, Loader2 } from "lucide-react";
+import { FolderOpen, GitBranch, Loader2, Package } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import type { PluginPackageSource } from "../../api/plugins/types";
 import {
@@ -17,6 +17,7 @@ import {
 type Kind = PluginPackageSource["kind"];
 
 const KINDS: Array<{ kind: Kind; label: string; icon: typeof GitBranch }> = [
+  { kind: "npm", label: "npm package", icon: Package },
   { kind: "git", label: "Git repository", icon: GitBranch },
   { kind: "path", label: "Folder path", icon: FolderOpen },
 ];
@@ -30,37 +31,51 @@ export function PluginSourceForm({
   onFetch(source: PluginPackageSource): void;
   onCancel(): void;
 }) {
-  const [kind, setKind] = useState<Kind>("git");
+  const [kind, setKind] = useState<Kind>("npm");
+  const [spec, setSpec] = useState("");
+  const [registry, setRegistry] = useState("");
   const [url, setUrl] = useState("");
   const [ref, setRef] = useState("");
   const [directory, setDirectory] = useState("");
   const [path, setPath] = useState("");
 
-  const ready = kind === "git" ? url.trim() !== "" : path.trim() !== "";
+  const ready =
+    kind === "npm"
+      ? spec.trim() !== ""
+      : kind === "git"
+        ? url.trim() !== ""
+        : path.trim() !== "";
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!ready || busy) return;
     onFetch(
-      kind === "git"
+      kind === "npm"
         ? {
-            kind: "git",
-            url: url.trim(),
-            ...(ref.trim() ? { ref: ref.trim() } : {}),
+            kind: "npm",
+            spec: spec.trim(),
+            ...(registry.trim() ? { registry: registry.trim() } : {}),
             ...(directory.trim() ? { directory: directory.trim() } : {}),
           }
-        : { kind: "path", path: path.trim() },
+        : kind === "git"
+          ? {
+              kind: "git",
+              url: url.trim(),
+              ...(ref.trim() ? { ref: ref.trim() } : {}),
+              ...(directory.trim() ? { directory: directory.trim() } : {}),
+            }
+          : { kind: "path", path: path.trim() },
     );
   };
 
   return (
     <form
       onSubmit={submit}
-      aria-label="Import a plugin from Git or a path"
+      aria-label="Import a plugin from npm, Git or a path"
       className={`${panel} space-y-3`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-sm font-medium text-zinc-200">
-          Import from Git or a path
+          Import from npm, Git or a path
         </h4>
         <div
           role="radiogroup"
@@ -86,7 +101,51 @@ export function PluginSourceForm({
           ))}
         </div>
       </div>
-      {kind === "git" ? (
+      {kind === "npm" ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="space-y-1 sm:col-span-2">
+            <span className="text-xs text-zinc-400">
+              npm package or .tgz path
+            </span>
+            <input
+              className={fieldInput}
+              value={spec}
+              autoFocus
+              spellCheck={false}
+              autoCapitalize="off"
+              placeholder="@scope/my-plugin@^1.0.0 or my-codex-plugin"
+              onChange={(event) => setSpec(event.currentTarget.value)}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-zinc-400">
+              Registry URL <span className="text-zinc-500">(optional)</span>
+            </span>
+            <input
+              className={fieldInput}
+              value={registry}
+              spellCheck={false}
+              autoCapitalize="off"
+              placeholder="Default npm registry"
+              onChange={(event) => setRegistry(event.currentTarget.value)}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-zinc-400">
+              Folder in the package{" "}
+              <span className="text-zinc-500">(optional)</span>
+            </span>
+            <input
+              className={fieldInput}
+              value={directory}
+              spellCheck={false}
+              autoCapitalize="off"
+              placeholder="Package root"
+              onChange={(event) => setDirectory(event.currentTarget.value)}
+            />
+          </label>
+        </div>
+      ) : kind === "git" ? (
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="space-y-1 sm:col-span-2">
             <span className="text-xs text-zinc-400">Repository URL</span>
@@ -146,9 +205,11 @@ export function PluginSourceForm({
         </label>
       )}
       <p className="text-xs text-zinc-400">
-        {kind === "git"
-          ? "Codex Deck fetches the repository with git on the machine it runs on; private repositories need credentials that work there without a prompt."
-          : "The folder must contain plugin.json. Its files are read once; later edits are not picked up."}
+        {kind === "npm"
+          ? "Codex Deck fetches the package tarball with npm on the machine it runs on (lifecycle scripts disabled). The package must contain plugin.json."
+          : kind === "git"
+            ? "Codex Deck fetches the repository with git on the machine it runs on; private repositories need credentials that work there without a prompt."
+            : "The folder must contain plugin.json. Its files are read once; later edits are not picked up."}
       </p>
       <div className="flex flex-wrap gap-2">
         <button

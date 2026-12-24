@@ -203,12 +203,14 @@ Limits: an imported package holds at most 256 files and 8 MiB (paths up to
 installed packages. A package placed or linked on disk is scanned up to 2000
 files and 64 MiB.
 
-**Types.** `plugin-sdk/index.d.ts` in a Codex Deck checkout types the whole
-API (`PluginDefinition`, `PluginContext`, `ClientModule`, `ClientContext`,
-every event payload and every built-in service). Plain `.mjs` files can use a
-JSDoc import for editor help, for example
-`/** @type {import("../codex-deck/plugin-sdk").PluginDefinition} */`. The
-runtime helpers `definePlugin` and `defineClient` are identity functions; a
+**Types.** Both an npm-installed `codex-deck` and a source checkout expose
+self-contained TypeScript declarations for the whole API (`PluginDefinition`,
+`PluginContext`, `ClientModule`, `ClientContext`, every event payload and every
+built-in service) via the `codex-deck/plugin-sdk` package export (run
+`codex-deck plugin sdk-path` to locate the installed `.d.ts`, test kit, docs and
+examples on disk). Plain `.mjs` files can use a JSDoc import for editor help,
+for example `/** @type {import("codex-deck/plugin-sdk").PluginDefinition} */`.
+The runtime helpers `definePlugin` and `defineClient` are identity functions; a
 package does not need to import them.
 
 ## Dependencies
@@ -244,16 +246,18 @@ installed at a matching version and enabled.
 }
 ```
 
-| Field       | Required | Rules                                                                                           |
-| ----------- | -------- | ----------------------------------------------------------------------------------------------- |
-| `uuid`      | yes      | The `uuid` of the plugin needed. Not the plugin's own; each UUID at most once.                  |
-| `name`      | no       | Shown while the dependency is not installed (at most 80 characters). Recommended.               |
-| `version`   | no       | A version range (below). Any version when omitted.                                              |
-| `git`       | no       | A repository to import it from: `https://`, `ssh://`, `git://`, `file://` or `user@host:path`.  |
-| `ref`       | no       | With `git`: the branch, tag or commit to fetch. The default branch when omitted.                |
-| `directory` | no       | With `git`: the package folder inside the repository. The repository root when omitted.         |
-| `path`      | no       | Instead of `git`: a folder on the Codex Deck machine, absolute, `~/…`, or relative (see below). |
-| `toggle`    | no       | `true`: where this plugin's session toggle is on, the dependency's is on too. See below.        |
+| Field       | Required | Rules                                                                                                 |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------- |
+| `uuid`      | yes      | The `uuid` of the plugin needed. Not the plugin's own; each UUID at most once.                        |
+| `name`      | no       | Shown while the dependency is not installed (at most 80 characters). Recommended.                     |
+| `version`   | no       | A version range (below). Any version when omitted.                                                    |
+| `git`       | no       | A repository to import it from: `https://`, `ssh://`, `git://`, `file://` or `user@host:path`.        |
+| `ref`       | no       | With `git`: the branch, tag or commit to fetch. The default branch when omitted.                      |
+| `npm`       | no       | Instead of `git`/`path`: an npm package spec (such as `@scope/plugin@^1.0.0`) or `.tgz` archive path. |
+| `registry`  | no       | With `npm`: a custom `http://` or `https://` npm registry URL.                                        |
+| `directory` | no       | With `git` or `npm`: the package folder inside the repository or npm package. Root when omitted.      |
+| `path`      | no       | Instead of `git`/`npm`: a folder on the Codex Deck machine, absolute, `~/…`, or relative (see below). |
+| `toggle`    | no       | `true`: where this plugin's session toggle is on, the dependency's is on too. See below.              |
 
 **Version ranges.** Comparators `>=`, `>`, `<=`, `<` and `=` (a bare version
 means `=`), combined with spaces or commas (all must hold) and `||`
@@ -264,12 +268,13 @@ the minor), `~1.2.3` within the minor, `1.2.x` or `1.2` is that line, and
 `>2.1.0` and accepts `2.1.1`. Versions are ordered by semantic-version
 precedence, prereleases included (`3.0.0-beta.1` is below `3.0.0`).
 
-**Sources.** `git` or `path` say where the dependency can be imported from;
-both are optional. A relative `path` is resolved against where the dependent
-plugin was imported from: next to its folder, or in the same Git repository at
-the same commit (so a repository of several plugins can point at its
-siblings with `../other`). It cannot be followed for a folder chosen in the
-browser; import such a plugin with **Import from Git or path** instead.
+**Sources.** `npm`, `git` or `path` say where the dependency can be imported
+from; all three are optional (at most one per dependency). A relative `path` is
+resolved against where the dependent plugin was imported from: next to its
+folder, or in the same Git repository at the same commit (so a repository of
+several plugins can point at its siblings with `../other`). It cannot be
+followed for a folder chosen in the browser or an npm package; import such a
+plugin with **Import from npm, Git or path** instead.
 
 **How Codex Deck uses them.**
 
@@ -286,8 +291,8 @@ browser; import such a plugin with **Import from Git or path** instead.
   (`POST /:id/enabled` answers `conflict` and lists them). **Enable** opens the
   same plan: it offers to fetch and import missing dependencies that have a
   source, to enable disabled ones with it, and otherwise asks you to import the
-  missing plugins first, with **Import plugin folder** and **Import from Git or
-  path** at hand; the plugin stays disabled.
+  missing plugins first, with **Import plugin folder** and **Import from npm,
+  Git or path** at hand; the plugin stays disabled.
 - **Running.** An enabled plugin whose dependency disappears, is disabled, or
   is replaced by a version outside the range is `blocked`: its server half
   stops, its client module unloads, and it starts again as soon as the
@@ -1808,36 +1813,36 @@ All paths are under `/api/plugins` and accept `?codexHome=<id>` to address
 another Codex home. Every response is JSON (client modules and assets too), so
 the whole API works over the remote relay.
 
-| Method | Path                               | Purpose                                                                                                                          |
-| ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/`                                | Snapshot: `plugins`, `packageErrors`, `runner`, `sessionUi` (toggles and statuses), event `cursor`, `homeId`                     |
-| POST   | `/install`                         | Install a package: `{ files: [{ path, contentBase64 }], scope?, origin? }` → `{ plugin, unmet }`                                 |
-| POST   | `/fetch`                           | Read a package before installing it: `{ source: { kind: "git", url, ref?, directory? } \| { kind: "path", path }, relativeTo? }` |
-| GET    | `/events?since=&waitMs=`           | Long-poll client events after a cursor (at most 25 s)                                                                            |
-| POST   | `/services/:service/:method`       | Call an exposed method: `{ params, pluginId }` → `{ done: true, result }`, or `202 { done: false, jobId }`                       |
-| GET    | `/jobs/:jobId?waitMs=`             | Poll a service-call job                                                                                                          |
-| DELETE | `/jobs/:jobId`                     | Cancel it                                                                                                                        |
-| POST   | `/first-message`                   | Start the first-message chain → `{ jobId \| null, chain }`                                                                       |
-| GET    | `/first-message/:jobId`            | `{ state, step, progress, result, error }`                                                                                       |
-| POST   | `/first-message/:jobId/cancel`     | Cancel it                                                                                                                        |
-| DELETE | `/:id`                             | Uninstall a package                                                                                                              |
-| POST   | `/:id/enabled`                     | `{ enabled, alsoEnable? }`; enabling with unmet dependencies is a `conflict`                                                     |
-| POST   | `/:id/homes`                       | `{ kind: "agent" \| "chat", enabled }`: turn the plugin on or off for agent homes or chat providers (main home)                  |
-| POST   | `/:id/restart`                     | Restart and reset the backoff                                                                                                    |
-| GET    | `/:id/logs?after=`                 | Log entries after a sequence number                                                                                              |
-| GET    | `/:id/source`, `/:id/source?path=` | A package's files, or one text file (at most 1 MiB)                                                                              |
-| GET    | `/:id/config`                      | `{ config }`                                                                                                                     |
-| PUT    | `/:id/config`                      | Set `{ config, expectedConfig? }` and restart. `null` clears it. A previous value enables validation and a conditional save.     |
-| GET    | `/:id/secrets`                     | `{ names }`                                                                                                                      |
-| PUT    | `/:id/secrets`                     | `{ secrets: { name: value \| null } }`                                                                                           |
-| POST   | `/:id/toggle`                      | `{ threadId, enabled }`; a manual action on the thread                                                                           |
-| POST   | `/:id/status-action`               | `{ threadId, actionId }` → owner-only `ui/status-action`                                                                         |
-| GET    | `/:id/client`                      | A package's client module: `{ rev, code }`                                                                                       |
-| GET    | `/:id/assets/<path>`               | A package file: `{ mime, base64 }`                                                                                               |
-| GET    | `/patches`                         | The patch files: `{ files: [{ scope, file, exists, text, rev, error }] }`                                                        |
-| PUT    | `/patches`                         | Save one: `{ scope, text, rev }`; a `rev` that is no longer current is a `conflict`, empty text removes the file                 |
-| POST   | `/:id/replacement`                 | `{ with: "<plugin id>" \| null }`: run another plugin instead, or this one again                                                 |
-| any    | `/:id/routes/*`                    | The plugin's `ctx.routes` (503 while it is not active)                                                                           |
+| Method | Path                               | Purpose                                                                                                                                                                          |
+| ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/`                                | Snapshot: `plugins`, `packageErrors`, `runner`, `sessionUi` (toggles and statuses), event `cursor`, `homeId`                                                                     |
+| POST   | `/install`                         | Install a package: `{ files: [{ path, contentBase64 }], scope?, origin? }` → `{ plugin, unmet }`                                                                                 |
+| POST   | `/fetch`                           | Read a package before installing it: `{ source: { kind: "npm", spec, registry?, directory? } \| { kind: "git", url, ref?, directory? } \| { kind: "path", path }, relativeTo? }` |
+| GET    | `/events?since=&waitMs=`           | Long-poll client events after a cursor (at most 25 s)                                                                                                                            |
+| POST   | `/services/:service/:method`       | Call an exposed method: `{ params, pluginId }` → `{ done: true, result }`, or `202 { done: false, jobId }`                                                                       |
+| GET    | `/jobs/:jobId?waitMs=`             | Poll a service-call job                                                                                                                                                          |
+| DELETE | `/jobs/:jobId`                     | Cancel it                                                                                                                                                                        |
+| POST   | `/first-message`                   | Start the first-message chain → `{ jobId \| null, chain }`                                                                                                                       |
+| GET    | `/first-message/:jobId`            | `{ state, step, progress, result, error }`                                                                                                                                       |
+| POST   | `/first-message/:jobId/cancel`     | Cancel it                                                                                                                                                                        |
+| DELETE | `/:id`                             | Uninstall a package                                                                                                                                                              |
+| POST   | `/:id/enabled`                     | `{ enabled, alsoEnable? }`; enabling with unmet dependencies is a `conflict`                                                                                                     |
+| POST   | `/:id/homes`                       | `{ kind: "agent" \| "chat", enabled }`: turn the plugin on or off for agent homes or chat providers (main home)                                                                  |
+| POST   | `/:id/restart`                     | Restart and reset the backoff                                                                                                                                                    |
+| GET    | `/:id/logs?after=`                 | Log entries after a sequence number                                                                                                                                              |
+| GET    | `/:id/source`, `/:id/source?path=` | A package's files, or one text file (at most 1 MiB)                                                                                                                              |
+| GET    | `/:id/config`                      | `{ config }`                                                                                                                                                                     |
+| PUT    | `/:id/config`                      | Set `{ config, expectedConfig? }` and restart. `null` clears it. A previous value enables validation and a conditional save.                                                     |
+| GET    | `/:id/secrets`                     | `{ names }`                                                                                                                                                                      |
+| PUT    | `/:id/secrets`                     | `{ secrets: { name: value \| null } }`                                                                                                                                           |
+| POST   | `/:id/toggle`                      | `{ threadId, enabled }`; a manual action on the thread                                                                                                                           |
+| POST   | `/:id/status-action`               | `{ threadId, actionId }` → owner-only `ui/status-action`                                                                                                                         |
+| GET    | `/:id/client`                      | A package's client module: `{ rev, code }`                                                                                                                                       |
+| GET    | `/:id/assets/<path>`               | A package file: `{ mime, base64 }`                                                                                                                                               |
+| GET    | `/patches`                         | The patch files: `{ files: [{ scope, file, exists, text, rev, error }] }`                                                                                                        |
+| PUT    | `/patches`                         | Save one: `{ scope, text, rev }`; a `rev` that is no longer current is a `conflict`, empty text removes the file                                                                 |
+| POST   | `/:id/replacement`                 | `{ with: "<plugin id>" \| null }`: run another plugin instead, or this one again                                                                                                 |
+| any    | `/:id/routes/*`                    | The plugin's `ctx.routes` (503 while it is not active)                                                                                                                           |
 
 In local mode, browsers receive client events on the shared session stream
 (`/api/sessions/stream?pluginsSince=<cursor>`, SSE event `plugins`) instead of
@@ -1847,7 +1852,10 @@ polling `/events`.
 
 The test kit runs your server definition inside a real plugin host (a
 temporary Codex home, no runner lock, no file watching) next to fake services.
-Build it once in a Codex Deck checkout, then import it by path:
+When `codex-deck` is installed from npm, import directly from
+`codex-deck/plugin-sdk/testing` (or find the installed path with
+`codex-deck plugin sdk-path`). From a Codex Deck source checkout, build once
+and import it by path:
 
 ```sh
 pnpm build:server   # in the Codex Deck checkout; creates dist/plugin-testing.js
@@ -1933,17 +1941,21 @@ pieces in a browser against a built Codex Deck.
 ## Installing, updating and uninstalling
 
 - **Import.** **Plugins → Import plugin folder**, choose the package folder,
-  or **Plugins → Import from Git or path** and name a repository (with an
-  optional branch, tag or commit and folder) or a folder on the Codex Deck
-  machine. Check its details and its [dependencies](#dependencies), then
-  choose **Import for all Codex homes** (copied to
-  `<main home>/codex-deck/global/plugins/<id>/`, see
+  or **Plugins → Import from npm, Git or path** and name an npm package (or
+  local `.tgz` tarball, with an optional registry URL and subfolder), a Git
+  repository (with an optional branch, tag or commit and folder), or a folder
+  on the Codex Deck machine. Check its details and its
+  [dependencies](#dependencies), then choose **Import for all Codex homes**
+  (copied to `<main home>/codex-deck/global/plugins/<id>/`, see
   [Global plugins](#global-plugins)) or **Import for this Codex home** (copied
   to `<home>/codex-deck/plugins/<id>/` of the selected home). It is enabled
-  right away, unless a dependency is missing. An id that a plugin of the other
-  kind already uses is refused with a message saying where it is installed; so
-  is a UUID another plugin uses. Where a package came from (repository, ref
-  and commit, or folder) is remembered and shown in its details.
+  right away, unless a dependency is missing. When an npm plugin's
+  `package.json` declares runtime `dependencies`, Codex Deck installs them with
+  `npm install --omit=dev --ignore-scripts` and links `node_modules` into the
+  loaded copy. An id that a plugin of the other kind already uses is refused
+  with a message saying where it is installed; so is a UUID another plugin
+  uses. Where a package came from (npm spec and version, repository, ref and
+  commit, or folder) is remembered and shown in its details.
 - **Update.** Import a folder with the same id where it is installed (the
   highlighted choice), or edit the installed files: changes load
   automatically. Storage, secrets and toggles are kept.
@@ -1967,6 +1979,50 @@ pieces in a browser against a built Codex Deck.
   process, which starts in the background as soon as the home has a package
   to run (its own, or a global one it has not disabled), even before a
   browser opens that home.
+
+## CLI (`codex-deck plugin`)
+
+You can scaffold, install, link, manage and patch plugins from the terminal
+without needing a source checkout of Codex Deck. Every command accepts
+`-d, --dir <path>` to target a specific Codex home and `--json` for structured
+output, and cooperates safely with a running Codex Deck daemon through the same
+locks and atomic file writes.
+
+```sh
+# Scaffold a starter plugin directly in <home>/codex-deck/plugins/my-plugin
+codex-deck plugin init my-plugin
+codex-deck plugin init my-files --kind client --replaces codex-deck.files
+
+# Install from npm, a local .tgz tarball, a Git repo, or a local folder
+codex-deck plugin add @scope/my-plugin@^1.0.0
+codex-deck plugin add ./my-plugin-1.0.0.tgz --global
+codex-deck plugin add https://github.com/you/my-plugin.git --ref main
+codex-deck plugin add ./my-plugin --link            # symlink for live dev
+codex-deck plugin add ./my-files --replace codex-deck.files
+
+# Inspect, toggle, replace, restore and uninstall
+codex-deck plugin list --all
+codex-deck plugin disable codex-deck.drafts
+codex-deck plugin enable codex-deck.drafts
+codex-deck plugin replace codex-deck.files my-files
+codex-deck plugin restore codex-deck.files
+codex-deck plugin remove my-plugin
+
+# Inspect or update plugins.patch.jsonc (validated before writing)
+codex-deck plugin patch path
+codex-deck plugin patch show
+codex-deck plugin patch set @./my-patch.jsonc
+codex-deck plugin patch clear
+
+# Locate bundled SDK declarations (.d.ts), test kit, docs and examples
+codex-deck plugin sdk-path --json
+```
+
+`codex-deck plugin add` auto-detects npm specs (`npm:...`, `.tgz`/`.tar.gz`,
+scoped or bare package names), Git URLs, and existing local folders; pass
+`--from <npm|git|path>` to override. Unless `--link` or `--no-install-deps` is
+passed, runtime `dependencies` in the plugin's `package.json` are installed
+with `npm install --omit=dev --ignore-scripts`.
 
 ## Known limitations
 
