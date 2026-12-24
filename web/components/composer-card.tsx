@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -21,6 +22,8 @@ import {
   COMPOSER_TOOLBAR_TOGGLE_WIDTH,
   resolveComposerToolbarLayout,
 } from "../composer-toolbar-layout";
+import { useDeckContext } from "../plugin-host/react";
+import { DeckSlot } from "../plugin-host/slot";
 
 /** A picker in the row after Plan (model, reasoning effort, other options). */
 export interface ToolbarControl {
@@ -224,9 +227,32 @@ export const ComposerCard = forwardRef<
       {planLabel}
     </button>
   );
+  const deckContext = useDeckContext();
+  const toolbarSlotProps = useMemo(
+    () => ({
+      sessionId: deckContext?.threadId ?? null,
+      disabled: Boolean(disabledReason),
+      compact: toolbarCompact,
+    }),
+    [deckContext?.threadId, disabledReason, toolbarCompact],
+  );
   const meterSlot = meter && (
-    <div className="ml-auto">
+    <div className="ml-auto flex items-center gap-1">
+      <DeckSlot
+        name="composer.toolbar.right"
+        props={toolbarSlotProps}
+        className="contents"
+      />
       <ContextUsageMeter {...meter} />
+    </div>
+  );
+  const rightToolbarOnly = !meter && (
+    <div className="ml-auto flex items-center gap-1 empty:hidden">
+      <DeckSlot
+        name="composer.toolbar.right"
+        props={toolbarSlotProps}
+        className="contents"
+      />
     </div>
   );
 
@@ -297,6 +323,7 @@ export const ComposerCard = forwardRef<
               </button>
               {planButton}
               {meterSlot}
+              {rightToolbarOnly}
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-1">
@@ -306,7 +333,13 @@ export const ComposerCard = forwardRef<
                   {control.render(pickerRef(control.key))}
                 </div>
               ))}
+              <DeckSlot
+                name="composer.toolbar.left"
+                props={toolbarSlotProps}
+                className="contents"
+              />
               {meterSlot}
+              {rightToolbarOnly}
             </div>
           )}
         </div>
@@ -325,6 +358,13 @@ export const ComposerCard = forwardRef<
                   {control.render(pickerRef(control.key))}
                 </div>
               ))}
+            {expanded && (
+              <DeckSlot
+                name="composer.toolbar.left"
+                props={toolbarSlotProps}
+                className="contents"
+              />
+            )}
             <div
               ref={setOverflowTarget}
               className="ml-auto flex items-center"

@@ -504,8 +504,14 @@ context and system prompt once, for its own thread.
   registration and tracks disposers.
 - **Contributions** (`contributions.ts`, `store.ts`, `react.ts`). Per-kind
   stores read with `useSyncExternalStore`; the shell renders slots
-  (`slot.tsx`), panes, layouts, settings, commands, views, toggles and tips
-  from them.
+  (`slot.tsx`, covering sidebar, conversation header, message actions/footer,
+  composer dock/actions/toolbars, session-list status/badges/search results),
+  keyed content renderers (`renderer.tsx`, for messages, tool calls/results and
+  Markdown code fences with `renderDefault` chaining and zero-overhead default
+  fast paths), structured menu items (`session-row`, `project-group`,
+  `conversation-header`), panes, layouts, settings, commands, views, toggles
+  and tips from them. Every surface filters package entries by `serves` for the
+  active `homeKind`.
 - **Mount** (`mount.tsx`). Renders a React piece or a mountable, each in an
   error boundary with a retry, with unsaved-change reporting, and optionally in
   an open shadow root that mirrors the app's `data-theme`. The `--deck-*`

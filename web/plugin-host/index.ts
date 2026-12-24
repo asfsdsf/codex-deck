@@ -28,6 +28,7 @@ export * from "./loader";
 export * from "./mount";
 export * from "./react";
 export * from "./registry";
+export * from "./renderer";
 export * from "./services";
 export * from "./slot";
 export * from "./state";

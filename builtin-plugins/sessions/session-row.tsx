@@ -24,7 +24,7 @@ import type {
   SessionRowState,
 } from "../../web/session-list-model";
 import { DraftMark } from "../drafts/drafts";
-import { useDeckContext } from "../../web/plugin-host/react";
+import { useDeckContext, useSlotEntries } from "../../web/plugin-host/react";
 import { DeckSlot } from "../../web/plugin-host/slot";
 import { anchorBelow, type PopoverAnchor } from "./popover";
 import type {
@@ -500,13 +500,48 @@ export const SessionRow = memo(function SessionRow({
     </span>
   );
 
+  const deckContext = useDeckContext();
+  const rowBadgeEntries = useSlotEntries("session-list.row-badges");
+  const hasRowBadges = rowBadgeEntries.length > 0;
+  const rowBadgeProps = useMemo(
+    () => ({
+      origin:
+        statusOrigin ??
+        (deckContext?.homeKind === "chat"
+          ? { kind: "chat" as const, homeId: deckContext.homeId }
+          : {
+              kind: "other" as const,
+              homeId: deckContext?.homeId ?? "main",
+            }),
+      sessionId: session.id,
+      title: session.display,
+      cwd: session.project ?? "",
+      state: state.kind,
+      pinned,
+      selected,
+      density,
+    }),
+    [
+      statusOrigin,
+      deckContext?.homeKind,
+      deckContext?.homeId,
+      session.id,
+      session.display,
+      session.project,
+      state.kind,
+      pinned,
+      selected,
+      density,
+    ],
+  );
   const hasMeta = Boolean(
     session.workflowRoleLabel ||
     session.badge ||
     (showProject && session.projectName) ||
     session.organizationLabel,
   );
-  const hasTrailingMarks = pinned || trailing.length > 0 || unreadMark;
+  const hasTrailingMarks =
+    pinned || trailing.length > 0 || unreadMark || hasRowBadges;
   // The actions button covers the time while the row is hovered or has
   // keyboard focus; a mouse click leaves the time in place.
   const hideOnHover = hasMenu
@@ -563,6 +598,15 @@ export const SessionRow = memo(function SessionRow({
         ) : null}
         {!renaming ? (
           <span className="flex shrink-0 items-center gap-1.5 @max-[9rem]:hidden">
+            {hasRowBadges ? (
+              <span className="flex shrink-0 items-center gap-1">
+                <DeckSlot
+                  name="session-list.row-badges"
+                  props={rowBadgeProps}
+                  className="contents"
+                />
+              </span>
+            ) : null}
             <TrailingMarks
               pinned={pinned}
               extensions={trailing}
@@ -602,7 +646,14 @@ export const SessionRow = memo(function SessionRow({
           {!renaming && (meta || hasTrailingMarks) ? (
             <span className="flex min-w-0 items-center gap-2">
               {meta}
-              <span className="ml-auto flex shrink-0 items-center">
+              <span className="ml-auto flex shrink-0 items-center gap-1">
+                {hasRowBadges ? (
+                  <DeckSlot
+                    name="session-list.row-badges"
+                    props={rowBadgeProps}
+                    className="contents"
+                  />
+                ) : null}
                 <TrailingMarks
                   pinned={pinned}
                   extensions={trailing}

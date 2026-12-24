@@ -66,8 +66,15 @@ import {
 import { SessionHoverCard } from "./session-hover-card";
 import { SessionListViewOptionsButton } from "./view-options";
 import { copyTextToClipboard } from "../../web/clipboard";
-import { useDeckContext, useSlotEntries } from "../../web/plugin-host/react";
+import {
+  filterEntriesForHomeKind,
+  useDeckContext,
+  useMenuEntries,
+  usePluginClients,
+  useSlotEntries,
+} from "../../web/plugin-host/react";
 import { DeckSlot } from "../../web/plugin-host/slot";
+import { resolvePluginIcon } from "../../web/plugins/plugin-icon";
 import type {
   OpenSearchResult,
   SessionListItem,
@@ -717,6 +724,10 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     [getRowExtensions],
   );
 
+  const deckContext = useDeckContext();
+  const pluginClients = usePluginClients();
+  const pluginSessionRowMenuEntries = useMenuEntries("session-row");
+  const pluginProjectGroupMenuEntries = useMenuEntries("project-group");
   const showProjectOnRows =
     !enableViewOptions || searching || viewOptions.groupBy !== "project";
   const hasRowMenu = true;
@@ -728,6 +739,37 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     if (menu.kind === "group") {
       const project = menu.group.project;
       if (!project) return null;
+      const groupMenuCtx = {
+        project,
+        label: menu.group.label,
+        count: menu.group.sessions.length,
+        noun: countLabel,
+      };
+      const pluginGroupItems = filterEntriesForHomeKind(
+        pluginProjectGroupMenuEntries,
+        pluginClients,
+        deckContext?.homeKind,
+      )
+        .filter((entry) => !entry.when || entry.when(groupMenuCtx))
+        .map((entry) => (
+          <MenuItem
+            key={`plugin-menu:${entry.key}`}
+            icon={entry.icon ? resolvePluginIcon(entry.icon) : undefined}
+            label={entry.label}
+            danger={entry.danger}
+            checked={
+              entry.checked === undefined
+                ? undefined
+                : typeof entry.checked === "function"
+                  ? Boolean(entry.checked(groupMenuCtx))
+                  : entry.checked
+            }
+            onSelect={() => {
+              closeMenu();
+              void entry.run(groupMenuCtx);
+            }}
+          />
+        ));
       return (
         <FloatingPanel
           anchor={menu.anchor}
@@ -765,6 +807,8 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
               }}
             />
           ) : null}
+          {pluginGroupItems.length ? <MenuSeparator /> : null}
+          {pluginGroupItems}
         </FloatingPanel>
       );
     }
@@ -823,6 +867,48 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
         />
       )),
     ].filter(Boolean);
+    const rowState = stateOf(session.id);
+    const rowMenuCtx = {
+      origin:
+        statusOrigin ??
+        (deckContext?.homeKind === "chat"
+          ? { kind: "chat" as const, homeId: deckContext.homeId }
+          : {
+              kind: "other" as const,
+              homeId: deckContext?.homeId ?? "main",
+            }),
+      sessionId: session.id,
+      title: session.display,
+      cwd: session.project ?? "",
+      pinned,
+      selected: session.id === selectedSession,
+      state: rowState.kind,
+    };
+    const pluginRowItems = filterEntriesForHomeKind(
+      pluginSessionRowMenuEntries,
+      pluginClients,
+      deckContext?.homeKind,
+    )
+      .filter((entry) => !entry.when || entry.when(rowMenuCtx))
+      .map((entry) => (
+        <MenuItem
+          key={`plugin-menu:${entry.key}`}
+          icon={entry.icon ? resolvePluginIcon(entry.icon) : undefined}
+          label={entry.label}
+          danger={entry.danger}
+          checked={
+            entry.checked === undefined
+              ? undefined
+              : typeof entry.checked === "function"
+                ? Boolean(entry.checked(rowMenuCtx))
+                : entry.checked
+          }
+          onSelect={() => {
+            closeMenu();
+            void entry.run(rowMenuCtx);
+          }}
+        />
+      ));
     const destructiveItems = [
       onArchiveSession ? (
         <MenuItem
@@ -887,6 +973,8 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
             }}
           />
         ) : null}
+        {pluginRowItems.length ? <MenuSeparator /> : null}
+        {pluginRowItems}
         {destructiveItems.length ? <MenuSeparator /> : null}
         {destructiveItems}
       </FloatingPanel>

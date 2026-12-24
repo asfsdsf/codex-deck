@@ -9,6 +9,7 @@ import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import { DeckRenderer } from "../plugin-host/renderer";
 import { CopyButton } from "./tool-renderers";
 
 interface MarkdownRendererProps {
@@ -258,6 +259,58 @@ function MarkdownLink({ href, children }: ComponentProps<"a">) {
   );
 }
 
+function MarkdownPre(props: ComponentProps<"pre"> & { node?: unknown }) {
+  const { node, children } = props as ComponentProps<"pre"> & {
+    node?: {
+      children?: Array<{
+        tagName?: string;
+        properties?: { className?: string[] };
+        children?: Array<{ value?: string }>;
+      }>;
+    };
+  };
+  const codeNode = node?.children?.[0];
+
+  if (codeNode?.tagName === "code") {
+    const classNames = codeNode.properties?.className || [];
+    const langClass = classNames.find((c) => c.startsWith("language-"));
+    const rawLanguage = langClass?.replace("language-", "") || "code";
+    const language = rawLanguage.toLowerCase();
+    const codeContent = codeNode.children?.map((c) => c.value).join("") || "";
+
+    return (
+      <DeckRenderer
+        kind="markdown-fence"
+        matchKey={language}
+        props={{ language, code: codeContent }}
+        renderDefault={(overrides) => {
+          const nextLanguage =
+            typeof overrides?.language === "string"
+              ? overrides.language
+              : rawLanguage;
+          const nextCode =
+            typeof overrides?.code === "string" ? overrides.code : codeContent;
+          return (
+            <div className="relative group my-2 rounded-lg overflow-hidden border border-zinc-700/50">
+              <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-900 border-b border-zinc-700/50">
+                <span className="text-[10px] text-zinc-500 font-mono">
+                  {nextLanguage}
+                </span>
+                <CopyButton text={nextCode} />
+              </div>
+              <pre className="text-xs text-zinc-300 bg-zinc-900/80 p-3 overflow-x-auto rounded-t-none!">
+                {renderCodeContent(nextLanguage.toLowerCase(), nextCode)}
+              </pre>
+            </div>
+          );
+        }}
+      />
+    );
+  }
+
+  return <pre>{children}</pre>;
+}
+
 // Keep component types stable so live updates preserve message DOM and local state.
 const markdownComponents: Components = {
   h1: (props) => {
@@ -333,42 +386,7 @@ const markdownComponents: Components = {
       </code>
     );
   },
-  pre: (props) => {
-    const { node } = props as {
-      node?: {
-        children?: Array<{
-          tagName?: string;
-          properties?: { className?: string[] };
-          children?: Array<{ value?: string }>;
-        }>;
-      };
-    };
-    const codeNode = node?.children?.[0];
-
-    if (codeNode?.tagName === "code") {
-      const classNames = codeNode.properties?.className || [];
-      const langClass = classNames.find((c) => c.startsWith("language-"));
-      const language = langClass?.replace("language-", "") || "code";
-      const codeContent = codeNode.children?.map((c) => c.value).join("") || "";
-
-      return (
-        <div className="relative group my-2 rounded-lg overflow-hidden border border-zinc-700/50">
-          <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-900 border-b border-zinc-700/50">
-            <span className="text-[10px] text-zinc-500 font-mono">
-              {language}
-            </span>
-            <CopyButton text={codeContent} />
-          </div>
-          <pre className="text-xs text-zinc-300 bg-zinc-900/80 p-3 overflow-x-auto rounded-t-none!">
-            {renderCodeContent(language, codeContent)}
-          </pre>
-        </div>
-      );
-    }
-
-    const { children } = props;
-    return <pre>{children}</pre>;
-  },
+  pre: MarkdownPre,
   ul: (props) => {
     const { children } = props;
     return (

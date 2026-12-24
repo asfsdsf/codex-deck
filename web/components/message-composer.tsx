@@ -63,6 +63,7 @@ import { resolveComposerPrimaryActionState } from "../message-composer-actions";
 import { searchSessionFiles, getSessionSkills, translateText } from "../api";
 import { detectMobilePhone } from "../detect-mobile-phone";
 import { useBrowserSidePanelPage } from "../browser-embed";
+import { DeckSlot } from "../plugin-host/slot";
 import { withPageContext } from "../../browser-extension/src/page-context";
 import { BrowserPageChip } from "./browser-page-chip";
 
@@ -1404,10 +1405,70 @@ const MessageComposer = memo(function MessageComposer(
     [draft, history, historyNavigation],
   );
 
+  const setPluginDraft = useCallback(
+    (next: string) => {
+      if (draftTranslation.status !== "idle") {
+        resetDraftTranslation();
+      }
+      setDraft(next);
+      setCursorPosition(next.length);
+    },
+    [draftTranslation.status, resetDraftTranslation],
+  );
+
+  const insertPluginText = useCallback(
+    (text: string) => {
+      if (!text) return;
+      if (draftTranslation.status !== "idle") {
+        resetDraftTranslation();
+      }
+      const textarea = composerTextareaRef.current;
+      const start = textarea?.selectionStart ?? cursorPosition ?? draft.length;
+      const end = textarea?.selectionEnd ?? start;
+      const next = draft.slice(0, start) + text + draft.slice(end);
+      const nextCursor = start + text.length;
+      setDraft(next);
+      setCursorPosition(nextCursor);
+      requestAnimationFrame(() => {
+        if (composerTextareaRef.current) {
+          composerTextareaRef.current.focus();
+          composerTextareaRef.current.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+    [cursorPosition, draft, draftTranslation.status, resetDraftTranslation],
+  );
+
+  const composerSlotProps = useMemo(
+    () => ({
+      sessionId,
+      draft,
+      setDraft: setPluginDraft,
+      insertText: insertPluginText,
+      isGenerating: isGeneratingForSelectedSession,
+      disabled: composerBusy || inputDisabled || isSendingLocked,
+    }),
+    [
+      sessionId,
+      draft,
+      setPluginDraft,
+      insertPluginText,
+      isGeneratingForSelectedSession,
+      composerBusy,
+      inputDisabled,
+      isSendingLocked,
+    ],
+  );
+
   // Voice, audio, image and translate: beside Send, or in the toolbar's
   // hidden-controls panel when the composer is too narrow for them.
   const secondaryActions = (
     <div ref={secondaryActionsRef} className="flex items-center gap-1">
+      <DeckSlot
+        name="composer.actions"
+        props={composerSlotProps}
+        className="contents"
+      />
       {audioInput && (
         <VoiceToggleButton
           threadId={sessionId}
@@ -1674,6 +1735,7 @@ const MessageComposer = memo(function MessageComposer(
                 }}
               />
             ))}
+          <DeckSlot name="composer.dock" props={composerSlotProps} />
           <textarea
             aria-label={
               props.inputLabel ?? (providerChat ? "Message" : undefined)

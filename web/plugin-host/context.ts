@@ -15,14 +15,20 @@ import type {
   DeckAppState,
   DeckComponentName,
   DeckContext,
+  DeckMenuTargetName,
+  DeckRendererKind,
   Dispose,
   FileViewerProps,
   FileViewerRegistration,
   LayoutProps,
   LayoutRegistration,
+  MenuItemRegistration,
+  MenuTargetContext,
   PaneRegistration,
   PaneSide,
   PluginInfo,
+  RendererProps,
+  RendererRegistration,
   ServiceCallOptions,
   SessionTipRegistration,
   SessionToggleRegistration,
@@ -149,6 +155,29 @@ function mainPiece(side: PaneSide, value: unknown): UiPiece<ViewProps> | null {
   if (side !== "left")
     throw new TypeError("only a left pane can have a main view.");
   return requirePiece<ViewProps>(value, "pane main view");
+}
+
+/** Normalized lowercase renderer match patterns (exact, `prefix*`, or `*`). */
+function rendererPatternsOf(value: unknown): string[] {
+  const list = Array.isArray(value) ? value : [value];
+  if (list.length === 0) {
+    throw new TypeError("renderer match must be a non-empty string or array.");
+  }
+  const normalized: string[] = [];
+  for (const item of list) {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new TypeError("renderer match patterns must be non-empty strings.");
+    }
+    const pattern = item.trim().toLowerCase();
+    const starIndex = pattern.indexOf("*");
+    if (starIndex >= 0 && starIndex !== pattern.length - 1) {
+      throw new TypeError(
+        `renderer match pattern "${item}" may only use "*" as a trailing wildcard or standalone "*".`,
+      );
+    }
+    if (!normalized.includes(pattern)) normalized.push(pattern);
+  }
+  return normalized;
 }
 
 /** File name endings such as ".html", lowercased and deduplicated. */
@@ -597,6 +626,105 @@ export function createClientContext(
               "file viewer component",
             ),
             isolation: isolationOf(registration.isolation),
+          });
+        });
+      },
+    },
+
+    renderers: {
+      register<K extends DeckRendererKind>(
+        kind: K,
+        registration: RendererRegistration<K>,
+      ) {
+        return register(() => {
+          const rendererKind = requireText(kind, "renderer kind");
+          const id = requireText(registration.id, "renderer id");
+          return host.stores.renderers.add({
+            ...base(),
+            key: `${pluginId}/${rendererKind}/${id}`,
+            kind: rendererKind,
+            id,
+            patterns: rendererPatternsOf(registration.match),
+            priority: order(registration.priority, "renderer priority"),
+            component: requirePiece<RendererProps<string>>(
+              registration.component,
+              "renderer component",
+            ),
+            isolation: isolationOf(registration.isolation),
+          });
+        });
+      },
+    },
+
+    menus: {
+      register<T extends DeckMenuTargetName>(
+        target: T,
+        registration: MenuItemRegistration<T>,
+      ) {
+        return register(() => {
+          const menuTarget = requireText(target, "menu target");
+          const id = requireText(registration.id, "menu item id");
+          if (typeof registration.run !== "function") {
+            throw new TypeError("menu item run must be a function.");
+          }
+          if (
+            registration.when !== undefined &&
+            typeof registration.when !== "function"
+          ) {
+            throw new TypeError("menu item when must be a function.");
+          }
+          if (
+            registration.checked !== undefined &&
+            typeof registration.checked !== "boolean" &&
+            typeof registration.checked !== "function"
+          ) {
+            throw new TypeError(
+              "menu item checked must be a boolean or function.",
+            );
+          }
+          const runFn = registration.run as (
+            item: MenuTargetContext<string>,
+          ) => void | Promise<void>;
+          return host.stores.menus.add({
+            ...base(),
+            key: `${pluginId}/${menuTarget}/${id}`,
+            target: menuTarget,
+            id,
+            label: requireText(registration.label, "menu item label"),
+            detail: optionalText(registration.detail, "menu item detail"),
+            icon: registration.icon ?? null,
+            order: order(registration.order, "menu item order"),
+            danger: registration.danger === true,
+            ...(registration.checked === undefined
+              ? {}
+              : {
+                  checked: registration.checked as
+                    | boolean
+                    | ((item: MenuTargetContext<string>) => boolean),
+                }),
+            ...(registration.when
+              ? {
+                  when: (item: MenuTargetContext<string>) => {
+                    try {
+                      return Boolean(
+                        (
+                          registration.when as (
+                            ctx: MenuTargetContext<string>,
+                          ) => boolean
+                        )(item),
+                      );
+                    } catch (error) {
+                      host.reportError(
+                        plugin,
+                        error,
+                        `menu ${menuTarget}/${id} when`,
+                      );
+                      return false;
+                    }
+                  },
+                }
+              : {}),
+            run: guard(`menu ${menuTarget}/${id}`, runFn),
           });
         });
       },

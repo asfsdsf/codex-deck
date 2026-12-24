@@ -10,9 +10,11 @@ import type {
   FileViewerProps,
   IconSpec,
   LayoutProps,
+  MenuTargetContext,
   PaneSide,
   PluginSessionStatus,
   PluginSource,
+  RendererProps,
   SessionTipProps,
   SessionToggleIndicator,
   SlotProps,
@@ -120,6 +122,82 @@ export interface PluginSessionToggleEntry extends PluginEntryBase {
 export interface PluginSessionTipEntry extends PluginEntryBase {
   component: UiPiece<SessionTipProps> | null;
   isolation: UiIsolation;
+}
+
+/** One keyed content renderer (`ctx.renderers`). */
+export interface PluginRendererEntry extends PluginEntryBase {
+  kind: string;
+  id: string;
+  /** Normalized lowercase exact, prefix (`foo*`), or wildcard (`*`) patterns. */
+  patterns: readonly string[];
+  priority: number;
+  component: UiPiece<RendererProps<string>>;
+  isolation: UiIsolation;
+}
+
+/** One structured menu item (`ctx.menus`). */
+export interface PluginMenuItemEntry extends PluginEntryBase {
+  target: string;
+  id: string;
+  label: string;
+  detail: string | null;
+  icon: IconSpec | null;
+  order: number;
+  danger: boolean;
+  checked?: boolean | ((target: MenuTargetContext<string>) => boolean);
+  when?(target: MenuTargetContext<string>): boolean;
+  run(target: MenuTargetContext<string>): Promise<void>;
+}
+
+/** Specificity of a renderer pattern against a normalized lowercase key. */
+function patternScore(pattern: string, key: string): [number, number] {
+  if (pattern === key) return [3, pattern.length];
+  if (pattern === "*") return [1, 0];
+  if (pattern.endsWith("*")) {
+    const prefix = pattern.slice(0, -1);
+    if (prefix && key.startsWith(prefix)) return [2, prefix.length];
+  }
+  return [0, 0];
+}
+
+/**
+ * Matching renderers for `rawKey`, ordered from most specific / highest
+ * priority first so callers can render index 0 and cascade through `renderDefault`.
+ */
+export function matchRendererEntries(
+  entries: readonly PluginRendererEntry[],
+  rawKey: string,
+): readonly PluginRendererEntry[] {
+  const key = rawKey.trim().toLowerCase();
+  const matched: Array<{
+    entry: PluginRendererEntry;
+    tier: number;
+    prefixLen: number;
+  }> = [];
+  for (const entry of entries) {
+    let bestTier = 0;
+    let bestPrefix = 0;
+    for (const pattern of entry.patterns) {
+      const [tier, prefixLen] = patternScore(pattern, key);
+      if (tier > bestTier || (tier === bestTier && prefixLen > bestPrefix)) {
+        bestTier = tier;
+        bestPrefix = prefixLen;
+      }
+    }
+    if (bestTier > 0) {
+      matched.push({ entry, tier: bestTier, prefixLen: bestPrefix });
+    }
+  }
+  matched.sort(
+    (a, b) =>
+      b.tier - a.tier ||
+      b.prefixLen - a.prefixLen ||
+      b.entry.priority - a.entry.priority ||
+      Number(a.entry.source === "builtin") -
+        Number(b.entry.source === "builtin") ||
+      b.entry.seq - a.entry.seq,
+  );
+  return matched.map((item) => item.entry);
 }
 
 /** One implementation of a part of the app (`ctx.components`). */
@@ -306,6 +384,8 @@ export class ContributionStores {
   readonly tips = new EntryStore<PluginSessionTipEntry>();
 
   readonly components = new EntryStore<PluginComponentEntry>();
+  readonly renderers = new EntryStore<PluginRendererEntry>();
+  readonly menus = new EntryStore<PluginMenuItemEntry>();
   readonly transports = new EntryStore<PluginTransportEntry>();
   readonly appControllers = new EntryStore<PluginAppControllerEntry>();
   /** Changes from the patch files, by contribution address. */
@@ -365,6 +445,14 @@ export class ContributionStores {
     string,
     Readable<readonly PluginComponentEntry[]>
   >();
+  private readonly rendererViews = new Map<
+    string,
+    Readable<readonly PluginRendererEntry[]>
+  >();
+  private readonly menuViews = new Map<
+    string,
+    Readable<readonly PluginMenuItemEntry[]>
+  >();
 
   private patched<E extends PluginEntryBase, R>(
     store: Readable<readonly E[]>,
@@ -410,6 +498,30 @@ export class ContributionStores {
         ),
       );
       this.componentViews.set(name, view);
+    }
+    return view;
+  }
+
+  /** Keyed content renderers of one kind (patched; match filtering happens per key). */
+  renderer(kind: string): Readable<readonly PluginRendererEntry[]> {
+    let view = this.rendererViews.get(kind);
+    if (!view) {
+      view = this.patched(this.renderers, `renderer.${kind}`, (entries) =>
+        byPriority(entries.filter((entry) => entry.kind === kind)),
+      );
+      this.rendererViews.set(kind, view);
+    }
+    return view;
+  }
+
+  /** Menu items of one target in render order. */
+  menu(target: string): Readable<readonly PluginMenuItemEntry[]> {
+    let view = this.menuViews.get(target);
+    if (!view) {
+      view = this.patched(this.menus, `menu.${target}`, (entries) =>
+        byOrder(entries.filter((entry) => entry.target === target)),
+      );
+      this.menuViews.set(target, view);
     }
     return view;
   }

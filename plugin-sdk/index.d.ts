@@ -123,6 +123,8 @@ export type {
 } from "../builtin-plugins/turn-changes/types";
 export type {
   CodexHookRun,
+  ContentBlock,
+  ConversationMessage,
   Session,
   SessionGitGraphResponse,
   SessionGitPatchResponse,
@@ -151,7 +153,11 @@ export type {
   WorkflowDetailStreamHandlers,
   WorkflowsStreamHandlers,
 } from "../web/transport/types";
-import type { Session } from "../api/storage";
+import type {
+  ContentBlock,
+  ConversationMessage,
+  Session,
+} from "../api/storage";
 import type { WebTransport } from "../web/transport/types";
 
 /** Identity helper that types a server plugin definition. */
@@ -271,6 +277,82 @@ export interface DeckSlotPropsMap {
   "session-list.status": SessionListStatusProps;
   /** Under each session a deep search of the Codex session list found. */
   "session-list.search-result": SessionListSearchResultProps;
+  /** Inline badges/chips inside each session row in the sidebar. */
+  "session-list.row-badges": SessionRowBadgeProps;
+  /** Leading area of the conversation header, beside the session title/chips. */
+  "conversation.header.leading": ConversationHeaderSlotProps;
+  /** Action bar of the conversation header (desktop and mobile). */
+  "conversation.header.actions": ConversationHeaderSlotProps;
+  /** Hover/focus action bar on user and assistant messages. */
+  "message.actions": MessageSlotProps;
+  /** Footer strip directly beneath a user or assistant message bubble. */
+  "message.footer": MessageSlotProps;
+  /** Above the textarea inside the composer card (pills, presets, status). */
+  "composer.dock": ComposerSlotProps;
+  /** Action buttons beside Voice / Image / Translate in the composer. */
+  "composer.actions": ComposerSlotProps;
+  /** Left side of the composer bottom toolbar (next to Plan / Model pickers). */
+  "composer.toolbar.left": ComposerToolbarSlotProps;
+  /** Right side of the composer bottom toolbar (next to context usage meter). */
+  "composer.toolbar.right": ComposerToolbarSlotProps;
+}
+
+/** Props of the `conversation.header.leading` and `conversation.header.actions` slots. */
+export interface ConversationHeaderSlotProps {
+  session: {
+    id: string;
+    display: string;
+    project: string;
+    projectName?: string;
+  };
+  /** True when the header switched to its compact/overflow layout. */
+  crowded: boolean;
+}
+
+/** Props of the `message.actions` and `message.footer` slots. */
+export interface MessageSlotProps {
+  sessionId?: string;
+  messageId: string;
+  role: "user" | "assistant";
+  turnId?: string;
+  /** Plain text extracted from the message for copy/transform helpers. */
+  text: string;
+  message: ConversationMessage;
+}
+
+/** Props of the `composer.dock` and `composer.actions` slots. */
+export interface ComposerSlotProps {
+  sessionId: string | null;
+  draft: string;
+  /** Replace the composer's current draft text. */
+  setDraft(next: string): void;
+  /** Insert text at the current cursor position (or append). */
+  insertText(text: string): void;
+  isGenerating: boolean;
+  disabled: boolean;
+}
+
+/** Props of the `composer.toolbar.left` and `composer.toolbar.right` slots. */
+export interface ComposerToolbarSlotProps {
+  sessionId: string | null;
+  disabled: boolean;
+  compact: boolean;
+}
+
+/** Props of the `session-list.row-badges` slot. */
+export interface SessionRowBadgeProps {
+  origin:
+    | { kind: "codex"; homeId: string }
+    | { kind: "agent"; homeId: string; agentId: string }
+    | { kind: "chat"; homeId: string }
+    | { kind: "other"; homeId: string };
+  sessionId: string;
+  title: string;
+  cwd: string;
+  state: "running" | "waiting" | "unread" | "failed" | "draft" | "idle";
+  pinned: boolean;
+  selected: boolean;
+  density: "compact" | "comfortable";
 }
 
 /** Props of the `session-list.search-result` slot. */
@@ -396,6 +478,155 @@ export interface SlotRegistration<
   /** Lower renders first; defaults to 0. */
   order?: number;
   title?: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Keyed content renderers (`ctx.renderers`)                          */
+/* ------------------------------------------------------------------ */
+
+export interface MessageRendererProps {
+  sessionId?: string;
+  message: ConversationMessage;
+  role: string;
+  text: string;
+}
+
+export interface ToolUseRendererProps {
+  sessionId?: string;
+  /** Normalized lowercase tool name (e.g. `"bash"`, `"apply_patch"`). */
+  toolName: string;
+  rawToolName: string;
+  toolUseId?: string;
+  input: Record<string, unknown> | undefined;
+  block: ContentBlock;
+  expanded: boolean;
+  viewMode: "formatted" | "raw";
+}
+
+export interface ToolResultRendererProps {
+  sessionId?: string;
+  /** Normalized lowercase tool name when resolved from the matching tool call. */
+  toolName: string;
+  toolUseId?: string;
+  content: string;
+  rawContent: string;
+  isError: boolean;
+  toolInput: Record<string, unknown> | undefined;
+  block: ContentBlock;
+  expanded: boolean;
+  viewMode: "formatted" | "raw";
+}
+
+export interface MarkdownFenceRendererProps {
+  /** Lowercase fenced language identifier (e.g. `"mermaid"`, `"json"`, `"code"`). */
+  language: string;
+  code: string;
+}
+
+/** Keyed renderer kinds and the payload each receives. Extend by declaration merging. */
+export interface DeckRendererPropsMap {
+  /** Matches `message.type` (`"user"`, `"assistant"`, `"system_error"`, `"*"`, …). */
+  message: MessageRendererProps;
+  /** Matches normalized lowercase tool name (`"bash"`, `"apply_patch"`, `"mcp__*"`, `"*"`, …). */
+  "tool-use": ToolUseRendererProps;
+  /** Matches normalized lowercase tool name (`"bash"`, `"read"`, `"mcp__*"`, `"*"`, …). */
+  "tool-result": ToolResultRendererProps;
+  /** Matches lowercase fenced language (`"mermaid"`, `"json"`, `"csv"`, `"*"`, …). */
+  "markdown-fence": MarkdownFenceRendererProps;
+}
+
+export type DeckRendererKind = keyof DeckRendererPropsMap | (string & {});
+
+export type RendererProps<K extends string = DeckRendererKind> =
+  (K extends keyof DeckRendererPropsMap
+    ? DeckRendererPropsMap[K]
+    : Record<string, unknown>) & {
+    context: DeckContext | null;
+    /** The normalized key that matched this renderer. */
+    matchKey: string;
+    /**
+     * Draw the next matching renderer (ending with the shipped default) into
+     * `el`, optionally overriding props. Dispose removes it.
+     */
+    renderDefault(
+      el: HTMLElement,
+      overrides?: Record<string, unknown>,
+    ): Dispose;
+  };
+
+export interface RendererRegistration<
+  K extends string = DeckRendererKind,
+> extends PieceOptions {
+  /** Unique within the plugin and renderer kind. Patchable as `renderer.<kind>:<plugin id>/<id>`. */
+  id: string;
+  /**
+   * Key(s) to match (case-insensitive): exact name (e.g. `"mermaid"`),
+   * prefix wildcard (e.g. `"mcp__*"`), or `"*"` for all items of this kind.
+   * Exact matches outrank prefix wildcards, which outrank `"*"`.
+   */
+  match: string | readonly string[];
+  /** Higher wins within the same specificity tier; defaults to 0. */
+  priority?: number;
+  component: UiPiece<RendererProps<K>>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Structured menus (`ctx.menus`)                                     */
+/* ------------------------------------------------------------------ */
+
+export interface SessionRowMenuContext {
+  origin: SessionRowBadgeProps["origin"];
+  sessionId: string;
+  title: string;
+  cwd: string;
+  pinned: boolean;
+  selected: boolean;
+  state: SessionRowBadgeProps["state"];
+}
+
+export interface ProjectGroupMenuContext {
+  project: string;
+  label: string;
+  count: number;
+  noun: string;
+}
+
+export interface ConversationHeaderMenuContext {
+  session: ConversationHeaderSlotProps["session"];
+  railCollapsedByDefault: boolean;
+  resolvedTheme: DeckTheme;
+}
+
+/** Menus plugins can contribute items to. Extend by declaration merging. */
+export interface DeckMenuTargetPropsMap {
+  /** Session row `…` / right-click context menu. */
+  "session-row": SessionRowMenuContext;
+  /** Project group header `…` / right-click context menu. */
+  "project-group": ProjectGroupMenuContext;
+  /** Conversation header overflow `…` menu. */
+  "conversation-header": ConversationHeaderMenuContext;
+}
+
+export type DeckMenuTargetName = keyof DeckMenuTargetPropsMap | (string & {});
+
+export type MenuTargetContext<T extends string = DeckMenuTargetName> =
+  T extends keyof DeckMenuTargetPropsMap
+    ? DeckMenuTargetPropsMap[T]
+    : Record<string, unknown>;
+
+export interface MenuItemRegistration<T extends string = DeckMenuTargetName> {
+  /** Unique within the plugin and menu target. Patchable as `menu.<target>:<plugin id>/<id>`. */
+  id: string;
+  label: string;
+  detail?: string;
+  icon?: IconSpec;
+  /** Lower appears first; defaults to 0. */
+  order?: number;
+  danger?: boolean;
+  checked?: boolean | ((target: MenuTargetContext<T>) => boolean);
+  /** Show this item only when it returns true (defaults to always). */
+  when?(target: MenuTargetContext<T>): boolean;
+  run(target: MenuTargetContext<T>): void | Promise<void>;
 }
 
 /** Props of a file viewer, shown in the Files pane's Preview mode. */
@@ -846,6 +1077,20 @@ export interface ClientContext {
     register<S extends DeckSlotName>(
       slot: S,
       registration: SlotRegistration<S>,
+    ): Dispose;
+  };
+  /** Replace or wrap specific messages, tool calls/results, or Markdown code fences. */
+  readonly renderers: {
+    register<K extends DeckRendererKind>(
+      kind: K,
+      registration: RendererRegistration<K>,
+    ): Dispose;
+  };
+  /** Add structured action items to session row, project group, and header menus. */
+  readonly menus: {
+    register<T extends DeckMenuTargetName>(
+      target: T,
+      registration: MenuItemRegistration<T>,
     ): Dispose;
   };
   readonly views: { register(registration: ViewRegistration): Dispose };

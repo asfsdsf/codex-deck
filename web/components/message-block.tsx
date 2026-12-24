@@ -1,5 +1,5 @@
 import { getAnswerRestriction } from "../../api/conversation-item-metadata";
-import { useEffect, useState, memo, type JSX } from "react";
+import { useEffect, useMemo, useState, memo, type JSX } from "react";
 import type {
   ConversationMessage,
   ContentBlock,
@@ -98,6 +98,9 @@ import {
 } from "../hooks/use-block-translation";
 import { SafeMarkdown } from "./safe-markdown";
 import { parseReviewReport } from "../review-report";
+import { useRendererEntries, useSlotEntries } from "../plugin-host/react";
+import { DeckRenderer } from "../plugin-host/renderer";
+import { DeckSlot } from "../plugin-host/slot";
 import { ReviewReportRenderer } from "./review-report";
 
 import { GeneratedImage } from "./generated-image";
@@ -1917,6 +1920,7 @@ function getBlockTranslationSource(block: ContentBlock): string | null {
 }
 
 const MessageBlock = memo(function MessageBlock(props: MessageBlockProps) {
+  const messageRenderers = useRendererEntries("message");
   const restriction = getAnswerRestriction(props.message.moderation);
   if (restriction) {
     return (
@@ -1925,7 +1929,30 @@ const MessageBlock = memo(function MessageBlock(props: MessageBlockProps) {
       </p>
     );
   }
-  return <VisibleMessageBlock {...props} />;
+  if (messageRenderers.length === 0) {
+    return <VisibleMessageBlock {...props} />;
+  }
+  const text = getMessageCopyText(props.message.message?.content) ?? "";
+  return (
+    <DeckRenderer
+      kind="message"
+      matchKey={props.message.type}
+      props={{
+        sessionId: props.sessionId,
+        message: props.message,
+        role: props.message.message?.role ?? props.message.type,
+        text,
+      }}
+      renderDefault={(overrides) => (
+        <VisibleMessageBlock
+          {...props}
+          {...(overrides?.message
+            ? { message: overrides.message as ConversationMessage }
+            : {})}
+        />
+      )}
+    />
+  );
 });
 
 const VisibleMessageBlock = memo(function VisibleMessageBlock(
@@ -1982,6 +2009,21 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
     message.type === "user" || message.type === "assistant"
       ? getMessageCopyText(content)
       : null;
+  const messageActionEntries = useSlotEntries("message.actions");
+  const messageSlotProps = useMemo(
+    () => ({
+      sessionId,
+      messageId:
+        message.uuid ??
+        message.itemId ??
+        String(message.sequence ?? message.messageNumber ?? ""),
+      role: (isUser ? "user" : "assistant") as "user" | "assistant",
+      ...(message.turnId ? { turnId: message.turnId } : {}),
+      text: messageTranslationSource ?? "",
+      message,
+    }),
+    [sessionId, message, isUser, messageTranslationSource],
+  );
   // History translation is for the reader, so user and assistant messages
   // use the same English-to-Chinese direction. The composer intentionally
   // reverses this direction when translating a draft for the LLM.
@@ -2979,7 +3021,11 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
               </div>
             )}
           </div>
-          {(showMessageCopyButton || canEditMessage || showTurnActions) && (
+          {(showMessageCopyButton ||
+            canEditMessage ||
+            showTurnActions ||
+            ((isUser || message.type === "assistant") &&
+              messageActionEntries.length > 0)) && (
             <div
               className={`mt-1 flex items-center justify-end gap-1 transition-opacity md:absolute md:right-2 md:top-2 md:mt-0 ${
                 editing
@@ -3012,6 +3058,13 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
                 </>
               ) : (
                 <>
+                  {(isUser || message.type === "assistant") && (
+                    <DeckSlot
+                      name="message.actions"
+                      props={messageSlotProps}
+                      className="contents"
+                    />
+                  )}
                   {showTurnActions && turnActionRole && onTurnAction && (
                     <MessageTurnActions
                       role={turnActionRole}
@@ -3069,6 +3122,10 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
           <div className="mt-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200">
             Translation failed: {messageTranslation.error}
           </div>
+        )}
+
+        {(isUser || message.type === "assistant") && (
+          <DeckSlot name="message.footer" props={messageSlotProps} />
         )}
 
         {hasAuxiliary && (
@@ -4551,6 +4608,7 @@ function CollaborationBlockRenderer(props: {
 
 function ContentBlockRenderer(props: ContentBlockRendererProps) {
   const {
+    sessionId,
     block,
     blockIndex = null,
     forceExpanded = false,
@@ -4937,116 +4995,132 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
     const copyText = isExpanded ? getToolCopyText(toolName, input) : null;
 
     return wrapSearchableBlock(
-      <div className={isExpanded ? "w-full" : "self-start max-w-full"}>
-        <div className="max-w-full overflow-hidden rounded-lg border border-slate-500/20 bg-slate-500/10">
-          <div
-            className={`${isExpanded ? "flex" : "inline-flex max-w-full"} items-center gap-1.5 px-2.5 py-1.5`}
-          >
-            <button
-              type="button"
-              onClick={() => canToggleExpanded && setExpanded(!expanded)}
-              className={`${isExpanded ? "flex flex-1" : "inline-flex max-w-full"} min-w-0 items-center gap-1.5 text-left text-[11px] transition-colors ${
-                canToggleExpanded
-                  ? "cursor-pointer text-slate-200 hover:text-slate-100"
-                  : "cursor-default text-slate-200"
-              }`}
-            >
-              <Icon size={12} className="opacity-60" />
-              <span className="font-medium" title={normalized.name}>
-                {getCodexDeckToolLabel(normalized.name, input) ??
-                  normalized.name}
-              </span>
-              {expandedLabel && isExpanded && (
-                <span className="font-normal text-slate-400">
-                  {expandedLabel}
-                </span>
-              )}
-              {preview && !isExpanded && (
-                <span className="min-w-0 max-w-full truncate font-normal text-slate-400">
-                  {preview}
-                </span>
-              )}
-              {canToggleExpanded && (
-                <span className="ml-0.5 text-[10px] opacity-40">
-                  {expanded ? "▼" : "▶"}
-                </span>
-              )}
-            </button>
-            {copyText && (
-              <CopyButton
-                text={copyText}
-                title="Copy command"
-                className="rounded-lg border border-slate-500/20 bg-slate-500/10 hover:bg-slate-500/15"
-              />
-            )}
-            {isExpanded &&
-              jsonViewMode === "formatted" &&
-              blockTranslationSource && (
-                <TranslateToggleButton
-                  state={blockTranslation}
-                  className="rounded-lg border border-slate-500/20 bg-slate-500/10 hover:bg-slate-500/15"
-                />
-              )}
-            {supportsRawToggle && isExpanded && (
-              <button
-                type="button"
-                onClick={() =>
-                  setJsonViewMode((current) =>
-                    current === "formatted" ? "raw" : "formatted",
-                  )
-                }
-                className={`rounded-lg border px-2 py-1 text-[11px] font-mono transition-colors ${
-                  jsonViewMode === "raw"
-                    ? "border-cyan-400/40 bg-cyan-500/15 text-cyan-200"
-                    : "border-slate-500/20 bg-slate-500/10 text-slate-300 hover:bg-slate-500/15"
-                }`}
-                title={
-                  jsonViewMode === "raw"
-                    ? "Show formatted view"
-                    : "Show raw JSON"
-                }
+      <DeckRenderer
+        kind="tool-use"
+        matchKey={toolName}
+        props={{
+          sessionId,
+          toolName,
+          rawToolName: block.name || "",
+          toolUseId: block.id,
+          input,
+          block,
+          expanded: isExpanded,
+          viewMode: jsonViewMode,
+        }}
+        renderDefault={() => (
+          <div className={isExpanded ? "w-full" : "self-start max-w-full"}>
+            <div className="max-w-full overflow-hidden rounded-lg border border-slate-500/20 bg-slate-500/10">
+              <div
+                className={`${isExpanded ? "flex" : "inline-flex max-w-full"} items-center gap-1.5 px-2.5 py-1.5`}
               >
-                {"</>"}
-              </button>
-            )}
-          </div>
-          {isExpanded && hasDetails && (
-            <div className="border-t border-slate-500/20 px-2.5 py-2">
-              {translatedBlockText !== null ? (
-                <pre className="whitespace-pre-wrap break-words text-xs text-zinc-300">
-                  {translatedBlockText}
-                </pre>
-              ) : (
-                hasInput &&
-                input && (
-                  <div>
-                    {renderToolInput(
-                      normalizedBlock,
-                      input,
-                      jsonViewMode,
-                      true,
-                      onFilePathLinkClick,
-                      interactiveUserInputRequest,
-                      selectedAnswersForRequest,
-                      submittingUserInputRequest,
-                      onSelectUserInputOption,
-                      onChangeUserInputOtherText,
-                      onSubmitUserInputAnswers,
-                    )}
-                  </div>
-                )
-              )}
-              {approvalRequest && (
-                <ApprovalRequestRenderer
-                  request={approvalRequest}
-                  submitting={submittingApprovalRequest}
-                  onRespond={onRespondApprovalRequest}
-                />
+                <button
+                  type="button"
+                  onClick={() => canToggleExpanded && setExpanded(!expanded)}
+                  className={`${isExpanded ? "flex flex-1" : "inline-flex max-w-full"} min-w-0 items-center gap-1.5 text-left text-[11px] transition-colors ${
+                    canToggleExpanded
+                      ? "cursor-pointer text-slate-200 hover:text-slate-100"
+                      : "cursor-default text-slate-200"
+                  }`}
+                >
+                  <Icon size={12} className="opacity-60" />
+                  <span className="font-medium" title={normalized.name}>
+                    {getCodexDeckToolLabel(normalized.name, input) ??
+                      normalized.name}
+                  </span>
+                  {expandedLabel && isExpanded && (
+                    <span className="font-normal text-slate-400">
+                      {expandedLabel}
+                    </span>
+                  )}
+                  {preview && !isExpanded && (
+                    <span className="min-w-0 max-w-full truncate font-normal text-slate-400">
+                      {preview}
+                    </span>
+                  )}
+                  {canToggleExpanded && (
+                    <span className="ml-0.5 text-[10px] opacity-40">
+                      {expanded ? "▼" : "▶"}
+                    </span>
+                  )}
+                </button>
+                {copyText && (
+                  <CopyButton
+                    text={copyText}
+                    title="Copy command"
+                    className="rounded-lg border border-slate-500/20 bg-slate-500/10 hover:bg-slate-500/15"
+                  />
+                )}
+                {isExpanded &&
+                  jsonViewMode === "formatted" &&
+                  blockTranslationSource && (
+                    <TranslateToggleButton
+                      state={blockTranslation}
+                      className="rounded-lg border border-slate-500/20 bg-slate-500/10 hover:bg-slate-500/15"
+                    />
+                  )}
+                {supportsRawToggle && isExpanded && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setJsonViewMode((current) =>
+                        current === "formatted" ? "raw" : "formatted",
+                      )
+                    }
+                    className={`rounded-lg border px-2 py-1 text-[11px] font-mono transition-colors ${
+                      jsonViewMode === "raw"
+                        ? "border-cyan-400/40 bg-cyan-500/15 text-cyan-200"
+                        : "border-slate-500/20 bg-slate-500/10 text-slate-300 hover:bg-slate-500/15"
+                    }`}
+                    title={
+                      jsonViewMode === "raw"
+                        ? "Show formatted view"
+                        : "Show raw JSON"
+                    }
+                  >
+                    {"</>"}
+                  </button>
+                )}
+              </div>
+              {isExpanded && hasDetails && (
+                <div className="border-t border-slate-500/20 px-2.5 py-2">
+                  {translatedBlockText !== null ? (
+                    <pre className="whitespace-pre-wrap break-words text-xs text-zinc-300">
+                      {translatedBlockText}
+                    </pre>
+                  ) : (
+                    hasInput &&
+                    input && (
+                      <div>
+                        {renderToolInput(
+                          normalizedBlock,
+                          input,
+                          jsonViewMode,
+                          true,
+                          onFilePathLinkClick,
+                          interactiveUserInputRequest,
+                          selectedAnswersForRequest,
+                          submittingUserInputRequest,
+                          onSelectUserInputOption,
+                          onChangeUserInputOtherText,
+                          onSubmitUserInputAnswers,
+                        )}
+                      </div>
+                    )
+                  )}
+                  {approvalRequest && (
+                    <ApprovalRequestRenderer
+                      request={approvalRequest}
+                      submitting={submittingApprovalRequest}
+                      onRespond={onRespondApprovalRequest}
+                    />
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
-      </div>,
+          </div>
+        )}
+      />,
       hasDetails && !isExpanded,
     );
   }
@@ -5115,141 +5189,159 @@ function ContentBlockRenderer(props: ContentBlockRendererProps) {
         : null;
 
     return wrapSearchableBlock(
-      <div className={expanded ? "w-full" : "self-start max-w-full"}>
-        <div
-          className={`max-w-full overflow-hidden rounded-lg border ${
-            isError
-              ? "border-rose-500/20 bg-rose-500/10"
-              : "border-teal-500/20 bg-teal-500/10"
-          }`}
-        >
-          <div
-            className={`${expanded ? "flex" : "inline-flex max-w-full"} items-center gap-1.5 px-2.5 py-1.5`}
-          >
-            <button
-              type="button"
-              onClick={() => canToggleExpanded && setExpanded(!expanded)}
-              className={`${expanded ? "flex flex-1" : "inline-flex max-w-full"} min-w-0 items-center gap-1.5 text-left text-[11px] transition-colors ${
-                canToggleExpanded
-                  ? isError
-                    ? "cursor-pointer text-rose-300 hover:text-rose-200"
-                    : "cursor-pointer text-teal-200 hover:text-teal-100"
-                  : isError
-                    ? "cursor-default text-rose-300"
-                    : "cursor-default text-teal-200"
-              }`}
-            >
-              {isError ? (
-                <X size={12} className="opacity-70" />
-              ) : (
-                <Check size={12} className="opacity-70" />
-              )}
-              <span className="font-medium">
-                {isError ? "error" : "result"}
-              </span>
-              {expandedLabel && (
-                <span
-                  className={`font-normal ${isError ? "text-rose-400/75" : "text-teal-400/75"}`}
-                >
-                  {expandedLabel}
-                </span>
-              )}
-              {commandDuration && (
-                <span
-                  className={`inline-flex items-center gap-1 font-normal ${isError ? "text-rose-400/75" : "text-teal-400/75"}`}
-                >
-                  <Clock3 size={11} className="shrink-0 opacity-80" />
-                  <span>{commandDuration}</span>
-                </span>
-              )}
-              {contentPreview && !expanded && (
-                <span
-                  className={`min-w-0 max-w-full truncate font-normal ${isError ? "text-rose-400/70" : "text-teal-400/70"}`}
-                >
-                  {contentPreview}
-                </span>
-              )}
-              {canToggleExpanded && (
-                <span className="ml-0.5 text-[10px] opacity-40">
-                  {expanded ? "▼" : "▶"}
-                </span>
-              )}
-            </button>
-            {resultCopyText && (
-              <CopyButton
-                text={resultCopyText}
-                title="Copy output"
-                className={`rounded-lg border ${
-                  isError
-                    ? "border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/15"
-                    : "border-teal-500/25 bg-teal-500/10 hover:bg-teal-500/15"
-                }`}
-              />
-            )}
-            {expanded &&
-              jsonViewMode === "formatted" &&
-              blockTranslationSource && (
-                <TranslateToggleButton
-                  state={blockTranslation}
-                  className={`rounded-lg border ${
-                    isError
-                      ? "border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/15"
-                      : "border-teal-500/25 bg-teal-500/10 hover:bg-teal-500/15"
-                  }`}
-                />
-              )}
-            {supportsRawToggle && expanded && (
-              <button
-                type="button"
-                onClick={() =>
-                  setJsonViewMode((current) =>
-                    current === "formatted" ? "raw" : "formatted",
-                  )
-                }
-                className={`rounded-lg border px-2 py-1 text-[11px] font-mono transition-colors ${
-                  jsonViewMode === "raw"
-                    ? "border-cyan-400/40 bg-cyan-500/15 text-cyan-200"
-                    : isError
-                      ? "border-rose-500/25 bg-rose-500/10 text-rose-200 hover:bg-rose-500/15"
-                      : "border-teal-500/25 bg-teal-500/10 text-teal-200 hover:bg-teal-500/15"
-                }`}
-                title={
-                  jsonViewMode === "raw"
-                    ? "Show formatted view"
-                    : "Show raw JSON"
-                }
-              >
-                {"</>"}
-              </button>
-            )}
-          </div>
-          {expanded && hasContent && (
+      <DeckRenderer
+        kind="tool-result"
+        matchKey={normalizedToolName}
+        props={{
+          sessionId,
+          toolName: normalizedToolName,
+          toolUseId: block.tool_use_id,
+          content: resultContent,
+          rawContent,
+          isError,
+          toolInput,
+          block,
+          expanded,
+          viewMode: jsonViewMode,
+        }}
+        renderDefault={() => (
+          <div className={expanded ? "w-full" : "self-start max-w-full"}>
             <div
-              className={`border-t px-2.5 py-2 ${
-                isError ? "border-rose-500/20" : "border-teal-500/20"
+              className={`max-w-full overflow-hidden rounded-lg border ${
+                isError
+                  ? "border-rose-500/20 bg-rose-500/10"
+                  : "border-teal-500/20 bg-teal-500/10"
               }`}
             >
-              {translatedBlockText !== null ? (
-                <pre className="whitespace-pre-wrap break-words text-xs text-zinc-300">
-                  {translatedBlockText}
-                </pre>
-              ) : supportsRawToggle && jsonViewMode === "raw" ? (
-                <JsonRenderer value={rawJsonValue} />
-              ) : (
-                <ToolResultRenderer
-                  toolName={isProcessWaitResult ? "exec_command" : toolName}
-                  content={resultContent}
-                  isError={isError}
-                  command={command}
-                  embedded
-                  hideHeader={isCommandResult}
-                  onFilePathLinkClick={onFilePathLinkClick}
-                />
+              <div
+                className={`${expanded ? "flex" : "inline-flex max-w-full"} items-center gap-1.5 px-2.5 py-1.5`}
+              >
+                <button
+                  type="button"
+                  onClick={() => canToggleExpanded && setExpanded(!expanded)}
+                  className={`${expanded ? "flex flex-1" : "inline-flex max-w-full"} min-w-0 items-center gap-1.5 text-left text-[11px] transition-colors ${
+                    canToggleExpanded
+                      ? isError
+                        ? "cursor-pointer text-rose-300 hover:text-rose-200"
+                        : "cursor-pointer text-teal-200 hover:text-teal-100"
+                      : isError
+                        ? "cursor-default text-rose-300"
+                        : "cursor-default text-teal-200"
+                  }`}
+                >
+                  {isError ? (
+                    <X size={12} className="opacity-70" />
+                  ) : (
+                    <Check size={12} className="opacity-70" />
+                  )}
+                  <span className="font-medium">
+                    {isError ? "error" : "result"}
+                  </span>
+                  {expandedLabel && (
+                    <span
+                      className={`font-normal ${isError ? "text-rose-400/75" : "text-teal-400/75"}`}
+                    >
+                      {expandedLabel}
+                    </span>
+                  )}
+                  {commandDuration && (
+                    <span
+                      className={`inline-flex items-center gap-1 font-normal ${isError ? "text-rose-400/75" : "text-teal-400/75"}`}
+                    >
+                      <Clock3 size={11} className="shrink-0 opacity-80" />
+                      <span>{commandDuration}</span>
+                    </span>
+                  )}
+                  {contentPreview && !expanded && (
+                    <span
+                      className={`min-w-0 max-w-full truncate font-normal ${isError ? "text-rose-400/70" : "text-teal-400/70"}`}
+                    >
+                      {contentPreview}
+                    </span>
+                  )}
+                  {canToggleExpanded && (
+                    <span className="ml-0.5 text-[10px] opacity-40">
+                      {expanded ? "▼" : "▶"}
+                    </span>
+                  )}
+                </button>
+                {resultCopyText && (
+                  <CopyButton
+                    text={resultCopyText}
+                    title="Copy output"
+                    className={`rounded-lg border ${
+                      isError
+                        ? "border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/15"
+                        : "border-teal-500/25 bg-teal-500/10 hover:bg-teal-500/15"
+                    }`}
+                  />
+                )}
+                {expanded &&
+                  jsonViewMode === "formatted" &&
+                  blockTranslationSource && (
+                    <TranslateToggleButton
+                      state={blockTranslation}
+                      className={`rounded-lg border ${
+                        isError
+                          ? "border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/15"
+                          : "border-teal-500/25 bg-teal-500/10 hover:bg-teal-500/15"
+                      }`}
+                    />
+                  )}
+                {supportsRawToggle && expanded && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setJsonViewMode((current) =>
+                        current === "formatted" ? "raw" : "formatted",
+                      )
+                    }
+                    className={`rounded-lg border px-2 py-1 text-[11px] font-mono transition-colors ${
+                      jsonViewMode === "raw"
+                        ? "border-cyan-400/40 bg-cyan-500/15 text-cyan-200"
+                        : isError
+                          ? "border-rose-500/25 bg-rose-500/10 text-rose-200 hover:bg-rose-500/15"
+                          : "border-teal-500/25 bg-teal-500/10 text-teal-200 hover:bg-teal-500/15"
+                    }`}
+                    title={
+                      jsonViewMode === "raw"
+                        ? "Show formatted view"
+                        : "Show raw JSON"
+                    }
+                  >
+                    {"</>"}
+                  </button>
+                )}
+              </div>
+              {expanded && hasContent && (
+                <div
+                  className={`border-t px-2.5 py-2 ${
+                    isError ? "border-rose-500/20" : "border-teal-500/20"
+                  }`}
+                >
+                  {translatedBlockText !== null ? (
+                    <pre className="whitespace-pre-wrap break-words text-xs text-zinc-300">
+                      {translatedBlockText}
+                    </pre>
+                  ) : supportsRawToggle && jsonViewMode === "raw" ? (
+                    <JsonRenderer value={rawJsonValue} />
+                  ) : (
+                    <ToolResultRenderer
+                      toolName={isProcessWaitResult ? "exec_command" : toolName}
+                      content={resultContent}
+                      isError={isError}
+                      command={command}
+                      embedded
+                      hideHeader={isCommandResult}
+                      onFilePathLinkClick={onFilePathLinkClick}
+                    />
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
-      </div>,
+          </div>
+        )}
+      />,
       hasContent && !expanded,
     );
   }

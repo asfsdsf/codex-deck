@@ -23,7 +23,9 @@ import type {
   PluginComponentEntry,
   PluginFileViewerEntry,
   PluginLayoutEntry,
+  PluginMenuItemEntry,
   PluginPaneEntry,
+  PluginRendererEntry,
   PluginSettingsEntry,
   PluginSlotEntry,
   PluginTransportEntry,
@@ -117,6 +119,44 @@ export function useComponentEntries(
   return useReadable<readonly PluginComponentEntry[]>(
     registry ? registry.stores.component(name) : NONE,
   );
+}
+
+/** Keyed content renderers registered for a renderer kind. */
+export function useRendererEntries(
+  kind: string,
+  override?: RegistryOverride,
+): readonly PluginRendererEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginRendererEntry[]>(
+    registry ? registry.stores.renderer(kind) : NONE,
+  );
+}
+
+/** Menu items registered for a menu target, in render order. */
+export function useMenuEntries(
+  target: string,
+  override?: RegistryOverride,
+): readonly PluginMenuItemEntry[] {
+  const registry = useRegistry(override);
+  return useReadable<readonly PluginMenuItemEntry[]>(
+    registry ? registry.stores.menu(target) : NONE,
+  );
+}
+
+/** Filter plugin entries to those that serve the active home kind. */
+export function filterEntriesForHomeKind<
+  E extends { pluginId: string; source: string },
+>(
+  entries: readonly E[],
+  clients: readonly PluginClientState[],
+  homeKind: DeckContext["homeKind"] | undefined,
+): readonly E[] {
+  if (!homeKind || entries.length === 0) return entries;
+  return entries.filter((entry) => {
+    if (entry.source === "builtin") return true;
+    const client = clients.find((item) => item.id === entry.pluginId);
+    return !client || client.serves.includes(homeKind);
+  });
 }
 
 export function usePaneEntries(

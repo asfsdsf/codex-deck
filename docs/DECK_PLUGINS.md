@@ -1269,7 +1269,9 @@ helpButton.onclick = () =>
 
 | Kind      | Call                                                                                                                 | Where it appears                                                                                                                                                                                                                                                                                                                                                |
 | --------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Slot      | `slots.register(slot, { id, component, order?, title? })`                                                            | Inside an app surface, see the slots below. Pieces receive `{ context, slot, setDirty }`.                                                                                                                                                                                                                                                                       |
+| Slot      | `slots.register(slot, { id, component, order?, title? })`                                                            | Inside an app surface, see the slots below. Pieces receive `{ context, slot, setDirty }` plus slot-specific props.                                                                                                                                                                                                                                              |
+| Renderer  | `renderers.register(kind, { id, match, component, priority? })`                                                      | Replaces or wraps specific messages (`"message"`), tool calls (`"tool-use"`), tool results (`"tool-result"`), or Markdown code fences (`"markdown-fence"`) matched by exact key, prefix wildcard (`"mcp__*"`), or `"*"`. Receives `renderDefault(el, overrides?)`.                                                                                              |
+| Menu      | `menus.register(target, { id, label, detail?, icon?, order?, danger?, checked?, when?, run })`                       | Adds structured action items to `"session-row"`, `"project-group"`, or `"conversation-header"` menus with native keyboard navigation, icons, checkmarks and theme styling.                                                                                                                                                                                      |
 | View      | `views.register({ ai?, id, title, description?, component })`                                                        | A dialog opened with `navigate.view(id, args)`. Receives `ViewProps`.                                                                                                                                                                                                                                                                                           |
 | Pane      | `panes.register(side, { ai?, id, title, description?, icon?, order?, component, main?, requiresSession?, onOpen? })` | `"left"`: a left-pane navigation entry. `"right"`: a right-pane tool. Panes stay mounted while hidden (`active` is false). A left pane's `main` is shown in the center of the app while the pane is open, as Terminal and Workflow are, with `component` in the left pane; it stays mounted once shown.                                                         |
 | Layout    | `layouts.register(side, { ai?, component, priority? })`                                                              | Replaces a whole side of the app; the highest priority wins (ties: packages, then the newest). Receives `{ context, side, active, close }`.                                                                                                                                                                                                                     |
@@ -1288,15 +1290,24 @@ helpButton.onclick = () =>
 Every registration with a `component` also takes
 [`isolation`](#ui-pieces-react-or-mount).
 
-| Slot                         | Location                                                                                                                                                                                                                                                                                                                            |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `app.sidebar`                | The bottom of the left sidebar                                                                                                                                                                                                                                                                                                      |
-| `session.toolbar`            | Above the conversation header                                                                                                                                                                                                                                                                                                       |
-| `session.footer`             | Below the conversation                                                                                                                                                                                                                                                                                                              |
-| `session.turn-end`           | In the conversation, after the last message of each turn that ended. Pieces also receive `{ threadId, turnId, status }` (`status`: `"completed"` or `"interrupted"`). The Turn changes built-in shows its file list here.                                                                                                           |
-| `memory.settings`            | Inside the Memories dialog                                                                                                                                                                                                                                                                                                          |
-| `session-list.status`        | Left of each row of the Codex and agent session lists, in place of the list's own running and waiting marks. Pieces also receive `{ origin, sessionId, cwd, state, stateLabel, held? }`; see below. The Session process built-in draws its mark here.                                                                               |
-| `session-list.search-result` | Under each session a deep search of the Codex session list found (search, then Enter). Pieces also receive `{ sessionId, query, includeAttached, open(target?) }`; `open({ messageNumber, blockIndex })` opens the session with `query` in its find bar at that message. The Deep search built-in lists the matching messages here. |
+| Slot                          | Location                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app.sidebar`                 | The bottom of the left sidebar                                                                                                                                                                                                                                                                                                      |
+| `session.toolbar`             | Above the conversation header                                                                                                                                                                                                                                                                                                       |
+| `session.footer`              | Below the conversation                                                                                                                                                                                                                                                                                                              |
+| `session.turn-end`            | In the conversation, after the last message of each turn that ended. Pieces also receive `{ threadId, turnId, status }` (`status`: `"completed"` or `"interrupted"`). The Turn changes built-in shows its file list here.                                                                                                           |
+| `memory.settings`             | Inside the Memories dialog                                                                                                                                                                                                                                                                                                          |
+| `session-list.status`         | Left of each row of the Codex and agent session lists, in place of the list's own running and waiting marks. Pieces also receive `{ origin, sessionId, cwd, state, stateLabel, held? }`; see below. The Session process built-in draws its mark here.                                                                               |
+| `session-list.search-result`  | Under each session a deep search of the Codex session list found (search, then Enter). Pieces also receive `{ sessionId, query, includeAttached, open(target?) }`; `open({ messageNumber, blockIndex })` opens the session with `query` in its find bar at that message. The Deep search built-in lists the matching messages here. |
+| `session-list.row-badges`     | Inline badge/chip area inside each session row in the sidebar. Pieces also receive `{ origin, sessionId, title, cwd, state, pinned, selected, density }`.                                                                                                                                                                           |
+| `conversation.header.leading` | Leading area of the conversation header beside the session title and project chip. Pieces also receive `{ session: { id, display, project, projectName? }, crowded }`.                                                                                                                                                              |
+| `conversation.header.actions` | Action bar of the conversation header (shown on both desktop and mobile/crowded layouts). Same props as `conversation.header.leading`.                                                                                                                                                                                              |
+| `message.actions`             | Hover/focus action bar on every user and assistant message (beside Edit, Translate and Copy). Pieces also receive `{ sessionId?, messageId, role, turnId?, text, message }`.                                                                                                                                                        |
+| `message.footer`              | Footer strip directly beneath every user and assistant message bubble. Same props as `message.actions`.                                                                                                                                                                                                                             |
+| `composer.dock`               | Inside the composer card directly above the text input (for presets, pills, status strips). Pieces also receive `{ sessionId, draft, setDraft(next), insertText(text), isGenerating, disabled }`.                                                                                                                                   |
+| `composer.actions`            | Action button group beside Voice, Image and Translate in the composer (automatically moves into the narrow-screen overflow controls). Same props as `composer.dock`.                                                                                                                                                                |
+| `composer.toolbar.left`       | Left side of the composer bottom toolbar beside Plan / Model / Effort pickers (Codex, agent and chat composers). Pieces also receive `{ sessionId, disabled, compact }`.                                                                                                                                                            |
+| `composer.toolbar.right`      | Right side of the composer bottom toolbar beside the context usage meter. Same props as `composer.toolbar.left`.                                                                                                                                                                                                                    |
 
 `session-list.status` pieces sit in a small box over the row's status
 position, outside the row's button, so they can be buttons themselves (the
@@ -1528,12 +1539,71 @@ A `ui` address is `<kind>:<plugin id>/<id>`; each entry takes `hidden`,
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `pane.left`, `pane.right`                    | the pane's                                                                                     |
 | `slot.<slot>`                                | the piece's, as in `slot.app.sidebar:my-plugin/badge`                                          |
+| `renderer.<kind>`                            | the renderer's `id`, as in `renderer.markdown-fence:my-plugin/mermaid`                         |
+| `menu.<target>`                              | the menu item's `id`, as in `menu.session-row:my-plugin/export`                                |
 | `view`, `settings`, `command`, `file-viewer` | the registration's                                                                             |
 | `layout.left`, `layout.right`                | `layout`                                                                                       |
 | `toggle`, `tip`                              | `toggle`, `tip`                                                                                |
 | `component`                                  | the part's name, as in `component:my-plugin/conversation.header`                               |
 | `transport`                                  | the transport registration's `id` (default `transport`), as in `transport:my-plugin/transport` |
 | `app`                                        | the controller registration's `id` (default `controller`), as in `app:my-plugin/controller`    |
+
+### Keyed renderers and menu actions
+
+For surgical changes inside the conversation, composer and session list—without
+reimplementing whole views—prefer **slots**, **keyed renderers** (`ctx.renderers`)
+and **structured menus** (`ctx.menus`) over replacing a coarse `ctx.components`
+part:
+
+- **`ctx.renderers.register(kind, { id, match, priority?, component, isolation? })`**
+  intercepts specific items of four kinds:
+  - `"message"` — matches `message.type` (`"user"`, `"assistant"`, `"system_error"`, `"*"`, …).
+  - `"tool-use"` — matches normalized lowercase tool name (`"bash"`, `"apply_patch"`, `"mcp__*"`, `"*"`, …).
+  - `"tool-result"` — matches normalized lowercase tool name (`"bash"`, `"read"`, `"mcp__*"`, `"*"`, …).
+  - `"markdown-fence"` — matches lowercase fenced code language (`"mermaid"`, `"json"`, `"csv"`, `"*"`, …).
+
+  `match` accepts a string or string array (case-insensitive): exact names
+  outrank prefix wildcards (`"mcp__*"`, longest prefix first), which outrank
+  `"*"`. Within the same tier, higher `priority` wins (ties prefer packages,
+  then newest). Call `props.renderDefault(el, overrides?)` to wrap the next
+  matching renderer or shipped default; if a renderer throws, Codex Deck shows a
+  toast and falls back to the next layer automatically.
+
+```js
+export default {
+  apply(ctx) {
+    ctx.renderers.register("markdown-fence", {
+      id: "mermaid-preview",
+      match: "mermaid",
+      component: {
+        mount(el, props) {
+          const box = document.createElement("div");
+          box.textContent = `Diagram (${props.code.split("\n").length} lines)`;
+          const fallback = document.createElement("div");
+          el.append(box, fallback);
+          const stop = props.renderDefault(fallback);
+          return { dispose: stop };
+        },
+      },
+    });
+    ctx.menus.register("session-row", {
+      id: "copy-summary",
+      label: "Copy title & path",
+      icon: "bookmark",
+      when: (row) => Boolean(row.cwd),
+      run(row) {
+        navigator.clipboard?.writeText(`${row.title} (${row.cwd})`);
+      },
+    });
+  },
+};
+```
+
+- **`ctx.menus.register(target, { id, label, detail?, icon?, order?, danger?, checked?, when?, run })`**
+  adds native menu rows to `"session-row"` (session `…` / right-click menu),
+  `"project-group"` (project group header `…` menu) and `"conversation-header"`
+  (conversation header overflow menu). Items inherit keyboard navigation, light
+  and dark theme styling, `when(target)` filtering and error-toast containment.
 
 ### Replacing a part of the app
 

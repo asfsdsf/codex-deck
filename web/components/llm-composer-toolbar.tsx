@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CodexHomeDescriptor, CodexModelOption } from "@codex-deck/api";
 import { requestJson } from "../transport";
 import CodexValuePicker, { ModelPicker } from "./codex-value-picker";
 import { REASONING_EFFORTS } from "../reasoning-efforts";
+import { useDeckContext } from "../plugin-host/react";
+import { DeckSlot } from "../plugin-host/slot";
 
 export function providerApiBase(provider: CodexHomeDescriptor) {
   return (
@@ -78,6 +80,15 @@ export function LlmComposerToolbar({
       if (current === discovery.current) setFetchingModels(false);
     }
   }, [base]);
+  const deckContext = useDeckContext();
+  const toolbarSlotProps = useMemo(
+    () => ({
+      sessionId: deckContext?.threadId ?? null,
+      disabled,
+      compact: false,
+    }),
+    [deckContext?.threadId, disabled],
+  );
   return (
     <div className="composer-toolbar flex min-w-0 items-center gap-2 pl-3 pb-2 pt-1 pr-[calc(var(--composer-actions-width,6.5rem)+1rem)]">
       <ModelPicker
@@ -111,6 +122,18 @@ export function LlmComposerToolbar({
         disabled={disabled}
         tone="muted"
       />
+      <DeckSlot
+        name="composer.toolbar.left"
+        props={toolbarSlotProps}
+        className="contents"
+      />
+      <div className="ml-auto flex items-center gap-1 empty:hidden">
+        <DeckSlot
+          name="composer.toolbar.right"
+          props={toolbarSlotProps}
+          className="contents"
+        />
+      </div>
     </div>
   );
 }

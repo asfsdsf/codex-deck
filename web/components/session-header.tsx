@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -34,6 +35,14 @@ import {
   usePageFullscreen,
   type PageFullscreen,
 } from "../hooks/use-page-fullscreen";
+import {
+  filterEntriesForHomeKind,
+  useDeckContext,
+  useMenuEntries,
+  usePluginClients,
+} from "../plugin-host/react";
+import { DeckSlot } from "../plugin-host/slot";
+import { PluginIcon } from "../plugins/plugin-icon";
 
 export interface SessionHeaderProps {
   session: Session;
@@ -250,6 +259,7 @@ interface HeaderMenuItem {
   detail?: string;
   icon: ReactNode;
   checked?: boolean;
+  danger?: boolean;
   onSelect: () => void;
 }
 
@@ -412,9 +422,17 @@ function HeaderOverflowMenu(props: {
                   }
                   aria-checked={item.checked}
                   onClick={() => select(item)}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-zinc-200 transition-colors hover:bg-zinc-800 focus:bg-zinc-800 focus:outline-none"
+                  className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors focus:outline-none ${
+                    item.danger
+                      ? "text-red-400 hover:bg-red-500/10 focus:bg-red-500/10"
+                      : "text-zinc-200 hover:bg-zinc-800 focus:bg-zinc-800"
+                  }`}
                 >
-                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-zinc-400">
+                  <span
+                    className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center ${
+                      item.danger ? "text-red-400" : "text-zinc-400"
+                    }`}
+                  >
                     {item.icon}
                   </span>
                   <span className="min-w-0 flex-1">
@@ -490,10 +508,67 @@ export function ConversationMenu({
   onToggleRailCollapsedByDefault,
   onToggleTheme,
 }: ConversationActions & {
-  session: Pick<Session, "id" | "display" | "project">;
+  session: Pick<Session, "id" | "display" | "project"> & {
+    projectName?: string;
+  };
   subtitle: string | null;
   fullscreen: PageFullscreen;
 }) {
+  const deckContext = useDeckContext();
+  const pluginClients = usePluginClients();
+  const pluginHeaderMenuEntries = useMenuEntries("conversation-header");
+  const headerMenuCtx = useMemo(
+    () => ({
+      session: {
+        id: session.id,
+        display: session.display,
+        project: session.project,
+        ...(session.projectName ? { projectName: session.projectName } : {}),
+      },
+      railCollapsedByDefault,
+      resolvedTheme,
+    }),
+    [
+      session.id,
+      session.display,
+      session.project,
+      session.projectName,
+      railCollapsedByDefault,
+      resolvedTheme,
+    ],
+  );
+  const pluginMenuItems = useMemo<HeaderMenuItem[]>(() => {
+    const served = filterEntriesForHomeKind(
+      pluginHeaderMenuEntries,
+      pluginClients,
+      deckContext?.homeKind,
+    );
+    return served
+      .filter((entry) => !entry.when || entry.when(headerMenuCtx))
+      .map((entry) => ({
+        key: `plugin:${entry.key}`,
+        label: entry.label,
+        ...(entry.detail ? { detail: entry.detail } : {}),
+        icon: <PluginIcon icon={entry.icon} size={14} />,
+        ...(entry.checked === undefined
+          ? {}
+          : {
+              checked:
+                typeof entry.checked === "function"
+                  ? Boolean(entry.checked(headerMenuCtx))
+                  : entry.checked,
+            }),
+        ...(entry.danger ? { danger: true } : {}),
+        onSelect: () => {
+          void entry.run(headerMenuCtx);
+        },
+      }));
+  }, [
+    pluginHeaderMenuEntries,
+    pluginClients,
+    deckContext?.homeKind,
+    headerMenuCtx,
+  ]);
   const switchingThemeTo = resolvedTheme === "dark" ? "light" : "dark";
   const menuItems: HeaderMenuItem[] = [
     {
@@ -542,6 +617,9 @@ export function ConversationMenu({
       onSelect: fullscreen.toggle,
     });
   }
+  if (pluginMenuItems.length > 0) {
+    menuItems.push(...pluginMenuItems);
+  }
 
   return (
     <HeaderOverflowMenu
@@ -571,6 +649,56 @@ export function SessionHeader(props: SessionHeaderProps) {
   const measureRef = useRef<HTMLDivElement | null>(null);
   const crowded = useHeaderCrowded(rootRef, measureRef);
   const fullscreen = usePageFullscreen();
+  const deckContext = useDeckContext();
+  const pluginClients = usePluginClients();
+  const pluginHeaderMenuEntries = useMenuEntries("conversation-header");
+  const hasPluginHeaderMenu = useMemo(() => {
+    const served = filterEntriesForHomeKind(
+      pluginHeaderMenuEntries,
+      pluginClients,
+      deckContext?.homeKind,
+    );
+    if (served.length === 0) return false;
+    const menuCtx = {
+      session: {
+        id: session.id,
+        display: session.display,
+        project: session.project,
+        ...(session.projectName ? { projectName: session.projectName } : {}),
+      },
+      railCollapsedByDefault,
+      resolvedTheme,
+    };
+    return served.some((entry) => !entry.when || entry.when(menuCtx));
+  }, [
+    pluginHeaderMenuEntries,
+    pluginClients,
+    deckContext?.homeKind,
+    session.id,
+    session.display,
+    session.project,
+    session.projectName,
+    railCollapsedByDefault,
+    resolvedTheme,
+  ]);
+  const headerSlotProps = useMemo(
+    () => ({
+      session: {
+        id: session.id,
+        display: session.display,
+        project: session.project,
+        ...(session.projectName ? { projectName: session.projectName } : {}),
+      },
+      crowded,
+    }),
+    [
+      session.id,
+      session.display,
+      session.project,
+      session.projectName,
+      crowded,
+    ],
+  );
 
   const projectLabel = session.project
     ? session.projectName || getPathBaseName(session.project)
@@ -661,7 +789,17 @@ export function SessionHeader(props: SessionHeaderProps) {
           <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-zinc-100">
             {session.display}
           </span>
+          <DeckSlot
+            name="conversation.header.leading"
+            props={headerSlotProps}
+            className="contents"
+          />
           <div className="flex shrink-0 items-center gap-1">
+            <DeckSlot
+              name="conversation.header.actions"
+              props={headerSlotProps}
+              className="contents"
+            />
             {assistant}
             {searchButton}
             <ConversationMenu
@@ -708,8 +846,18 @@ export function SessionHeader(props: SessionHeaderProps) {
               </span>
             )}
             <span className="text-xs text-zinc-600 shrink-0">{timeLabel}</span>
+            <DeckSlot
+              name="conversation.header.leading"
+              props={headerSlotProps}
+              className="contents"
+            />
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <DeckSlot
+              name="conversation.header.actions"
+              props={headerSlotProps}
+              className="contents"
+            />
             {assistant}
             {searchButton}
             <ThemeButton
@@ -728,6 +876,15 @@ export function SessionHeader(props: SessionHeaderProps) {
             )}
             {fullscreen.supported && (
               <FullscreenButton fullscreen={fullscreen} />
+            )}
+            {hasPluginHeaderMenu && (
+              <ConversationMenu
+                {...props}
+                fullscreen={fullscreen}
+                subtitle={
+                  [projectLabel, timeLabel].filter(Boolean).join(" · ") || null
+                }
+              />
             )}
           </div>
         </>
