@@ -2696,11 +2696,11 @@ export function createServer(options: ServerOptions) {
     cli: { env: () => codexProxyEnvironment(readProxy()) },
     ...hostDeps(() => pluginHost),
     homes: pluginCodexHomes,
-    codexClientForHome: (home) =>
+    codexClientForHome: (home, clientOptions) =>
       coreCodexClient(
         new CodexAppServerClient({
           cwd: home.path,
-          readOnly: true,
+          readOnly: clientOptions?.readOnly !== false,
           env: { CODEX_HOME: home.path },
           proxy: () =>
             readCodexHomeProxy(

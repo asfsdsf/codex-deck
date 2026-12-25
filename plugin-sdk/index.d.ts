@@ -69,6 +69,7 @@ export type {
   ChatService,
   CodexFacadeBlocked,
   CodexFacadeService,
+  CodexSessionPermission,
   CodexSessionRef,
   CodexSessionRequest,
   CodexSessionState,

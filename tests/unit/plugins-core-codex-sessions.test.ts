@@ -29,7 +29,25 @@ interface World {
   homes: CoreCodexHome[];
   threads: Map<string, CoreSessionSnapshot>;
   created: string[];
-  sent: Array<{ threadId: string; text: string; outputSchema: unknown }>;
+  createdInputs: Array<{
+    homeId: string;
+    clientReadOnly: boolean;
+    readOnly?: boolean;
+    approvalPolicy?: string;
+    sandbox?: string;
+    model?: string | null;
+    effort?: string | null;
+  }>;
+  sent: Array<{
+    threadId: string;
+    text: string;
+    outputSchema: unknown;
+    readOnly?: boolean;
+    approvalPolicy?: string;
+    sandbox?: string;
+    model?: string | null;
+    effort?: string | null;
+  }>;
   interrupted: Array<{ threadId: string; turnId: string | undefined }>;
   listeners: Set<(event: CoreCodexEvent) => void>;
   closed: number;
@@ -85,6 +103,7 @@ async function world(t: test.TestContext): Promise<World> {
     })),
     threads: new Map(),
     created: [],
+    createdInputs: [],
     sent: [],
     interrupted: [],
     listeners: new Set(),
@@ -141,67 +160,84 @@ async function world(t: test.TestContext): Promise<World> {
           else ref.queued.push(forward);
         },
         homes: () => w.homes,
-        codexClientForHome: (home) => ({
-          createThread: async (input) => {
-            assert.equal(input.readOnly, true);
-            const threadId = `codex-${w.created.length + 1}`;
-            w.created.push(home.id);
-            w.threads.set(threadId, {
-              threadId,
-              cwd: input.cwd,
-              codexHome: home.path,
-              interactive: true,
-              activeTurnId: null,
-              pendingInteraction: false,
-              queuedMessages: false,
-              turns: [],
-            });
-            return threadId;
-          },
-          readPluginSession: async (threadId) => {
-            const thread = w.threads.get(threadId);
-            if (!thread)
-              throw new PluginError("not-found", `No thread ${threadId}.`);
-            return structuredClone(thread);
-          },
-          sendMessage: async (input) => {
-            input.beforeSubmit?.();
-            assert.equal(input.readOnly, true);
-            if (w.sendMode === "lost-before")
-              throw new Error("connection reset");
-            const thread = w.threads.get(input.threadId)!;
-            const turnId = `${input.threadId}-turn-${thread.turns.length + 1}`;
-            w.sent.push({
-              threadId: input.threadId,
-              text: input.text!,
-              outputSchema: input.outputSchema,
-            });
-            thread.turns.push({
-              id: turnId,
-              status: "inProgress",
-              error: null,
-              userText: input.text!.trim(),
-              assistantText: "",
-              completedAt: null,
-            });
-            thread.activeTurnId = turnId;
-            if (w.sendMode === "lost-after")
-              throw new Error("connection reset");
-            return { turnId };
-          },
-          interruptThread: async (threadId, turnId) => {
-            w.interrupted.push({ threadId, turnId });
-          },
-          subscribeAppServerEvents: (listener) => {
-            w.listeners.add(listener);
-            return () => {
-              w.listeners.delete(listener);
-            };
-          },
-          close: async () => {
-            w.closed += 1;
-          },
-        }),
+        codexClientForHome: (home, clientOptions) => {
+          const clientReadOnly = clientOptions?.readOnly !== false;
+          return {
+            createThread: async (input) => {
+              assert.equal(input.readOnly, clientReadOnly);
+              const threadId = `codex-${w.created.length + 1}`;
+              w.created.push(home.id);
+              w.createdInputs.push({
+                homeId: home.id,
+                clientReadOnly,
+                readOnly: input.readOnly,
+                approvalPolicy: input.approvalPolicy,
+                sandbox: input.sandbox,
+                model: input.model,
+                effort: input.effort,
+              });
+              w.threads.set(threadId, {
+                threadId,
+                cwd: input.cwd,
+                codexHome: home.path,
+                interactive: true,
+                activeTurnId: null,
+                pendingInteraction: false,
+                queuedMessages: false,
+                turns: [],
+              });
+              return threadId;
+            },
+            readPluginSession: async (threadId) => {
+              const thread = w.threads.get(threadId);
+              if (!thread)
+                throw new PluginError("not-found", `No thread ${threadId}.`);
+              return structuredClone(thread);
+            },
+            sendMessage: async (input) => {
+              input.beforeSubmit?.();
+              assert.equal(input.readOnly, clientReadOnly);
+              if (w.sendMode === "lost-before")
+                throw new Error("connection reset");
+              const thread = w.threads.get(input.threadId)!;
+              const turnId = `${input.threadId}-turn-${thread.turns.length + 1}`;
+              w.sent.push({
+                threadId: input.threadId,
+                text: input.text!,
+                outputSchema: input.outputSchema,
+                readOnly: input.readOnly,
+                approvalPolicy: input.approvalPolicy,
+                sandbox: input.sandbox,
+                model: input.model,
+                effort: input.effort,
+              });
+              thread.turns.push({
+                id: turnId,
+                status: "inProgress",
+                error: null,
+                userText: input.text!.trim(),
+                assistantText: "",
+                completedAt: null,
+              });
+              thread.activeTurnId = turnId;
+              if (w.sendMode === "lost-after")
+                throw new Error("connection reset");
+              return { turnId };
+            },
+            interruptThread: async (threadId, turnId) => {
+              w.interrupted.push({ threadId, turnId });
+            },
+            subscribeAppServerEvents: (listener) => {
+              w.listeners.add(listener);
+              return () => {
+                w.listeners.delete(listener);
+              };
+            },
+            close: async () => {
+              w.closed += 1;
+            },
+          };
+        },
         llm: {
           providers: async () => [
             { id: "llm:a", label: "A", model: "m-1", reasoningEffort: "low" },
@@ -670,4 +706,94 @@ test("the app-server adapter reports missing threads as not-found", async () => 
     close: async () => {},
   } as never);
   await rejectsWith(client.readPluginSession("lost"), "not-found");
+});
+
+test("ensure and submit honor explicit workspace-write / danger-full-access permissions and model/effort overrides", async (t) => {
+  const w = await world(t);
+  const { codex, received } = await w.boot();
+
+  await rejectsWith(
+    codex().ensure({
+      key: "bad-perm",
+      homeId: "main",
+      cwd: w.root,
+      permission: "superuser" as never,
+    }),
+    "invalid-input",
+  );
+
+  const writable = await codex().ensure({
+    key: "task-write",
+    homeId: "diagnostic",
+    cwd: w.root,
+    permission: "workspace-write",
+    model: "gpt-5.4",
+    effort: "high",
+  });
+  assert.equal(writable.permission, "workspace-write");
+  assert.deepEqual(w.createdInputs.at(-1), {
+    homeId: "diagnostic",
+    clientReadOnly: false,
+    readOnly: false,
+    approvalPolicy: "never",
+    sandbox: "workspace-write",
+    model: "gpt-5.4",
+    effort: "high",
+  });
+
+  // Cannot escalate or downgrade an existing key's permission.
+  await rejectsWith(
+    codex().ensure({
+      key: "task-write",
+      homeId: "diagnostic",
+      cwd: w.root,
+      permission: "danger-full-access",
+    }),
+    "conflict",
+  );
+
+  const sub = await codex().submit({
+    sessionId: writable.sessionId,
+    requestId: "r-write-1",
+    text: "Edit files",
+  });
+  assert.equal(sub.phase, "accepted");
+  assert.equal(w.sent.at(-1)?.readOnly, false);
+  assert.equal(w.sent.at(-1)?.approvalPolicy, "never");
+  assert.equal(w.sent.at(-1)?.sandbox, "workspace-write");
+  assert.equal(w.sent.at(-1)?.model, "gpt-5.4");
+  assert.equal(w.sent.at(-1)?.effort, "high");
+
+  w.finish(writable.threadId, sub.turnId!, "Updated files.");
+  await waitFor(() => received[OWNER].length === 1, "writable turn end");
+  assert.equal(received[OWNER][0].finalText, "Updated files.");
+
+  // Separate danger-full-access session in main home with per-submit override.
+  const full = await codex().ensure({
+    key: "task-full",
+    homeId: "main",
+    cwd: w.root,
+    permission: "danger-full-access",
+  });
+  assert.equal(full.permission, "danger-full-access");
+  await codex().submit({
+    sessionId: full.sessionId,
+    requestId: "r-full-1",
+    text: "Run full task",
+    model: "gpt-5.4-mini",
+    effort: "medium",
+  });
+  assert.equal(w.sent.at(-1)?.sandbox, "danger-full-access");
+  assert.equal(w.sent.at(-1)?.model, "gpt-5.4-mini");
+  assert.equal(w.sent.at(-1)?.effort, "medium");
+
+  // Default omitted permission still uses read-only client.
+  const ro = await codex().ensure({
+    key: "task-ro",
+    homeId: "main",
+    cwd: w.root,
+  });
+  assert.equal(ro.permission, undefined);
+  assert.equal(w.createdInputs.at(-1)?.clientReadOnly, true);
+  assert.equal(w.createdInputs.at(-1)?.readOnly, true);
 });

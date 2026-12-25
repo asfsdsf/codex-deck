@@ -72,9 +72,10 @@ not own:
   [guarded submissions](#guarded-submissions): the session toggle, the runner
   lease, an idle session whose failed last turn is the expected one, a
   matching revision, a deadline and a veto chain.
-- `codexSessions` sends messages only to read-only Codex threads the calling
-  plugin created; `codex` (the app-server facade) has no method that starts,
-  steers, compacts or interrupts a turn.
+- `codexSessions` sends messages only to Codex threads the calling plugin
+  created (defaulting to read-only unless the plugin requests an explicit
+  sandbox permission); `codex` (the app-server facade) has no method that
+  starts, steers, compacts or interrupts a turn.
 - Browsers can call only methods a provider lists in `expose`. The `ai`
   service creates separate interactive sessions for browser calls. A browser
   cannot submit to an arbitrary thread through `ai` or call `submitGuarded`.
@@ -739,27 +740,32 @@ Use `chat.complete` for a one-off structured result without session history.
 
 #### `codexSessions`
 
-Persistent, read-only Codex threads owned by the calling plugin, in any
-configured Codex home. A plugin reaches only its own threads, and this service
+Persistent Codex threads owned by the calling plugin, in any configured Codex
+home (read-only by default, or with an explicit `permission` sandbox level for
+automation plugins). A plugin reaches only its own threads, and this service
 never sends text to user sessions.
 
-| Method                                                  | Returns               | Browser | Notes                                                                                                                                 |
-| ------------------------------------------------------- | --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `homes()`                                               | `CoreCodexHome[]`     | yes     | `{ id, label, path, available, unavailableReason }`                                                                                   |
-| `ensure({ key, homeId, cwd })`                          | `CodexSessionRef`     |         | One thread per (plugin, home, `key`), reused across restarts. `cwd` must be absolute. Recreates an unused thread that vanished.       |
-| `submit({ sessionId, requestId, text, outputSchema? })` | `CodexSessionRequest` |         | Idempotent per `requestId`. Refused (`busy`) while the thread runs or waits, and (`conflict`) while an earlier request is unresolved. |
-| `get({ sessionId, requestId? })`                        | `CodexSessionView`    |         | Fresh thread state and the reconciled request.                                                                                        |
-| `interrupt({ sessionId, requestId })`                   | `{ interrupted }`     |         | Interrupts only the running turn of that request.                                                                                     |
-| `abandon({ sessionId, requestId })`                     | `CodexSessionRequest` |         | Give up an ambiguous request that never reached the (idle) thread.                                                                    |
-| `list()`                                                | `CodexSessionRef[]`   |         |                                                                                                                                       |
-| `remove({ sessionId })`                                 | `{ removed }`         |         | Forgets the reference; the Codex thread is kept.                                                                                      |
+| Method                                                                   | Returns               | Browser | Notes                                                                                                                                                                       |
+| ------------------------------------------------------------------------ | --------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `homes()`                                                                | `CoreCodexHome[]`     | yes     | `{ id, label, path, available, unavailableReason }`                                                                                                                         |
+| `ensure({ key, homeId, cwd, permission?, model?, effort? })`             | `CodexSessionRef`     |         | One thread per (plugin, home, `key`), reused across restarts. `cwd` must be absolute. `permission` defaults to `"read-only"` (`"workspace-write"`, `"danger-full-access"`). |
+| `submit({ sessionId, requestId, text, outputSchema?, model?, effort? })` | `CodexSessionRequest` |         | Idempotent per `requestId`. Refused (`busy`) while the thread runs or waits, and (`conflict`) while an earlier request is unresolved.                                       |
+| `get({ sessionId, requestId? })`                                         | `CodexSessionView`    |         | Fresh thread state and the reconciled request.                                                                                                                              |
+| `interrupt({ sessionId, requestId })`                                    | `{ interrupted }`     |         | Interrupts only the running turn of that request.                                                                                                                           |
+| `abandon({ sessionId, requestId })`                                      | `CodexSessionRequest` |         | Give up an ambiguous request that never reached the (idle) thread.                                                                                                          |
+| `list()`                                                                 | `CodexSessionRef[]`   |         |                                                                                                                                                                             |
+| `remove({ sessionId })`                                                  | `{ removed }`         |         | Forgets the reference; the Codex thread is kept.                                                                                                                            |
 
-Threads run read-only with the chosen home's configuration (provider, model,
-credentials and proxy). When a turn ends, the owner receives the owner-only
-`codexSession/turn-ended` event with the turn's `finalText`; turns that ended
-while Codex Deck was down are delivered after it starts. Request phases are
-`intent`, `accepted`, `ambiguous` (the send failed in a way that may still
-have reached Codex: reconcile with `get`, never resend) and `abandoned`.
+Threads run read-only by default (`permission: "read-only"`) with the chosen
+home's configuration (provider, model, credentials and proxy), or unattended
+with `approvalPolicy: "never"` and the requested sandbox (`"workspace-write"`
+or `"danger-full-access"`) when explicitly requested. Optional `model` and
+`effort` override the home defaults for the thread or turn. When a turn ends,
+the owner receives the owner-only `codexSession/turn-ended` event with the
+turn's `finalText`; turns that ended while Codex Deck was down are delivered
+after it starts. Request phases are `intent`, `accepted`, `ambiguous` (the send
+failed in a way that may still have reached Codex: reconcile with `get`, never
+resend) and `abandoned`.
 
 #### `chat`
 

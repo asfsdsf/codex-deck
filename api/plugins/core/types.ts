@@ -468,12 +468,19 @@ export interface CoreCodexHome {
   unavailableReason: string | null;
 }
 
+export type CodexSessionPermission =
+  | "read-only"
+  | "workspace-write"
+  | "danger-full-access";
+
 export interface CodexSessionRef {
   sessionId: string;
   key: string;
   threadId: string;
   homeId: string;
   cwd: string;
+  /** Sandbox level the session was created with (omitted when `"read-only"`). */
+  permission?: CodexSessionPermission;
 }
 
 export interface CodexSessionState {
@@ -507,12 +514,20 @@ export interface CodexSessionsService {
     key: string;
     homeId: string;
     cwd: string;
+    /** Sandbox permission level; defaults to `"read-only"`. */
+    permission?: CodexSessionPermission;
+    /** Optional model slug override; omitted uses the home's default model. */
+    model?: string | null;
+    /** Optional reasoning effort override; omitted uses the home's default effort. */
+    effort?: string | null;
   }): Promise<CodexSessionRef>;
   submit(input: {
     sessionId: string;
     requestId: string;
     text: string;
     outputSchema?: Record<string, unknown> | null;
+    model?: string | null;
+    effort?: string | null;
   }): Promise<CodexSessionRequest>;
   get(input: {
     sessionId: string;
@@ -632,7 +647,14 @@ export interface CoreCodexEvent {
  * with a `not-found` PluginError when the thread does not exist.
  */
 export interface CoreCodexClient {
-  createThread(input: { cwd: string; readOnly?: boolean }): Promise<string>;
+  createThread(input: {
+    cwd: string;
+    readOnly?: boolean;
+    approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
+    sandbox?: CodexSessionPermission;
+    model?: string | null;
+    effort?: string | null;
+  }): Promise<string>;
   readPluginSession(threadId: string): Promise<CoreSessionSnapshot>;
   sendMessage(input: {
     threadId: string;
@@ -640,6 +662,11 @@ export interface CoreCodexClient {
     additionalContext?: Record<string, string>;
     outputSchema?: Record<string, unknown> | null;
     readOnly?: boolean;
+    approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
+    sandbox?: CodexSessionPermission;
+    model?: string | null;
+    effort?: string | null;
+    inheritModelSettings?: boolean;
     beforeSubmit?: () => void;
   }): Promise<{ turnId: string | null }>;
   interruptThread(threadId: string, expectedTurnId?: string): Promise<void>;
@@ -749,8 +776,11 @@ export interface CoreDeps<H extends CoreCodexHome = CoreCodexHome> {
   ): void;
   /** Codex homes plugin-owned sessions may use. */
   homes(): H[];
-  /** A dedicated client for a home; the core closes it when it stops. */
-  codexClientForHome(home: H): CoreCodexClient;
+  /** A dedicated client for a home; the core closes it when it stops (`readOnly` defaults to true). */
+  codexClientForHome(
+    home: H,
+    options?: { readOnly?: boolean },
+  ): CoreCodexClient;
   llm: CoreChatDeps;
   /** The main app-server facade (methods that drive turns are removed). */
   codexFacade(): Partial<CodexAppServerClientFacade>;

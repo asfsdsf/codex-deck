@@ -10,6 +10,7 @@ import { parseOutputSchemaInput } from "../../codex-output-schema";
 import { PluginError, isPluginError, toPluginError } from "../errors";
 import type { PluginCaller, PluginContext, PluginEventMap } from "../types";
 import type {
+  CodexSessionPermission,
   CodexSessionRef,
   CodexSessionRequest,
   CodexSessionState,
@@ -51,6 +52,41 @@ interface StoredRequest {
   createdAt: number;
 }
 
+const CODEX_SESSION_PERMISSIONS: readonly CodexSessionPermission[] = [
+  "read-only",
+  "workspace-write",
+  "danger-full-access",
+];
+
+function parsePermission(value: unknown): CodexSessionPermission {
+  if (value === undefined || value === null || value === "") return "read-only";
+  if (
+    typeof value === "string" &&
+    CODEX_SESSION_PERMISSIONS.includes(value as CodexSessionPermission)
+  )
+    return value as CodexSessionPermission;
+  throw new PluginError(
+    "invalid-input",
+    `permission must be one of ${CODEX_SESSION_PERMISSIONS.join(", ")}.`,
+  );
+}
+
+function optionalSetting(
+  value: unknown,
+  name: string,
+  maxLength = 256,
+): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return null;
+  if (typeof value !== "string")
+    throw new PluginError("invalid-input", `${name} must be a string.`);
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > maxLength || /[\r\n\0]/.test(trimmed))
+    throw new PluginError("invalid-input", `${name} is invalid.`);
+  return trimmed;
+}
+
 interface StoredSession {
   sessionId: string;
   key: string;
@@ -59,6 +95,9 @@ interface StoredSession {
   homePath: string;
   cwd: string;
   threadId: string;
+  permission?: CodexSessionPermission;
+  model?: string | null;
+  effort?: string | null;
   createdAt: number;
   requests: StoredRequest[];
   /** Turn ids whose end was already published. */
@@ -84,6 +123,9 @@ const reference = (session: StoredSession): CodexSessionRef => ({
   threadId: session.threadId,
   homeId: session.homeId,
   cwd: session.cwd,
+  ...(session.permission && session.permission !== "read-only"
+    ? { permission: session.permission }
+    : {}),
 });
 
 const publicRequest = (request: StoredRequest): CodexSessionRequest => ({
@@ -248,12 +290,16 @@ export class CodexSessions {
     return home;
   }
 
-  private client(home: CoreCodexHome): CoreCodexClient {
+  private client(home: CoreCodexHome, readOnly = true): CoreCodexClient {
     this.validate();
-    const cacheKey = JSON.stringify(home);
+    const cacheKey = readOnly
+      ? JSON.stringify(home)
+      : JSON.stringify([home, false]);
     let entry = this.clients.get(cacheKey);
     if (!entry) {
-      const client = this.deps.codexClientForHome(home);
+      const client = readOnly
+        ? this.deps.codexClientForHome(home)
+        : this.deps.codexClientForHome(home, { readOnly: false });
       entry = {
         client,
         unsubscribe:
@@ -309,7 +355,11 @@ export class CodexSessions {
   }
 
   private read(session: StoredSession) {
-    const client = this.client(this.home(session.homeId, session.homePath));
+    const readOnly = (session.permission ?? "read-only") === "read-only";
+    const client = this.client(
+      this.home(session.homeId, session.homePath),
+      readOnly,
+    );
     return client.readPluginSession(session.threadId).then((snapshot) => ({
       client,
       snapshot,
@@ -329,11 +379,24 @@ export class CodexSessions {
     const key = identifier(params.key, "key");
     const home = this.home(identifier(params.homeId, "homeId"));
     const cwd = identifier(params.cwd, "cwd");
+    const permission = parsePermission(params.permission);
+    const model = optionalSetting(params.model, "model");
+    const effort = optionalSetting(params.effort, "effort", 64);
+    const readOnly = permission === "read-only";
     if (!isAbsolute(cwd))
       throw new PluginError(
         "invalid-input",
         "The session working directory must be absolute.",
       );
+    const createThreadInput = () => ({
+      cwd,
+      readOnly,
+      ...(readOnly
+        ? {}
+        : { approvalPolicy: "never" as const, sandbox: permission }),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+    });
     return this.lock.run(`ensure:${owner}\0${home.path}\0${key}`, async () => {
       this.validate();
       const lookup = await this.ctx.storage.get<{ sessionId: string }>(
@@ -347,21 +410,25 @@ export class CodexSessions {
           this.sessionLock(owner, existing.sessionId),
           async () => {
             const session = await this.owned(owner, existing.sessionId);
+            const currentPermission = session.permission ?? "read-only";
+            if (currentPermission !== permission)
+              throw new PluginError(
+                "conflict",
+                `This Codex session was created with permission "${currentPermission}", not "${permission}".`,
+              );
             // Codex does not persist an unused thread until its first message.
             // Recreate only when no submission was ever recorded; an uncertain
             // or accepted send must always reconcile against its own thread.
             if (session.requests.length === 0) {
-              const client = this.client(home);
+              const client = this.client(home, readOnly);
               try {
                 await client.readPluginSession(session.threadId);
               } catch (error) {
                 if (!isMissingThread(error)) throw error;
                 this.validate();
                 this.unindex(session);
-                session.threadId = await client.createThread({
-                  cwd,
-                  readOnly: true,
-                });
+                session.threadId =
+                  await client.createThread(createThreadInput());
                 this.validate();
                 await this.save(session);
                 this.index(session);
@@ -370,10 +437,9 @@ export class CodexSessions {
             return reference(session);
           },
         );
-      const threadId = await this.client(home).createThread({
-        cwd,
-        readOnly: true,
-      });
+      const threadId = await this.client(home, readOnly).createThread(
+        createThreadInput(),
+      );
       this.validate();
       const session: StoredSession = {
         sessionId: randomUUID(),
@@ -383,6 +449,9 @@ export class CodexSessions {
         homePath: home.path,
         cwd,
         threadId,
+        ...(readOnly ? {} : { permission }),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
         createdAt: Date.now(),
         requests: [],
         delivered: [],
@@ -416,6 +485,8 @@ export class CodexSessions {
       );
     const schema = parseOutputSchemaInput(params.outputSchema);
     if (!schema.ok) throw new PluginError("invalid-input", schema.error);
+    const inputModel = optionalSetting(params.model, "model");
+    const inputEffort = optionalSetting(params.effort, "effort", 64);
     return this.lock.run(this.sessionLock(owner, sessionId), async () => {
       this.validate();
       const session = await this.owned(owner, sessionId);
@@ -464,6 +535,12 @@ export class CodexSessions {
       this.validate();
       await this.save(session);
       this.index(session);
+      const permission = session.permission ?? "read-only";
+      const readOnly = permission === "read-only";
+      const model =
+        inputModel !== undefined ? inputModel : (session.model ?? undefined);
+      const effort =
+        inputEffort !== undefined ? inputEffort : (session.effort ?? undefined);
       const outcome = await attemptSend(this.validate, (check) =>
         client.sendMessage({
           threadId: session.threadId,
@@ -472,7 +549,16 @@ export class CodexSessions {
             ? { additionalContext: { "deck-assistant": preset } }
             : {}),
           outputSchema: schema.value,
-          readOnly: true,
+          readOnly,
+          ...(readOnly
+            ? {}
+            : {
+                approvalPolicy: "never" as const,
+                sandbox: permission,
+                ...(!model && !effort ? { inheritModelSettings: true } : {}),
+              }),
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
           beforeSubmit: check,
         }),
       );
@@ -525,8 +611,10 @@ export class CodexSessions {
     if (!turnId || view.session.activeTurnId !== turnId)
       return { interrupted: false };
     const session = await this.owned(owner, view.sessionId);
+    const readOnly = (session.permission ?? "read-only") === "read-only";
     await this.client(
       this.home(session.homeId, session.homePath),
+      readOnly,
     ).interruptThread(session.threadId, turnId);
     return { interrupted: true };
   }
