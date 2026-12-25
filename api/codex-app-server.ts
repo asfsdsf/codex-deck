@@ -400,6 +400,10 @@ export interface SendCodexMessageInput {
   /** Recheck host preconditions immediately before submitting to Codex. */
   beforeSubmit?: () => void;
   readOnly?: boolean;
+  /** The turn's approval policy, for unattended plugin-owned threads. */
+  approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
+  /** The turn's sandbox mode, for unattended plugin-owned threads. */
+  sandbox?: "read-only" | "workspace-write" | "danger-full-access";
 }
 
 export interface CompactThenQueueMessageInput extends Pick<
@@ -3422,6 +3426,17 @@ export class CodexAppServerClient {
     if (input.readOnly || this.readOnly) {
       params.approvalPolicy = "never";
       params.sandboxPolicy = { type: "readOnly" };
+    } else {
+      if (input.approvalPolicy) {
+        params.approvalPolicy = input.approvalPolicy;
+      }
+      if (input.sandbox === "read-only") {
+        params.sandboxPolicy = { type: "readOnly" };
+      } else if (input.sandbox === "workspace-write") {
+        params.sandboxPolicy = { type: "workspaceWrite" };
+      } else if (input.sandbox === "danger-full-access") {
+        params.sandboxPolicy = { type: "dangerFullAccess" };
+      }
     }
 
     // Provider-switching tools commonly write config.toml before auth.json.

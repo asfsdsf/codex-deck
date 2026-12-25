@@ -174,6 +174,98 @@ test("dedicated read-only clients reapply restrictions when resuming a diagnosti
   }
 });
 
+test("sendMessage maps sandbox and approvalPolicy on writable clients but stays read-only on readOnly clients", async () => {
+  const writable = new __TEST_ONLY__.CodexAppServerClient();
+  const writableInternals = writable as unknown as {
+    reloadAuthIfChanged: () => Promise<void>;
+    reloadProviderIfChanged: () => Promise<void>;
+    resumeThread: (id: string) => Promise<void>;
+    request: (
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>;
+  };
+  const writableStarts: Record<string, unknown>[] = [];
+  writableInternals.reloadAuthIfChanged =
+    writableInternals.reloadProviderIfChanged = async () => {};
+  writableInternals.resumeThread = async () => {};
+  writableInternals.request = async (method, params) => {
+    if (method === "config/read") {
+      return { config: {} };
+    }
+    if (method === "thread/read") {
+      return { thread: { id: params.threadId } };
+    }
+    if (method === "turn/start") {
+      writableStarts.push(params);
+      return { turn: { id: `turn-${writableStarts.length}` } };
+    }
+    return {};
+  };
+
+  const readOnly = new __TEST_ONLY__.CodexAppServerClient({ readOnly: true });
+  const readOnlyInternals = readOnly as unknown as typeof writableInternals;
+  const readOnlyStarts: Record<string, unknown>[] = [];
+  readOnlyInternals.reloadAuthIfChanged =
+    readOnlyInternals.reloadProviderIfChanged = async () => {};
+  readOnlyInternals.resumeThread = async () => {};
+  readOnlyInternals.request = async (method, params) => {
+    if (method === "config/read") {
+      return { config: {} };
+    }
+    if (method === "thread/read") {
+      return { thread: { id: params.threadId } };
+    }
+    if (method === "turn/start") {
+      readOnlyStarts.push(params);
+      return { turn: { id: "turn-ro" } };
+    }
+    return {};
+  };
+
+  try {
+    await writable.sendMessage({
+      threadId: "t-write",
+      text: "edit file",
+      approvalPolicy: "never",
+      sandbox: "workspace-write",
+    });
+    await writable.sendMessage({
+      threadId: "t-write",
+      text: "full access",
+      approvalPolicy: "never",
+      sandbox: "danger-full-access",
+    });
+    await writable.sendMessage({
+      threadId: "t-write",
+      text: "inspect",
+      sandbox: "read-only",
+    });
+    await readOnly.sendMessage({
+      threadId: "t-ro",
+      text: "cannot escalate",
+      approvalPolicy: "on-request",
+      sandbox: "danger-full-access",
+    });
+
+    assert.equal(writableStarts[0]?.approvalPolicy, "never");
+    assert.deepEqual(writableStarts[0]?.sandboxPolicy, {
+      type: "workspaceWrite",
+    });
+    assert.equal(writableStarts[1]?.approvalPolicy, "never");
+    assert.deepEqual(writableStarts[1]?.sandboxPolicy, {
+      type: "dangerFullAccess",
+    });
+    assert.deepEqual(writableStarts[2]?.sandboxPolicy, { type: "readOnly" });
+
+    assert.equal(readOnlyStarts[0]?.approvalPolicy, "never");
+    assert.deepEqual(readOnlyStarts[0]?.sandboxPolicy, { type: "readOnly" });
+  } finally {
+    await writable.close();
+    await readOnly.close();
+  }
+});
+
 test("an expected-turn interrupt cannot stop a newer manual turn", async () => {
   const client = new __TEST_ONLY__.CodexAppServerClient();
   const internals = client as unknown as {
