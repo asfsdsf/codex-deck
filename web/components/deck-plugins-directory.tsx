@@ -6,6 +6,7 @@ import {
   FileUp,
   GitBranch,
   Loader2,
+  Power,
   Puzzle,
   RefreshCw,
   RotateCcw,
@@ -179,7 +180,10 @@ const pluginRuntimeStatuses = [
   "UI failed",
 ] as const;
 
-type PluginStatusLabel = "Disabled" | (typeof pluginRuntimeStatuses)[number];
+type PluginStatusLabel =
+  | "Disabled"
+  | "Disabled globally"
+  | (typeof pluginRuntimeStatuses)[number];
 
 const pluginFilterGroups = [
   {
@@ -217,11 +221,14 @@ type PluginFilterGroup = (typeof pluginFilterGroups)[number]["id"];
 
 /** The badge of a plugin's server state, folding in a failed client module. */
 export function pluginStateBadge(
-  plugin: Pick<PluginSnapshot, "enabled" | "state">,
+  plugin: Pick<PluginSnapshot, "enabled" | "state" | "globalEnabled">,
   clientError?: string | null,
 ): { label: PluginStatusLabel; tone: StateTone } {
   if (!plugin.enabled || plugin.state.kind === "disabled")
-    return { label: "Disabled", tone: "idle" };
+    return {
+      label: plugin.globalEnabled === false ? "Disabled globally" : "Disabled",
+      tone: "idle",
+    };
   switch (plugin.state.kind) {
     case "replaced":
       return { label: "Replaced", tone: "idle" };
@@ -305,7 +312,13 @@ function HomeKindsCard({
                   {!supported
                     ? "Not supported"
                     : kind === "codex"
-                      ? "Enabled per Codex home"
+                      ? plugin.info.scope === "global" &&
+                        plugin.globalEnabled === false
+                        ? "Disabled globally"
+                        : plugin.info.scope === "global" &&
+                            plugin.homeEnabled === false
+                          ? "Disabled in this home"
+                          : "Enabled per Codex home"
                       : on
                         ? "On"
                         : "Off"}
@@ -320,7 +333,9 @@ function HomeKindsCard({
                   title={
                     plugin.enabled
                       ? undefined
-                      : "Enable the plugin in the main home first."
+                      : plugin.globalEnabled === false
+                        ? "Enable the plugin globally first."
+                        : "Enable the plugin in the main home first."
                   }
                   onClick={() => onChange(kind, !on)}
                 >
@@ -650,8 +665,8 @@ function ImportReview({
         </div>
         <p className="text-xs text-zinc-400">
           For all Codex homes, one copy runs in every home with shared settings
-          and data, and each home can disable it. An id already used by a plugin
-          of the other kind cannot be imported.
+          and data. It can be disabled globally or per Codex home. An id already
+          used by a plugin of the other kind cannot be imported.
         </p>
       </div>
     </div>
@@ -712,14 +727,15 @@ function EnablePrompt({
     dependencyPlan.fetching ||
     (extra > 0 && !trusted);
   const already = plugin.enabled;
+  const enableCount = new Set([...plan.toEnable, ...plan.toEnableGlobal]).size;
   const label = extra
     ? already
       ? `Import ${plural(extra, "plugin")}`
       : `Import ${plural(extra, "plugin")} and enable ${info.name}`
-    : plan.toEnable.length
+    : enableCount
       ? already
-        ? `Enable ${plural(plan.toEnable.length, "dependency", "dependencies")}`
-        : `Enable ${info.name} and ${plural(plan.toEnable.length, "dependency", "dependencies")}`
+        ? `Enable ${plural(enableCount, "dependency", "dependencies")}`
+        : `Enable ${info.name} and ${plural(enableCount, "dependency", "dependencies")}`
       : `Enable ${info.name}`;
 
   return (
@@ -819,7 +835,10 @@ function EnablePrompt({
 /* Directory                                                          */
 /* ------------------------------------------------------------------ */
 
-type Confirmation = { kind: "disable" | "uninstall"; id: string };
+type Confirmation = {
+  kind: "disable" | "disable-global" | "uninstall";
+  id: string;
+};
 
 interface Notice {
   text: string;
@@ -1052,6 +1071,13 @@ export default function DeckPluginsDirectory({
     const total = plan.toInstall.length + 1;
     void run(async () => {
       await applyPlan(plan, scope, total);
+      if (plan.toEnableGlobal.length) {
+        setProgress(
+          `Enabling ${plural(plan.toEnableGlobal.length, "dependency", "dependencies")} globally…`,
+        );
+        const [first, ...rest] = plan.toEnableGlobal;
+        await api.setEnabled(first, true, rest, "global");
+      }
       if (plan.toEnable.length) {
         setProgress(
           `Enabling ${plural(plan.toEnable.length, "dependency", "dependencies")}…`,
@@ -1090,12 +1116,23 @@ export default function DeckPluginsDirectory({
   const enableWithPlan = (plugin: PluginSnapshot, plan: DependencyPlan) => {
     const { info } = plugin;
     const total = plan.toInstall.length;
+    const enableCount = new Set([...plan.toEnable, ...plan.toEnableGlobal])
+      .size;
     void run(async () => {
       await applyPlan(plan, info.scope === "global" ? "global" : "home", total);
-      setProgress(`Enabling ${info.name}…`);
-      await api.setEnabled(info.id, true, plan.toEnable);
+      if (plan.toEnableGlobal.length) {
+        setProgress(
+          `Enabling ${plural(plan.toEnableGlobal.length, "dependency", "dependencies")} globally…`,
+        );
+        const [first, ...rest] = plan.toEnableGlobal;
+        await api.setEnabled(first, true, rest, "global");
+      }
+      if (!plugin.enabled || plan.toEnable.length) {
+        setProgress(`Enabling ${info.name}…`);
+        await api.setEnabled(info.id, true, plan.toEnable);
+      }
       setEnablePromptFor(null);
-      const extra = total + plan.toEnable.length;
+      const extra = total + enableCount;
       return `${plugin.enabled ? `${info.name} can run now` : `Enabled ${info.name}`}${extra ? ` with ${plural(extra, "dependency", "dependencies")}` : ""}.`;
     });
   };
@@ -1112,6 +1149,33 @@ export default function DeckPluginsDirectory({
     void run(async () => {
       await api.setEnabled(plugin.info.id, false);
       setConfirmation(null);
+      if (plugin.info.scope === "global" && plugin.globalEnabled === false) {
+        return `Saved ${plugin.info.name} as disabled in this home.`;
+      }
+      return undefined;
+    });
+
+  const recordHomeEnabled = (plugin: PluginSnapshot) =>
+    void run(async () => {
+      await api.setEnabled(plugin.info.id, true);
+      setConfirmation(null);
+      return `Saved ${plugin.info.name} as enabled in this home. It will take effect once enabled globally.`;
+    });
+
+  const disableGlobal = (plugin: PluginSnapshot) =>
+    void run(async () => {
+      await api.setEnabled(plugin.info.id, false, [], "global");
+      setConfirmation(null);
+      return `Disabled ${plugin.info.name} globally. Per-home settings are preserved.`;
+    });
+
+  const enableGlobal = (plugin: PluginSnapshot) =>
+    void run(async () => {
+      await api.setEnabled(plugin.info.id, true, [], "global");
+      const homeOn = plugin.homeEnabled ?? true;
+      return homeOn
+        ? `Enabled ${plugin.info.name} globally.`
+        : `Enabled ${plugin.info.name} globally. It stays disabled in this home because of this home’s setting.`;
     });
 
   const uninstall = (plugin: PluginSnapshot) => {
@@ -1241,6 +1305,10 @@ export default function DeckPluginsDirectory({
     (() => {
       const { info, state } = selected;
       const shared = info.scope === "global";
+      const globalEnabled = shared ? (selected.globalEnabled ?? true) : true;
+      const homeEnabled = shared
+        ? (selected.homeEnabled ?? selected.enabled)
+        : selected.enabled;
       const failedClient = clientError(info.id);
       const badge = pluginStateBadge(selected, failedClient);
       const opens =
@@ -1290,6 +1358,33 @@ export default function DeckPluginsDirectory({
                 : null,
             ]}
           />
+          {shared && selected.canDisable && !globalEnabled && !enabledPin && (
+            <Callout
+              tone="idle"
+              role="note"
+              icon={
+                <Power className="size-4 text-zinc-400" aria-hidden="true" />
+              }
+              title="Disabled globally"
+            >
+              {homeEnabled ? (
+                <>
+                  This plugin is disabled across all Codex homes. This home’s
+                  setting (
+                  <span className="font-medium text-zinc-100">Enabled</span>) is
+                  kept and will take effect once it is enabled globally.
+                </>
+              ) : (
+                <>
+                  This plugin is disabled across all Codex homes. This home’s
+                  setting (
+                  <span className="font-medium text-zinc-100">Disabled</span>)
+                  is kept, so it will stay off in this home even after it is
+                  enabled globally.
+                </>
+              )}
+            </Callout>
+          )}
           {selected.enabled && state.kind === "blocked" && (
             <Callout
               tone="warn"
@@ -1447,9 +1542,11 @@ export default function DeckPluginsDirectory({
                 />
               }
               title={
-                confirming === "disable"
-                  ? `Disable ${info.name}?`
-                  : `Uninstall ${info.name}${shared ? " from all Codex homes" : ""}?`
+                confirming === "disable-global"
+                  ? `Disable ${info.name} globally?`
+                  : confirming === "disable"
+                    ? `Disable ${info.name}${shared ? " in this home" : ""}?`
+                    : `Uninstall ${info.name}${shared ? " from all Codex homes" : ""}?`
               }
               actions={
                 <>
@@ -1458,12 +1555,18 @@ export default function DeckPluginsDirectory({
                     className={primaryButton}
                     disabled={busy}
                     onClick={() =>
-                      confirming === "disable"
-                        ? disable(selected)
-                        : uninstall(selected)
+                      confirming === "disable-global"
+                        ? disableGlobal(selected)
+                        : confirming === "disable"
+                          ? disable(selected)
+                          : uninstall(selected)
                     }
                   >
-                    {confirming === "disable" ? "Disable" : "Uninstall"}
+                    {confirming === "disable-global"
+                      ? "Disable globally"
+                      : confirming === "disable"
+                        ? "Disable"
+                        : "Uninstall"}
                   </button>
                   <button
                     type="button"
@@ -1478,9 +1581,9 @@ export default function DeckPluginsDirectory({
             >
               {(() => {
                 const affected =
-                  confirming === "disable" ? runningDependents : dependents;
+                  confirming === "uninstall" ? dependents : runningDependents;
                 const one = affected.length === 1;
-                return `${names(affected.map((plugin) => plugin.info.name))} ${one ? "needs" : "need"} it. ${one ? "It stops" : "They stop"} until ${info.name} is ${confirming === "disable" ? "enabled" : "imported"} again.`;
+                return `${names(affected.map((plugin) => plugin.info.name))} ${one ? "needs" : "need"} it. ${one ? "It stops" : "They stop"} until ${info.name} is ${confirming === "uninstall" ? "imported" : "enabled"} again.`;
               })()}
             </Callout>
           )}
@@ -1503,6 +1606,22 @@ export default function DeckPluginsDirectory({
                   Restart
                 </button>
               )}
+            {selected.canDisable && shared && (
+              <button
+                type="button"
+                className={secondaryButton}
+                disabled={busy || Boolean(enabledPin)}
+                title={enabledPin ? `Set by ${enabledPin}` : undefined}
+                onClick={() => {
+                  if (!globalEnabled) enableGlobal(selected);
+                  else if (runningDependents.length)
+                    setConfirmation({ kind: "disable-global", id: info.id });
+                  else disableGlobal(selected);
+                }}
+              >
+                {globalEnabled ? "Disable globally" : "Enable globally"}
+              </button>
+            )}
             {selected.canDisable && (
               <button
                 type="button"
@@ -1512,13 +1631,15 @@ export default function DeckPluginsDirectory({
                 }
                 title={enabledPin ? `Set by ${enabledPin}` : undefined}
                 onClick={() => {
-                  if (!selected.enabled) requestEnable(selected);
-                  else if (runningDependents.length)
+                  if (!homeEnabled) {
+                    if (globalEnabled) requestEnable(selected);
+                    else recordHomeEnabled(selected);
+                  } else if (globalEnabled && runningDependents.length)
                     setConfirmation({ kind: "disable", id: info.id });
                   else disable(selected);
                 }}
               >
-                {selected.enabled ? "Disable" : "Enable"}
+                {homeEnabled ? "Disable" : "Enable"}
                 {shared ? " in this home" : ""}
               </button>
             )}

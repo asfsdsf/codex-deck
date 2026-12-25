@@ -21,11 +21,15 @@ function installed(
   id: string,
   version: string,
   options: {
+    scope?: "home" | "global";
     enabled?: boolean;
+    globalEnabled?: boolean;
+    homeEnabled?: boolean;
     blocked?: boolean;
     dependencies?: PluginDependencyState[];
   } = {},
 ): PluginSnapshot {
+  const scope = options.scope ?? "home";
   const enabled = options.enabled ?? true;
   return {
     info: {
@@ -35,10 +39,16 @@ function installed(
       version,
       description: "",
       source: "package",
-      scope: "home",
+      scope,
       hash: "h",
     },
     enabled,
+    ...(scope === "global"
+      ? {
+          globalEnabled: options.globalEnabled ?? enabled,
+          homeEnabled: options.homeEnabled ?? enabled,
+        }
+      : {}),
     canDisable: true,
     state: !enabled
       ? { kind: "disabled" }
@@ -280,4 +290,65 @@ test("a disabled dependency with its own missing dependency is planned through",
   ]);
   assert.deepEqual(after.toEnable, ["b"]);
   assert.deepEqual(after.unmet, []);
+});
+
+test("globally disabled global dependencies split cleanly into toEnableGlobal and toEnable", () => {
+  // 1. Disabled globally, enabled in this home -> only toEnableGlobal.
+  const globalOnly = plan(root([{ uuid: uuid("g") }]), [
+    installed("g", "1.0.0", {
+      scope: "global",
+      enabled: false,
+      globalEnabled: false,
+      homeEnabled: true,
+    }),
+  ]);
+  assert.deepEqual(globalOnly.toEnableGlobal, ["g"]);
+  assert.deepEqual(globalOnly.toEnable, []);
+  assert.deepEqual(globalOnly.unmet, []);
+
+  // 2. Disabled both globally and in this home -> both toEnableGlobal and toEnable.
+  const both = plan(root([{ uuid: uuid("g") }]), [
+    installed("g", "1.0.0", {
+      scope: "global",
+      enabled: false,
+      globalEnabled: false,
+      homeEnabled: false,
+    }),
+  ]);
+  assert.deepEqual(both.toEnableGlobal, ["g"]);
+  assert.deepEqual(both.toEnable, ["g"]);
+  assert.deepEqual(both.unmet, []);
+
+  // 3. Enabled globally, disabled in this home -> only toEnable.
+  const homeOnly = plan(root([{ uuid: uuid("g") }]), [
+    installed("g", "1.0.0", {
+      scope: "global",
+      enabled: false,
+      globalEnabled: true,
+      homeEnabled: false,
+    }),
+  ]);
+  assert.deepEqual(homeOnly.toEnableGlobal, []);
+  assert.deepEqual(homeOnly.toEnable, ["g"]);
+  assert.deepEqual(homeOnly.unmet, []);
+
+  // 4. Kept disabled -> neither enabled, unmet reports globalEnabled: false.
+  const keptOff = plan(
+    root([{ uuid: uuid("g") }]),
+    [
+      installed("g", "1.0.0", {
+        scope: "global",
+        enabled: false,
+        globalEnabled: false,
+        homeEnabled: true,
+      }),
+    ],
+    "ask",
+    [],
+    [uuid("g")],
+  );
+  assert.deepEqual(keptOff.toEnableGlobal, []);
+  assert.deepEqual(keptOff.toEnable, []);
+  assert.equal(keptOff.unmet[0]?.status, "disabled");
+  assert.equal(keptOff.unmet[0]?.installed?.globalEnabled, false);
 });

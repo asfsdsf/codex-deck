@@ -319,4 +319,193 @@ test("without global plugins configured, a global built-in is the home's", async
     join(root, "codex-deck", "plugin-data", "codex-deck.office", "files"),
   );
   assert.equal((await host.snapshot()).plugins[0]?.info.scope, "home");
+  await assert.rejects(
+    host.setEnabled("codex-deck.office", false, [], "global"),
+    /cannot manage plugins for all Codex homes/,
+  );
+});
+
+test("a global plugin can be disabled globally while preserving and recording per-home choices", async (t) => {
+  const h = await homes(t);
+  await writePackage(join(h.globalDir, "plugins"), "shared-demo", "g1");
+  await writePackage(join(h.main.deckDir, "plugins"), "home-only", "h1");
+  const main = await startHost(t, {
+    id: "main",
+    home: h.main,
+    globalDir: h.globalDir,
+  });
+  const other = await startHost(t, {
+    id: "other",
+    home: h.other,
+    globalDir: h.globalDir,
+  });
+  const state = async (host: PluginHost, id = "shared-demo") =>
+    (await host.snapshot()).plugins.find((item) => item.info.id === id)!;
+
+  // Reject global toggle on a home-only plugin.
+  await assert.rejects(
+    main.setEnabled("home-only", false, [], "global"),
+    /not a global plugin/,
+  );
+
+  // Record home-wise disable in `other`, keep `main` enabled.
+  await other.setEnabled("shared-demo", false);
+  assert.equal((await state(other)).enabled, false);
+  assert.equal((await state(other)).globalEnabled, true);
+  assert.equal((await state(other)).homeEnabled, false);
+  assert.equal((await state(main)).enabled, true);
+  assert.equal((await state(main)).globalEnabled, true);
+  assert.equal((await state(main)).homeEnabled, true);
+
+  // Disable globally: stops `main`, keeps `other`'s recorded home choice intact.
+  const otherEvents: string[] = [];
+  other.bus.subscribe("test", "plugin/state-changed", (payload) => {
+    otherEvents.push(`${payload.pluginId}:${payload.state}`);
+  });
+  await main.setEnabled("shared-demo", false, [], "global");
+  await other.reconcile();
+  await other.bus.idle();
+
+  assert.equal((await state(main)).enabled, false);
+  assert.equal((await state(main)).globalEnabled, false);
+  assert.equal((await state(main)).homeEnabled, true);
+  assert.equal(main.services.has("shared-demo"), false);
+
+  assert.equal((await state(other)).enabled, false);
+  assert.equal((await state(other)).globalEnabled, false);
+  assert.equal((await state(other)).homeEnabled, false);
+  assert.ok(otherEvents.includes("shared-demo:disabled"));
+
+  const globalReg = JSON.parse(
+    await readFile(join(h.globalDir, "plugin-registry.json"), "utf8"),
+  );
+  assert.equal(globalReg.plugins["shared-demo"].enabled, false);
+  const otherReg = JSON.parse(
+    await readFile(join(h.other.deckDir, "plugin-registry.json"), "utf8"),
+  );
+  assert.equal(otherReg.plugins["shared-demo"].enabled, false);
+
+  // Re-enable globally: `main` runs again, while `other` stays disabled.
+  await main.setEnabled("shared-demo", true, [], "global");
+  await other.reconcile();
+
+  assert.equal((await state(main)).enabled, true);
+  assert.equal((await state(main)).globalEnabled, true);
+  assert.equal((await state(main)).homeEnabled, true);
+  assert.equal(main.services.has("shared-demo"), true);
+
+  assert.equal((await state(other)).enabled, false);
+  assert.equal((await state(other)).globalEnabled, true);
+  assert.equal((await state(other)).homeEnabled, false);
+  assert.equal(other.services.has("shared-demo"), false);
+
+  // Disable globally again, then flip per-home choices while globally disabled.
+  await main.setEnabled("shared-demo", false, [], "global");
+  await other.reconcile();
+
+  const mainEvents: string[] = [];
+  main.bus.subscribe("test", "plugin/state-changed", (payload) => {
+    mainEvents.push(`${payload.pluginId}:${payload.state}`);
+  });
+  await main.setEnabled("shared-demo", false);
+  await other.setEnabled("shared-demo", true);
+  await main.bus.idle();
+
+  assert.ok(mainEvents.includes("shared-demo:disabled"));
+  assert.equal((await state(main)).enabled, false);
+  assert.equal((await state(main)).globalEnabled, false);
+  assert.equal((await state(main)).homeEnabled, false);
+  // `other` recorded homeEnabled=true, but stays off while globally disabled.
+  assert.equal((await state(other)).enabled, false);
+  assert.equal((await state(other)).globalEnabled, false);
+  assert.equal((await state(other)).homeEnabled, true);
+  assert.equal(other.services.has("shared-demo"), false);
+
+  // Re-enable globally: new per-home choices take effect (`other` runs, `main` stays off).
+  await other.setEnabled("shared-demo", true, [], "global");
+  await main.reconcile();
+
+  assert.equal((await state(main)).enabled, false);
+  assert.equal((await state(main)).globalEnabled, true);
+  assert.equal((await state(main)).homeEnabled, false);
+  assert.equal(main.services.has("shared-demo"), false);
+
+  assert.equal((await state(other)).enabled, true);
+  assert.equal((await state(other)).globalEnabled, true);
+  assert.equal((await state(other)).homeEnabled, true);
+  assert.equal(other.services.has("shared-demo"), true);
+});
+
+test("globally disabling a dependency blocks dependents and reports global disable", async (t) => {
+  const h = await homes(t);
+  const base: BuiltinPlugin = {
+    manifest: {
+      id: "codex-deck.base-global",
+      uuid: testPluginUuid("codex-deck.base-global"),
+      name: "Base Global",
+      version: "1.0.0",
+      description: "Base",
+    },
+    definition: { apply() {} },
+    canDisable: true,
+    defaultEnabled: true,
+    hasClient: false,
+    scope: "global",
+  };
+  const child: BuiltinPlugin = {
+    manifest: {
+      id: "codex-deck.child-global",
+      uuid: testPluginUuid("codex-deck.child-global"),
+      name: "Child Global",
+      version: "1.0.0",
+      description: "Child",
+      dependencies: [{ uuid: base.manifest.uuid, name: "Base Global" }],
+    },
+    definition: { apply() {} },
+    canDisable: true,
+    defaultEnabled: true,
+    hasClient: false,
+    scope: "global",
+  };
+  const host = await startHost(t, {
+    id: "main",
+    home: h.main,
+    globalDir: h.globalDir,
+    builtins: [base, child],
+  });
+  const snap = async (id: string) =>
+    (await host.snapshot()).plugins.find((item) => item.info.id === id)!;
+
+  await host.setEnabled("codex-deck.base-global", false, [], "global");
+  const blockedChild = await snap("codex-deck.child-global");
+  assert.equal(blockedChild.state.kind, "blocked");
+  assert.equal(blockedChild.dependencies[0]?.status, "disabled");
+  assert.equal(blockedChild.dependencies[0]?.installed?.globalEnabled, false);
+
+  // Disabling child in this home and trying to re-enable it in this home
+  // fails with a clear global-disable error (even with home-scope alsoEnable).
+  await host.setEnabled("codex-deck.child-global", false);
+  await assert.rejects(
+    host.setEnabled("codex-deck.child-global", true, [
+      "codex-deck.base-global",
+    ]),
+    /Base Global is disabled globally/,
+  );
+
+  // Re-enabling base globally lets child enable and run again.
+  await host.setEnabled("codex-deck.base-global", true, [], "global");
+  await host.setEnabled("codex-deck.child-global", true);
+  assert.equal((await snap("codex-deck.child-global")).state.kind, "active");
+
+  // Patch files still pin global enablement too.
+  const [globalPatch] = await host.readPatches();
+  await host.writePatch(
+    "global",
+    `{ "plugins": { "codex-deck.base-global": { "enabled": false } } }`,
+    globalPatch.rev,
+  );
+  await assert.rejects(
+    host.setEnabled("codex-deck.base-global", true, [], "global"),
+    /plugins\.patch\.jsonc/,
+  );
 });

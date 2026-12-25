@@ -27,6 +27,7 @@ import {
   type CliBuiltinMeta,
   type PluginCliContext,
 } from "../../api/plugins/cli";
+import { dumpPlugins } from "../../api/plugins/dump";
 import { FirstMessageJobs } from "../../api/plugins/first-message";
 import { PluginHost } from "../../api/plugins/host";
 import { registerPluginRoutes } from "../../api/plugins/http-routes";
@@ -753,6 +754,88 @@ test("enable, disable, replace, restore, and patch CLI operations enforce safety
 
   const cleared = await writePatchCli(ctx, "", "home");
   assert.equal(cleared.exists, false);
+});
+
+test("CLI enable/disable --global and dumpPlugins preserve per-home choices", async (t) => {
+  const { root, ctx } = await makeCliContext(t, [
+    makeBuiltin("codex-deck.core", { canDisable: false }),
+    makeBuiltin("codex-deck.drafts", { canDisable: true }),
+    {
+      ...makeBuiltin("codex-deck.global-demo", { canDisable: true }),
+      scope: "global",
+    },
+  ]);
+
+  // Refuses --global on a home-scoped plugin
+  await assert.rejects(
+    () => setPluginEnabledCli(ctx, "codex-deck.drafts", false, "global"),
+    /not a global plugin/,
+  );
+
+  // Disable globally: globalEnabled=false, homeEnabled=true, state=disabled
+  const globalOff = await setPluginEnabledCli(
+    ctx,
+    "codex-deck.global-demo",
+    false,
+    "global",
+  );
+  assert.equal(globalOff.scope, "global");
+  assert.equal(globalOff.enabled, false);
+  let dump = await dumpPlugins({
+    deckDir: ctx.deckDir,
+    globalDeckDir: ctx.globalDeckDir,
+    builtins: ctx.builtins,
+  });
+  let entry = dump.plugins.find((p) => p.id === "codex-deck.global-demo")!;
+  assert.equal(entry.state, "disabled");
+  assert.equal(entry.globalEnabled, false);
+  assert.equal(entry.homeEnabled, true);
+
+  // Adding a plugin that depends on the globally disabled plugin installs it disabled
+  const consumerDir = join(root, "needs-global");
+  await writeTree(consumerDir, {
+    "plugin.json": JSON.stringify({
+      id: "needs-global",
+      uuid: testPluginUuid("needs-global"),
+      name: "Needs Global",
+      version: "1.0.0",
+      description: "Depends on global-demo.",
+      client: "client.mjs",
+      dependencies: [
+        { uuid: testPluginUuid("codex-deck.global-demo"), name: "Global Demo" },
+      ],
+    }),
+    "client.mjs": `export default { apply() {} };\n`,
+  });
+  const added = await addPluginCli(ctx, { source: consumerDir });
+  assert.equal(added.enabled, false);
+  assert.equal(added.unmetDependencies[0]?.status, "disabled");
+
+  // Record home disable while globally disabled, then re-enable globally:
+  // home disable stays in effect.
+  await setPluginEnabledCli(ctx, "codex-deck.global-demo", false, "home");
+  await setPluginEnabledCli(ctx, "codex-deck.global-demo", true, "global");
+  dump = await dumpPlugins({
+    deckDir: ctx.deckDir,
+    globalDeckDir: ctx.globalDeckDir,
+    builtins: ctx.builtins,
+  });
+  entry = dump.plugins.find((p) => p.id === "codex-deck.global-demo")!;
+  assert.equal(entry.state, "disabled");
+  assert.equal(entry.globalEnabled, true);
+  assert.equal(entry.homeEnabled, false);
+
+  // Re-enable in home -> runs again.
+  await setPluginEnabledCli(ctx, "codex-deck.global-demo", true, "home");
+  dump = await dumpPlugins({
+    deckDir: ctx.deckDir,
+    globalDeckDir: ctx.globalDeckDir,
+    builtins: ctx.builtins,
+  });
+  entry = dump.plugins.find((p) => p.id === "codex-deck.global-demo")!;
+  assert.equal(entry.state, "runs");
+  assert.equal(entry.globalEnabled, true);
+  assert.equal(entry.homeEnabled, true);
 });
 
 test("sdkPathsCli points at bundled SDK declarations, test kit, docs, and examples", () => {

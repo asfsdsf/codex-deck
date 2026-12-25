@@ -152,6 +152,8 @@ export interface PluginDependencyState {
     scope: PluginScope;
     source: PluginSource;
     enabled: boolean;
+    /** For global plugins, whether enabled globally across all Codex homes. */
+    globalEnabled?: boolean;
   } | null;
 }
 
@@ -652,6 +654,19 @@ export type PluginState =
 export interface PluginSnapshot {
   info: PluginInfo;
   enabled: boolean;
+  /**
+   * For a global plugin, whether it is enabled globally across all Codex homes
+   * (from the global registry, before patch files). When false, the plugin is
+   * disabled everywhere while each home's own choice (`homeEnabled`) stays
+   * recorded until it is enabled globally again.
+   */
+  globalEnabled?: boolean;
+  /**
+   * For a global plugin, this Codex home's recorded enablement choice (from
+   * this home's registry, before patch files). Takes effect while the plugin
+   * is globally enabled.
+   */
+  homeEnabled?: boolean;
   canDisable: boolean;
   state: PluginState;
   provides: string[];

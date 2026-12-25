@@ -195,10 +195,10 @@ export class PluginHost {
   readonly logs: PluginLogs;
   readonly services: ServiceRegistry;
   readonly ui: PluginUiStore;
-  /** The home's registry: enablement of every plugin, configuration of its own. */
+  /** The home's registry: per-home enablement of every plugin, configuration of its own. */
   readonly registry: PluginRegistry;
   readonly loader: PackageLoader;
-  /** Configuration of the global plugins (null without global plugins). */
+  /** Configuration and global enablement of global plugins (null without global plugins). */
   readonly globalRegistry: PluginRegistry | null;
   readonly globalLoader: PackageLoader | null;
   readonly bootId = randomUUID();
@@ -235,6 +235,8 @@ export class PluginHost {
   private compositionKey: string | null = null;
   /** Whether each plugin without a server half was enabled at the last reconcile. */
   private clientOnlyEnabled = new Map<string, boolean>();
+  /** Global plugins' last observed `globalEnabled:homeEnabled` pair for client refreshes. */
+  private globalChoices = new Map<string, string>();
   /** Kinds of home each plugin is turned off for (the registry's, cached). */
   private disabledHomes = new Map<string, PluginHomeKind[]>();
 
@@ -687,44 +689,78 @@ export class PluginHost {
   }
 
   /**
-   * What runs in this home: the registry's choices with the patch files on
-   * top. `enable` previews plugins as if the registry had them enabled.
+   * What runs in this home: the registries' choices (global enablement AND
+   * home enablement for global plugins) with the patch files on top.
+   * `enableHome` / `enableGlobal` preview plugins as if the respective
+   * registry had them enabled.
    */
   private async compose(
-    enable: Iterable<string> = [],
-  ): Promise<PluginComposition> {
+    options: {
+      enableHome?: Iterable<string>;
+      enableGlobal?: Iterable<string>;
+    } = {},
+  ): Promise<{
+    composition: PluginComposition;
+    stored: Record<string, PluginRegistryEntry>;
+    globalStored: Record<string, PluginRegistryEntry>;
+    globalEnabled: Map<string, boolean>;
+    homeEnabled: Map<string, boolean>;
+  }> {
     let stored: Record<string, PluginRegistryEntry> = {};
+    let globalStored: Record<string, PluginRegistryEntry> = {};
     try {
       stored = await this.registry.read();
     } catch (error) {
       this.logs.add(HOST_ID, "error", "registry", message(error), error);
+    }
+    if (this.globalRegistry) {
+      try {
+        globalStored = await this.globalRegistry.read();
+      } catch (error) {
+        this.logs.add(HOST_ID, "error", "registry", message(error), error);
+      }
     }
     this.disabledHomes = new Map(
       Object.entries(stored).flatMap(([id, entry]) =>
         entry.disabledHomes ? [[id, entry.disabledHomes]] : [],
       ),
     );
-    const forced = new Set(enable);
+    const forcedHome = new Set(options.enableHome);
+    const forcedGlobal = new Set(options.enableGlobal);
+    const globalEnabled = new Map<string, boolean>();
+    const homeEnabled = new Map<string, boolean>();
     const layers = this.safeMode
       ? []
       : await Promise.all(this.patches.map((patch) => patch.layer()));
     const composition = composePlugins(
-      [...this.entries.values()].map((entry) => ({
-        id: entry.id,
-        uuid: entry.manifest.uuid,
-        name: entry.manifest.name,
-        version: entry.manifest.version,
-        scope: entry.scope,
-        source: entry.source,
-        dependencies: entry.manifest.dependencies ?? [],
-        canDisable: entry.canDisable,
-        enabled:
+      [...this.entries.values()].map((entry) => {
+        const isGlobal = entry.scope === "global";
+        const homeOn =
           !entry.canDisable ||
-          forced.has(entry.id) ||
-          (stored[entry.id]?.enabled ?? entry.defaultEnabled),
-        replacedBy: this.safeMode ? null : stored[entry.id]?.replacedBy,
-        broken: this.brokenReason(entry),
-      })),
+          forcedHome.has(entry.id) ||
+          (stored[entry.id]?.enabled ?? entry.defaultEnabled);
+        const globalOn =
+          !isGlobal ||
+          !entry.canDisable ||
+          forcedGlobal.has(entry.id) ||
+          (globalStored[entry.id]?.enabled ?? true);
+        homeEnabled.set(entry.id, homeOn);
+        if (isGlobal) globalEnabled.set(entry.id, globalOn);
+        return {
+          id: entry.id,
+          uuid: entry.manifest.uuid,
+          name: entry.manifest.name,
+          version: entry.manifest.version,
+          scope: entry.scope,
+          source: entry.source,
+          dependencies: entry.manifest.dependencies ?? [],
+          canDisable: entry.canDisable,
+          enabled: isGlobal ? globalOn && homeOn : homeOn,
+          ...(isGlobal ? { globalEnabled: globalOn } : {}),
+          replacedBy: this.safeMode ? null : stored[entry.id]?.replacedBy,
+          broken: this.brokenReason(entry),
+        };
+      }),
       layers,
     );
     for (const { file, error } of layers)
@@ -733,7 +769,7 @@ export class PluginHost {
           pluginId: HOST_ID,
           message: `${file} is not used as it is now: ${error}`,
         });
-    return composition;
+    return { composition, stored, globalStored, globalEnabled, homeEnabled };
   }
 
   /** Why a plugin cannot stand in for another right now, if it cannot. */
@@ -833,6 +869,42 @@ export class PluginHost {
     }
   }
 
+  /**
+   * Broadcast when a global plugin's global or recorded per-home enablement
+   * changes, even if its effective state in this home remained disabled.
+   */
+  private announceGlobalChoices(
+    globalEnabled: ReadonlyMap<string, boolean>,
+    homeEnabled: ReadonlyMap<string, boolean>,
+    enabled: ReadonlyMap<string, boolean>,
+    blocked: ReadonlySet<string>,
+  ): void {
+    const live = new Set<string>();
+    for (const entry of this.entries.values()) {
+      if (entry.scope !== "global") continue;
+      live.add(entry.id);
+      const next = `${globalEnabled.get(entry.id) ?? true}:${homeEnabled.get(entry.id) ?? entry.defaultEnabled}`;
+      const before = this.globalChoices.get(entry.id);
+      this.globalChoices.set(entry.id, next);
+      if (before === undefined || before === next) continue;
+      const isEnabled = enabled.get(entry.id) ?? false;
+      this.bus.publish(
+        "plugin/state-changed",
+        {
+          pluginId: entry.id,
+          state: !isEnabled
+            ? "disabled"
+            : blocked.has(entry.id)
+              ? "blocked"
+              : (this.units.get(entry.id)?.state.kind ?? "active"),
+        },
+        { client: true },
+      );
+    }
+    for (const id of this.globalChoices.keys())
+      if (!live.has(id)) this.globalChoices.delete(id);
+  }
+
   /* ---------------------------------------------------------------- */
   /* Reconcile                                                        */
   /* ---------------------------------------------------------------- */
@@ -859,26 +931,15 @@ export class PluginHost {
   }
 
   /** Each plugin's stored configuration and origin, from the registry of its scope. */
-  private async configMap(
+  private configMap(
     patches: ReadonlyMap<string, Json[]>,
-  ): Promise<Record<string, { config?: Json; origin?: PluginPackageOrigin }>> {
+    home: Record<string, PluginRegistryEntry>,
+    global: Record<string, PluginRegistryEntry>,
+  ): Record<string, { config?: Json; origin?: PluginPackageOrigin }> {
     type Stored = Record<
       string,
       { config?: Json; origin?: PluginPackageOrigin }
     >;
-    let home: Stored = {};
-    let global: Stored = {};
-    try {
-      home = await this.registry.read();
-    } catch {
-      /* reported by compose */
-    }
-    if (this.globalRegistry)
-      try {
-        global = await this.globalRegistry.read();
-      } catch (error) {
-        this.logs.add(HOST_ID, "error", "registry", message(error), error);
-      }
     const result: Stored = {};
     for (const entry of this.entries.values()) {
       const stored = entry.scope === "global" ? global : home;
@@ -894,14 +955,16 @@ export class PluginHost {
 
   private async reconcileNow(): Promise<void> {
     if (this.stopped) return;
-    const composition = await this.compose();
+    const { composition, stored, globalStored, globalEnabled, homeEnabled } =
+      await this.compose();
     const { enabled, blocked, replaced } = composition;
-    const configs = await this.configMap(composition.config);
+    const configs = this.configMap(composition.config, stored, globalStored);
     this.replaced = replaced;
     this.announceComposition(composition);
     this.updateBlocked(blocked);
     this.toggleFollowers = this.followersIndex(enabled, blocked);
     this.announceClientOnly(enabled, blocked);
+    this.announceGlobalChoices(globalEnabled, homeEnabled, enabled, blocked);
     for (let round = 0; round < 32; round++) {
       const desired = this.desiredUnits(enabled, blocked, replaced);
       // 1. Stop units that should not run as they are.
@@ -1436,28 +1499,50 @@ export class PluginHost {
   }
 
   /**
-   * Enable or disable a plugin. Enabling refuses (`conflict`, with the unmet
+   * Enable or disable a plugin. With `scope: "home"` (the default), updates
+   * this Codex home's choice and refuses (`conflict`, with the unmet
    * dependencies as details) unless every dependency is installed at a
    * matching version and enabled; `alsoEnable` enables those plugins in the
    * same write, so plugins that need each other can be enabled together.
+   * With `scope: "global"`, enables or disables a global plugin across all
+   * Codex homes while keeping each home's recorded choice intact.
    */
   async setEnabled(
     id: string,
     enabled: boolean,
     alsoEnable: readonly string[] = [],
+    scope: PluginScope = "home",
   ): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) throw new PluginError("not-found", `Unknown plugin ${id}.`);
+    if (scope === "global" && !this.globalRegistry)
+      throw new PluginError(
+        "not-permitted",
+        "This Codex Deck cannot manage plugins for all Codex homes.",
+      );
     if (!enabled && !entry.canDisable)
       throw new PluginError(
         "not-permitted",
         `${entry.manifest.name} is required.`,
       );
     const ids = enabled ? [...new Set([id, ...alsoEnable])] : [id];
-    for (const other of ids)
-      if (!this.entries.has(other))
+    for (const other of ids) {
+      const target = this.entries.get(other);
+      if (!target)
         throw new PluginError("not-found", `Unknown plugin ${other}.`);
-    const current = await this.compose(enabled ? ids : []);
+      if (scope === "global" && target.scope !== "global")
+        throw new PluginError(
+          "not-permitted",
+          `${target.manifest.name} is not a global plugin.`,
+        );
+    }
+    const { composition: current } = await this.compose(
+      enabled
+        ? scope === "global"
+          ? { enableGlobal: ids }
+          : { enableHome: ids }
+        : {},
+    );
     for (const other of ids) {
       const file = current.pins.get(other)?.enabled;
       if (file)
@@ -1466,7 +1551,7 @@ export class PluginHost {
           `${this.entries.get(other)!.manifest.name} is turned on or off by ${file}. Change it there.`,
         );
     }
-    if (enabled) {
+    if (enabled && scope === "home") {
       const { candidates, blocked } = current;
       for (const other of ids) {
         if (!blocked.has(other)) continue;
@@ -1483,15 +1568,19 @@ export class PluginHost {
         );
       }
     }
-    if (!enabled) {
-      // Built-ins split out of this one keep running: they are on their own now.
-      const stored = await this.registry.read();
-      const split = [...this.entries.values()].flatMap((other) =>
-        other.splitFrom === id && !stored[other.id] ? [other.id] : [],
-      );
-      if (split.length) await this.registry.setEnabledMany(split, true);
+    if (scope === "global") {
+      await this.globalRegistry!.setEnabledMany(ids, enabled);
+    } else {
+      if (!enabled) {
+        // Built-ins split out of this one keep running: they are on their own now.
+        const stored = await this.registry.read();
+        const split = [...this.entries.values()].flatMap((other) =>
+          other.splitFrom === id && !stored[other.id] ? [other.id] : [],
+        );
+        if (split.length) await this.registry.setEnabledMany(split, true);
+      }
+      await this.registry.setEnabledMany(ids, enabled);
     }
-    await this.registry.setEnabledMany(ids, enabled);
     for (const other of ids) {
       const unit = this.units.get(other);
       if (unit) {
@@ -1500,8 +1589,9 @@ export class PluginHost {
       }
     }
     await this.reconcile();
-    // A global plugin's tips are shared with the homes that still run it.
-    if (!enabled && entry.scope !== "global")
+    // A global plugin's tips are shared with the homes that still run it,
+    // so clear them only when disabling a home plugin or disabling globally.
+    if (!enabled && (scope === "global" || entry.scope !== "global"))
       await this.ui.clearStatuses(id).catch(() => {});
   }
 
@@ -1512,7 +1602,7 @@ export class PluginHost {
   async setReplacement(id: string, by: string | null): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) throw new PluginError("not-found", `Unknown plugin ${id}.`);
-    const file = (await this.compose()).pins.get(id)?.replaceWith;
+    const file = (await this.compose()).composition.pins.get(id)?.replaceWith;
     if (file)
       throw new PluginError(
         "conflict",
@@ -1619,7 +1709,7 @@ export class PluginHost {
     manifest: PluginManifest,
     scope: PluginScope,
   ): Promise<PluginDependencyState[]> {
-    const candidates = (await this.compose()).candidates.filter(
+    const candidates = (await this.compose()).composition.candidates.filter(
       (candidate) => candidate.id !== manifest.id,
     );
     candidates.push({
@@ -1758,9 +1848,15 @@ export class PluginHost {
       safeMode: boolean;
     };
   }> {
-    const composition = await this.compose();
+    const {
+      composition,
+      stored: homeStored,
+      globalStored,
+      globalEnabled,
+      homeEnabled,
+    } = await this.compose();
     const { candidates, blocked, replaced } = composition;
-    const stored = await this.configMap(composition.config);
+    const stored = this.configMap(composition.config, homeStored, globalStored);
     const plugins: PluginSnapshot[] = [];
     for (const entry of this.entries.values()) {
       const unit = this.units.get(entry.id);
@@ -1795,6 +1891,12 @@ export class PluginHost {
             .sort(),
         },
         enabled: isEnabled,
+        ...(entry.scope === "global"
+          ? {
+              globalEnabled: globalEnabled.get(entry.id) ?? true,
+              homeEnabled: homeEnabled.get(entry.id) ?? entry.defaultEnabled,
+            }
+          : {}),
         canDisable: entry.canDisable,
         state,
         provides: [...(definition?.provides ?? [])],

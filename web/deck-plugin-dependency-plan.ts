@@ -111,8 +111,10 @@ export interface DependencyPlan {
   toFetch: PlanRow[];
   /** Fetched packages to install, dependencies first. */
   toInstall: PlanPackage[];
-  /** Installed plugins (ids) to enable. */
+  /** Installed plugins (ids) to enable in this Codex home. */
   toEnable: string[];
+  /** Global plugins (ids) to enable globally across all Codex homes. */
+  toEnableGlobal: string[];
   /** The root's dependencies that are still not ready once the plan ran. */
   unmet: PluginDependencyState[];
 }
@@ -357,6 +359,7 @@ export function buildDependencyPlan(input: BuildPlanInput): DependencyPlan {
   );
 
   // Simulate the home after the plan, with the host's own rules.
+  const byId = new Map(installed.map((plugin) => [plugin.info.id, plugin]));
   const candidates: DependencyCandidate[] = installed
     .filter((plugin) => plugin.info.id !== root.id)
     .map((plugin) => ({
@@ -367,6 +370,9 @@ export function buildDependencyPlan(input: BuildPlanInput): DependencyPlan {
       scope: plugin.info.scope,
       source: plugin.info.source,
       enabled: plugin.enabled,
+      ...(plugin.globalEnabled !== undefined
+        ? { globalEnabled: plugin.globalEnabled }
+        : {}),
       dependencies: installedDependencies(plugin),
     }));
   for (const pkg of toInstall)
@@ -386,7 +392,10 @@ export function buildDependencyPlan(input: BuildPlanInput): DependencyPlan {
       .map((row) => row.installed!.info.id),
   );
   for (const candidate of candidates)
-    if (enabling.has(candidate.id)) candidate.enabled = true;
+    if (enabling.has(candidate.id)) {
+      candidate.enabled = true;
+      if (candidate.globalEnabled === false) candidate.globalEnabled = true;
+    }
   candidates.push({
     id: root.id,
     uuid: root.uuid,
@@ -399,17 +408,33 @@ export function buildDependencyPlan(input: BuildPlanInput): DependencyPlan {
   });
   const blocked = blockedPlugins(candidates);
   // A dependency that would still be blocked cannot be enabled.
-  const toEnable = [...enabling].filter((id) => !blocked.has(id));
+  const runnable = new Set([...enabling].filter((id) => !blocked.has(id)));
+  const toEnableGlobal = [...runnable].filter((id) => {
+    const plugin = byId.get(id);
+    return plugin?.info.scope === "global" && plugin.globalEnabled === false;
+  });
+  const toEnable = [...runnable].filter((id) => {
+    const plugin = byId.get(id);
+    if (!plugin) return false;
+    if (plugin.info.scope !== "global") return true;
+    return plugin.globalEnabled === false
+      ? plugin.homeEnabled === false
+      : plugin.homeEnabled !== true;
+  });
   for (const row of ordered)
     if (
       row.status === "disabled" &&
       row.installed &&
-      !toEnable.includes(row.installed.info.id)
+      !runnable.has(row.installed.info.id)
     )
       row.enable = false;
   for (const candidate of candidates)
-    if (enabling.has(candidate.id) && !toEnable.includes(candidate.id))
+    if (enabling.has(candidate.id) && !runnable.has(candidate.id)) {
       candidate.enabled = false;
+      const original = byId.get(candidate.id);
+      if (original?.globalEnabled !== undefined)
+        candidate.globalEnabled = original.globalEnabled;
+    }
   const unmet = evaluateDependencies(root.dependencies, candidates).filter(
     (state) => state.status !== "ok",
   );
@@ -422,6 +447,7 @@ export function buildDependencyPlan(input: BuildPlanInput): DependencyPlan {
     ),
     toInstall,
     toEnable,
+    toEnableGlobal,
     unmet,
   };
 }

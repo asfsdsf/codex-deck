@@ -70,14 +70,11 @@ async function packagePluginIds(deckDir: string): Promise<string[]> {
   return ids;
 }
 
-/** The plugins a home's registry disables. */
-async function disabledPlugins(homePath: string): Promise<Set<string>> {
+/** The plugins a deck directory's registry disables. */
+async function disabledPluginsIn(deckDir: string): Promise<Set<string>> {
   try {
     const document = JSON.parse(
-      await readFile(
-        join(homePath, "codex-deck", "plugin-registry.json"),
-        "utf8",
-      ),
+      await readFile(join(deckDir, "plugin-registry.json"), "utf8"),
     ) as { plugins?: Record<string, { enabled?: unknown }> };
     return new Set(
       Object.entries(document.plugins ?? {})
@@ -91,7 +88,7 @@ async function disabledPlugins(homePath: string): Promise<Set<string>> {
 
 /**
  * Whether a home has package plugins to run: its own, or global ones (in
- * `globalDeckDir`) it has not disabled.
+ * `globalDeckDir`) that are neither globally disabled nor disabled in this home.
  */
 async function hasPackagePlugins(
   homePath: string,
@@ -102,8 +99,11 @@ async function hasPackagePlugins(
   if (!globalDeckDir) return false;
   const global = await packagePluginIds(globalDeckDir);
   if (!global.length) return false;
-  const disabled = await disabledPlugins(homePath);
-  return global.some((id) => !disabled.has(id));
+  const [disabled, globalDisabled] = await Promise.all([
+    disabledPluginsIn(join(homePath, "codex-deck")),
+    disabledPluginsIn(globalDeckDir),
+  ]);
+  return global.some((id) => !disabled.has(id) && !globalDisabled.has(id));
 }
 
 function hasExited(child: ChildProcess): boolean {

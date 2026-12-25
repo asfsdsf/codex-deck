@@ -1041,3 +1041,97 @@ test("a replacement is picked over HTTP and must say it can replace the plugin",
   assert.equal((await s.call("DELETE", "/pkg-demo")).status, 200);
   assert.equal((await state("demo")).kind, "active");
 });
+
+test("POST /:id/enabled supports scope: global while preserving per-home choices", async (t) => {
+  const s = await setup(
+    t,
+    [
+      builtin("home.demo", { apply() {} }),
+      builtin("global.demo", { apply() {} }, { scope: "global" }),
+    ],
+    { global: {} },
+  );
+  const read = async (id: string) =>
+    ((await s.call("GET", "")).body as PluginListResponse).plugins.find(
+      (plugin) => plugin.info.id === id,
+    )!;
+
+  // Reject global toggle on a home plugin and invalid scope values.
+  assert.equal(
+    (
+      await s.call("POST", "/home.demo/enabled", {
+        enabled: false,
+        scope: "global",
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await s.call("POST", "/global.demo/enabled", {
+        enabled: false,
+        scope: "all",
+      })
+    ).status,
+    400,
+  );
+
+  // Initial snapshot for global plugin exposes globalEnabled and homeEnabled.
+  let plugin = await read("global.demo");
+  assert.equal(plugin.enabled, true);
+  assert.equal(plugin.globalEnabled, true);
+  assert.equal(plugin.homeEnabled, true);
+  assert.equal((await read("home.demo")).globalEnabled, undefined);
+
+  // Disable globally: homeEnabled stays true while effective enabled is false.
+  assert.equal(
+    (
+      await s.call("POST", "/global.demo/enabled", {
+        enabled: false,
+        scope: "global",
+      })
+    ).status,
+    200,
+  );
+  plugin = await read("global.demo");
+  assert.equal(plugin.enabled, false);
+  assert.equal(plugin.globalEnabled, false);
+  assert.equal(plugin.homeEnabled, true);
+  assert.equal(plugin.state.kind, "disabled");
+
+  // Record home disable while globally disabled.
+  assert.equal(
+    (await s.call("POST", "/global.demo/enabled", { enabled: false })).status,
+    200,
+  );
+  plugin = await read("global.demo");
+  assert.equal(plugin.enabled, false);
+  assert.equal(plugin.globalEnabled, false);
+  assert.equal(plugin.homeEnabled, false);
+
+  // Re-enable globally: recorded home disable stays in effect.
+  assert.equal(
+    (
+      await s.call("POST", "/global.demo/enabled", {
+        enabled: true,
+        scope: "global",
+      })
+    ).status,
+    200,
+  );
+  plugin = await read("global.demo");
+  assert.equal(plugin.enabled, false);
+  assert.equal(plugin.globalEnabled, true);
+  assert.equal(plugin.homeEnabled, false);
+
+  // Enable in this home: now active.
+  assert.equal(
+    (await s.call("POST", "/global.demo/enabled", { enabled: true })).status,
+    200,
+  );
+  plugin = await read("global.demo");
+  assert.equal(plugin.enabled, true);
+  assert.equal(plugin.globalEnabled, true);
+  assert.equal(plugin.homeEnabled, true);
+  assert.equal(plugin.state.kind, "active");
+});

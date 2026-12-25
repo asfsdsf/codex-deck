@@ -962,13 +962,13 @@ keep background automation from running twice, the processes share a
 A plugin is installed either **for one Codex home** (`scope: "home"`) or
 **for all Codex homes** (`scope: "global"`, chosen when importing).
 
-|                  | Home plugin                              | Global plugin                                               |
-| ---------------- | ---------------------------------------- | ----------------------------------------------------------- |
-| Package          | `<home>/codex-deck/plugins/<id>/`        | `<main home>/codex-deck/global/plugins/<id>/`               |
-| Storage, secrets | `<home>/codex-deck/plugin-data/<id>/`    | `<main home>/codex-deck/global/plugin-data/<id>/`           |
-| Configuration    | `<home>/codex-deck/plugin-registry.json` | `<main home>/codex-deck/global/plugin-registry.json`        |
-| Enabled          | In that home's registry                  | Per home, in each home's registry (enabled unless disabled) |
-| Runs in          | That home's processes                    | Every home's processes, each with its own `ctx.home`        |
+|                  | Home plugin                              | Global plugin                                                                                                                                    |
+| ---------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Package          | `<home>/codex-deck/plugins/<id>/`        | `<main home>/codex-deck/global/plugins/<id>/`                                                                                                    |
+| Storage, secrets | `<home>/codex-deck/plugin-data/<id>/`    | `<main home>/codex-deck/global/plugin-data/<id>/`                                                                                                |
+| Configuration    | `<home>/codex-deck/plugin-registry.json` | `<main home>/codex-deck/global/plugin-registry.json`                                                                                             |
+| Enabled          | In that home's registry                  | Globally in `global/plugin-registry.json` AND per home in each home's registry (per-home choices stay recorded and apply while globally enabled) |
+| Runs in          | That home's processes                    | Every home's processes, each with its own `ctx.home`                                                                                             |
 
 - One id is one plugin: a home plugin and a global plugin cannot share an id.
   Importing one when the other exists fails with `conflict` (for a global
@@ -1898,36 +1898,36 @@ All paths are under `/api/plugins` and accept `?codexHome=<id>` to address
 another Codex home. Every response is JSON (client modules and assets too), so
 the whole API works over the remote relay.
 
-| Method | Path                               | Purpose                                                                                                                                                                          |
-| ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/`                                | Snapshot: `plugins`, `packageErrors`, `runner`, `sessionUi` (toggles and statuses), event `cursor`, `homeId`                                                                     |
-| POST   | `/install`                         | Install a package: `{ files: [{ path, contentBase64 }], scope?, origin? }` → `{ plugin, unmet }`                                                                                 |
-| POST   | `/fetch`                           | Read a package before installing it: `{ source: { kind: "npm", spec, registry?, directory? } \| { kind: "git", url, ref?, directory? } \| { kind: "path", path }, relativeTo? }` |
-| GET    | `/events?since=&waitMs=`           | Long-poll client events after a cursor (at most 25 s)                                                                                                                            |
-| POST   | `/services/:service/:method`       | Call an exposed method: `{ params, pluginId }` → `{ done: true, result }`, or `202 { done: false, jobId }`                                                                       |
-| GET    | `/jobs/:jobId?waitMs=`             | Poll a service-call job                                                                                                                                                          |
-| DELETE | `/jobs/:jobId`                     | Cancel it                                                                                                                                                                        |
-| POST   | `/first-message`                   | Start the first-message chain → `{ jobId \| null, chain }`                                                                                                                       |
-| GET    | `/first-message/:jobId`            | `{ state, step, progress, result, error }`                                                                                                                                       |
-| POST   | `/first-message/:jobId/cancel`     | Cancel it                                                                                                                                                                        |
-| DELETE | `/:id`                             | Uninstall a package                                                                                                                                                              |
-| POST   | `/:id/enabled`                     | `{ enabled, alsoEnable? }`; enabling with unmet dependencies is a `conflict`                                                                                                     |
-| POST   | `/:id/homes`                       | `{ kind: "agent" \| "chat", enabled }`: turn the plugin on or off for agent homes or chat providers (main home)                                                                  |
-| POST   | `/:id/restart`                     | Restart and reset the backoff                                                                                                                                                    |
-| GET    | `/:id/logs?after=`                 | Log entries after a sequence number                                                                                                                                              |
-| GET    | `/:id/source`, `/:id/source?path=` | A package's files, or one text file (at most 1 MiB)                                                                                                                              |
-| GET    | `/:id/config`                      | `{ config }`                                                                                                                                                                     |
-| PUT    | `/:id/config`                      | Set `{ config, expectedConfig? }` and restart. `null` clears it. A previous value enables validation and a conditional save.                                                     |
-| GET    | `/:id/secrets`                     | `{ names }`                                                                                                                                                                      |
-| PUT    | `/:id/secrets`                     | `{ secrets: { name: value \| null } }`                                                                                                                                           |
-| POST   | `/:id/toggle`                      | `{ threadId, enabled }`; a manual action on the thread                                                                                                                           |
-| POST   | `/:id/status-action`               | `{ threadId, actionId }` → owner-only `ui/status-action`                                                                                                                         |
-| GET    | `/:id/client`                      | A package's client module: `{ rev, code }`                                                                                                                                       |
-| GET    | `/:id/assets/<path>`               | A package file: `{ mime, base64 }`                                                                                                                                               |
-| GET    | `/patches`                         | The patch files: `{ files: [{ scope, file, exists, text, rev, error }] }`                                                                                                        |
-| PUT    | `/patches`                         | Save one: `{ scope, text, rev }`; a `rev` that is no longer current is a `conflict`, empty text removes the file                                                                 |
-| POST   | `/:id/replacement`                 | `{ with: "<plugin id>" \| null }`: run another plugin instead, or this one again                                                                                                 |
-| any    | `/:id/routes/*`                    | The plugin's `ctx.routes` (503 while it is not active)                                                                                                                           |
+| Method | Path                               | Purpose                                                                                                                                                                                   |
+| ------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/`                                | Snapshot: `plugins`, `packageErrors`, `runner`, `sessionUi` (toggles and statuses), event `cursor`, `homeId`                                                                              |
+| POST   | `/install`                         | Install a package: `{ files: [{ path, contentBase64 }], scope?, origin? }` → `{ plugin, unmet }`                                                                                          |
+| POST   | `/fetch`                           | Read a package before installing it: `{ source: { kind: "npm", spec, registry?, directory? } \| { kind: "git", url, ref?, directory? } \| { kind: "path", path }, relativeTo? }`          |
+| GET    | `/events?since=&waitMs=`           | Long-poll client events after a cursor (at most 25 s)                                                                                                                                     |
+| POST   | `/services/:service/:method`       | Call an exposed method: `{ params, pluginId }` → `{ done: true, result }`, or `202 { done: false, jobId }`                                                                                |
+| GET    | `/jobs/:jobId?waitMs=`             | Poll a service-call job                                                                                                                                                                   |
+| DELETE | `/jobs/:jobId`                     | Cancel it                                                                                                                                                                                 |
+| POST   | `/first-message`                   | Start the first-message chain → `{ jobId \| null, chain }`                                                                                                                                |
+| GET    | `/first-message/:jobId`            | `{ state, step, progress, result, error }`                                                                                                                                                |
+| POST   | `/first-message/:jobId/cancel`     | Cancel it                                                                                                                                                                                 |
+| DELETE | `/:id`                             | Uninstall a package                                                                                                                                                                       |
+| POST   | `/:id/enabled`                     | `{ enabled, scope?, alsoEnable? }`; `scope: "global"` toggles a global plugin across all homes while keeping per-home choices; enabling in a home with unmet dependencies is a `conflict` |
+| POST   | `/:id/homes`                       | `{ kind: "agent" \| "chat", enabled }`: turn the plugin on or off for agent homes or chat providers (main home)                                                                           |
+| POST   | `/:id/restart`                     | Restart and reset the backoff                                                                                                                                                             |
+| GET    | `/:id/logs?after=`                 | Log entries after a sequence number                                                                                                                                                       |
+| GET    | `/:id/source`, `/:id/source?path=` | A package's files, or one text file (at most 1 MiB)                                                                                                                                       |
+| GET    | `/:id/config`                      | `{ config }`                                                                                                                                                                              |
+| PUT    | `/:id/config`                      | Set `{ config, expectedConfig? }` and restart. `null` clears it. A previous value enables validation and a conditional save.                                                              |
+| GET    | `/:id/secrets`                     | `{ names }`                                                                                                                                                                               |
+| PUT    | `/:id/secrets`                     | `{ secrets: { name: value \| null } }`                                                                                                                                                    |
+| POST   | `/:id/toggle`                      | `{ threadId, enabled }`; a manual action on the thread                                                                                                                                    |
+| POST   | `/:id/status-action`               | `{ threadId, actionId }` → owner-only `ui/status-action`                                                                                                                                  |
+| GET    | `/:id/client`                      | A package's client module: `{ rev, code }`                                                                                                                                                |
+| GET    | `/:id/assets/<path>`               | A package file: `{ mime, base64 }`                                                                                                                                                        |
+| GET    | `/patches`                         | The patch files: `{ files: [{ scope, file, exists, text, rev, error }] }`                                                                                                                 |
+| PUT    | `/patches`                         | Save one: `{ scope, text, rev }`; a `rev` that is no longer current is a `conflict`, empty text removes the file                                                                          |
+| POST   | `/:id/replacement`                 | `{ with: "<plugin id>" \| null }`: run another plugin instead, or this one again                                                                                                          |
+| any    | `/:id/routes/*`                    | The plugin's `ctx.routes` (503 while it is not active)                                                                                                                                    |
 
 In local mode, browsers receive client events on the shared session stream
 (`/api/sessions/stream?pluginsSince=<cursor>`, SSE event `plugins`) instead of
@@ -2053,8 +2053,10 @@ pieces in a browser against a built Codex Deck.
   **Uninstall**. Plugin code is not shown in the window; read it in the
   package folder. Built-ins
   can be disabled (except the required ones) but not uninstalled. A global
-  plugin is marked **All homes**; **Disable in this home** affects only the
-  home you are in.
+  plugin is marked **All homes**; **Disable globally** turns it off across all
+  homes while preserving each home's recorded setting, and **Disable in this
+  home** / **Enable in this home** records this home's choice (which takes
+  effect whenever the plugin is enabled globally).
 - **Uninstall** removes the package (a linked folder is only unlinked), its
   enablement and configuration, its load snapshots and everything under
   `plugin-data/<id>/`. For a global plugin (**Uninstall from all homes**)
@@ -2062,8 +2064,8 @@ pieces in a browser against a built Codex Deck.
 - **Other homes.** Each Codex home has its own plugins, plus the global ones.
   A home other than the main one runs its plugins in its own Codex Deck
   process, which starts in the background as soon as the home has a package
-  to run (its own, or a global one it has not disabled), even before a
-  browser opens that home.
+  to run (its own, or a global one that is enabled globally and in that home),
+  even before a browser opens that home.
 
 ## CLI (`codex-deck plugin`)
 
@@ -2089,6 +2091,8 @@ codex-deck plugin add ./my-files --replace codex-deck.files
 codex-deck plugin list --all
 codex-deck plugin disable codex-deck.drafts
 codex-deck plugin enable codex-deck.drafts
+codex-deck plugin disable codex-deck.spritecubby --global
+codex-deck plugin enable codex-deck.spritecubby --global
 codex-deck plugin replace codex-deck.files my-files
 codex-deck plugin restore codex-deck.files
 codex-deck plugin remove my-plugin

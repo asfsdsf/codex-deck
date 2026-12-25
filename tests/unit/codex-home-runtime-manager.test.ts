@@ -497,3 +497,79 @@ test("global package plugins start every home that has not disabled them", async
   await manager.startBackgroundHomes();
   assert.equal(await readFile(marker, "utf8"), home.path);
 });
+
+test("globally disabled global package plugins do not start background homes until enabled globally", async (t) => {
+  const { mkdir, readFile } = await import("node:fs/promises");
+  const { existsSync } = await import("node:fs");
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-global-off-"));
+  const entryPath = join(root, "runtime.mjs");
+  const marker = join(root, "started.txt");
+  await writeFile(
+    entryPath,
+    `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(marker)},process.env.CODEX_HOME + '\\n');\nprocess.on('message',()=>{});\nprocess.send({type:'codex-home-runtime-ready'});\nprocess.on('disconnect',()=>process.exit(0));`,
+  );
+  const mainHome = join(root, "main");
+  const enabledHome: ResolvedCodexHome = {
+    id: "enabled-home",
+    label: "Enabled",
+    path: join(root, "enabled-home"),
+    isMain: false,
+    available: true,
+    unavailableReason: null,
+  };
+  const disabledHome: ResolvedCodexHome = {
+    id: "disabled-home",
+    label: "Disabled",
+    path: join(root, "disabled-home"),
+    isMain: false,
+    available: true,
+    unavailableReason: null,
+  };
+  const manager = new CodexHomeRuntimeManager(
+    [enabledHome, disabledHome],
+    entryPath,
+    mainHome,
+  );
+  t.after(async () => {
+    await manager.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const globalDir = join(mainHome, "codex-deck", "global");
+  const pluginDir = join(globalDir, "plugins", "shared");
+  await mkdir(pluginDir, { recursive: true });
+  await writeFile(
+    join(pluginDir, "plugin.json"),
+    JSON.stringify({
+      id: "shared",
+      uuid: testPluginUuid("shared"),
+      name: "Shared",
+      version: "1.0.0",
+      description: "Global fixture",
+      server: "server.mjs",
+    }),
+  );
+  // `disabledHome` disables it locally, AND it is disabled globally.
+  await mkdir(join(disabledHome.path, "codex-deck"), { recursive: true });
+  await writeFile(
+    join(disabledHome.path, "codex-deck", "plugin-registry.json"),
+    JSON.stringify({ plugins: { shared: { enabled: false } } }),
+  );
+  const globalRegistry = join(globalDir, "plugin-registry.json");
+  await writeFile(
+    globalRegistry,
+    JSON.stringify({ plugins: { shared: { enabled: false } } }),
+  );
+
+  // Neither home should start while globally disabled.
+  await manager.startBackgroundHomes();
+  assert.equal(existsSync(marker), false);
+
+  // Re-enabling globally starts only `enabledHome`, respecting `disabledHome`'s choice.
+  await writeFile(
+    globalRegistry,
+    JSON.stringify({ plugins: { shared: { enabled: true } } }),
+  );
+  await manager.startBackgroundHomes();
+  assert.equal((await readFile(marker, "utf8")).trim(), enabledHome.path);
+});

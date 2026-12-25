@@ -570,3 +570,135 @@ test("built-in plugins expose optional enablement, states and plugin pages", asy
       .locator("[data-notes-server]"),
   ).toHaveText("warnings: 0");
 });
+
+test("global plugins can be disabled globally while preserving and recording per-home enablement", async ({
+  app,
+  page,
+  request,
+}) => {
+  await installPluginPackage(
+    request,
+    app.baseURL,
+    pluginPackage(
+      {
+        id: "example.global-toggle",
+        name: "Global toggle demo",
+        description: "Tests global disable with preserved home choice.",
+        server: "server.mjs",
+      },
+      {
+        "server.mjs": notesServerModule("example.global-toggle"),
+      },
+    ),
+    "global",
+  );
+
+  const deck = new CodexDeckPage(page);
+  await deck.goto(app.baseURL);
+  await page.getByRole("button", { name: "plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Plugins" });
+  const card = dialog
+    .locator("li")
+    .filter({ has: page.getByText("Global toggle demo", { exact: true }) });
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: /^Global toggle demo/ }).click();
+
+  const disableGlobal = dialog.getByRole("button", {
+    name: "Disable globally",
+    exact: true,
+  });
+  const enableGlobal = dialog.getByRole("button", {
+    name: "Enable globally",
+    exact: true,
+  });
+  const disableHome = dialog.getByRole("button", {
+    name: "Disable in this home",
+    exact: true,
+  });
+  const enableHome = dialog.getByRole("button", {
+    name: "Enable in this home",
+    exact: true,
+  });
+
+  await expect(disableGlobal).toBeVisible();
+  await expect(disableHome).toBeVisible();
+
+  // Disable globally: home choice stays Enabled and is preserved.
+  await disableGlobal.click();
+  await expect(enableGlobal).toBeVisible();
+  await expect(disableHome).toBeVisible();
+  await expect(dialog.getByRole("note")).toContainText(
+    "This home’s setting (Enabled) is kept",
+  );
+  await expect
+    .poll(async () => {
+      const snap = await pluginSnapshot(
+        request,
+        app.baseURL,
+        "example.global-toggle",
+      );
+      return snap
+        ? {
+            enabled: snap.enabled,
+            globalEnabled: snap.globalEnabled,
+            homeEnabled: snap.homeEnabled,
+          }
+        : null;
+    })
+    .toEqual({ enabled: false, globalEnabled: false, homeEnabled: true });
+
+  // While globally disabled, record home-wise disable in this home.
+  await disableHome.click();
+  await expect(enableHome).toBeVisible();
+  await expect(dialog.getByRole("note")).toContainText(
+    "This home’s setting (Disabled) is kept",
+  );
+  await expect
+    .poll(async () => {
+      const snap = await pluginSnapshot(
+        request,
+        app.baseURL,
+        "example.global-toggle",
+      );
+      return snap
+        ? {
+            enabled: snap.enabled,
+            globalEnabled: snap.globalEnabled,
+            homeEnabled: snap.homeEnabled,
+          }
+        : null;
+    })
+    .toEqual({ enabled: false, globalEnabled: false, homeEnabled: false });
+
+  // Re-enable globally: recorded home-wise disable takes effect!
+  await enableGlobal.click();
+  await expect(disableGlobal).toBeVisible();
+  await expect(enableHome).toBeVisible();
+  await expect
+    .poll(async () => {
+      const snap = await pluginSnapshot(
+        request,
+        app.baseURL,
+        "example.global-toggle",
+      );
+      return snap
+        ? {
+            enabled: snap.enabled,
+            globalEnabled: snap.globalEnabled,
+            homeEnabled: snap.homeEnabled,
+          }
+        : null;
+    })
+    .toEqual({ enabled: false, globalEnabled: true, homeEnabled: false });
+
+  // Enable in this home: now Active.
+  await enableHome.click();
+  await expect(disableHome).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        (await pluginSnapshot(request, app.baseURL, "example.global-toggle"))
+          ?.state.kind,
+    )
+    .toBe("active");
+});

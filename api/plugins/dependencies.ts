@@ -21,6 +21,8 @@ export interface DependencyCandidate {
   scope: PluginScope;
   source: PluginSource;
   enabled: boolean;
+  /** For global plugins, whether enabled globally across all Codex homes. */
+  globalEnabled?: boolean;
   dependencies: readonly PluginDependency[];
 }
 
@@ -108,6 +110,9 @@ export function evaluateDependencies(
         scope: candidate.scope,
         source: candidate.source,
         enabled: candidate.enabled,
+        ...(candidate.globalEnabled !== undefined
+          ? { globalEnabled: candidate.globalEnabled }
+          : {}),
       },
     };
   });
@@ -125,7 +130,9 @@ export function describeDependencyProblem(
     case "incompatible":
       return `${name} ${state.installed?.version} is installed, but${wanted || " another version"} is required`;
     case "disabled":
-      return `${name} is disabled`;
+      return state.installed?.globalEnabled === false
+        ? `${name} is disabled globally`
+        : `${name} is disabled`;
     case "blocked":
       return `${name} cannot run: its own dependencies are not met`;
     default:

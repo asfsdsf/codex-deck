@@ -26,6 +26,8 @@ export interface PluginDump {
     source: "builtin" | "package";
     scope: PluginScope;
     state: "runs" | "disabled" | "blocked" | "replaced";
+    globalEnabled?: boolean;
+    homeEnabled?: boolean;
     replacedBy?: string;
     config?: Json;
     setBy?: { enabled?: string; replaceWith?: string; config?: string[] };
@@ -55,6 +57,8 @@ export async function dumpPlugins(options: {
     ({ id, error }) => `${id}: ${error}`,
   );
   const plugins = new Map<string, CompositionPlugin>();
+  const homeEnabledMap = new Map<string, boolean>();
+  const globalEnabledMap = new Map<string, boolean>();
   const add = (
     manifest: PluginManifest,
     source: "builtin" | "package",
@@ -70,6 +74,11 @@ export async function dumpPlugins(options: {
       problems.push(`${id}: ${owner.id} already uses its id or UUID.`);
       return;
     }
+    const homeOn = !canDisable || (stored[id]?.enabled ?? defaultEnabled);
+    const globalOn =
+      scope !== "global" || !canDisable || (globalStored[id]?.enabled ?? true);
+    homeEnabledMap.set(id, homeOn);
+    if (scope === "global") globalEnabledMap.set(id, globalOn);
     plugins.set(id, {
       id,
       uuid,
@@ -79,7 +88,8 @@ export async function dumpPlugins(options: {
       source,
       scope,
       canDisable,
-      enabled: !canDisable || (stored[id]?.enabled ?? defaultEnabled),
+      enabled: scope === "global" ? globalOn && homeOn : homeOn,
+      ...(scope === "global" ? { globalEnabled: globalOn } : {}),
       replacedBy: stored[id]?.replacedBy,
     });
   };
@@ -127,6 +137,12 @@ export async function dumpPlugins(options: {
               : composition.blocked.has(id)
                 ? "blocked"
                 : "runs",
+          ...(scope === "global"
+            ? {
+                globalEnabled: globalEnabledMap.get(id) ?? true,
+                homeEnabled: homeEnabledMap.get(id) ?? true,
+              }
+            : {}),
           ...(by ? { replacedBy: by } : {}),
           ...(config === undefined ? {} : { config }),
           ...(pins && Object.keys(pins).length ? { setBy: pins } : {}),

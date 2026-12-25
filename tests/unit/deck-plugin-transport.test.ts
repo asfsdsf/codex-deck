@@ -315,3 +315,26 @@ test("plugin registry operations stay scoped to their owning Codex home", async 
       "work",
     );
 });
+
+test("pluginApi.setEnabled forwards scope: global only when requested", async (t) => {
+  const previous = globalThis.fetch;
+  const bodies: unknown[] = [];
+  globalThis.fetch = async (_input, init) => {
+    bodies.push(init?.body ? JSON.parse(String(init.body)) : null);
+    return Response.json({ ok: true });
+  };
+  t.after(() => {
+    globalThis.fetch = previous;
+  });
+
+  const api = createPluginApi("main");
+  await api.setEnabled("example.plugin", false);
+  await api.setEnabled("example.plugin", false, [], "global");
+  await api.setEnabled("example.plugin", true, ["dep.one"], "global");
+
+  assert.deepEqual(bodies, [
+    { enabled: false },
+    { enabled: false, scope: "global" },
+    { enabled: true, scope: "global", alsoEnable: ["dep.one"] },
+  ]);
+});

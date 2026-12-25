@@ -105,11 +105,15 @@ export interface PluginFetchResponse {
 /** DELETE /:id -> { ok: true } */
 
 /**
- * POST /:id/enabled. Enabling a plugin whose dependencies are not ready is a
- * `conflict`; `alsoEnable` enables those plugins (ids) together with it.
+ * POST /:id/enabled. `scope` defaults to `"home"` (this Codex home's choice);
+ * `"global"` enables or disables a global plugin across all Codex homes while
+ * keeping each home's own choice recorded. Enabling in a home whose
+ * dependencies are not ready is a `conflict`; `alsoEnable` enables those
+ * plugins (ids) together with it.
  */
 export interface PluginEnabledRequest {
   enabled: boolean;
+  scope?: PluginScope;
   alsoEnable?: string[];
 }
 

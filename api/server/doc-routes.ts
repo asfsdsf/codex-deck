@@ -1128,7 +1128,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
         `- Read/write a plugin's config: \`GET\` / \`PUT ${buildDocUrl(origin, "/api/plugins/<id>/config", query)}\``,
         `- List/set secret names: \`GET\` / \`PUT ${buildDocUrl(origin, "/api/plugins/<id>/secrets", query)}\``,
         `- Read package source files: \`GET ${buildDocUrl(origin, "/api/plugins/<id>/source", query)}\` and \`?path=<file>\``,
-        `- Enable/disable: \`POST ${buildDocUrl(origin, "/api/plugins/<id>/enabled", query)}\` with \`{"enabled":true|false}\``,
+        `- Enable/disable: \`POST ${buildDocUrl(origin, "/api/plugins/<id>/enabled", query)}\` with \`{"enabled":true|false}\` (add \`"scope":"global"\` for a global plugin across all homes)`,
         `- Replace a built-in: \`POST ${buildDocUrl(origin, "/api/plugins/<targetId>/replacement", query)}\` with \`{"with":"<pkgId>"|null}\``,
         `- Read/write \`plugins.patch.jsonc\`: \`GET\` / \`PUT ${buildDocUrl(origin, "/api/plugins/patches", query)}\``,
         `- CLI equivalent: \`codex-deck plugin list|init|add|remove|enable|disable|replace|restore|patch|sdk-path\``,
@@ -1246,11 +1246,15 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
     const entry = host.entry(id);
     const encodedId = encodeURIComponent(id);
 
+    const globalStateNote =
+      plugin.info.scope === "global" && plugin.globalEnabled !== undefined
+        ? `, globalEnabled: \`${plugin.globalEnabled}\`, homeEnabled: \`${plugin.homeEnabled ?? plugin.enabled}\``
+        : "";
     const overviewLines = [
       `- **ID**: \`${plugin.info.id}\` (UUID: \`${plugin.info.uuid}\`)`,
       `- **Version**: \`${plugin.info.version}\``,
       `- **Source**: ${plugin.info.source} | **Scope**: ${plugin.info.scope}`,
-      `- **State**: ${formatPluginState(plugin)} (enabled: \`${plugin.enabled}\`, canDisable: \`${plugin.canDisable}\`)`,
+      `- **State**: ${formatPluginState(plugin)} (enabled: \`${plugin.enabled}\`${globalStateNote}, canDisable: \`${plugin.canDisable}\`)`,
       `- **Serves homes**: ${formatHomesList(plugin)}${plugin.disabledHomes.length ? ` (disabled in: ${plugin.disabledHomes.join(", ")})` : ""}`,
       `- **Has client UI module**: \`${plugin.hasClient}\``,
     ];
@@ -1346,7 +1350,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
       `- Configuration guide: ${buildDocUrl(origin, `/doc/plugins/${encodedId}/config`, query)}`,
       `- Read live config JSON: \`curl -s ${buildDocUrl(origin, `/api/plugins/${encodedId}/config`, query)}\``,
       `- Read recent plugin logs: \`curl -s ${buildDocUrl(origin, `/api/plugins/${encodedId}/logs`, query)}\``,
-      `- Enable/disable: \`curl -s -X POST -H "Content-Type: application/json" -d '{"enabled":true}' ${buildDocUrl(origin, `/api/plugins/${encodedId}/enabled`, query)}\``,
+      `- Enable/disable: \`curl -s -X POST -H "Content-Type: application/json" -d '{"enabled":true}' ${buildDocUrl(origin, `/api/plugins/${encodedId}/enabled`, query)}\`${plugin.info.scope === "global" ? ' (add `"scope":"global"` to toggle across all homes)' : ""}`,
       `- Restart plugin: \`curl -s -X POST ${buildDocUrl(origin, `/api/plugins/${encodedId}/restart`, query)}\``,
     ];
     if (plugin.info.source === "package") {
@@ -1562,8 +1566,13 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
       "## Enable, disable, and home-kind toggles",
       [
         `- Enable/disable in this home: \`POST ${buildDocUrl(origin, `/api/plugins/${encodedId}/enabled`, query)}\` with \`{"enabled":true|false}\``,
+        ...(plugin.info.scope === "global"
+          ? [
+              `- Enable/disable globally (preserves per-home settings): \`POST ${buildDocUrl(origin, `/api/plugins/${encodedId}/enabled`, query)}\` with \`{"enabled":true|false,"scope":"global"}\``,
+            ]
+          : []),
         `- Toggle in Agent or Chat homes: \`POST ${buildDocUrl(origin, `/api/plugins/${encodedId}/homes`, query)}\` with \`{"kind":"agent"|"chat","enabled":true|false}\``,
-        `- CLI: \`codex-deck plugin enable ${id}\` / \`codex-deck plugin disable ${id}\``,
+        `- CLI: \`codex-deck plugin enable ${id}${plugin.info.scope === "global" ? " [--global]" : ""}\` / \`codex-deck plugin disable ${id}${plugin.info.scope === "global" ? " [--global]" : ""}\``,
       ].join("\n"),
     );
 
@@ -2354,7 +2363,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
             "- `codex-deck plugin init <id> [--kind both|client|server] [--replaces <builtin>]` — scaffold a plugin package.",
             "- `codex-deck plugin add <spec> [--link] [--global] [--replace <target>] [--from npm|git|path]` — install from npm, `.tgz`, Git, or local folder.",
             "- `codex-deck plugin remove <id>` — uninstall a package.",
-            "- `codex-deck plugin enable <id>` / `disable <id>` — toggle plugin enablement.",
+            "- `codex-deck plugin enable <id> [--global]` / `disable <id> [--global]` — toggle plugin enablement (add `--global` for global plugins across all homes).",
             "- `codex-deck plugin replace <targetId> <withId>` / `restore <targetId>` — swap a built-in for a package and back.",
             "- `codex-deck plugin patch path|show|set|clear [--global]` — manage `plugins.patch.jsonc`.",
             "- `codex-deck plugin sdk-path [--json]` — print installed SDK, docs, and examples paths.",
@@ -2410,7 +2419,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
         `- \`GET\` / \`PUT ${buildDocUrl(origin, "/api/plugins/<id>/secrets", query)}\` — list secret names / set secret values.`,
         `- \`GET ${buildDocUrl(origin, "/api/plugins/<id>/source", query)}\` — list/read installed package source files (\`?path=...\`).`,
         `- \`GET ${buildDocUrl(origin, "/api/plugins/<id>/logs", query)}\` — read plugin logs.`,
-        `- \`POST ${buildDocUrl(origin, "/api/plugins/<id>/enabled", query)}\` — enable or disable plugin.`,
+        `- \`POST ${buildDocUrl(origin, "/api/plugins/<id>/enabled", query)}\` — enable or disable plugin (supports \`"scope":"global"\` for global plugins).`,
         `- \`POST ${buildDocUrl(origin, "/api/plugins/<id>/replacement", query)}\` — pick or clear a built-in replacement.`,
         `- \`GET\` / \`PUT ${buildDocUrl(origin, "/api/plugins/patches", query)}\` — read/write \`plugins.patch.jsonc\`.`,
       ].join("\n"),

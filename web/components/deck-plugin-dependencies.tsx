@@ -241,13 +241,24 @@ function rowLook(row: PlanRow, mode: PlanRoot["mode"]): RowLook {
         label: "Ready",
         detail: `v${installed?.version} is installed${where}.`,
       };
-    case "disabled":
+    case "disabled": {
+      const globallyOff =
+        row.installed?.info.scope === "global" &&
+        row.installed.globalEnabled === false;
+      const homeOff = globallyOff && row.installed?.homeEnabled === false;
       return {
         icon: <Power className={`${iconClass} text-amber-400`} />,
         tone: row.enable ? "busy" : "warn",
-        label: row.enable ? "Will be enabled" : "Disabled",
-        detail: `v${installed?.version} is installed${where} but disabled.`,
+        label: row.enable
+          ? "Will be enabled"
+          : globallyOff
+            ? "Disabled globally"
+            : "Disabled",
+        detail: globallyOff
+          ? `v${installed?.version} is installed${where}, disabled globally${homeOff ? " and in this home" : ""}.`
+          : `v${installed?.version} is installed${where} but disabled.`,
       };
+    }
     case "blocked":
       return {
         icon: <AlertTriangle className={`${iconClass} text-amber-400`} />,
@@ -486,7 +497,12 @@ export function DependencyPlanCard({
                     }
                     className="accent-cyan-500"
                   />
-                  Enable it with {root.name}
+                  {row.installed?.info.scope === "global" &&
+                  row.installed.globalEnabled === false
+                    ? row.installed.homeEnabled === false
+                      ? `Enable it globally and in this home with ${root.name}`
+                      : `Enable it globally with ${root.name}`
+                    : `Enable it with ${root.name}`}
                 </label>
               )}
               {row.status === "failed" && (
@@ -552,27 +568,36 @@ export function DependencyPlanCard({
           ready.
         </Callout>
       ) : (
-        (plan.toInstall.length > 0 || plan.toEnable.length > 0) && (
-          <p className="flex items-start gap-2 text-xs text-emerald-300">
-            <CheckCircle2
-              className="mt-0.5 size-3.5 shrink-0"
-              aria-hidden="true"
-            />
-            <span>
-              {[
-                plan.toInstall.length
-                  ? `${plural(plan.toInstall.length, "plugin")} will be imported`
-                  : null,
-                plan.toEnable.length
-                  ? `${plural(plan.toEnable.length, "plugin")} will be enabled`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(" and ")}{" "}
-              with {root.name}.
-            </span>
-          </p>
-        )
+        (plan.toInstall.length > 0 ||
+          plan.toEnable.length > 0 ||
+          plan.toEnableGlobal.length > 0) &&
+        (() => {
+          const enableCount = new Set([
+            ...plan.toEnable,
+            ...plan.toEnableGlobal,
+          ]).size;
+          return (
+            <p className="flex items-start gap-2 text-xs text-emerald-300">
+              <CheckCircle2
+                className="mt-0.5 size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>
+                {[
+                  plan.toInstall.length
+                    ? `${plural(plan.toInstall.length, "plugin")} will be imported`
+                    : null,
+                  enableCount
+                    ? `${plural(enableCount, "plugin")} will be enabled`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" and ")}{" "}
+                with {root.name}.
+              </span>
+            </p>
+          );
+        })()
       )}
     </section>
   );
@@ -594,13 +619,18 @@ function stateLook(state: PluginDependencyState): RowLook {
         label: "Ready",
         detail: `v${installed?.version} is installed${where}.`,
       };
-    case "disabled":
+    case "disabled": {
+      const globallyOff =
+        installed?.scope === "global" && installed.globalEnabled === false;
       return {
         icon: <Power className={`${iconClass} text-amber-400`} />,
         tone: "warn",
-        label: "Disabled",
-        detail: `v${installed?.version} is installed${where} but disabled.`,
+        label: globallyOff ? "Disabled globally" : "Disabled",
+        detail: globallyOff
+          ? `v${installed?.version} is installed${where}, disabled globally.`
+          : `v${installed?.version} is installed${where} but disabled.`,
       };
+    }
     case "blocked":
       return {
         icon: <AlertTriangle className={`${iconClass} text-amber-400`} />,
@@ -705,7 +735,13 @@ export function InstalledDependenciesCard({
               >
                 {dependent.info.name}
                 {!dependent.enabled && (
-                  <span className="text-zinc-500">(disabled)</span>
+                  <span className="text-zinc-500">
+                    (
+                    {dependent.globalEnabled === false
+                      ? "disabled globally"
+                      : "disabled"}
+                    )
+                  </span>
                 )}
               </button>
             ))}

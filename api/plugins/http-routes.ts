@@ -789,6 +789,7 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
     `${base}/:id/enabled`,
     handle(async (c, host) => {
       const input = await readBody(c, SMALL_BODY);
+      const scope = parseScope(input.scope);
       const alsoEnable = input.alsoEnable;
       if (
         alsoEnable !== undefined &&
@@ -804,6 +805,7 @@ export function registerPluginRoutes(app: Hono, deps: PluginRoutesDeps): void {
         param(c, "id"),
         requireBoolean(input, "enabled"),
         (alsoEnable as string[] | undefined) ?? [],
+        scope,
       );
       return { ok: true };
     }),

@@ -123,6 +123,7 @@ export interface RemovePluginResult {
 export interface TogglePluginResult {
   id: string;
   enabled: boolean;
+  scope: PluginScope;
   pinnedBy?: string;
 }
 
@@ -435,12 +436,13 @@ function registryFor(deckDir: string): PluginRegistry {
 }
 
 async function scanInstalled(ctx: PluginCliContext) {
-  const [home, global, stored] = await Promise.all([
+  const [home, global, stored, globalStored] = await Promise.all([
     loaderFor(ctx.deckDir).scan(),
     loaderFor(ctx.globalDeckDir).scan(),
     registryFor(ctx.deckDir).read(),
+    registryFor(ctx.globalDeckDir).read(),
   ]);
-  return { home, global, stored };
+  return { home, global, stored, globalStored };
 }
 
 /** Install a plugin from npm, Git, or a local folder (or symlink for dev). */
@@ -472,7 +474,7 @@ export async function addPluginCli(
   validateNewPluginId(manifest.id);
 
   // Check collisions against built-ins and installed packages across both scopes.
-  const { home, global, stored } = await scanInstalled(ctx);
+  const { home, global, stored, globalStored } = await scanInstalled(ctx);
   const builtinClash = ctx.builtins.find(
     (item) =>
       item.manifest.id === manifest.id || item.manifest.uuid === manifest.uuid,
@@ -519,32 +521,49 @@ export async function addPluginCli(
 
   // Evaluate dependencies against currently installed plugins.
   const candidates: DependencyCandidate[] = [
-    ...ctx.builtins.map((item) => ({
-      id: item.manifest.id,
-      uuid: item.manifest.uuid,
-      name: item.manifest.name,
-      version: item.manifest.version,
-      source: "builtin" as const,
-      scope: item.scope ?? ("home" as const),
-      enabled:
+    ...ctx.builtins.map((item) => {
+      const itemScope = item.scope ?? ("home" as const);
+      const homeOn =
         !item.canDisable ||
-        (stored[item.manifest.id]?.enabled ?? item.defaultEnabled),
-      dependencies: item.manifest.dependencies ?? [],
-    })),
+        (stored[item.manifest.id]?.enabled ?? item.defaultEnabled);
+      const globalOn =
+        itemScope !== "global" ||
+        !item.canDisable ||
+        (globalStored[item.manifest.id]?.enabled ?? true);
+      return {
+        id: item.manifest.id,
+        uuid: item.manifest.uuid,
+        name: item.manifest.name,
+        version: item.manifest.version,
+        source: "builtin" as const,
+        scope: itemScope,
+        enabled: itemScope === "global" ? globalOn && homeOn : homeOn,
+        ...(itemScope === "global" ? { globalEnabled: globalOn } : {}),
+        dependencies: item.manifest.dependencies ?? [],
+      };
+    }),
     ...[...global.records, ...home.records]
       .filter((record) => record.id !== manifest.id)
-      .map((record) => ({
-        id: record.id,
-        uuid: record.manifest.uuid,
-        name: record.manifest.name,
-        version: record.manifest.version,
-        source: "package" as const,
-        scope: global.records.includes(record)
+      .map((record) => {
+        const recordScope = global.records.includes(record)
           ? ("global" as const)
-          : ("home" as const),
-        enabled: stored[record.id]?.enabled ?? true,
-        dependencies: record.manifest.dependencies ?? [],
-      })),
+          : ("home" as const);
+        const homeOn = stored[record.id]?.enabled ?? true;
+        const globalOn =
+          recordScope !== "global" ||
+          (globalStored[record.id]?.enabled ?? true);
+        return {
+          id: record.id,
+          uuid: record.manifest.uuid,
+          name: record.manifest.name,
+          version: record.manifest.version,
+          source: "package" as const,
+          scope: recordScope,
+          enabled: recordScope === "global" ? globalOn && homeOn : homeOn,
+          ...(recordScope === "global" ? { globalEnabled: globalOn } : {}),
+          dependencies: record.manifest.dependencies ?? [],
+        };
+      }),
     {
       id: manifest.id,
       uuid: manifest.uuid,
@@ -717,11 +736,12 @@ export async function removePluginCli(
   return { id: cleanId, scope: targetScope };
 }
 
-/** Enable or disable a plugin in this Codex home. */
+/** Enable or disable a plugin in this Codex home, or globally for a global plugin. */
 export async function setPluginEnabledCli(
   ctx: PluginCliContext,
   id: string,
   enabled: boolean,
+  scope: PluginScope = "home",
 ): Promise<TogglePluginResult> {
   const cleanId = id.trim();
   if (!isValidPluginId(cleanId)) {
@@ -736,6 +756,12 @@ export async function setPluginEnabledCli(
   if (!entry) {
     throw new PluginError("not-found", `Plugin "${cleanId}" is not installed.`);
   }
+  if (scope === "global" && entry.scope !== "global") {
+    throw new PluginError(
+      "not-permitted",
+      `Plugin "${cleanId}" is not a global plugin.`,
+    );
+  }
   const builtin = ctx.builtins.find((item) => item.manifest.id === cleanId);
   if (!enabled && builtin && !builtin.canDisable) {
     throw new PluginError(
@@ -743,10 +769,13 @@ export async function setPluginEnabledCli(
       `Built-in plugin "${cleanId}" is required and cannot be disabled (you can replace it instead).`,
     );
   }
-  await registryFor(ctx.deckDir).setEnabled(cleanId, enabled);
+  await registryFor(
+    scope === "global" ? ctx.globalDeckDir : ctx.deckDir,
+  ).setEnabled(cleanId, enabled);
   return {
     id: cleanId,
     enabled,
+    scope,
     ...(entry.setBy?.enabled ? { pinnedBy: entry.setBy.enabled } : {}),
   };
 }
@@ -878,7 +907,9 @@ function formatDumpTable(
   const lines = rows.map((plugin) => {
     const state = plugin.replacedBy
       ? `replaced -> ${plugin.replacedBy}`
-      : plugin.state;
+      : plugin.state === "disabled" && plugin.globalEnabled === false
+        ? "disabled (global)"
+        : plugin.state;
     const pinned = plugin.setBy ? " [patched]" : "";
     return `${plugin.id.padEnd(34)} ${state.padEnd(24)} ${plugin.source.padEnd(8)} ${plugin.scope}${pinned}`;
   });
@@ -1166,42 +1197,70 @@ export function registerPluginCliCommands(
 
   pluginCmd
     .command("enable <id>")
-    .description("Enable a plugin in this Codex home")
+    .description(
+      "Enable a plugin in this Codex home (or globally for a global plugin)",
+    )
     .option("-d, --dir <path>", "Codex directory path")
+    .option("-g, --global", "Enable a global plugin across all Codex homes")
     .option("--json", "Output result as JSON")
     .action(
-      run(async (id: string, opts: { dir?: string; json?: boolean }) => {
-        const ctx = contextFor(opts.dir);
-        const result = await setPluginEnabledCli(ctx, id, true);
-        if (opts.json) {
-          await writeStdout(`${JSON.stringify(result, null, 2)}\n`);
-        } else {
-          const note = result.pinnedBy
-            ? ` (note: pinned by ${result.pinnedBy})`
-            : "";
-          await writeStdout(`Enabled "${result.id}"${note}.\n`);
-        }
-      }),
+      run(
+        async (
+          id: string,
+          opts: { dir?: string; global?: boolean; json?: boolean },
+        ) => {
+          const ctx = contextFor(opts.dir);
+          const result = await setPluginEnabledCli(
+            ctx,
+            id,
+            true,
+            opts.global ? "global" : "home",
+          );
+          if (opts.json) {
+            await writeStdout(`${JSON.stringify(result, null, 2)}\n`);
+          } else {
+            const where = result.scope === "global" ? " globally" : "";
+            const note = result.pinnedBy
+              ? ` (note: pinned by ${result.pinnedBy})`
+              : "";
+            await writeStdout(`Enabled "${result.id}"${where}${note}.\n`);
+          }
+        },
+      ),
     );
 
   pluginCmd
     .command("disable <id>")
-    .description("Disable a plugin in this Codex home")
+    .description(
+      "Disable a plugin in this Codex home (or globally for a global plugin)",
+    )
     .option("-d, --dir <path>", "Codex directory path")
+    .option("-g, --global", "Disable a global plugin across all Codex homes")
     .option("--json", "Output result as JSON")
     .action(
-      run(async (id: string, opts: { dir?: string; json?: boolean }) => {
-        const ctx = contextFor(opts.dir);
-        const result = await setPluginEnabledCli(ctx, id, false);
-        if (opts.json) {
-          await writeStdout(`${JSON.stringify(result, null, 2)}\n`);
-        } else {
-          const note = result.pinnedBy
-            ? ` (note: pinned by ${result.pinnedBy})`
-            : "";
-          await writeStdout(`Disabled "${result.id}"${note}.\n`);
-        }
-      }),
+      run(
+        async (
+          id: string,
+          opts: { dir?: string; global?: boolean; json?: boolean },
+        ) => {
+          const ctx = contextFor(opts.dir);
+          const result = await setPluginEnabledCli(
+            ctx,
+            id,
+            false,
+            opts.global ? "global" : "home",
+          );
+          if (opts.json) {
+            await writeStdout(`${JSON.stringify(result, null, 2)}\n`);
+          } else {
+            const where = result.scope === "global" ? " globally" : "";
+            const note = result.pinnedBy
+              ? ` (note: pinned by ${result.pinnedBy})`
+              : "";
+            await writeStdout(`Disabled "${result.id}"${where}${note}.\n`);
+          }
+        },
+      ),
     );
 
   pluginCmd

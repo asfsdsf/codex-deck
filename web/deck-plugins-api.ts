@@ -28,7 +28,7 @@ import {
   type PluginSourceFileResponse,
   type PluginSourceResponse,
 } from "../api/plugins/http-types";
-import type { Json } from "../api/plugins/types";
+import type { Json, PluginScope } from "../api/plugins/types";
 import { getActiveCodexHomeId } from "./codex-home-scope";
 import { callPluginService, PLUGIN_JOB_WAIT_MS } from "./plugin-host/services";
 import { requestJson as transportRequestJson } from "./transport";
@@ -57,11 +57,15 @@ export interface PluginApi {
   /** Read a package from a Git repository or a folder, for review. */
   fetchPackage(request: PluginFetchRequest): Promise<PluginFetchResponse>;
   uninstall(pluginId: string): Promise<PluginOkResponse>;
-  /** `alsoEnable`: plugins (ids) to enable together with it. */
+  /**
+   * Enable or disable a plugin. `alsoEnable`: plugins (ids) to enable together
+   * with it. `scope`: `"home"` (default) or `"global"` for global plugins.
+   */
   setEnabled(
     pluginId: string,
     enabled: boolean,
     alsoEnable?: string[],
+    scope?: PluginScope,
   ): Promise<PluginOkResponse>;
   /** Turn a plugin on or off for agent homes or chat providers (main home). */
   setHomeEnabled(
@@ -185,13 +189,14 @@ export function createPluginApi(
       requestJson(url("/fetch"), json("POST", request)),
     uninstall: (pluginId) =>
       requestJson(url(plugin(pluginId)), { method: "DELETE" }),
-    setEnabled: (pluginId, enabled, alsoEnable) =>
+    setEnabled: (pluginId, enabled, alsoEnable, scope) =>
       requestJson(
         url(plugin(pluginId, "/enabled")),
-        json(
-          "POST",
-          alsoEnable?.length ? { enabled, alsoEnable } : { enabled },
-        ),
+        json("POST", {
+          enabled,
+          ...(scope === "global" ? { scope } : {}),
+          ...(alsoEnable?.length ? { alsoEnable } : {}),
+        }),
       ),
     setHomeEnabled: (pluginId, kind, enabled) =>
       requestJson(

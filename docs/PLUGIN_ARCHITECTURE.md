@@ -81,9 +81,14 @@ A global plugin is installed once for every Codex home. Its files live under
   resolves its root per plugin); configuration lives in
   `global/plugin-registry.json`. Memory and events stay per process, exactly
   as between the processes of one home.
-- **Per-home enablement.** Whether a global plugin runs in a home is that
-  home's registry entry (enabled unless `enabled: false`), so a home can
-  disable it for itself.
+- **Global and per-home enablement.** A global plugin has both a global switch
+  in `global/plugin-registry.json` (`enabled`, default `true`) and each home's
+  own registry entry in `<home>/codex-deck/plugin-registry.json`. Disabling it
+  globally stops it in every home without overwriting any home's recorded
+  choice; per-home choices can also still be recorded while globally disabled
+  and come back into effect when the plugin is globally enabled (`globalEnabled
+&& homeEnabled`, before `plugins.patch.jsonc` layers). Snapshots expose
+  `globalEnabled` and `homeEnabled` next to effective `enabled`.
 - **One id, one plugin.** `POST /install` with `scope: "global"` refuses an id
   any home (from the main config's catalog) has installed, and a home install
   refuses an id installed globally (`conflict`). Should both exist on disk,
@@ -96,8 +101,8 @@ A global plugin is installed once for every Codex home. Its files live under
   SpriteCubby office runner, for example, so the office always runs against
   the main home.
 - **Background runtimes.** A home runtime starts in the background when the
-  home has a package to run: its own, or a global package it has not
-  disabled.
+  home has a package to run: its own, or a global package that is neither
+  globally disabled nor disabled in that home.
 
 ## Home kinds and the bridge
 
