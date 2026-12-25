@@ -49,6 +49,7 @@ export type {
   AiService,
   AiSessionRef,
   AiSessionView,
+  AiSourceContext,
   BridgeFileChange,
   BridgeHome,
   BridgeHomeKind,
@@ -679,8 +680,8 @@ export interface AiAction {
 export interface AiPreset {
   /** Instructions for this surface, sent before its first user message. */
   preset: string;
-  /** Default "session". "home" shares one assistant across the origin's sessions. */
-  scope?: "session" | "home";
+  /** @deprecated All AI assistants are global and track home/session changes automatically. Accepted for compatibility. */
+  scope?: "global" | "home" | "session";
   /** A home picker id. The current origin is the default. */
   defaultHomeId?: string;
   /** Optional `/doc/...` path on this Codex Deck server for live AI documentation. */

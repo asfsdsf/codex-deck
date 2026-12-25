@@ -13132,7 +13132,7 @@ export default function CodexDeckApp() {
             )}
             {centerView === "terminal" && (
               <AiButton
-                id={"terminal/" + (selectedTerminalId ?? "")}
+                id="terminal"
                 title="Terminal"
                 pluginId="codex-deck.terminal"
                 docPath="/doc/plugins/codex-deck.terminal"
@@ -13140,7 +13140,7 @@ export default function CodexDeckApp() {
                   threadId: terminalComposerSessionId,
                   cwd: selectedTerminalData?.cwd ?? null,
                 }}
-                preset="Help with commands and troubleshooting in this terminal's project. Curl the live Terminal documentation URL below for Codex Deck terminal APIs, shared write-ownership rules, and guides. Ask for output you cannot see. Do not assume you own the shared terminal."
+                preset={`Help with commands and troubleshooting in this terminal's project.${selectedTerminalId ? ` Active terminal ID: ${selectedTerminalId}.` : ""} Curl the live Terminal documentation URL below for Codex Deck terminal APIs, shared write-ownership rules, and guides. Ask for output you cannot see. Do not assume you own the shared terminal.`}
               />
             )}
             {centerView === "workflow" && (

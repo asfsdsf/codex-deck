@@ -36,7 +36,7 @@ import type {
   PluginListResponse,
 } from "../../api/plugins/http-types";
 import { AssistantStore } from "../ai/assistant-store";
-import { apiCodexHomeId } from "../codex-home-scope";
+import { apiCodexHomeId, MAIN_CODEX_HOME_ID } from "../codex-home-scope";
 import {
   createClientContext,
   errorMessage,
@@ -399,11 +399,7 @@ export class PluginClientRegistry {
   setContext(patch: Partial<DeckContext>): void {
     const current = this.context.getSnapshot();
     const next = { ...current, ...patch, homeId: this.homeId };
-    if (
-      current.origin !== next.origin ||
-      current.connection !== next.connection
-    )
-      this.assistant.set(null);
+    if (current.connection !== next.connection) this.assistant.set(null);
     if (!sameContext(current, next)) this.context.set(next);
   }
 
@@ -744,25 +740,25 @@ export class PluginClientRegistry {
     };
   }
 
-  /** Both client modules and the assistant window route the entire service
-   * call, including long-running jobs, through the destination's host. */
+  /** Both client modules and the assistant window route AI destination choices
+   * through the main home (shared globally) and session calls through the
+   * destination's host. */
   callService<T = unknown>(input: PluginServiceCallInput): Promise<T> {
     let api: PluginServiceTransport = this.api;
-    if (
-      input.service === "ai" &&
-      input.method !== "homes" &&
-      input.method !== "destination"
-    ) {
+    if (input.service === "ai" && input.method !== "homes") {
       const destination = (input.params as { homeId?: unknown } | null)?.homeId;
-      if (typeof destination === "string") {
-        const home = apiCodexHomeId(destination);
-        if (home !== this.homeId) {
-          if (!this.apiForHome)
-            return Promise.reject(
-              new Error("This plugin host cannot reach another home."),
-            );
-          api = this.apiForHome(home);
-        }
+      const home =
+        input.method === "destination"
+          ? MAIN_CODEX_HOME_ID
+          : typeof destination === "string"
+            ? apiCodexHomeId(destination)
+            : null;
+      if (home && home !== this.homeId) {
+        if (!this.apiForHome)
+          return Promise.reject(
+            new Error("This plugin host cannot reach another home."),
+          );
+        api = this.apiForHome(home);
       }
     }
     return callPluginService<T>(api, input);

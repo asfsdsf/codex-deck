@@ -13,7 +13,7 @@ Required shell-part built-in that renders the selector for switching between Cod
 
 - Registers `CodexHomeSelector` (`app.home-picker`), displaying available Codex homes, agent homes (`kind: "agent"`), and chat providers (`kind: "llm"`) with availability notes and default/kind badges.
 - Shows an optional home run-status indicator (`up`, `starting`, or `down` with a manual start button when `down` and `onStart` is provided).
-- Embeds an inline assistant button (`AiButton`, id `"origin"`) scoped to the selected home, linking to `/doc/homes/codex`, `/doc/homes/agents`, or `/doc/homes/chat`.
+- Embeds an inline global assistant button (`AiButton`, id `"origin"`) linking to `/doc/homes/codex`, `/doc/homes/agents`, or `/doc/homes/chat`.
 - Provides menu actions to add a Codex home (`onAddHome`), add a chat provider (`onAddProvider`), or add an agent home (`onAddAgent`).
 
 ## UI & Server Surfaces

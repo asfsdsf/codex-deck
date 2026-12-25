@@ -1277,10 +1277,8 @@ export default function DeckPluginsDirectory({
 
   const assistant = ({ info, state }: PluginSnapshot, className?: string) => {
     const spec =
-      settingsPages.find(
-        (page) =>
-          page.pluginId === info.id && page.ai?.scope !== "session" && page.ai,
-      )?.ai ?? pluginPreset(info.name, info.description);
+      settingsPages.find((page) => page.pluginId === info.id && page.ai)?.ai ??
+      pluginPreset(info.name, info.description);
     return (
       <AiButton
         {...spec}
@@ -1291,11 +1289,8 @@ export default function DeckPluginsDirectory({
         pluginUuid={info.uuid}
         pluginScope={info.scope}
         source={info.source}
-        scope="home"
         docPath={spec.docPath ?? `/doc/plugins/${encodeURIComponent(info.id)}`}
-        context={
-          live ? undefined : { homeId, origin: homeId, homeKind: "codex" }
-        }
+        context={live ? undefined : { homeId }}
         preset={`${spec.preset} Version ${info.version}. Scope: ${info.scope}. State when opened: ${state.kind}. Curl the live plugin and configuration documentation URLs below to inspect this plugin's settings, UI contributions, HTTP APIs, and README.`}
       />
     );

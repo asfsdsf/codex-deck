@@ -31,7 +31,7 @@ export const CORE_SERVICES = [
 export const CORE_EXPOSED = {
   sessions: ["state", "turns", "lastTurnEnd", "items", "tree"],
   bridge: ["homes", "list", "state", "turns", "messages"],
-  ai: ["homes", "destination", "get", "send", "unbind"],
+  ai: ["homes", "destination", "get", "send", "syncContext", "unbind"],
   codexSessions: ["homes"],
   chat: ["providers"],
   systemPrompt: ["base"],

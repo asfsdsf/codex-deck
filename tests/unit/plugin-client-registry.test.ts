@@ -149,14 +149,14 @@ test("AI calls follow their destination for both submission and polling, other s
     "main/job",
     "extra/codex-deck.demo/ai/get",
     "extra/job",
-    "work/codex-deck.demo/ai/destination",
-    "work/job",
+    "main/codex-deck.demo/ai/destination",
+    "main/job",
     "work/codex-deck.demo/codex-deck.demo/save",
     "work/job",
   ]);
 });
 
-test("a custom assistant pins its source and is released on origin changes and plugin unload", async (t) => {
+test("a custom assistant stays open across origin changes and closes on connection change or plugin unload", async (t) => {
   const registry = new PluginClientRegistry({ homeId: "main", api: fakeApi() });
   t.after(() => registry.dispose());
   const id = "codex-deck.demo";
@@ -198,11 +198,18 @@ test("a custom assistant pins its source and is released on origin changes and p
   registry.setContext({ threadId: "a/2", cwd: "/elsewhere" });
   assert.equal(registry.assistant.getSnapshot()?.context.threadId, "a/1");
   assert.equal(registry.assistant.getSnapshot()?.context.cwd, "/path");
+  assert.equal(
+    registry.assistant.getSnapshot()?.openedDeckContext?.threadId,
+    "a/1",
+  );
+  // Global assistants stay open when switching origins, and close on connection change.
   registry.setContext({ origin: "agent:b" });
+  assert.notEqual(registry.assistant.getSnapshot(), null);
+  registry.setContext({ connection: "remote" });
   assert.equal(registry.assistant.getSnapshot(), null);
   ctx.ai.open({ ...spec, scope: "home" });
-  assert.equal(registry.assistant.getSnapshot()?.context.threadId, null);
-  assert.equal(registry.assistant.getSnapshot()?.context.cwd, null);
+  assert.equal(registry.assistant.getSnapshot()?.context.threadId, "a/2");
+  assert.equal(registry.assistant.getSnapshot()?.context.cwd, "/elsewhere");
   await registry.reconcile(
     { plugins: [snapshot(id, { enabled: false })] },
     modules,

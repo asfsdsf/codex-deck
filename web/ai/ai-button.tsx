@@ -94,15 +94,14 @@ export function AiButton({ context, className, ...options }: AiButtonProps) {
         const plugin = options.pluginId
           ? registry.contextOf(options.pluginId)?.plugin
           : undefined;
+        const baseContext = registry.context.getSnapshot();
         registry.assistant.toggle({
           ...options,
           pluginUuid: options.pluginUuid ?? plugin?.uuid,
           pluginScope: options.pluginScope ?? plugin?.scope,
           trigger: event.currentTarget,
-          context: assistantContext(
-            { ...registry.context.getSnapshot(), ...context },
-            options.scope,
-          ),
+          openedDeckContext: baseContext,
+          context: assistantContext({ ...baseContext, ...context }),
         });
       }}
     >

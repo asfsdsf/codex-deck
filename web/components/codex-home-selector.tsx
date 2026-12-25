@@ -229,7 +229,6 @@ export default function CodexHomeSelector({
             id="origin"
             className="deck-ai-inline"
             title={selectedHome.label}
-            scope="home"
             defaultHomeId={selectedHome.id}
             docPath={
               selectedHome.kind === "llm"

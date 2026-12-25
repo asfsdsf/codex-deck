@@ -24,7 +24,6 @@ const client: ClientModule = {
       title: "SpriteCubby",
       description: "Your pixel office of agents",
       ai: {
-        scope: "home",
         docPath: "/doc/plugins/codex-deck.spritecubby",
         preset:
           "Help set up and use the SpriteCubby office in Codex Deck. Curl the live SpriteCubby documentation and configuration URLs below to inspect settings, proxy routes, and the full SpriteCubby guide. Explain how the office represents agent activity and where to change its settings. Ask about missing connections before diagnosing an absent agent.",

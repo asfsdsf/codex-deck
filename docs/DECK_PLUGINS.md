@@ -1202,9 +1202,12 @@ See the Files assistant with [Codex](../artifacts/ai-assistants/files-codex.png)
 or a chat provider on [desktop](../artifacts/ai-assistants/files-light.png)
 and [mobile](../artifacts/ai-assistants/files-mobile-dark.png).
 
-The home picker has its own assistant for the selected Codex home, agent
-home or chat provider. It keeps the same conversation when switching source
-sessions. The adjacent pane assistant follows the active tool's scope.
+The home picker has its own assistant for Codex homes, agent homes and
+chat providers. All AI assistants are global across homes and sessions: they
+keep the same conversation when switching source sessions or homes, include
+the current home and session ID in the initial instructions, and prepend a
+blockquote note (`> Context changed: ...`) before a user message whenever the
+active session ID or home (Codex home, Agent home, or Chat provider) changes.
 
 Pass `ai` to a registration to customize the preset, starter questions,
 destination and actions. To support click-to-open and click-to-close on your
@@ -1215,7 +1218,6 @@ Opening the window never submits a question.
 ```js
 const ai = {
   preset: "Help with the reading list. Explain how to add or find a book.",
-  scope: "session",
   suggestions: ["How do I add a book?"],
   actions: [
     {
@@ -1236,25 +1238,31 @@ helpButton.onclick = () =>
   ctx.ai.toggle({ id: "book-help", title: "Books", ...ai }, helpButton);
 ```
 
-- **Scope** defaults to `"session"` for panes, layouts, views and custom
-  buttons. The source session or workflow and its directory are captured
-  when opened. Use `"home"` for one assistant across the current origin.
-  Home scope clears the session, model and project fields. Settings and
-  directory buttons default to home scope.
-- **Destination** starts with the last choice saved on the server for this
-  button, then `defaultHomeId`, the current origin, the main Codex home or
-  another available destination. Changing destination restores that
-  destination's session. **Open session** opens the exact conversation.
-  **Unbind** detaches only the selected binding. A window that's already open
-  keeps its destination if another tab changes the saved choice. Drafts stay
-  separate for each destination while the window is open.
-- **Context** includes the surface, plugin, origin and applicable project
-  and session identifiers. Use **Assistant instructions** to inspect what a
-  new session will receive. The conversation header offers an explicit
-  option to include excerpts from up to three recent turns. The shell
-  excludes stored settings, secrets, file contents and other transcript
-  text from the preset. A Codex or agent session may have its own workspace
-  access and tools.
+- **Global scope & context updates**: Every AI assistant is global per surface
+  and plugin across all Codex homes, Agent homes, Chat providers, and sessions
+  (any legacy `scope` field in `AiPreset` is accepted for compatibility). The
+  initial instruction message includes the active source home (Codex home,
+  Agent home, or Chat provider) and session ID (plus project/workflow if
+  present). When the user later switches session ID or source home and sends a
+  message, Codex Deck automatically prepends a `> Context changed: ...`
+  blockquote note (followed by a blank line) before the user's message so the
+  assistant stays aware of the switch without losing conversation history.
+- **Destination** is stored globally on the main home for each assistant button.
+  It starts with the last saved choice, then `defaultHomeId`, the current
+  origin, the main Codex home or another available destination. Sending a
+  message remembers that destination so switching homes restores the same
+  conversation. Changing destination restores that destination's session.
+  **Open session** opens the exact conversation. **Unbind** detaches only the
+  selected binding. A window that's already open keeps its destination if
+  another tab changes the saved choice. Drafts stay separate for each
+  destination while the window is open.
+- **Context** includes the surface, plugin, source home kind/origin/label,
+  active session ID, and applicable project and workflow identifiers. Use
+  **Assistant instructions** to inspect what a new session will receive. The
+  conversation header offers an explicit option to include excerpts from up to
+  three recent turns. The shell excludes stored settings, secrets, file
+  contents and other transcript text from the preset. A Codex or agent session
+  may have its own workspace access and tools.
 - **Actions** are proposals. The window describes the registered actions
   to the model. It recognizes a final fenced `deck-action` block containing
   `{"action":"add-book","args":{"title":"Example"}}` on the latest completed

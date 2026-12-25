@@ -104,11 +104,29 @@ export function useAiDestination(
   useEffect(() => {
     if (homeId && !choice) setChoice(homeId);
   }, [homeId, choice]);
+  const remember = useCallback(
+    (id: string) => {
+      if (!id || stored === id) return;
+      setStored(id);
+      void registry.assistant
+        .destination(key, () =>
+          registry.callService<string | null>({
+            service: "ai",
+            method: "destination",
+            pluginId,
+            params: { key, homeId: id },
+          }),
+        )
+        .catch(() => {});
+    },
+    [registry, key, pluginId, stored],
+  );
   return {
     homeId,
     restoring: stored === undefined,
     error,
     choose: request,
+    remember,
     retry: () => request(choice || undefined),
   };
 }

@@ -838,7 +838,11 @@ export default function ConfigModal(props: ConfigModalProps) {
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <AiButton
-              id={"settings/" + scope + "/" + activeSection}
+              id={
+                activePluginPage
+                  ? "settings/plugin/" + activePluginPage.id
+                  : "settings/" + scope + "/" + activeSection
+              }
               title={sectionLabel + " settings"}
               pluginId={activePluginPage?.pluginId}
               source={activePluginPage?.source}
@@ -861,7 +865,6 @@ export default function ConfigModal(props: ConfigModalProps) {
                       "Help me set this up",
                     ],
                   })}
-              scope={activePluginPage?.ai?.scope ?? "home"}
             />
             <button
               type="button"

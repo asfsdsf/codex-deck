@@ -12,7 +12,6 @@ const client: ClientModule = {
       title: "Workflow",
       description: "Manage workflows and their task sessions",
       ai: {
-        scope: "home",
         docPath: "/doc/plugins/codex-deck.workflow",
         preset:
           "Help the user manage Codex Deck workflows and their task sessions. Curl the live Workflow documentation URL below for workflow APIs, task progress rules, and the full Workflow UI guide. Explain how to choose a project, prepare tasks and monitor progress. Ask which workflow they mean before discussing a specific run.",

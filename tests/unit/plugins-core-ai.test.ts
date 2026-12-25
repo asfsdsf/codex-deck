@@ -56,7 +56,8 @@ async function fixture(t: test.TestContext) {
       status: "completed",
       error: null,
     });
-    if (text === "drop receipt") throw new Error("lost connection");
+    if (text === "drop receipt" || text.endsWith("\n\ndrop receipt"))
+      throw new Error("lost connection");
     return { turnId };
   };
   const deps: CoreDeps = {
@@ -176,6 +177,8 @@ async function fixture(t: test.TestContext) {
         h.callExposed("ai", "send", input) as Promise<AiReceipt>,
       get: (input: unknown) =>
         h.callExposed("ai", "get", input) as Promise<AiSessionView | null>,
+      syncContext: (input: unknown) =>
+        h.callExposed("ai", "syncContext", input),
       unbind: (input: unknown) => h.callExposed("ai", "unbind", input),
     };
     return { h, browser, ai: h.service<AiService>("ai", CORE_PLUGIN_ID) };
@@ -558,5 +561,146 @@ test("unrelated catalogs can fail, long project keys work and browser transcript
       expectedSession: result.session,
     }),
     { code: "busy" },
+  );
+});
+
+test("sourceContext persists on the binding, prepends blockquote change notes across switches, reconciles lost receipts, and rolls back on refusal", async (t) => {
+  const { browser, boot, sends, threads, root } = await fixture(t);
+  const codexA = {
+    homeKind: "codex" as const,
+    origin: "main",
+    homeLabel: "Main",
+    sessionId: "sess-1",
+    cwd: root,
+  };
+  const codexB = {
+    homeKind: "codex" as const,
+    origin: "main",
+    homeLabel: "Main",
+    sessionId: "sess-2",
+    cwd: "/other/project",
+  };
+  const agentC = {
+    homeKind: "agent" as const,
+    origin: "agent:other",
+    homeLabel: "Other",
+    sessionId: "other/s1",
+  };
+  const chatD = {
+    homeKind: "chat" as const,
+    origin: "llm:provider",
+    homeLabel: "Chat",
+    sessionId: "llm:provider/c1",
+  };
+
+  await assert.rejects(
+    browser.send({
+      ...first,
+      sourceContext: { homeKind: "invalid", origin: "main", sessionId: null },
+    }),
+    { code: "invalid-input" },
+  );
+
+  // Turn 1: initial send records sourceContext without a change note.
+  const turn1 = await browser.send({
+    ...first,
+    cwd: root,
+    sourceContext: codexA,
+  });
+  assert.equal(sends[0].text, "Hello");
+  const reopened = (await boot()).browser;
+  assert.deepEqual((await reopened.get(first))?.sourceContext, codexA);
+
+  // Turn 2: unchanged home + session sends plain user text.
+  await reopened.send({
+    ...first,
+    requestId: "turn-2",
+    expectedSession: turn1.session,
+    text: "Still same session",
+    sourceContext: { ...codexA, homeLabel: "Main Renamed" },
+  });
+  assert.equal(sends[1].text, "Still same session");
+
+  // Turn 3: definite refusal (busy) rolls back sourceContext so retry still emits the note.
+  threads.get(turn1.session)!.pendingInteraction = true;
+  await assert.rejects(
+    reopened.send({
+      ...first,
+      requestId: "turn-3-busy",
+      expectedSession: turn1.session,
+      text: "Switch attempt",
+      sourceContext: codexB,
+    }),
+    { code: "busy" },
+  );
+  assert.deepEqual((await reopened.get(first))?.sourceContext, {
+    ...codexA,
+    homeLabel: "Main Renamed",
+  });
+  threads.get(turn1.session)!.pendingInteraction = false;
+
+  // Turn 3 retry: session changed -> prepends "> Context changed: ...\n\n".
+  await reopened.send({
+    ...first,
+    requestId: "turn-3",
+    expectedSession: turn1.session,
+    text: "Now inspect sess-2",
+    cwd: "/other/project",
+    sourceContext: codexB,
+  });
+  assert.equal(
+    sends[2].text,
+    '> Context changed: session switched from sess-1 to sess-2 (Codex home "Main" (main), project: /other/project).\n\nNow inspect sess-2',
+  );
+  assert.deepEqual((await reopened.get(first))?.sourceContext, codexB);
+
+  // Turn 4: lost receipt on a home + session switch still reconciles on retry.
+  const dropInput = {
+    ...first,
+    requestId: "turn-4",
+    expectedSession: turn1.session,
+    text: "drop receipt",
+    sourceContext: agentC,
+  };
+  await assert.rejects(reopened.send(dropInput), /lost connection/);
+  const recovered = await reopened.send(dropInput);
+  assert.equal(recovered.session, turn1.session);
+  assert.equal(sends.length, 4);
+  assert.equal(
+    sends[3].text,
+    '> Context changed: switched from Codex home "Main" (main) (session: sess-2) to Agent home "Other" (agent:other) (session: other/s1).\n\ndrop receipt',
+  );
+
+  // Turn 5: image-only message after home switch sends the blockquote note cleanly.
+  await reopened.send({
+    ...first,
+    requestId: "turn-5",
+    expectedSession: turn1.session,
+    text: "",
+    composer: { attachments: ["data:image/png;base64,AA=="] },
+    sourceContext: chatD,
+  });
+  assert.equal(
+    sends[4].text,
+    '> Context changed: switched from Agent home "Other" (agent:other) (session: other/s1) to Chat provider "Chat" (llm:provider) (session: llm:provider/c1).',
+  );
+
+  // syncContext updates recorded sourceContext (used after steering/queueing).
+  assert.deepEqual(
+    await reopened.syncContext({
+      key: first.key,
+      session: turn1.session,
+      sourceContext: codexA,
+    }),
+    { updated: true },
+  );
+  assert.deepEqual((await reopened.get(first))?.sourceContext, codexA);
+  await assert.rejects(
+    reopened.syncContext({
+      key: first.key,
+      session: "wrong-session",
+      sourceContext: codexB,
+    }),
+    { code: "conflict" },
   );
 });

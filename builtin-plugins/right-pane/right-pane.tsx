@@ -227,9 +227,6 @@ function DiffPaneContent(props: PaneContentProps) {
             <PaneAiButton
               entry={entry}
               context={paneContext}
-              variant={
-                activeTabKey.startsWith("file:") ? activeTabKey : undefined
-              }
               detail={
                 activeTabKey.startsWith("file:")
                   ? "Selected file (data): " + JSON.stringify(selectedFilePath)
@@ -240,7 +237,6 @@ function DiffPaneContent(props: PaneContentProps) {
             <AiButton
               id="right-pane"
               title="Workspace tools"
-              scope="home"
               docPath="/doc/panes/right"
               preset={`Help choose, inspect, and customize Codex Deck's right pane tools. Curl the live right-pane documentation URL below to see all built-in and installed right-pane plugins, their states, and how to hide, rename, reorder, split, or open tabs. Tabs can be split or shown fullscreen. Currently visible tools: ${entries.map((item) => item.title).join(", ")}.`}
               suggestions={[

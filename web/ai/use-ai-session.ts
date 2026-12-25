@@ -5,6 +5,7 @@ import type {
   AiReceipt,
   AiInteractiveSendInput,
   AiSessionView,
+  AiSourceContext,
 } from "../../plugin-sdk";
 import type { MessageComposerSubmitPayload } from "../components/message-composer";
 import { apiCodexHomeId } from "../codex-home-scope";
@@ -14,7 +15,12 @@ import { usePageVisibility } from "../hooks/use-page-visibility";
 import { PluginEventHub } from "../plugin-host/events";
 import type { PluginClientRegistry } from "../plugin-host/registry";
 import { subscribePluginEvents } from "../transport";
-import { assistantKey, messageOf, type AiLaunch } from "./assistant";
+import {
+  assistantKey,
+  formatAiSourceContextChangeNote,
+  messageOf,
+  type AiLaunch,
+} from "./assistant";
 
 /** Mounted for just one icon and destination. All calls name the destination's
  * runtime explicitly, even when another home is showing behind the window. */
@@ -25,10 +31,11 @@ export function useAiSession(
 ) {
   const visible = usePageVisibility();
   const runtime = apiCodexHomeId(homeId);
-  const binding = useMemo(
-    () => ({ key: assistantKey(launch), homeId }),
-    [launch, homeId],
+  const key = useMemo(
+    () => assistantKey(launch),
+    [launch.pluginUuid, launch.pluginId, launch.id],
   );
+  const binding = useMemo(() => ({ key, homeId }), [key, homeId]);
   const pluginId = launch.pluginId;
   const [view, setView] = useState<AiSessionView | null>();
   const [busy, setBusy] = useState(false);
@@ -162,6 +169,7 @@ export function useAiSession(
     preset: string,
     options: AiComposerOptions,
     action: SendAction = "send",
+    sourceContext?: AiSourceContext,
   ) =>
     mutate(async () => {
       const route = resolveComposerSendRoute({
@@ -189,21 +197,62 @@ export function useAiSession(
           throw new Error(
             "The active turn changed. Check the conversation before sending again.",
           );
-        if (
-          await handleRunningTurn(
-            latest,
-            message,
-            route === "queue" ? "queue" : action,
-          )
-        )
+        const effectiveAction = route === "queue" ? "queue" : action;
+        const changeNote =
+          latest.sourceContext && sourceContext
+            ? formatAiSourceContextChangeNote(
+                latest.sourceContext,
+                sourceContext,
+              )
+            : null;
+        const willInterruptOnly =
+          latest.kind === "codex" && effectiveAction === "interrupt";
+        const runningMessage =
+          changeNote && !willInterruptOnly
+            ? {
+                ...message,
+                text: message.text.trim()
+                  ? `${changeNote}\n\n${message.text.trim()}`
+                  : changeNote,
+              }
+            : message;
+        if (await handleRunningTurn(latest, runningMessage, effectiveAction)) {
+          if (changeNote && sourceContext) {
+            await registry
+              .callService({
+                service: "ai",
+                method: "syncContext",
+                params: {
+                  ...binding,
+                  session: latest.session,
+                  sourceContext,
+                },
+                pluginId,
+              })
+              .catch(() => {});
+          }
           return;
+        }
       }
       const { text, images } = message;
       const composer = images.length
         ? { ...options, attachments: images }
         : options;
       const expectedSession = view?.session ?? null;
-      setOutgoing(message);
+      const changeNote =
+        view?.sourceContext && sourceContext
+          ? formatAiSourceContextChangeNote(view.sourceContext, sourceContext)
+          : null;
+      setOutgoing(
+        changeNote
+          ? {
+              ...message,
+              text: text.trim()
+                ? `${changeNote}\n\n${text.trim()}`
+                : changeNote,
+            }
+          : message,
+      );
       // Reuse only the id. Rebuild the preset in case the user stopped
       // sharing recent messages between a failed attempt and a retry.
       const previous = retry.current;
@@ -211,15 +260,17 @@ export function useAiSession(
         ...binding,
         text,
         composer,
+        ...(sourceContext ? { sourceContext } : {}),
         requestId:
           previous?.text === text &&
           JSON.stringify(previous.composer) === JSON.stringify(composer) &&
+          JSON.stringify(previous.sourceContext) ===
+            JSON.stringify(sourceContext) &&
           previous.expectedSession === expectedSession
             ? previous.requestId
             : newIdempotencyKey(),
         expectedSession,
-        ...(launch.scope !== "home" ? { cwd: launch.context.cwd } : {}),
-        ...(!view ? { preset } : {}),
+        ...(!view ? { cwd: launch.context.cwd, preset } : {}),
       };
       const result = await registry.callService<AiReceipt>({
         service: "ai",
@@ -231,6 +282,7 @@ export function useAiSession(
       // Make Jump available as soon as the native system accepted the turn.
       setView({
         ...result,
+        sourceContext: sourceContext ?? view?.sourceContext,
         turns: view?.turns ?? [],
         messages: view?.messages,
         agentComposer: view?.agentComposer,

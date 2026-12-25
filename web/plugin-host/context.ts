@@ -291,12 +291,14 @@ export function createClientContext(
 
   const assistantLaunch = (options: AiAssistantOptions): AiLaunch => {
     const spec = readAiPreset(options);
+    const baseContext = host.deckContext.getSnapshot();
     return {
       pluginId,
       pluginUuid: plugin.uuid,
       pluginScope: plugin.scope,
       source: plugin.source,
-      context: assistantContext(host.deckContext.getSnapshot(), spec.scope),
+      openedDeckContext: baseContext,
+      context: assistantContext(baseContext),
       id: "custom/" + requireText(options?.id, "assistant id"),
       title: requireText(options?.title, "assistant title"),
       ...spec,

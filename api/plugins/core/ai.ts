@@ -5,6 +5,7 @@ import { MAX_THREAD_CONTEXT_VALUE_BYTES } from "../../codex-thread-context";
 import { PluginError, toPluginError } from "../errors";
 import { withDirectoryLock } from "../fs-lock";
 import type { PluginCaller, PluginContext } from "../types";
+import { prependAiSourceContextChangeNote } from "./ai-context";
 import { AiNative, type NativeHistory, type NativeSession } from "./ai-native";
 import { homeKind } from "./bridge";
 import type { CodexSessions } from "./codex-sessions";
@@ -16,6 +17,7 @@ import type {
   AiService,
   AiSessionRef,
   AiSessionView,
+  AiSourceContext,
   CoreDeps,
 } from "./types";
 import {
@@ -30,10 +32,54 @@ import {
 interface Submission {
   requestId: string;
   textHash: string;
+  sentTextHash?: string;
   composerHash?: string;
+  sourceContextHash?: string;
   turnIndex: number;
   turnId: string | null;
   pending: boolean;
+}
+
+function readOptionalContextText(
+  value: unknown,
+  label: string,
+  maxLength: number,
+): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || value.length > maxLength)
+    throw new PluginError("invalid-input", `Invalid ${label}.`);
+  const normalized = value.replace(/[\r\n]+/g, " ").trim();
+  return normalized || null;
+}
+
+function readSourceContext(value: unknown): AiSourceContext | undefined {
+  if (value === undefined) return undefined;
+  const input = record(value, "sourceContext");
+  const kind = input.homeKind;
+  if (kind !== "codex" && kind !== "agent" && kind !== "chat")
+    throw new PluginError(
+      "invalid-input",
+      "sourceContext.homeKind must be codex, agent or chat.",
+    );
+  const origin = identifier(input.origin, "sourceContext.origin", 512);
+  const homeLabel = readOptionalContextText(
+    input.homeLabel,
+    "sourceContext.homeLabel",
+    512,
+  );
+  const sessionId = readOptionalContextText(
+    input.sessionId,
+    "sourceContext.sessionId",
+    8192,
+  );
+  const cwd = readOptionalContextText(input.cwd, "sourceContext.cwd", 8192);
+  return {
+    homeKind: kind,
+    origin,
+    ...(homeLabel ? { homeLabel } : {}),
+    sessionId,
+    ...(cwd ? { cwd } : {}),
+  };
 }
 
 /** Validate capabilities before creating a thread. Only the browser composer
@@ -112,6 +158,7 @@ function readComposer(
 interface Binding {
   ref: NativeSession;
   requests: Submission[];
+  sourceContext?: AiSourceContext;
 }
 
 function reference({
@@ -143,7 +190,10 @@ function reconcile(binding: Binding, history: NativeHistory) {
   const last = binding.requests.at(-1);
   if (!last?.pending) return;
   const turn = history.turns[last.turnIndex];
-  if (turn && sha256(turn.userText.trim()) === last.textHash) {
+  if (
+    turn &&
+    sha256(turn.userText.trim()) === (last.sentTextHash ?? last.textHash)
+  ) {
     last.pending = false;
     last.turnId = turn.id;
   }
@@ -170,6 +220,7 @@ export class CoreAi {
       destination: (input) => this.destination(caller, input),
       get: (input) => this.get(caller, input),
       send: (input) => this.send(caller, input),
+      syncContext: (input) => this.syncContext(caller, input),
       unbind: (input) => this.unbind(caller, input),
       complete: (input, options) => this.complete(caller, input, options),
     };
@@ -249,12 +300,18 @@ export class CoreAi {
       return {
         ...ref,
         ...history,
+        ...(binding.sourceContext
+          ? { sourceContext: binding.sourceContext }
+          : {}),
         hasEarlier,
         error: binding.requests.at(-1)?.pending ? uncertain : null,
       };
     } catch (error) {
       return {
         ...ref,
+        ...(binding.sourceContext
+          ? { sourceContext: binding.sourceContext }
+          : {}),
         turns: [],
         hasEarlier: false,
         running: false,
@@ -273,6 +330,9 @@ export class CoreAi {
     const requestId = identifier(input.requestId, "requestId", 128);
     const composer = readComposer(caller, homeId, input.composer);
     const composerHash = composer && sha256(JSON.stringify(composer));
+    const sourceContext = readSourceContext(input.sourceContext);
+    const sourceContextHash =
+      sourceContext && sha256(JSON.stringify(sourceContext));
     if (
       typeof input.text !== "string" ||
       (!input.text.trim() && !composer?.attachments?.length) ||
@@ -301,7 +361,8 @@ export class CoreAi {
         if (existing && previous) {
           if (
             previous.textHash !== textHash ||
-            previous.composerHash !== composerHash
+            previous.composerHash !== composerHash ||
+            previous.sourceContextHash !== sourceContextHash
           )
             throw new PluginError(
               "conflict",
@@ -339,7 +400,12 @@ export class CoreAi {
               "conflict",
               "Set permissions on the bound session.",
             );
-          if (existing.ref.cwd && input.cwd && input.cwd !== existing.ref.cwd)
+          if (
+            caller.kind === "plugin" &&
+            existing.ref.cwd &&
+            input.cwd &&
+            input.cwd !== existing.ref.cwd
+          )
             throw new PluginError(
               "conflict",
               "The working directory changed. Unbind before using a different folder.",
@@ -356,6 +422,16 @@ export class CoreAi {
           turnIndex = history.turns.length;
         }
         canceledIfAborted(signal);
+        const sentText =
+          existing && existing.sourceContext && sourceContext
+            ? prependAiSourceContextChangeNote(
+                text,
+                existing.sourceContext,
+                sourceContext,
+              )
+            : text;
+        const sentTextHash = sha256(sentText.trim());
+        const previousSourceContext = existing?.sourceContext;
         const binding: Binding = existing ?? {
           ref: await this.native.create(
             caller,
@@ -368,12 +444,15 @@ export class CoreAi {
         const request: Submission = {
           requestId,
           textHash,
+          ...(sentTextHash !== textHash && { sentTextHash }),
           ...(composerHash && { composerHash }),
+          ...(sourceContextHash && { sourceContextHash }),
           turnIndex,
           turnId: null,
           pending: true,
         };
         binding.requests = [...binding.requests.slice(-199), request];
+        if (sourceContext) binding.sourceContext = sourceContext;
         if (signal.aborted && !existing)
           await this.native.forget(caller, binding.ref);
         canceledIfAborted(signal);
@@ -387,7 +466,7 @@ export class CoreAi {
             binding.ref,
             requestId,
             turnIndex,
-            text,
+            sentText,
             preset,
             composer,
           );
@@ -408,6 +487,7 @@ export class CoreAi {
             ].includes(toPluginError(error).code)
           ) {
             binding.requests.pop();
+            binding.sourceContext = previousSourceContext;
             if (existing) await this.ctx.storage.set(storage, binding);
             else {
               await this.ctx.storage.delete(storage);
@@ -418,6 +498,30 @@ export class CoreAi {
         } finally {
           this.notify(caller, binding.ref);
         }
+      },
+      { staleMs: 300_000 },
+    );
+  }
+
+  private async syncContext(
+    caller: PluginCaller,
+    input: AiBinding & { session: string; sourceContext: AiSourceContext },
+  ) {
+    const { storage, lock } = this.address(caller, input);
+    const session = identifier(input.session, "session", 8192);
+    const sourceContext = readSourceContext(input.sourceContext);
+    if (!sourceContext)
+      throw new PluginError("invalid-input", "sourceContext is required.");
+    return withDirectoryLock(
+      lock,
+      async () => {
+        const binding = (await this.ctx.storage.get<Binding>(storage))?.value;
+        if (!binding) return { updated: false };
+        if (binding.ref.session !== session) throw changed();
+        binding.sourceContext = sourceContext;
+        await this.ctx.storage.set(storage, binding);
+        this.notify(caller, binding.ref);
+        return { updated: true };
       },
       { staleMs: 300_000 },
     );

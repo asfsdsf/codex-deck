@@ -8,11 +8,15 @@ import {
   assistantContext,
   assistantKey,
   assistantPreset,
+  buildAiSourceContext,
   chooseAiHome,
+  formatAiSourceContextChangeNote,
+  prependAiSourceContextChangeNote,
   readAiPreset,
   readProposal,
   resolveAssistantDocPath,
   resolveAssistantDocUrls,
+  resolveCurrentAssistantContext,
   type AiLaunch,
 } from "../../web/ai/assistant";
 
@@ -45,16 +49,17 @@ const action: AiAction = {
   },
 };
 
-test("source home, plugin, surface, session and workflow scope the binding independently", () => {
+test("all AI assistants are global per plugin and surface while keeping home and session info in instructions", () => {
   const key = assistantKey(launch);
   for (const patch of [
     { homeId: "work" },
-    { origin: "agent:demo" },
+    { origin: "agent:demo", homeKind: "agent" as const },
+    { origin: "llm:provider", homeKind: "chat" as const },
     { threadId: "b" },
     { cwd: "/elsewhere" },
     { workflowKey: "build" },
   ])
-    assert.notEqual(
+    assert.equal(
       assistantKey({ ...launch, context: { ...context, ...patch } }),
       key,
     );
@@ -64,21 +69,148 @@ test("source home, plugin, surface, session and workflow scope the binding indep
     assistantKey({ ...launch, title: "Renamed", preset: "New instructions" }),
     key,
   );
-  const home = { ...launch, scope: "home" as const };
-  assert.equal(
-    assistantKey(home),
-    assistantKey({
-      ...home,
-      context: { ...context, threadId: "b", cwd: null },
-    }),
+  // Legacy scope values are accepted for plugin compatibility and keep context intact.
+  for (const scope of ["global", "home", "session"] as const) {
+    assert.equal(readAiPreset({ preset: "Help", scope }).scope, scope);
+  }
+  assert.throws(
+    () => readAiPreset({ preset: "Help", scope: "other" as never }),
+    /AI scope/,
   );
+  const home = { ...launch, scope: "home" as const };
+  assert.equal(assistantKey(home), key);
   const scoped = assistantContext(context, "home");
-  assert.equal(scoped.cwd, null);
-  assert.equal(scoped.threadId, null);
-  assert.equal(scoped.model, null);
-  assert.doesNotMatch(assistantPreset(home, []), /\/project|session":/);
-  assert.match(assistantPreset(launch, [action]), /\/project/);
-  assert.match(assistantPreset(launch, [action]), /save: Save a note/);
+  assert.equal(scoped.cwd, "/project");
+  assert.equal(scoped.threadId, "a");
+  assert.equal(scoped.model, "example");
+  const codexPreset = assistantPreset(home, [], undefined, undefined, "Main");
+  assert.match(codexPreset, /Codex home "Main" \(main\), session: a/);
+  assert.match(codexPreset, /"homeKind":"codex"/);
+  assert.match(codexPreset, /"session":"a"/);
+  assert.match(codexPreset, /\/project/);
+  const agentPreset = assistantPreset(
+    {
+      ...launch,
+      context: {
+        ...context,
+        homeKind: "agent",
+        origin: "agent:demo",
+        threadId: "demo/s1",
+      },
+    },
+    [action],
+    undefined,
+    undefined,
+    "Demo Agent",
+  );
+  assert.match(
+    agentPreset,
+    /Agent home "Demo Agent" \(agent:demo\), session: demo\/s1/,
+  );
+  assert.match(agentPreset, /save: Save a note/);
+  const chatPreset = assistantPreset(
+    {
+      ...launch,
+      context: {
+        ...context,
+        homeKind: "chat",
+        origin: "llm:p1",
+        threadId: "llm:p1/c1",
+        cwd: null,
+      },
+    },
+    [],
+    undefined,
+    undefined,
+    "OpenAI Chat",
+  );
+  assert.match(
+    chatPreset,
+    /Chat provider "OpenAI Chat" \(llm:p1\), session: llm:p1\/c1/,
+  );
+});
+
+test("source context change notes detect session and home switches and prepend a blockquote line", () => {
+  const codexA = buildAiSourceContext(context, "Main");
+  const codexSame = buildAiSourceContext(context, "Main Renamed");
+  assert.equal(formatAiSourceContextChangeNote(codexA, codexSame), null);
+  assert.equal(
+    prependAiSourceContextChangeNote("Hello", codexA, codexSame),
+    "Hello",
+  );
+
+  const codexB = buildAiSourceContext(
+    { ...context, threadId: "b", cwd: "/other" },
+    "Main",
+  );
+  assert.equal(
+    formatAiSourceContextChangeNote(codexA, codexB),
+    '> Context changed: session switched from a to b (Codex home "Main" (main), project: /other).',
+  );
+  assert.equal(
+    prependAiSourceContextChangeNote("Check this", codexA, codexB),
+    '> Context changed: session switched from a to b (Codex home "Main" (main), project: /other).\n\nCheck this',
+  );
+  assert.equal(
+    prependAiSourceContextChangeNote("", codexA, codexB),
+    '> Context changed: session switched from a to b (Codex home "Main" (main), project: /other).',
+  );
+
+  const agentNoSession = buildAiSourceContext(
+    {
+      ...context,
+      homeKind: "agent",
+      origin: "agent:demo",
+      threadId: null,
+      cwd: null,
+    },
+    "Demo",
+  );
+  const chatNoSession = buildAiSourceContext(
+    {
+      ...context,
+      homeKind: "chat",
+      origin: "llm:chat-1",
+      threadId: null,
+      cwd: null,
+    },
+    "Local Chat",
+  );
+  assert.equal(
+    formatAiSourceContextChangeNote(agentNoSession, chatNoSession),
+    '> Context changed: switched from Agent home "Demo" (agent:demo) to Chat provider "Local Chat" (llm:chat-1) (session: none).',
+  );
+  assert.equal(
+    formatAiSourceContextChangeNote(codexA, {
+      ...agentNoSession,
+      sessionId: "demo/s2",
+    }),
+    '> Context changed: switched from Codex home "Main" (main) (session: a) to Agent home "Demo" (agent:demo) (session: demo/s2).',
+  );
+});
+
+test("resolveCurrentAssistantContext preserves button overrides until live workspace context changes", () => {
+  const workflowLaunch: AiLaunch = {
+    ...launch,
+    openedDeckContext: context,
+    context: { ...context, threadId: null, workflowKey: "wf-1", cwd: "/wf" },
+  };
+  assert.equal(
+    resolveCurrentAssistantContext(workflowLaunch, { ...context }),
+    workflowLaunch.context,
+  );
+  const switched = resolveCurrentAssistantContext(workflowLaunch, {
+    ...context,
+    homeKind: "agent",
+    origin: "agent:demo",
+    threadId: "demo/s1",
+    cwd: "/agent-cwd",
+  });
+  assert.equal(switched.homeKind, "agent");
+  assert.equal(switched.origin, "agent:demo");
+  assert.equal(switched.threadId, "demo/s1");
+  assert.equal(switched.cwd, "/agent-cwd");
+  assert.equal(switched.workflowKey, null);
 });
 
 test("a different button switches assistants, repeating the same button closes it", () => {
@@ -89,10 +221,13 @@ test("a different button switches assistants, repeating the same button closes i
   assert.equal(store.getSnapshot(), first);
   store.toggle(second);
   assert.equal(store.getSnapshot(), second);
+  // Global assistants share one key across sessions, so clicking the same button closes it.
   const differentSession = {
     ...second,
     context: { ...context, threadId: "next" },
   };
+  store.toggle(differentSession);
+  assert.equal(store.getSnapshot(), null);
   store.toggle(differentSession);
   assert.equal(store.getSnapshot(), differentSession);
   store.toggle({ ...differentSession });

@@ -46,7 +46,9 @@ import { assistantActions } from "./actions";
 import {
   assistantKey,
   assistantPreset,
+  buildAiSourceContext,
   messageOf,
+  resolveCurrentAssistantContext,
   type AiLaunch,
 } from "./assistant";
 import { WindowFrame } from "./window-frame";
@@ -91,6 +93,21 @@ function AiWindow({
 }: WindowProps & { launch: AiLaunch }) {
   const destination = useAiDestination(registry, launch, homes, refreshHomes);
   const { homeId, error, restoring } = destination;
+  const liveDeckContext = useSyncExternalStore(
+    registry.context.subscribe,
+    registry.context.getSnapshot,
+  );
+  const currentContext = useMemo(
+    () => resolveCurrentAssistantContext(launch, liveDeckContext),
+    [launch, liveDeckContext],
+  );
+  const currentLaunch = useMemo(
+    () =>
+      currentContext === launch.context
+        ? launch
+        : { ...launch, context: currentContext },
+    [launch, currentContext],
+  );
   const [drafts] = useState(() => new Map<string, { current: string }>());
   const close = () => registry.assistant.set(null);
 
@@ -129,11 +146,12 @@ function AiWindow({
           header={header}
           key={homeId}
           registry={registry}
-          launch={launch}
+          launch={currentLaunch}
           homes={homes}
           homeId={homeId}
           drafts={drafts}
           onChoose={destination.choose}
+          onRememberDestination={destination.remember}
           onClose={close}
         />
       )}
@@ -155,6 +173,7 @@ function AiChat({
   homeId,
   drafts,
   onChoose,
+  onRememberDestination,
   onClose,
 }: {
   header: ConversationActions;
@@ -164,9 +183,15 @@ function AiChat({
   homeId: string;
   drafts: Map<string, { current: string }>;
   onChoose(id: string): void;
+  onRememberDestination(id: string): void;
   onClose(): void;
 }) {
   const home = homes.find((item) => item.id === homeId);
+  const sourceHome = homes.find((item) => item.id === launch.context.origin);
+  const sourceContext = useMemo(
+    () => buildAiSourceContext(launch.context, sourceHome?.label),
+    [launch.context, sourceHome?.label],
+  );
   const {
     view,
     busy,
@@ -227,11 +252,15 @@ function AiChat({
     !!loadError ||
     !!view?.error ||
     loadingRecent;
-  const cwd = launch.scope !== "home" ? launch.context.cwd : null;
+  const cwd = launch.context.cwd;
   useEffect(() => {
     drafts.set(homeId, draftBuffer);
     if (!launch.context.mobile) input.current?.focus();
-  }, [launch, homeId, drafts, draftBuffer]);
+  }, [homeId, drafts, draftBuffer, launch.context.mobile]);
+  useEffect(() => {
+    setRecent("");
+    setRecentError("");
+  }, [launch.context.origin, launch.context.threadId]);
   useEffect(() => {
     setDetach(false);
     setViewMode(false);
@@ -245,11 +274,13 @@ function AiChat({
       return false;
     const ok = await send(
       { ...message, text: message.text.trim() },
-      assistantPreset(launch, actions, recent, docBaseUrl),
+      assistantPreset(launch, actions, recent, docBaseUrl, sourceHome?.label),
       options,
       action,
+      sourceContext,
     );
     if (ok) {
+      onRememberDestination(homeId);
       setRecent("");
       setShowInfo(false);
     }
@@ -460,7 +491,15 @@ function AiChat({
       {showInfo && (
         <div className="deck-ai-info">
           <strong>Instructions for new sessions</strong>
-          <p>{assistantPreset(launch, actions, recent, docBaseUrl)}</p>
+          <p>
+            {assistantPreset(
+              launch,
+              actions,
+              recent,
+              docBaseUrl,
+              sourceHome?.label,
+            )}
+          </p>
         </div>
       )}
       <Transcript

@@ -470,7 +470,10 @@ test("the home picker assistant defaults to the selected chat provider and follo
       "Provider answer",
     );
     expect(chat.received.at(-1)?.[0].content).toContain("this chat provider");
-    expect(JSON.stringify(chat.received.at(-1))).not.toContain(original);
+    expect(chat.received.at(-1)?.[0].content).toContain(
+      `Chat provider "Local test" (${chat.id})`,
+    );
+    expect(chat.received.at(-1)?.[0].content).toContain(original);
     expect(JSON.stringify(chat.received.at(-1))).not.toContain(
       "Original private question",
     );
@@ -487,7 +490,7 @@ test("the home picker assistant defaults to the selected chat provider and follo
   }
 });
 
-test("two pages follow a shared binding while different source sessions stay separate", async ({
+test("two pages follow a shared global binding and prepend a context-change note when switching sessions", async ({
   app,
   browser,
   page,
@@ -534,6 +537,7 @@ test("two pages follow a shared binding while different source sessions stay sep
       "Answering from page two",
     );
     expect(chat.received).toHaveLength(2);
+    expect(chat.received[1].at(-1)?.content).toBe("from page two");
     await other.getByRole("button", { name: "Close assistant" }).click();
     const ui = new CodexDeckPage(other);
     await ui.selectSession("Summarize the beta release notes");
@@ -541,8 +545,10 @@ test("two pages follow a shared binding while different source sessions stay sep
     await other
       .getByRole("button", { name: "Ask AI about Files", exact: true })
       .click();
-    await other.getByLabel("AI destination").selectOption(chat.id);
-    await expect(other.getByText(/Your first message starts/)).toBeVisible();
+    // Global Files assistant keeps the same conversation across sessions.
+    await expect(other.getByLabel("AI destination")).toHaveValue(chat.id);
+    await expect(other.locator(assistantMessages)).toHaveCount(2);
+    // Drafts still stay separate per destination while the window is open.
     await other.getByLabel("Message assistant").fill("draft for chat");
     await other.getByLabel("AI destination").selectOption("main");
     await expect(other.getByLabel("Message assistant")).toHaveValue("");
@@ -550,13 +556,15 @@ test("two pages follow a shared binding while different source sessions stay sep
     await expect(other.getByLabel("Message assistant")).toHaveValue(
       "draft for chat",
     );
-    await other.getByRole("button", { name: "Close assistant" }).click();
-    await ui.selectSession("Review the launch checklist");
-    await other.locator(".pane-right").hover();
-    await other
-      .getByRole("button", { name: "Ask AI about Files", exact: true })
-      .click();
-    await expect(other.locator(assistantMessages)).toHaveCount(2);
+    // Sending after switching sessions prepends a "> Context changed: ..." blockquote note.
+    await other.getByLabel("Message assistant").fill("from beta session");
+    await other.getByLabel("Message assistant").press("Enter");
+    await expect(other.locator(assistantMessages)).toHaveCount(3);
+    const switchedMessage = chat.received[2].at(-1)?.content;
+    expect(switchedMessage).toMatch(
+      /^> Context changed: session switched from /,
+    );
+    expect(switchedMessage).toContain("\n\nfrom beta session");
     await page.getByRole("button", { name: "Unbind session" }).click();
     await page.getByRole("button", { name: "Unbind", exact: true }).click();
     await expect(other.getByText(/Your first message starts/)).toBeVisible();

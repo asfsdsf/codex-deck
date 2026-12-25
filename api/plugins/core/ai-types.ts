@@ -27,6 +27,15 @@ export interface AiSessionRef {
   cwd: string | null;
 }
 
+/** The workspace home/origin and active session the user was viewing when sending. */
+export interface AiSourceContext {
+  homeKind: BridgeHomeKind;
+  origin: string;
+  homeLabel?: string | null;
+  sessionId: string | null;
+  cwd?: string | null;
+}
+
 export interface AiSessionView extends AiSessionRef {
   /** Browser calls return the most recent turns. Open the session for older ones. */
   turns: SessionTurn[];
@@ -37,6 +46,8 @@ export interface AiSessionView extends AiSessionRef {
   agentComposer?: AgentComposerState;
   activeTurnId?: string;
   codexQueue?: import("../../codex-thread-queue").CodexThreadQueueSnapshot;
+  /** Last workspace source context sent on this bound assistant session. */
+  sourceContext?: AiSourceContext;
 
   hasEarlier: boolean;
   running: boolean;
@@ -55,6 +66,8 @@ export interface AiSendInput extends AiBinding {
   cwd?: string | null;
   /** Compare before sending. null means the caller saw no binding. */
   expectedSession?: string | null;
+  /** Workspace home/origin and active session at send time. */
+  sourceContext?: AiSourceContext;
 }
 
 export interface AiReceipt extends AiSessionRef {
@@ -90,6 +103,10 @@ export interface AiService {
     input: AiBinding & { includeMessages?: boolean },
   ): Promise<AiSessionView | null>;
   send(input: AiSendInput): Promise<AiReceipt>;
+  /** Update the recorded workspace source context for a bound session (e.g. after steering/queueing). */
+  syncContext(
+    input: AiBinding & { session: string; sourceContext: AiSourceContext },
+  ): Promise<{ updated: boolean }>;
   /** Detach only the session the caller saw. Its native history is kept. */
   unbind(input: AiBinding & { session: string }): Promise<{ removed: boolean }>;
   /** Server plugins only. Wait for this request's reply. Aborting stops the wait. */
