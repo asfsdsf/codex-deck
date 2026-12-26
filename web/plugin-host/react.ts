@@ -151,7 +151,8 @@ export function filterEntriesForHomeKind<
   clients: readonly PluginClientState[],
   homeKind: DeckContext["homeKind"] | undefined,
 ): readonly E[] {
-  if (!homeKind || entries.length === 0) return entries;
+  if (!homeKind || entries.every((entry) => entry.source === "builtin"))
+    return entries;
   return entries.filter((entry) => {
     if (entry.source === "builtin") return true;
     const client = clients.find((item) => item.id === entry.pluginId);

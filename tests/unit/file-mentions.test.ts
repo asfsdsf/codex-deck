@@ -33,6 +33,21 @@ test("findActiveFileMentionToken ignores @ inside a non-whitespace token", () =>
   assert.equal(spaced?.query, "bar");
 });
 
+test("a file mention at whitespace prefers the next token and skips an empty previous mention", () => {
+  assert.equal(findActiveFileMentionToken("@ text", 1), null);
+  assert.deepEqual(findActiveFileMentionToken("@", 1), {
+    query: "",
+    start: 0,
+    end: 1,
+  });
+  const draft = "@old\u3000\t@新/file.ts";
+  assert.deepEqual(findActiveFileMentionToken(draft, 4), {
+    query: "新/file.ts",
+    start: draft.indexOf("@新"),
+    end: draft.length,
+  });
+});
+
 test("getFileMentionSuggestions returns ordered matches and honors limit", () => {
   const files = [
     "web/app.tsx",

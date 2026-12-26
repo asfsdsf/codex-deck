@@ -18,55 +18,59 @@ export function GeneratedImage({
   // A large result comes by address and loads while the card shows.
   const ref = isConversationMediaRef(image.result) ? image.result : null;
   const loaded = useConversationMediaSrc(ref ?? "");
-  const inline = ref ? loaded.src : generatedImageDataUrl(image.result);
+  const inline = ref ? null : generatedImageDataUrl(image.result);
   const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setPreview(null);
     setError(null);
     if (inline || ref || !sessionId || !block.id || !image.savedPath) return;
-    let cancelled = false;
-    getGeneratedImage(sessionId, block.id, homeId).then(
+    const controller = new AbortController();
+    getGeneratedImage(sessionId, block.id, homeId, controller.signal).then(
       (result) => {
-        if (!cancelled) setPreview(result.dataUrl);
+        if (!controller.signal.aborted) setPreview(result.dataUrl);
       },
       (reason) => {
-        if (!cancelled)
+        if (!controller.signal.aborted)
           setError(
             reason instanceof Error ? reason.message : "Image unavailable",
           );
       },
     );
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [inline, ref, sessionId, block.id, image.savedPath, homeId]);
-  const source = inline ?? preview;
+  const source = ref ? loaded.src : (inline ?? preview);
   const [imageLink, setImageLink] = useState<{
     source: string;
     url: string;
   } | null>(null);
   useEffect(() => {
     setImageLink(null);
-    if (!source) return;
-    let cancelled = false;
+    // Addressed media already has a home-scoped URL or a shared remote
+    // blob. Let the lazy image load it once and reuse it for the link.
+    if (!source || ref) return;
+    const controller = new AbortController();
     let url: string | undefined;
     // Browsers block top-level data: navigation. A local blob URL supports
     // opening the preview, including context-menu and mobile interactions.
-    void fetch(source)
+    void fetch(source, { signal: controller.signal })
       .then((response) => response.blob())
       .then((blob) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
         setImageLink({ source, url });
       })
       .catch(() => {});
     return () => {
-      cancelled = true;
+      controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [source]);
-  const href = imageLink?.source === source ? imageLink.url : undefined;
+  }, [source, ref]);
+  const href = ref
+    ? (loaded.src ?? undefined)
+    : imageLink?.source === source
+      ? imageLink.url
+      : undefined;
   return (
     <figure className="min-w-0 overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900">
       <figcaption className="space-y-1 p-3 text-sm text-zinc-200">

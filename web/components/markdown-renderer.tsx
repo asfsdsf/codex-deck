@@ -118,6 +118,9 @@ function protectCodeRegions(content: string): {
 }
 
 function normalizeLatexMath(content: string): string {
+  // Ordinary text and code need no masking. Leave dollar replacements and
+  // NUL placeholders to the existing masking path too.
+  if (!/[\0$\\]/.test(content)) return content;
   const { masked, restore } = protectCodeRegions(content);
   const normalized = masked
     .replace(/\\\[([\s\S]*?)\\\]/g, "$$$$$1$$$$")
@@ -311,6 +314,25 @@ function MarkdownPre(props: ComponentProps<"pre"> & { node?: unknown }) {
   return <pre>{children}</pre>;
 }
 
+function MarkdownParagraph({ children }: ComponentProps<"p">) {
+  return (
+    <p className="text-[13px] leading-relaxed text-zinc-200 whitespace-pre-wrap my-2">
+      {children}
+    </p>
+  );
+}
+
+// A single, unformatted line needs no Markdown syntax tree. Keep the set of
+// accepted characters deliberately small and leave list markers and GFM
+// autolinks to the parser too.
+function isPlainParagraph(content: string): boolean {
+  return (
+    !content.endsWith(" ") &&
+    !/^\d+\.|www\./i.test(content) &&
+    /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ,.!?，。！？、:;…'’"-]*$/u.test(content)
+  );
+}
+
 // Keep component types stable so live updates preserve message DOM and local state.
 const markdownComponents: Components = {
   h1: (props) => {
@@ -361,14 +383,7 @@ const markdownComponents: Components = {
       </div>
     );
   },
-  p: (props) => {
-    const { children } = props;
-    return (
-      <p className="text-[13px] leading-relaxed text-zinc-200 whitespace-pre-wrap my-2">
-        {children}
-      </p>
-    );
-  },
+  p: MarkdownParagraph,
   a: MarkdownLink,
   strong: (props) => {
     const { children } = props;
@@ -454,20 +469,31 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(
   props: MarkdownRendererProps,
 ) {
   const { content, className = "", onFilePathLinkClick } = props;
-  const markdown = normalizeLatexMath(content);
+  // With the macOS system font, wrapping a huge identifier can make Chrome
+  // shape the entire remaining word on each line. Keep normal kerning for
+  // prose, including languages that don't put spaces between words.
+  const hasLongToken =
+    content.length >= 1024 && /(?:^|\W)\w{1024}/.test(content);
 
   return (
-    <div className={`break-words ${className}`}>
-      <FilePathLinkContext.Provider value={onFilePathLinkClick}>
-        <Markdown
-          remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={[rehypeKatex]}
-          components={markdownComponents}
-          urlTransform={markdownUrlTransform}
-        >
-          {markdown}
-        </Markdown>
-      </FilePathLinkContext.Provider>
+    <div
+      className={`break-words ${className}`}
+      style={hasLongToken ? { fontKerning: "none" } : undefined}
+    >
+      {isPlainParagraph(content) ? (
+        <MarkdownParagraph>{content}</MarkdownParagraph>
+      ) : (
+        <FilePathLinkContext.Provider value={onFilePathLinkClick}>
+          <Markdown
+            remarkPlugins={[remarkGfm, remarkMath]}
+            rehypePlugins={[rehypeKatex]}
+            components={markdownComponents}
+            urlTransform={markdownUrlTransform}
+          >
+            {normalizeLatexMath(content)}
+          </Markdown>
+        </FilePathLinkContext.Provider>
+      )}
     </div>
   );
 });

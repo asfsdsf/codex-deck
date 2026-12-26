@@ -83,13 +83,19 @@ export function derived<S extends readonly Readable<unknown>[], T>(
       };
     },
     getSnapshot() {
-      const next = sources.map((source) => source.getSnapshot());
-      if (
-        !inputs ||
-        next.some((item, index) => !Object.is(item, inputs![index]))
-      ) {
-        inputs = next;
+      // A store can be read by every row of the conversation several times
+      // per render. Allocate a new tuple only when a source has changed.
+      let next = inputs ?? [];
+      for (let i = 0; i < sources.length; i++) {
+        const item = sources[i].getSnapshot();
+        if (inputs && next === inputs && !Object.is(item, inputs[i])) {
+          next = inputs.slice(0, i);
+        }
+        if (next !== inputs) next.push(item);
+      }
+      if (next !== inputs) {
         value = compute(...(next as Snapshots<S>));
+        inputs = next;
       }
       return value;
     },

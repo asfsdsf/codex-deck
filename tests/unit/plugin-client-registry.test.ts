@@ -107,6 +107,35 @@ const alwaysVisible: VisibilitySource = {
   subscribe: () => () => {},
 };
 
+test("plugin lists reuse unchanged clients and preserve earlier home settings", async (t) => {
+  const registry = new PluginClientRegistry({ homeId: "main", api: fakeApi() });
+  t.after(() => registry.dispose());
+  const first = snapshot("example.notes");
+  const second = snapshot("example.files");
+  const modules = builtinsOf({
+    "example.notes": { apply() {} },
+    "example.files": { apply() {} },
+  });
+  await registry.reconcile({ plugins: [first] }, modules);
+  const original = registry.plugins.getSnapshot()[0];
+  await registry.reconcile({ plugins: [first, second] }, modules);
+  const both = registry.plugins.getSnapshot();
+  assert.equal(both[0], original);
+  const changed: PluginSnapshot = {
+    ...first,
+    info: { ...first.info, name: "Updated notes" },
+    disabledHomes: ["chat"],
+  };
+  await registry.reconcile({ plugins: [changed, second] }, modules);
+  const next = registry.plugins.getSnapshot();
+  assert.equal(next[1], both[1]);
+  assert.notEqual(next[0], original);
+  assert.equal(next[0].name, "Updated notes");
+  assert.deepEqual(next[0].serves, ["codex", "agent"]);
+  assert.deepEqual(original.serves, ["codex", "agent", "chat"]);
+  assert.equal(original.status, "active");
+});
+
 test("AI calls follow their destination for both submission and polling, other services stay in the plugin home", async (t) => {
   const calls: string[] = [];
   const apiForHome = (home: string) =>
@@ -585,6 +614,78 @@ test("a new revision re-applies a plugin while an unchanged one is kept", async 
   assert.deepEqual(disposed, ["version 1", "version 2"]);
   assert.equal(applied.length, 3);
   assert.equal(registry.plugins.getSnapshot()[0].status, "active");
+});
+
+test("switching homes releases applied plugins even during a pending import or apply", async () => {
+  for (const phase of ["import", "apply"]) {
+    const registry = new PluginClientRegistry({
+      homeId: "main",
+      api: fakeApi(),
+    });
+    const log: string[] = [];
+    const active = snapshot("example.active");
+    const slow = snapshot("example.slow");
+    const modules = builtinsOf({
+      "example.active": {
+        apply(ctx) {
+          ctx.signal.addEventListener("abort", () => log.push("aborted"));
+        },
+      },
+    });
+    await registry.reconcile({ plugins: [active] }, modules);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const loading = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const pending = registry.reconcile(
+      { plugins: [active, slow] },
+      {
+        ...modules,
+        "example.slow": async () => {
+          if (phase === "import") {
+            started();
+            await gate;
+          }
+          return {
+            default: {
+              async apply(ctx) {
+                log.push("apply");
+                await ctx.effect(() => () => {
+                  log.push("disposed");
+                });
+                started();
+                await gate;
+                ctx.panes.register("right", {
+                  id: "late",
+                  title: "Late",
+                  component: Piece,
+                });
+              },
+            },
+          };
+        },
+      },
+    );
+    await loading;
+    const closed = registry.dispose();
+    try {
+      // Unload must not wait on a module that may itself be waiting on ctx.signal.
+      await delay(0);
+      assert.deepEqual(
+        log,
+        phase === "apply" ? ["apply", "disposed", "aborted"] : ["aborted"],
+      );
+      assert.deepEqual(registry.plugins.getSnapshot(), []);
+    } finally {
+      release();
+      await Promise.all([closed, pending]);
+    }
+    assert.deepEqual(registry.stores.panes.right.getSnapshot(), []);
+  }
 });
 
 test("reconcile calls are serialized and coalesce to the newest snapshot", async () => {

@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test";
 import {
   eventMsgLine,
   responseItemMessageLine,
+  responseItemRawLine,
   sessionMetaLine,
 } from "../unit/test-utils";
 import { expect, test } from "./helpers/codex-deck-fixture";
@@ -12,6 +13,62 @@ import { CodexDeckPage } from "./pages/codex-deck-page";
 
 const alpha = "Review the launch checklist";
 const beta = "Summarize the beta release notes";
+
+test("generated image links reuse addressed media and still open inline results", async ({
+  app,
+  page,
+}) => {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO2pWuoAAAAASUVORK5CYII=",
+    "base64",
+  );
+  // The same 1px PNG below and above the server's media-by-address threshold.
+  const images = [png, Buffer.concat([png, Buffer.alloc(4096)])];
+  await appendFile(
+    join(app.rootDir, "sessions", app.sessions.alpha + ".jsonl"),
+    images
+      .map(
+        (bytes, i) =>
+          responseItemRawLine({
+            type: "image_generation_call",
+            id: "ig-" + i,
+            status: "completed",
+            result: bytes.toString("base64"),
+          }) + "\n",
+      )
+      .join(""),
+  );
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/media/"))
+      requests.push(request.resourceType());
+  });
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+  await page.getByRole("button", { name: /^2 steps/ }).click();
+  await page
+    .getByRole("button", { name: "Expand this default block group" })
+    .click();
+  const links = page.getByRole("link", { name: "Open generated image" });
+  await expect(links).toHaveCount(2);
+  await expect(links.first()).toHaveAttribute("href", /^blob:/);
+  const large = links.last().locator("img");
+  await expect(large).toHaveJSProperty("naturalWidth", 1);
+  await expect(links.last()).toHaveAttribute(
+    "href",
+    (await large.getAttribute("src"))!,
+  );
+  expect(requests).toEqual(["image"]);
+  for (const link of await links.all()) {
+    const [preview] = await Promise.all([
+      page.waitForEvent("popup"),
+      link.press("Enter"),
+    ]);
+    await expect(preview.locator("img")).toHaveJSProperty("naturalWidth", 1);
+    await preview.close();
+  }
+});
 
 // Observe objects the app already exposes to packages. Weak references let
 // Chromium collect them without relying on machine-specific heap sizes.
@@ -181,6 +238,46 @@ test("switching sessions and editing drafts releases superseded session lists", 
   await expect(composer).toHaveValue(beta);
   await composer.press("ArrowDown");
   await expect(composer).toHaveValue("Draft " + (rounds - 1));
+});
+
+test("live replies in one open conversation release earlier renders", async ({
+  page,
+  app,
+  request,
+}) => {
+  await installPluginPackage(request, app.baseURL, probe);
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+  const file = join(app.rootDir, "sessions", app.sessions.alpha + ".jsonl");
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  const rounds = 24;
+  for (let i = 0; i < rounds; i++) {
+    await composer.fill("Draft while reading " + i);
+    const reply = "Reply in this conversation " + i;
+    await appendFile(
+      file,
+      [
+        responseItemMessageLine("user", "Ask question " + i),
+        responseItemMessageLine("assistant", reply),
+        "",
+      ].join("\n"),
+    );
+    await page.waitForFunction(
+      (text) =>
+        Array.from(
+          document.querySelectorAll("[data-conversation-message] p"),
+        ).some((p) => p.textContent === text),
+      reply,
+    );
+  }
+  await expect(composer).toHaveValue("Draft while reading " + (rounds - 1));
+  await expect
+    .poll(async () => (await retained(page)).total)
+    .toBeGreaterThanOrEqual(rounds);
+  await expect
+    .poll(async () => (await retained(page)).lists)
+    .toBeLessThanOrEqual(10);
 });
 
 test("sending and completing turns releases previous session lists", async ({

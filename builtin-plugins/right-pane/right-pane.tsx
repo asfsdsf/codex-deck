@@ -363,29 +363,40 @@ function SecondaryPane(props: PaneContentProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    if (!path) return;
-    let cancelled = false;
+    if (!path || mode !== "files") {
+      setContent(null);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setError(null);
     const request = props.threadId
-      ? getSessionFileContent(props.threadId, path, page)
+      ? getSessionFileContent(props.threadId, path, page, signal)
       : props.workflowKey
-        ? getWorkflowProjectFileContent(props.workflowKey, path, page)
+        ? getWorkflowProjectFileContent(props.workflowKey, path, page, signal)
         : Promise.resolve(null);
     void request
       .then((result) => {
-        if (!cancelled) setContent(result);
+        if (!signal.aborted) setContent(result);
       })
       .catch((cause) => {
-        if (!cancelled) setError(String(cause));
+        if (!signal.aborted) setError(String(cause));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [path, page, props.threadId, props.workflowKey, props.fileTreeNodesData]);
+    return () => controller.abort();
+  }, [
+    mode,
+    path,
+    page,
+    props.threadId,
+    props.workflowKey,
+    props.fileTreeNodesData,
+  ]);
   return (
     <DiffPaneContent
       {...props}

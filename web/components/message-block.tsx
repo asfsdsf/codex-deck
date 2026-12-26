@@ -1975,11 +1975,11 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
     turnActionRole = null,
     turnActionBusy = "idle",
     onTurnAction,
-    pendingUserInputRequests = [],
-    pendingApprovalRequests = [],
+    pendingUserInputRequests,
+    pendingApprovalRequests,
     selectedUserInputAnswers,
-    submittingUserInputRequestIds = [],
-    submittingApprovalRequestIds = [],
+    submittingUserInputRequestIds,
+    submittingApprovalRequestIds,
     onSelectUserInputOption,
     onChangeUserInputOtherText,
     onSubmitUserInputAnswers,
@@ -2011,19 +2011,26 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
       ? messageCopyText
       : null;
   const messageActionEntries = useSlotEntries("message.actions");
+  const messageFooterEntries = useSlotEntries("message.footer");
+  const hasMessageSlots =
+    (isUser || message.type === "assistant") &&
+    (messageActionEntries.length > 0 || messageFooterEntries.length > 0);
   const messageSlotProps = useMemo(
-    () => ({
-      sessionId,
-      messageId:
-        message.uuid ??
-        message.itemId ??
-        String(message.sequence ?? message.messageNumber ?? ""),
-      role: (isUser ? "user" : "assistant") as "user" | "assistant",
-      ...(message.turnId ? { turnId: message.turnId } : {}),
-      text: messageTranslationSource ?? "",
-      message,
-    }),
-    [sessionId, message, isUser, messageTranslationSource],
+    () =>
+      hasMessageSlots
+        ? {
+            sessionId,
+            messageId:
+              message.uuid ??
+              message.itemId ??
+              String(message.sequence ?? message.messageNumber ?? ""),
+            role: (isUser ? "user" : "assistant") as "user" | "assistant",
+            ...(message.turnId ? { turnId: message.turnId } : {}),
+            text: messageTranslationSource ?? "",
+            message,
+          }
+        : undefined,
+    [hasMessageSlots, sessionId, message, isUser, messageTranslationSource],
   );
   // History translation is for the reader, so user and assistant messages
   // use the same English-to-Chinese direction. The composer intentionally
@@ -2238,19 +2245,13 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
     });
   };
 
-  const hasVisiblePrimary = (): boolean => {
-    if (typeof content === "string") {
-      return (
-        sanitizeText(content).length > 0 ||
-        parseTerminalRestartNoticeMessage(content) !== null
-      );
-    }
-    return getVisiblePrimaryBlocks().length > 0;
-  };
-
   const auxiliaryBlocks = getAuxiliaryBlocks();
   const visiblePrimaryBlocks = getVisiblePrimaryBlocks();
-  const hasPrimary = hasVisiblePrimary();
+  const hasPrimary =
+    typeof content === "string"
+      ? sanitizeText(content).length > 0 ||
+        parseTerminalRestartNoticeMessage(content) !== null
+      : visiblePrimaryBlocks.length > 0;
   const hasAuxiliary = auxiliaryBlocks.length > 0;
   const rawMessageText = getMessageRawText(content);
   // A browser side panel message names its page in a block the text hides.
@@ -2323,36 +2324,40 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
       ? parseAiTerminalCommandOutputMessage(rawMessageText ?? "")
       : null;
 
-  const toolMap = Array.isArray(content)
-    ? buildToolMap(content)
-    : new Map<string, string>();
-  const toolInputMap = Array.isArray(content)
-    ? buildToolInputMap(content)
-    : new Map<string, Record<string, unknown>>();
-  const toolTimestampMap = Array.isArray(content)
-    ? buildToolTimestampMap(content)
-    : new Map<string, string>();
-  const pendingUserInputRequestByItemId = new Map<
-    string,
-    CodexUserInputRequest
-  >();
-  for (const request of pendingUserInputRequests) {
-    if (request.itemId) {
-      pendingUserInputRequestByItemId.set(request.itemId, request);
+  // Text-only messages need none of the tool lookup tables.
+  const tools =
+    Array.isArray(content) && content.some((block) => block.type === "tool_use")
+      ? content
+      : undefined;
+  const toolMap = tools && buildToolMap(tools);
+  const toolInputMap = tools && buildToolInputMap(tools);
+  const toolTimestampMap = tools && buildToolTimestampMap(tools);
+  let pendingUserInputRequestByItemId:
+    | Map<string, CodexUserInputRequest>
+    | undefined;
+  if (pendingUserInputRequests?.length) {
+    pendingUserInputRequestByItemId = new Map();
+    for (const request of pendingUserInputRequests) {
+      if (request.itemId)
+        pendingUserInputRequestByItemId.set(request.itemId, request);
     }
   }
-  const pendingApprovalRequestByItemId = new Map<
-    string,
-    CodexApprovalRequest
-  >();
-  for (const request of pendingApprovalRequests) {
-    if (request.kind === "humanCommand") continue;
-    if (request.itemId) {
-      pendingApprovalRequestByItemId.set(request.itemId, request);
+  let pendingApprovalRequestByItemId:
+    | Map<string, CodexApprovalRequest>
+    | undefined;
+  if (pendingApprovalRequests?.length) {
+    pendingApprovalRequestByItemId = new Map();
+    for (const request of pendingApprovalRequests) {
+      if (request.kind !== "humanCommand" && request.itemId)
+        pendingApprovalRequestByItemId.set(request.itemId, request);
     }
   }
-  const submittingRequestIdSet = new Set(submittingUserInputRequestIds);
-  const submittingApprovalRequestIdSet = new Set(submittingApprovalRequestIds);
+  const submittingRequestIdSet = submittingUserInputRequestIds?.length
+    ? new Set(submittingUserInputRequestIds)
+    : undefined;
+  const submittingApprovalRequestIdSet = submittingApprovalRequestIds?.length
+    ? new Set(submittingApprovalRequestIds)
+    : undefined;
 
   if (!hasPrimary && hasAuxiliary) {
     return (
@@ -3058,7 +3063,7 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
                 </>
               ) : (
                 <>
-                  {(isUser || message.type === "assistant") && (
+                  {messageSlotProps && messageActionEntries.length > 0 && (
                     <DeckSlot
                       name="message.actions"
                       props={messageSlotProps}
@@ -3124,7 +3129,7 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
           </div>
         )}
 
-        {(isUser || message.type === "assistant") && (
+        {messageSlotProps && messageFooterEntries.length > 0 && (
           <DeckSlot name="message.footer" props={messageSlotProps} />
         )}
 

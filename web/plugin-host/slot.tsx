@@ -31,18 +31,20 @@ export function DeckSlot({
   fallback = null,
   className,
 }: DeckSlotProps) {
-  const inheritedContext = useDeckContext();
+  const entries = useSlotEntries(name);
+  const inheritedContext = useDeckContext(
+    entries.length && contextOverride === undefined ? undefined : null,
+  );
   const context =
     contextOverride === undefined ? inheritedContext : contextOverride;
-  const entries = useSlotEntries(name);
-  const clients = usePluginClients();
+  const clients = usePluginClients(entries.length ? undefined : null);
   const served = useMemo(
     () => filterEntriesForHomeKind(entries, clients, context?.homeKind),
     [entries, clients, context?.homeKind],
   );
   const pieceProps = useMemo(
-    () => (context ? { ...props, context, slot: name } : null),
-    [props, context, name],
+    () => (context && served.length ? { ...props, context, slot: name } : null),
+    [props, context, name, served.length],
   );
   if (!context || !pieceProps || served.length === 0) return <>{fallback}</>;
   return (

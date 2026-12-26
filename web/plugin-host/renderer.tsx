@@ -52,8 +52,8 @@ export function DeckRenderer<K extends DeckRendererKind>({
   renderDefault,
 }: DeckRendererProps<K>) {
   const entries = useRendererEntries(kind);
-  const clients = usePluginClients();
-  const context = useDeckContext();
+  const clients = usePluginClients(entries.length ? undefined : null);
+  const context = useDeckContext(entries.length ? undefined : null);
   const matched = useMemo(() => {
     if (entries.length === 0) return [];
     const served = filterEntriesForHomeKind(

@@ -1,9 +1,137 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
 
 test.use({ channel: process.env.PLAYWRIGHT_CHANNEL });
+
+test("selecting another file cancels a pending preview", async ({
+  page,
+  app,
+}) => {
+  await app.appendSessionMessage(
+    "alpha",
+    "assistant",
+    "[Slow preview](slow.ts) and [Ready preview](src/main.ts)",
+  );
+  await page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => {
+      if (!String(input).includes("/file-content?path=slow.ts"))
+        return fetch(input, init);
+      document.body.dataset.preview = "loading";
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          document.body.dataset.preview = "cancelled";
+          reject(new DOMException("Cancelled", "AbortError"));
+        });
+      });
+    };
+  });
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await page.getByRole("link", { name: "Slow preview" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-preview", "loading");
+  await page.getByRole("link", { name: "Ready preview" }).click();
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-preview",
+    "cancelled",
+  );
+  await expect(page.locator(".pane-right pre")).toContainText(
+    "review launch notes",
+  );
+});
+
+test("Git loads the selected patch without fetching a second full workspace diff", async ({
+  page,
+  app,
+}) => {
+  const cwd = app.projects.alpha;
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["add", "src/main.ts"], { cwd });
+  const diffs: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/diff"))
+      diffs.push(url.searchParams.get("mode") ?? "");
+  });
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await page.getByRole("button", { name: "Expand right pane" }).click();
+  const pane = page.locator(".pane-right");
+  await pane.locator('[data-right-pane-guide-entry="git"]').click();
+  await pane
+    .locator('[data-row="src/main.ts"] .right-pane-git__row-main')
+    .click();
+  await expect(pane.locator(".right-pane-git__pane-body")).toContainText(
+    "review launch notes",
+  );
+  await pane.getByRole("tab", { name: "Content", exact: true }).click();
+  await expect(pane.locator("pre")).toContainText("review launch notes");
+  await pane.getByRole("tab", { name: "Diff", exact: true }).click();
+  await expect(pane.locator(".right-pane-git__diff-rows")).toContainText(
+    "review launch notes",
+  );
+  await pane.getByRole("tab", { name: "Session", exact: true }).click();
+  await expect.poll(() => diffs).toContain("last-turn");
+  expect(diffs).not.toContain("working-tree");
+});
+
+test("commit details skip the patch until Diff is selected and a long patch highlights on scroll", async ({
+  page,
+  app,
+}) => {
+  const cwd = app.projects.alpha;
+  const lines = Array.from(
+    { length: 300 },
+    (_, index) => "export const n" + index + " = 42;",
+  );
+  await writeFile(join(cwd, "src/main.ts"), lines.join("\n") + "\n");
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["add", "src/main.ts"], { cwd });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--no-gpg-sign",
+      "-qm",
+      "Add example",
+    ],
+    { cwd },
+  );
+  let patches = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/git/commit")) patches++;
+  });
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await page.getByRole("button", { name: "Expand right pane" }).click();
+  const pane = page.locator(".pane-right");
+  await pane.locator('[data-right-pane-guide-entry="git"]').click();
+  await pane.locator(".right-pane-git__graph-row").click();
+  await expect(
+    pane.getByRole("region", { name: "Commit details" }),
+  ).toContainText("Add example");
+  expect(patches).toBe(0);
+  await pane.getByRole("tab", { name: "Diff", exact: true }).click();
+  const rows = pane.locator(".right-pane-git__diff-text.patch-syntax");
+  await expect(rows).toHaveCount(lines.length);
+  expect(patches).toBe(1);
+  expect(await rows.allTextContents()).toEqual(lines);
+  const last = rows.last();
+  await expect(last.locator(".hljs-keyword")).toHaveCount(0);
+  await last.scrollIntoViewIfNeeded();
+  await expect(last.locator(".hljs-keyword").first()).toHaveText("export");
+  expect(await rows.allTextContents()).toEqual(lines);
+});
 
 test("conversation file links open the preview with the file tree closed", async ({
   page,
@@ -35,11 +163,67 @@ test("conversation file links open the preview with the file tree closed", async
   ).toBeVisible();
   await expect(tree).toBeHidden();
 
+  const keyword = pane.locator(".patch-syntax .hljs-keyword").first();
+  await expect(keyword).toHaveText("export");
+  const token = await keyword.evaluateHandle((node) => node);
+  await app.appendSessionMessage("alpha", "assistant", "New checklist reply");
+  await expect(page.getByText("New checklist reply")).toBeVisible();
   await toggle.click();
   await expect(tree).toBeVisible();
+  // A live reply or a tree toggle should leave the highlighted source intact.
+  expect(await token.evaluate((node) => node.isConnected)).toBe(true);
+  await token.dispose();
 
   await link.click();
   await expect(tree).toBeHidden();
+});
+
+test("large source previews keep every line searchable and highlight lines as they come into view", async ({
+  page,
+  app,
+}) => {
+  const lines = Array.from(
+    { length: 400 },
+    (_, i) => "export const row" + (i + 1) + ' = "<b>text</b>";',
+  );
+  await writeFile(
+    join(app.projects.alpha, "src", "rows.ts"),
+    lines.join("\r\n"),
+  );
+  await app.appendSessionMessage(
+    "alpha",
+    "assistant",
+    "[Jump to row 210](src/rows.ts#L210)",
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await page.getByRole("link", { name: "Jump to row 210" }).click();
+  const rows = page.locator(".pane-right pre .patch-syntax");
+  const target = rows.nth(209);
+  await expect(target).toBeInViewport();
+  await expect(target.locator(".hljs-keyword").first()).toHaveText("export");
+  expect(await rows.allTextContents()).toEqual(lines);
+  const last = rows.last();
+  await expect(last.locator(".hljs-keyword")).toHaveCount(0);
+  await last.evaluate((node) => {
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(node.firstChild!);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await last.scrollIntoViewIfNeeded();
+  await expect(rows.nth(361).locator(".hljs-keyword").first()).toHaveText(
+    "export",
+  );
+  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
+    lines.at(-1),
+  );
+  await page.evaluate(() => document.getSelection()?.removeAllRanges());
+  await expect(last.locator(".hljs-keyword").first()).toHaveText("export");
+  expect(await rows.allTextContents()).toEqual(lines);
+  await expect(rows.locator("b")).toHaveCount(0);
 });
 
 for (const theme of ["light", "dark"] as const) {

@@ -1837,12 +1837,14 @@ export async function editConversationMessage(
 export async function getSessionDiff(
   sessionId: string,
   mode: Exclude<SessionDiffMode, "file-tree">,
+  signal?: AbortSignal,
 ): Promise<SessionDiffResponse> {
   const params = new URLSearchParams({
     mode,
   });
   return requestJson<SessionDiffResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/diff?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -1939,9 +1941,11 @@ export async function getGitGraph(
 export async function getGitCommitPatch(
   scope: GitProjectScope,
   hash: string,
+  signal?: AbortSignal,
 ): Promise<SessionGitPatchResponse> {
   return requestJson<SessionGitPatchResponse>(
     `${gitRouteBase(scope)}/commit?${new URLSearchParams({ hash }).toString()}`,
+    { signal },
   );
 }
 
@@ -1949,10 +1953,12 @@ export async function getGitFilePatch(
   scope: GitProjectScope,
   path: string,
   staged: boolean,
+  signal?: AbortSignal,
 ): Promise<SessionGitPatchResponse> {
   const params = new URLSearchParams({ path, staged: staged ? "1" : "0" });
   return requestJson<SessionGitPatchResponse>(
     `${gitRouteBase(scope)}/file-diff?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -2248,6 +2254,7 @@ export async function getSessionFileTreeNodes(
   dir: string = "",
   cursor: number = 0,
   limit: number = 500,
+  signal?: AbortSignal,
 ): Promise<SessionFileTreeNodesResponse> {
   const params = new URLSearchParams({
     dir,
@@ -2256,6 +2263,7 @@ export async function getSessionFileTreeNodes(
   });
   return requestJson<SessionFileTreeNodesResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/file-tree/nodes?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -2264,6 +2272,7 @@ export async function getWorkflowProjectFileTreeNodes(
   dir: string = "",
   cursor: number = 0,
   limit: number = 500,
+  signal?: AbortSignal,
 ): Promise<SessionFileTreeNodesResponse> {
   const params = new URLSearchParams({
     dir,
@@ -2272,6 +2281,7 @@ export async function getWorkflowProjectFileTreeNodes(
   });
   return requestJson<SessionFileTreeNodesResponse>(
     `/api/workflow-project/${encodeURIComponent(workflowKey)}/file-tree/nodes?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -2308,10 +2318,12 @@ export async function getSessionFileContent(
   sessionId: string,
   path: string,
   page: number = 1,
+  signal?: AbortSignal,
 ): Promise<SessionFileContentResponse> {
   const params = new URLSearchParams({ path, page: String(page) });
   return requestJson<SessionFileContentResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/file-content?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -2367,12 +2379,14 @@ export async function getGeneratedImage(
   sessionId: string,
   itemId: string,
   homeId?: string,
+  signal?: AbortSignal,
 ): Promise<{ dataUrl: string }> {
   return requestJson(
     pinCodexHomeToApiUrl(
       `/api/sessions/${encodeURIComponent(sessionId)}/generated-image/${encodeURIComponent(itemId)}`,
       homeId,
     ),
+    { signal },
   );
 }
 
@@ -2380,10 +2394,12 @@ export async function getWorkflowProjectFileContent(
   workflowKey: string,
   path: string,
   page: number = 1,
+  signal?: AbortSignal,
 ): Promise<SessionFileContentResponse> {
   const params = new URLSearchParams({ path, page: String(page) });
   return requestJson<SessionFileContentResponse>(
     `/api/workflow-project/${encodeURIComponent(workflowKey)}/file-content?${params.toString()}`,
+    { signal },
   );
 }
 

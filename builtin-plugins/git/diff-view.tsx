@@ -6,6 +6,7 @@ import {
   detectPatchLanguageFromPath,
   highlightPatchCode,
 } from "../../web/components/patch-text-renderer";
+import { CodeLineGroups } from "../../web/components/code-line-groups";
 import { FileTypeIcon } from "../../web/components/deepseek/FileTypeIcon";
 import { parseUnifiedDiff, type DiffFile } from "./diff-parse";
 import { PlusMinus } from "./git-ui";
@@ -25,50 +26,58 @@ const DiffRows = memo(function DiffRows({
   const language = detectPatchLanguageFromPath(file.path).highlight;
   return (
     <div className="right-pane-git__diff-rows">
-      {file.rows.map((row, index) =>
-        row.kind === "hunk" ? (
-          <div
-            key={index}
-            className="right-pane-git__diff-row"
-            data-kind="hunk"
-          >
-            <span className="right-pane-git__diff-hunk">{row.text}</span>
-          </div>
-        ) : row.kind === "meta" ? (
-          <div
-            key={index}
-            className="right-pane-git__diff-row"
-            data-kind="meta"
-          >
-            <span className="right-pane-git__line-no" />
-            <span className="right-pane-git__sign" />
-            <span className="right-pane-git__diff-text">{row.text}</span>
-          </div>
-        ) : (
-          <div
-            key={index}
-            className="right-pane-git__diff-row"
-            data-kind={row.kind}
-          >
-            <span className="right-pane-git__line-no">
-              {hideLineNumbers
-                ? null
-                : row.kind === "del"
-                  ? row.oldLine
-                  : row.newLine}
-            </span>
-            <span className="right-pane-git__sign">
-              {row.kind === "add" ? "+" : row.kind === "del" ? "−" : " "}
-            </span>
-            <span
-              className="right-pane-git__diff-text patch-syntax"
-              dangerouslySetInnerHTML={{
-                __html: highlightPatchCode(row.text, language),
-              }}
-            />
-          </div>
-        ),
-      )}
+      <CodeLineGroups lines={file.rows} language={language}>
+        {(row, index, highlight) =>
+          row.kind === "hunk" ? (
+            <div
+              key={index}
+              className="right-pane-git__diff-row"
+              data-kind="hunk"
+            >
+              <span className="right-pane-git__diff-hunk">{row.text}</span>
+            </div>
+          ) : row.kind === "meta" ? (
+            <div
+              key={index}
+              className="right-pane-git__diff-row"
+              data-kind="meta"
+            >
+              <span className="right-pane-git__line-no" />
+              <span className="right-pane-git__sign" />
+              <span className="right-pane-git__diff-text">{row.text}</span>
+            </div>
+          ) : (
+            <div
+              key={index}
+              className="right-pane-git__diff-row"
+              data-kind={row.kind}
+            >
+              <span className="right-pane-git__line-no">
+                {hideLineNumbers
+                  ? null
+                  : row.kind === "del"
+                    ? row.oldLine
+                    : row.newLine}
+              </span>
+              <span className="right-pane-git__sign">
+                {row.kind === "add" ? "+" : row.kind === "del" ? "−" : " "}
+              </span>
+              {highlight ? (
+                <span
+                  className="right-pane-git__diff-text patch-syntax"
+                  dangerouslySetInnerHTML={{
+                    __html: highlightPatchCode(row.text, language),
+                  }}
+                />
+              ) : (
+                <span className="right-pane-git__diff-text patch-syntax">
+                  {row.text || "\u00a0"}
+                </span>
+              )}
+            </div>
+          )
+        }
+      </CodeLineGroups>
     </div>
   );
 });
@@ -163,6 +172,24 @@ export default function DiffFiles({
   hideLineNumbers?: boolean;
 }) {
   const files = useMemo(() => parseUnifiedDiff(diff), [diff]);
+  return (
+    <ParsedDiffFiles
+      files={files}
+      truncated={truncated}
+      hideLineNumbers={hideLineNumbers}
+    />
+  );
+}
+
+export function ParsedDiffFiles({
+  files,
+  truncated,
+  hideLineNumbers,
+}: {
+  files: DiffFile[];
+  truncated?: boolean;
+  hideLineNumbers?: boolean;
+}) {
   const initial = useMemo(() => {
     let budget = 0;
     return files.map((file) => {

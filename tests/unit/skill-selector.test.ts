@@ -34,6 +34,22 @@ test("findActiveSkillSelectorToken ignores $ inside a non-whitespace token", () 
   assert.equal(spaced?.query, "bar");
 });
 
+test("a skill selector keeps an empty query before text and prefers a following skill", () => {
+  assert.deepEqual(findActiveSkillSelectorToken("$ text", 1), {
+    query: "",
+    start: 0,
+    end: 1,
+  });
+  const draft = "$old\u3000\t$new$skill";
+  for (const cursor of [4, 5, 10]) {
+    assert.deepEqual(findActiveSkillSelectorToken(draft, cursor), {
+      query: "new$skill",
+      start: draft.indexOf("$new"),
+      end: draft.length,
+    });
+  }
+});
+
 test("getSkillSelectorSuggestions returns ordered matches and honors limit", () => {
   const skills = [
     {

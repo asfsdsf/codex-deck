@@ -180,7 +180,6 @@ import type {
   CodexThreadSummary,
   ConversationMessage,
   Session,
-  SessionDiffResponse,
   SessionFileContentResponse,
   SessionFileTreeNodesResponse,
   SessionSkillsResponse,
@@ -359,8 +358,6 @@ import {
   searchSessionContent,
   getSessionFileTreeNodes,
   getWorkflowProjectFileTreeNodes,
-  getSessionDiff,
-  getWorkflowProjectDiff,
   getSessionTerminalRuns,
   getSessionTerminalRunOutput,
   getSessionSkills,
@@ -755,6 +752,9 @@ interface PendingTurn {
 
 const EMPTY_PENDING_USER_MESSAGES: PendingUserMessage[] = [];
 const EMPTY_SHARED_QUEUE_ITEMS: CodexQueuedMessage[] = [];
+// Empty name and role lookups are common. A fresh object would invalidate
+// the whole decorated session list and notify every plugin on each refresh.
+const EMPTY_SESSION_LOOKUP = Object.freeze({});
 
 interface SideThreadState {
   parentThreadId: string;
@@ -1295,12 +1295,12 @@ export default function CodexDeckApp() {
   >(null);
   const [selectedSessionWorkflowMatch, setSelectedSessionWorkflowMatch] =
     useState<WorkflowSessionLookupResponse | null>(null);
-  const [sessionWorkflowRolesById, setSessionWorkflowRolesById] = useState<
-    Record<string, WorkflowSessionRole | null>
-  >({});
-  const [sessionTerminalRolesById, setSessionTerminalRolesById] = useState<
-    Record<string, TerminalSessionRoleSummary | null>
-  >({});
+  const [sessionWorkflowRolesById, setSessionWorkflowRolesById] =
+    useState<Record<string, WorkflowSessionRole | null>>(EMPTY_SESSION_LOOKUP);
+  const [sessionTerminalRolesById, setSessionTerminalRolesById] =
+    useState<Record<string, TerminalSessionRoleSummary | null>>(
+      EMPTY_SESSION_LOOKUP,
+    );
   const [diffGuidesBySession, setDiffGuidesBySession] = useState<
     Record<string, DiffGuideSummary>
   >({});
@@ -1438,9 +1438,6 @@ export default function CodexDeckApp() {
   const [layoutVersion, setLayoutVersion] = useState(0);
   const [secondaryPaneMode, setSecondaryPaneMode] =
     useState<RightPaneMode | null>(null);
-  const [sessionDiff, setSessionDiff] = useState<SessionDiffResponse | null>(
-    null,
-  );
   const [sessionFileTreeNodes, setSessionFileTreeNodes] =
     useState<SessionFileTreeNodesResponse | null>(null);
   const [sessionFileTreeLoadingMore, setSessionFileTreeLoadingMore] =
@@ -1448,11 +1445,9 @@ export default function CodexDeckApp() {
   const [fileTreeRefreshVersion, setFileTreeRefreshVersion] = useState(0);
   const [sessionFileContent, setSessionFileContent] =
     useState<SessionFileContentResponse | null>(null);
-  const [selectedDiffFilePath, setSelectedDiffFilePath] = useState<
-    string | null
-  >(null);
-  const [loadingSessionDiff, setLoadingSessionDiff] = useState(false);
-  const [sessionDiffError, setSessionDiffError] = useState<string | null>(null);
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [loadingFileTree, setLoadingFileTree] = useState(false);
+  const [fileTreeError, setFileTreeError] = useState<string | null>(null);
   const [terminalRuns, setTerminalRuns] = useState<SessionTerminalRunSummary[]>(
     [],
   );
@@ -1565,9 +1560,8 @@ export default function CodexDeckApp() {
   const [interactionError, setInteractionError] = useState<string | null>(null);
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const [railCollapsedByDefault, setRailCollapsedByDefault] = useState(true);
-  const [threadNameOverrides, setThreadNameOverrides] = useState<
-    Record<string, string>
-  >({});
+  const [threadNameOverrides, setThreadNameOverrides] =
+    useState<Record<string, string>>(EMPTY_SESSION_LOOKUP);
   const sideThreadsById = useMemo<Record<string, SideThreadState>>(() => {
     const sideThreads: Record<string, SideThreadState> = {};
     for (const session of sessions) {
@@ -2033,7 +2027,7 @@ export default function CodexDeckApp() {
   const commandNoticeTimeoutRef = useRef<number | null>(null);
   const modelFetchRequestIdRef = useRef(0);
   const waitStateSyncTimeoutRef = useRef<number | null>(null);
-  const pageClientIdRef = useRef(createPageClientId());
+  const [pageClientId] = useState(createPageClientId);
   const confirmedComposerUserMessageCountBySessionRef = useRef<
     Record<string, number>
   >({});
@@ -2187,8 +2181,8 @@ export default function CodexDeckApp() {
     setWorkflowCreateImportedDraft(null);
     setWorkflowLatestSessionPreview({ sessionId: null, message: null });
     setWorkflowLatestSessionPreviewLoading(false);
-    setSessionWorkflowRolesById({});
-    setSessionTerminalRolesById({});
+    setSessionWorkflowRolesById(EMPTY_SESSION_LOOKUP);
+    setSessionTerminalRolesById(EMPTY_SESSION_LOOKUP);
     setDiffGuidesBySession({});
     setDiffGuideViewerSessionId(null);
     setDiffSkillInstallProject(null);
@@ -2198,13 +2192,12 @@ export default function CodexDeckApp() {
     setTerminalEmbeddedMessages(EMPTY_TERMINAL_EMBEDDED_MESSAGES_STATE);
     setTerminalEmbeddedMessagesLoading(false);
     terminalEmbeddedRawMessagesRef.current = [];
-    setSessionDiff(null);
     setSessionFileTreeNodes(null);
     setSessionFileTreeLoadingMore(false);
     setSessionFileContent(null);
-    setSelectedDiffFilePath(null);
-    setLoadingSessionDiff(false);
-    setSessionDiffError(null);
+    setSelectedFilePath(null);
+    setLoadingFileTree(false);
+    setFileTreeError(null);
     setLoadingSessionFileContent(false);
     setSessionFileContentError(null);
     setSelectedFileContentPage(1);
@@ -2260,7 +2253,7 @@ export default function CodexDeckApp() {
     setConnectionFailureNotice(null);
     connectionFailureNoticeRef.current = null;
     setCommandNotice(null);
-    setThreadNameOverrides({});
+    setThreadNameOverrides(EMPTY_SESSION_LOOKUP);
     setFixingDangling(false);
     setShowFixDanglingConfirm(false);
     setFixDanglingTargetSessionId(null);
@@ -3669,6 +3662,9 @@ export default function CodexDeckApp() {
       : (selectedWorkflowSummary?.updatedAt ??
         workflowDetail?.summary.updatedAt ??
         null);
+  const filesVisible =
+    !diffPaneCollapsed &&
+    (selectedPaneMode === "files" || secondaryPaneMode === "files");
   const rightPaneDataKey =
     rightPaneTarget === null
       ? null
@@ -3676,7 +3672,7 @@ export default function CodexDeckApp() {
           rightPaneTarget.kind === "session"
             ? rightPaneTarget.sessionId
             : rightPaneTarget.workflowKey
-        }:${selectedPaneMode}`;
+        }`;
   const {
     sessionHooks,
     loadingSessionHooks,
@@ -3706,18 +3702,13 @@ export default function CodexDeckApp() {
       // keeps what it shows; clearing it would leave the file unloaded.
       if (mode === selectedPaneModeRef.current) return;
       setSelectedPaneMode(mode);
-      setSelectedDiffFilePath(null);
+      setSelectedFilePath(null);
       setSelectedFileTargetLine(null);
       setSessionFileContent(null);
       setSessionFileContentError(null);
       setSelectedFileContentPage(1);
 
       if (mode === "tasks" || mode === "process") {
-        setSessionDiff(null);
-        setSessionFileTreeNodes(null);
-        setSessionFileTreeLoadingMore(false);
-        setSessionDiffError(null);
-        setLoadingSessionDiff(false);
         setLoadingSessionFileContent(false);
         if (secondaryPaneMode !== "skills") {
           setSessionSkills(null);
@@ -3727,11 +3718,6 @@ export default function CodexDeckApp() {
           setUpdatingSkillPath(null);
         }
       } else if (mode === "skills") {
-        setSessionDiff(null);
-        setSessionFileTreeNodes(null);
-        setSessionFileTreeLoadingMore(false);
-        setSessionDiffError(null);
-        setLoadingSessionDiff(false);
         setLoadingSessionFileContent(false);
 
         setTerminalRuns([]);
@@ -3767,59 +3753,19 @@ export default function CodexDeckApp() {
     [resetHooksPane, secondaryPaneMode],
   );
 
-  const handleSelectDiffFilePath = useCallback((path: string) => {
+  const handleSelectFilePath = useCallback((path: string) => {
     pendingFilePathLinkTargetRef.current = null;
-    setSelectedDiffFilePath(path);
+    setSelectedFilePath(path);
     setSelectedFileTargetLine(null);
     setSelectedFileContentPage(1);
   }, []);
 
-  const handleOpenFileTreeDirectory = useCallback(
-    async (dirPath: string) => {
-      if (!rightPaneTarget || sessionFileTreeLoadingMore) {
-        return;
-      }
-
-      setSessionFileTreeLoadingMore(true);
-      setSessionDiffError(null);
-      try {
-        const response =
-          rightPaneTarget.kind === "session"
-            ? await getSessionFileTreeNodes(
-                rightPaneTarget.sessionId,
-                dirPath,
-                0,
-                600,
-              )
-            : await getWorkflowProjectFileTreeNodes(
-                rightPaneTarget.workflowKey,
-                dirPath,
-                0,
-                600,
-              );
-        setSessionFileTreeNodes(response);
-        setSelectedDiffFilePath((current) => {
-          if (!current) {
-            return current;
-          }
-          const stillVisible = response.nodes.some(
-            (node) => !node.isDirectory && node.path === current,
-          );
-          return stillVisible ? current : null;
-        });
-      } catch (error) {
-        setSessionDiffError(
-          error instanceof Error ? error.message : String(error),
-        );
-      } finally {
-        setSessionFileTreeLoadingMore(false);
-      }
-    },
-    [rightPaneTarget, sessionFileTreeLoadingMore],
-  );
-
+  const fileTreeRequest = useRef<AbortController | null>(null);
   const handleLoadMoreFileTreeNodes = useCallback(async () => {
+    const signal = fileTreeRequest.current?.signal;
     if (
+      !signal ||
+      signal.aborted ||
       !rightPaneTarget ||
       !sessionFileTreeNodes ||
       sessionFileTreeNodes.nextCursor === null ||
@@ -3829,7 +3775,7 @@ export default function CodexDeckApp() {
     }
 
     setSessionFileTreeLoadingMore(true);
-    setSessionDiffError(null);
+    setFileTreeError(null);
     try {
       const response =
         rightPaneTarget.kind === "session"
@@ -3838,13 +3784,16 @@ export default function CodexDeckApp() {
               sessionFileTreeNodes.dir,
               sessionFileTreeNodes.nextCursor,
               600,
+              signal,
             )
           : await getWorkflowProjectFileTreeNodes(
               rightPaneTarget.workflowKey,
               sessionFileTreeNodes.dir,
               sessionFileTreeNodes.nextCursor,
               600,
+              signal,
             );
+      if (signal.aborted) return;
       setSessionFileTreeNodes((current) => {
         if (!current || current.dir !== response.dir) {
           return response;
@@ -3855,11 +3804,10 @@ export default function CodexDeckApp() {
         };
       });
     } catch (error) {
-      setSessionDiffError(
-        error instanceof Error ? error.message : String(error),
-      );
+      if (signal.aborted) return;
+      setFileTreeError(error instanceof Error ? error.message : String(error));
     } finally {
-      setSessionFileTreeLoadingMore(false);
+      if (!signal.aborted) setSessionFileTreeLoadingMore(false);
     }
   }, [rightPaneTarget, sessionFileTreeNodes, sessionFileTreeLoadingMore]);
 
@@ -3881,14 +3829,13 @@ export default function CodexDeckApp() {
   useEffect(() => {
     if (!rightPaneTarget) {
       previousRightPaneDataKeyRef.current = null;
-      setSessionDiff(null);
       setSessionFileTreeNodes(null);
       setSessionFileTreeLoadingMore(false);
       setSessionFileContent(null);
-      setSelectedDiffFilePath(null);
-      setSessionDiffError(null);
+      setSelectedFilePath(null);
+      setFileTreeError(null);
       setSessionFileContentError(null);
-      setLoadingSessionDiff(false);
+      setLoadingFileTree(false);
       setLoadingSessionFileContent(false);
       setSelectedFileContentPage(1);
       setSelectedFileTargetLine(null);
@@ -3909,100 +3856,65 @@ export default function CodexDeckApp() {
       return;
     }
 
-    if (selectedPaneMode !== "files" && selectedPaneMode !== "git") {
+    // Git loads its own status and the selected file or commit. Fetching a
+    // second, complete working-tree patch here kept an unused copy in memory.
+    if (!filesVisible) {
       previousRightPaneDataKeyRef.current = null;
-      return;
-    }
-
-    if (diffPaneCollapsed) {
-      previousRightPaneDataKeyRef.current = null;
+      setSessionFileTreeNodes(null);
+      setSessionFileTreeLoadingMore(false);
+      setLoadingFileTree(false);
+      setFileTreeError(null);
       return;
     }
 
     const isHardRightPaneReload =
       previousRightPaneDataKeyRef.current !== rightPaneDataKey;
     previousRightPaneDataKeyRef.current = rightPaneDataKey;
-    let cancelled = false;
-    setLoadingSessionDiff(true);
-    setSessionDiffError(null);
+    const controller = new AbortController();
+    fileTreeRequest.current = controller;
+    const { signal } = controller;
+    setSessionFileTreeLoadingMore(false);
+    setLoadingFileTree(true);
+    setFileTreeError(null);
     if (isHardRightPaneReload) {
       setSessionFileContent(null);
       setSessionFileContentError(null);
       setSelectedFileContentPage(1);
     }
-    if (isHardRightPaneReload && selectedPaneMode !== "files") {
-      setSelectedFileTargetLine(null);
-    }
 
-    const loadPromise =
-      selectedPaneMode === "files"
-        ? (rightPaneTarget.kind === "session"
-            ? getSessionFileTreeNodes(rightPaneTarget.sessionId, "", 0, 600)
-            : getWorkflowProjectFileTreeNodes(
-                rightPaneTarget.workflowKey,
-                "",
-                0,
-                600,
-              )
-          ).then((response) => {
-            if (cancelled) {
-              return;
-            }
-            setSessionDiff(null);
-            setSessionFileTreeNodes(response);
-            // A root listing omits files in expanded subfolders; retain the open document.
-          })
-        : (rightPaneTarget.kind === "session"
-            ? getSessionDiff(rightPaneTarget.sessionId, "working-tree")
-            : getWorkflowProjectDiff(
-                rightPaneTarget.workflowKey,
-                "working-tree",
-              )
-          ).then((response) => {
-            if (cancelled) {
-              return;
-            }
-            setSessionFileTreeNodes(null);
-            setSessionDiff(response);
-            setSelectedDiffFilePath((current) => {
-              if (
-                current &&
-                response.files.some((file) => file.path === current)
-              ) {
-                return current;
-              }
-              return response.files[0]?.path ?? null;
-            });
-          });
-
-    loadPromise
+    (rightPaneTarget.kind === "session"
+      ? getSessionFileTreeNodes(rightPaneTarget.sessionId, "", 0, 600, signal)
+      : getWorkflowProjectFileTreeNodes(
+          rightPaneTarget.workflowKey,
+          "",
+          0,
+          600,
+          signal,
+        )
+    )
+      .then((response) => {
+        // A root listing omits files in expanded subfolders. Retain the open document.
+        if (!signal.aborted) setSessionFileTreeNodes(response);
+      })
       .catch((error) => {
-        if (cancelled) {
-          return;
-        }
-
-        if (isHardRightPaneReload) {
-          setSessionDiff(null);
-          setSessionFileTreeNodes(null);
-          setSelectedDiffFilePath(null);
-          setSessionDiffError(
-            error instanceof Error ? error.message : String(error),
-          );
-        }
+        if (signal.aborted || !isHardRightPaneReload) return;
+        setSessionFileTreeNodes(null);
+        setSelectedFilePath(null);
+        setFileTreeError(
+          error instanceof Error ? error.message : String(error),
+        );
       })
       .finally(() => {
-        if (!cancelled) {
-          setLoadingSessionDiff(false);
-        }
+        if (!signal.aborted) setLoadingFileTree(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
+      fileTreeRequest.current = null;
     };
   }, [
     rightPaneTarget,
-    selectedPaneMode,
-    diffPaneCollapsed,
+    filesVisible,
     rightPaneRefreshToken,
     rightPaneDataKey,
     fileTreeRefreshVersion,
@@ -4013,7 +3925,7 @@ export default function CodexDeckApp() {
       !rightPaneTarget ||
       diffPaneCollapsed ||
       selectedPaneMode !== "files" ||
-      !selectedDiffFilePath
+      !selectedFilePath
     ) {
       setSessionFileContent(null);
       setSessionFileContentError(null);
@@ -4022,25 +3934,28 @@ export default function CodexDeckApp() {
     }
 
     const shouldPreserveExistingFileContent =
-      sessionFileContent?.path === selectedDiffFilePath;
-    let cancelled = false;
+      sessionFileContent?.path === selectedFilePath;
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoadingSessionFileContent(true);
     setSessionFileContentError(null);
 
     (rightPaneTarget.kind === "session"
       ? getSessionFileContent(
           rightPaneTarget.sessionId,
-          selectedDiffFilePath,
+          selectedFilePath,
           selectedFileContentPage,
+          signal,
         )
       : getWorkflowProjectFileContent(
           rightPaneTarget.workflowKey,
-          selectedDiffFilePath,
+          selectedFilePath,
           selectedFileContentPage,
+          signal,
         )
     )
       .then((response) => {
-        if (cancelled) {
+        if (signal.aborted) {
           return;
         }
         setSessionFileContent(response);
@@ -4075,10 +3990,10 @@ export default function CodexDeckApp() {
         }
       })
       .catch((error) => {
-        if (cancelled) {
+        if (signal.aborted) {
           return;
         }
-        if (pendingFilePathLinkTargetRef.current === selectedDiffFilePath) {
+        if (pendingFilePathLinkTargetRef.current === selectedFilePath) {
           pendingFilePathLinkTargetRef.current = null;
         }
         if (!shouldPreserveExistingFileContent) {
@@ -4089,18 +4004,16 @@ export default function CodexDeckApp() {
         }
       })
       .finally(() => {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setLoadingSessionFileContent(false);
         }
       });
 
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [
     rightPaneTarget,
     selectedPaneMode,
-    selectedDiffFilePath,
+    selectedFilePath,
     selectedFileContentPage,
     selectedFileTargetLine,
     diffPaneCollapsed,
@@ -5150,6 +5063,7 @@ export default function CodexDeckApp() {
         }
 
         setThreadSummaryById((current) => {
+          if (payload.threads.length === 0) return current;
           const next = new Map(current);
           for (const thread of payload.threads) {
             next.set(thread.threadId, thread);
@@ -5167,6 +5081,8 @@ export default function CodexDeckApp() {
         }
 
         setThreadNameOverrides((current) => {
+          if (namesById.size === 0 && current === EMPTY_SESSION_LOOKUP)
+            return current;
           const next: Record<string, string> = {};
           for (const id of sessionIdsRef.current.sessionIds) {
             const name = namesById.get(id) ?? current[id];
@@ -5174,7 +5090,7 @@ export default function CodexDeckApp() {
               next[id] = name;
             }
           }
-          return next;
+          return Object.keys(next).length ? next : EMPTY_SESSION_LOOKUP;
         });
       })
       .catch(() => {
@@ -5189,7 +5105,7 @@ export default function CodexDeckApp() {
 
   useEffect(() => {
     if (sessionIds.length === 0) {
-      setThreadNameOverrides({});
+      setThreadNameOverrides(EMPTY_SESSION_LOOKUP);
       return;
     }
     fetchThreadSummaries();
@@ -5197,7 +5113,7 @@ export default function CodexDeckApp() {
 
   useEffect(() => {
     if (sessionIdsKey.length === 0 || workflows.length === 0) {
-      setSessionWorkflowRolesById({});
+      setSessionWorkflowRolesById(EMPTY_SESSION_LOOKUP);
       return;
     }
 
@@ -5217,13 +5133,13 @@ export default function CodexDeckApp() {
         for (const { sessionId, role } of roles) {
           next[sessionId] = role;
         }
-        setSessionWorkflowRolesById(next);
+        setSessionWorkflowRolesById(roles.length ? next : EMPTY_SESSION_LOOKUP);
       })
       .catch(() => {
         if (cancelled) {
           return;
         }
-        setSessionWorkflowRolesById({});
+        setSessionWorkflowRolesById(EMPTY_SESSION_LOOKUP);
       });
 
     return () => {
@@ -5240,7 +5156,7 @@ export default function CodexDeckApp() {
 
   useEffect(() => {
     if (sessionIdsKey.length === 0) {
-      setSessionTerminalRolesById({});
+      setSessionTerminalRolesById(EMPTY_SESSION_LOOKUP);
       return;
     }
 
@@ -5259,13 +5175,13 @@ export default function CodexDeckApp() {
         for (const role of roles) {
           next[role.sessionId] = role;
         }
-        setSessionTerminalRolesById(next);
+        setSessionTerminalRolesById(roles.length ? next : EMPTY_SESSION_LOOKUP);
       })
       .catch(() => {
         if (cancelled) {
           return;
         }
-        setSessionTerminalRolesById({});
+        setSessionTerminalRolesById(EMPTY_SESSION_LOOKUP);
       });
 
     return () => {
@@ -8804,7 +8720,7 @@ export default function CodexDeckApp() {
 
   // Mirror Codex CLI: an async answer is delivered right away, steering the
   // running turn when there is one, rather than waiting in the message queue.
-  const handleAnswerAsyncQuestion = useCallback(
+  const handleAnswerAsyncQuestion = useEventCallback(
     (sessionId: string, text: string) =>
       sendMessageText(
         { text, images: [] },
@@ -8814,7 +8730,6 @@ export default function CodexDeckApp() {
           steerActiveTurn: true,
         },
       ),
-    [sendMessageText],
   );
 
   const upsertSessionFromThreadSummary = useCallback(
@@ -10691,7 +10606,7 @@ export default function CodexDeckApp() {
     [upsertSessionFromThreadSummary],
   );
 
-  const handlePlanProposalAction = useCallback(
+  const handlePlanProposalAction = useEventCallback(
     async (sessionId: string, action: PlanProposalAction, markdown: string) => {
       if (sessionId !== activeComposerSessionId) {
         return false;
@@ -10757,17 +10672,6 @@ export default function CodexDeckApp() {
         },
       );
     },
-    [
-      activeComposerSessionId,
-      hasPlanMode,
-      sidePanesCoverPage,
-      syncSessionWaitState,
-      trackWebManagedSessionTurn,
-      upsertSessionFromThreadSummary,
-      sendMessageText,
-      setSessionMode,
-      showCommandNoticeForDuration,
-    ],
   );
 
   const handleFilePathLinkClick = useEventCallback((href: string): boolean => {
@@ -10807,10 +10711,10 @@ export default function CodexDeckApp() {
     setFileLinkOpenVersion((current) => current + 1);
     openRightPane();
     setSelectedPaneMode("files");
-    setSelectedDiffFilePath(target.path);
+    setSelectedFilePath(target.path);
     setSelectedFileTargetLine(target.line);
     setSelectedFileContentPage(1);
-    setSessionDiffError(null);
+    setFileTreeError(null);
     setSessionFileContentError(null);
     return true;
   });
@@ -10988,7 +10892,7 @@ export default function CodexDeckApp() {
     turnId: string;
     promptPreview: string;
   } | null>(null);
-  const handleTurnAction = useCallback(
+  const handleTurnAction = useEventCallback(
     (
       sessionId: string,
       message: ConversationMessage,
@@ -11037,11 +10941,6 @@ export default function CodexDeckApp() {
         }
       })();
     },
-    [
-      showCommandNoticeForDuration,
-      sideThreadsById,
-      upsertSessionFromThreadSummary,
-    ],
   );
   const selectedSessionConnectionFailureNotice =
     selectedSession && connectionFailureNotice?.sessionId === selectedSession
@@ -11786,11 +11685,9 @@ export default function CodexDeckApp() {
     setInteractionError(null);
 
     try {
-      const response = await deleteSessionRequest(
-        sessionId,
-        pageClientIdRef.current,
-        { deleteDiffGuide },
-      );
+      const response = await deleteSessionRequest(sessionId, pageClientId, {
+        deleteDiffGuide,
+      });
       if (codexHomeGenerationRef.current !== generation) return;
       removeSessionFromLocalState(response.sessionId);
       if (deleteDiffGuide) {
@@ -14062,16 +13959,15 @@ export default function CodexDeckApp() {
                 : chatThreadId
             }
             width={rightPaneWidth}
-            loading={loadingSessionDiff}
-            error={sessionDiffError}
-            diffData={sessionDiff}
+            loading={loadingFileTree}
+            error={fileTreeError}
             fileTreeNodesData={sessionFileTreeNodes}
             fileTreeLoadingMore={sessionFileTreeLoadingMore}
             fileContent={sessionFileContent}
             fileContentLoading={loadingSessionFileContent}
             fileContentError={sessionFileContentError}
             fileContentPage={selectedFileContentPage}
-            selectedFilePath={selectedDiffFilePath}
+            selectedFilePath={selectedFilePath}
             targetLineNumber={selectedFileTargetLine}
             terminalRuns={terminalRuns}
             terminalRunsLoading={loadingTerminalRuns}
@@ -14100,8 +13996,7 @@ export default function CodexDeckApp() {
             }
             onResizeStart={handleRightPaneResizeStart}
             onChangeMode={handleChangePaneMode}
-            onSelectFilePath={handleSelectDiffFilePath}
-            onOpenFileTreeDirectory={handleOpenFileTreeDirectory}
+            onSelectFilePath={handleSelectFilePath}
             onLoadMoreFileTreeNodes={handleLoadMoreFileTreeNodes}
             onRefreshFiles={handleRefreshFiles}
             onChangeFileContentPage={handleChangeFileContentPage}

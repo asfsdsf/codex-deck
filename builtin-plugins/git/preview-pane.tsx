@@ -19,7 +19,7 @@ import {
 import { SourceCodeRenderer } from "../../web/components/patch-text-renderer";
 import { RightPaneIcon } from "../../web/components/deepseek/right-pane-icons";
 import CommitDetails from "./commit-details";
-import DiffFiles from "./diff-view";
+import { ParsedDiffFiles } from "./diff-view";
 import { diffTotals, parseUnifiedDiff } from "./diff-parse";
 import type { SelectedCommit } from "./git-graph";
 import {
@@ -96,11 +96,13 @@ export default function PreviewPane(props: {
   const autoRefresh = target.kind === "worktree" ? props.refreshTick : 0;
 
   useEffect(() => {
-    if (target.kind === "session") {
+    // Commit details come from the graph. Only Diff needs the patch.
+    if (target.kind === "session" || activeTab !== "diff") {
       setPatch({ status: "idle" });
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setPatch((current) => ({
       status: "loading",
       previous:
@@ -112,20 +114,19 @@ export default function PreviewPane(props: {
     }));
     const request =
       target.kind === "commit"
-        ? getGitCommitPatch(scope, target.commit.entry.hashFull)
-        : getGitFilePatch(scope, target.path, target.staged);
+        ? getGitCommitPatch(scope, target.commit.entry.hashFull, signal)
+        : getGitFilePatch(scope, target.path, target.staged, signal);
     request
       .then((value) => {
-        if (!cancelled) setPatch({ status: "ready", value });
+        if (!signal.aborted) setPatch({ status: "ready", value });
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setPatch({ status: "error", error: errorText(reason) });
+        if (!signal.aborted)
+          setPatch({ status: "error", error: errorText(reason) });
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
     // The target object is rebuilt on each selection; its key is the identity.
-  }, [previewKey(target), scope, manualRefresh, autoRefresh]);
+  }, [activeTab, previewKey(target), scope, manualRefresh, autoRefresh]);
 
   const contentPath = target.kind === "commit" ? null : target.projectPath;
   useEffect(() => {
@@ -133,24 +134,28 @@ export default function PreviewPane(props: {
       setContent({ status: "idle" });
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setContent({ status: "loading" });
     const request = scope.threadId
-      ? getSessionFileContent(scope.threadId, contentPath, 1)
+      ? getSessionFileContent(scope.threadId, contentPath, 1, signal)
       : scope.workflowKey
-        ? getWorkflowProjectFileContent(scope.workflowKey, contentPath, 1)
+        ? getWorkflowProjectFileContent(
+            scope.workflowKey,
+            contentPath,
+            1,
+            signal,
+          )
         : Promise.reject(new Error("Select a project to read this file."));
     request
       .then((value) => {
-        if (!cancelled) setContent({ status: "ready", value });
+        if (!signal.aborted) setContent({ status: "ready", value });
       })
       .catch((reason: unknown) => {
-        if (!cancelled)
+        if (!signal.aborted)
           setContent({ status: "error", error: errorText(reason) });
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [activeTab, contentPath, scope, manualRefresh, autoRefresh]);
 
   const sessionDiff = target.kind === "session" ? target.diff : null;
@@ -165,10 +170,14 @@ export default function PreviewPane(props: {
             : undefined,
     [sessionDiff, patch],
   );
-  const stats = useMemo(
-    () => (shownPatch ? diffTotals(parseUnifiedDiff(shownPatch.diff)) : null),
-    [shownPatch],
+  const files = useMemo(
+    () =>
+      activeTab === "diff" && shownPatch
+        ? parseUnifiedDiff(shownPatch.diff)
+        : null,
+    [activeTab, shownPatch?.diff],
   );
+  const stats = useMemo(() => files && diffTotals(files), [files]);
 
   // Drag the top edge to resize; the height commits on release.
   const [dragHeight, setDragHeight] = useState<number | null>(null);
@@ -232,8 +241,8 @@ export default function PreviewPane(props: {
     body =
       patch.status === "error" ? (
         <Notice kind="error">Failed to load diff: {patch.error}</Notice>
-      ) : shownPatch ? (
-        <DiffFiles diff={shownPatch.diff} truncated={shownPatch.truncated} />
+      ) : shownPatch && files ? (
+        <ParsedDiffFiles files={files} truncated={shownPatch.truncated} />
       ) : (
         <Notice page kind="loading" role="status">
           Loading…

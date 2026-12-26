@@ -91,7 +91,6 @@ async function renderDiffPane(
     width: 420,
     loading: false,
     error: null,
-    diffData: null,
     fileTreeNodesData: {
       sessionId: "session-1",
       projectPath: "/repo",
@@ -150,7 +149,6 @@ async function renderDiffPane(
     onResizeStart: () => {},
     onChangeMode: () => {},
     onSelectFilePath: () => {},
-    onOpenFileTreeDirectory: () => {},
     onLoadMoreFileTreeNodes: () => {},
     onChangeFileContentPage: () => {},
     onRefreshFiles: () => {},

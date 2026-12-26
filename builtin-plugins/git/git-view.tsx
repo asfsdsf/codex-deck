@@ -68,25 +68,24 @@ function SessionLens(props: {
       );
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setError(null);
-    getSessionDiff(threadId, "last-turn")
+    getSessionDiff(threadId, "last-turn", signal)
       .then((result) => {
-        if (!cancelled) setDiff(result);
+        if (!signal.aborted) setDiff(result);
       })
       .catch((reason: unknown) => {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setDiff(null);
           setError(errorText(reason));
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [visible, threadId, sessionId, refreshTick]);
   const files = diff?.files ?? [];
   return (

@@ -226,6 +226,40 @@ for (const viewport of [
   });
 }
 
+test("opens a tall last page alone and keeps the reading position when mounting the previous page", async ({
+  page,
+  app,
+}) => {
+  await appendFile(
+    join(app.rootDir, "sessions", app.sessions.alpha + ".jsonl"),
+    Array.from({ length: 296 }, (_, index) =>
+      responseItemMessageLine("assistant", "Long conversation " + (index + 4)),
+    ).join("\n") + "\n",
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await expectNavigationAtBottom(page, 299);
+  await expect
+    .poll(() => pageWindow(page))
+    .toEqual({ cached: [3], visible: [3] });
+  const last = page.locator('[data-conversation-message="299"]');
+  const before = (await last.boundingBox())!.y;
+  await page.locator("[data-conversation-scroll]").hover();
+  await page.mouse.wheel(0, -160);
+  await expect
+    .poll(() => pageWindow(page))
+    .toEqual({ cached: [2, 3], visible: [3] });
+  await expect
+    .poll(async () => (await last.boundingBox())!.y - before)
+    .toBeCloseTo(160, 0);
+  await expectPositionMatchesViewport(page);
+  await centerPageBoundary(page, 3);
+  await expect
+    .poll(() => pageWindow(page))
+    .toEqual({ cached: [1, 2, 3], visible: [2, 3] });
+});
+
 test("follows new messages and asynchronous block growth only while at the bottom", async ({
   page,
   app,
@@ -251,6 +285,9 @@ test("follows new messages and asynchronous block growth only while at the botto
       }, padding);
     await expectNavigationAtBottom(page, 200);
   }
+  const previous = await page
+    .locator('[data-conversation-message="200"]')
+    .evaluateHandle((node) => node);
   await app.appendSessionMessage(
     "alpha",
     "assistant",
@@ -258,6 +295,8 @@ test("follows new messages and asynchronous block growth only while at the botto
   );
   await expect(page.locator("[data-total-messages]")).toHaveText("201");
   await expectNavigationAtBottom(page, 201);
+  expect(await previous.evaluate((node) => node.isConnected)).toBe(true);
+  await previous.dispose();
   const container = page.locator("[data-conversation-scroll]");
   await container.evaluate((node) => (node.scrollTop -= 150));
   await expect(

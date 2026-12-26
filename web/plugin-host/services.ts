@@ -60,7 +60,7 @@ function abortReason(signal: AbortSignal): unknown {
 }
 
 /** Settle with `promise`, or reject as soon as `signal` aborts. */
-function untilAborted<T>(
+export function untilAborted<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {

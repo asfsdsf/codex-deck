@@ -500,28 +500,34 @@ export const SessionRow = memo(function SessionRow({
     </span>
   );
 
-  const deckContext = useDeckContext();
   const rowBadgeEntries = useSlotEntries("session-list.row-badges");
   const hasRowBadges = rowBadgeEntries.length > 0;
+  const deckContext = useDeckContext(
+    hasRowBadges && !statusOrigin ? undefined : null,
+  );
   const rowBadgeProps = useMemo(
-    () => ({
-      origin:
-        statusOrigin ??
-        (deckContext?.homeKind === "chat"
-          ? { kind: "chat" as const, homeId: deckContext.homeId }
-          : {
-              kind: "other" as const,
-              homeId: deckContext?.homeId ?? "main",
-            }),
-      sessionId: session.id,
-      title: session.display,
-      cwd: session.project ?? "",
-      state: state.kind,
-      pinned,
-      selected,
-      density,
-    }),
+    () =>
+      hasRowBadges
+        ? {
+            origin:
+              statusOrigin ??
+              (deckContext?.homeKind === "chat"
+                ? { kind: "chat" as const, homeId: deckContext.homeId }
+                : {
+                    kind: "other" as const,
+                    homeId: deckContext?.homeId ?? "main",
+                  }),
+            sessionId: session.id,
+            title: session.display,
+            cwd: session.project ?? "",
+            state: state.kind,
+            pinned,
+            selected,
+            density,
+          }
+        : undefined,
     [
+      hasRowBadges,
       statusOrigin,
       deckContext?.homeKind,
       deckContext?.homeId,
