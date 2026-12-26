@@ -409,6 +409,11 @@ for (const kind of ["assistant", "tool"] as const) {
       requestAnimationFrame(sample);
     });
     await ui.selectSession("Review the launch checklist");
+    // Consecutive tool calls are folded under one summary. Open the run
+    // so the final tool row exists while older messages are prepended.
+    if (kind === "tool") {
+      await page.getByRole("button", { name: /^Ran \d+ commands/ }).click();
+    }
     await expect(
       page.locator('[data-conversation-message="642"]'),
     ).toBeInViewport();

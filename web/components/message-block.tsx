@@ -2005,9 +2005,10 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
   const [editDraft, setEditDraft] = useState(message.editText ?? "");
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const messageCopyText = getMessageCopyText(content);
   const messageTranslationSource =
     message.type === "user" || message.type === "assistant"
-      ? getMessageCopyText(content)
+      ? messageCopyText
       : null;
   const messageActionEntries = useSlotEntries("message.actions");
   const messageSlotProps = useMemo(
@@ -2064,7 +2065,7 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
   };
 
   if (message.type === "system_error") {
-    const systemErrorText = getMessageCopyText(content);
+    const systemErrorText = messageCopyText;
     if (!systemErrorText) {
       return null;
     }
@@ -2088,7 +2089,7 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
   }
 
   if (message.type === "token_limit_notice") {
-    const tokenLimitText = getMessageCopyText(content);
+    const tokenLimitText = messageCopyText;
     if (!tokenLimitText) {
       return null;
     }
@@ -2251,7 +2252,6 @@ const VisibleMessageBlock = memo(function VisibleMessageBlock(
   const visiblePrimaryBlocks = getVisiblePrimaryBlocks();
   const hasPrimary = hasVisiblePrimary();
   const hasAuxiliary = auxiliaryBlocks.length > 0;
-  const messageCopyText = getMessageCopyText(content);
   const rawMessageText = getMessageRawText(content);
   // A browser side panel message names its page in a block the text hides.
   const browserPage =

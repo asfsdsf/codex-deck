@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
@@ -154,6 +155,73 @@ test("AI calls follow their destination for both submission and polling, other s
     "work/codex-deck.demo/codex-deck.demo/save",
     "work/job",
   ]);
+});
+
+test("plugin service calls detach both abort listeners when settled", async (t) => {
+  const registry = new PluginClientRegistry({
+    homeId: "main",
+    api: fakeApi({
+      async startServiceCall(_service, method) {
+        if (method === "fail") throw new Error("offline");
+        if (method === "wait") return new Promise<never>(() => {});
+        return { done: true, result: "ok" };
+      },
+    }),
+  });
+  t.after(() => registry.dispose());
+  const id = "codex-deck.demo";
+  await registry.reconcile(
+    { plugins: [snapshot(id)] },
+    builtinsOf({ [id]: { apply() {} } }),
+  );
+  const ctx = registry.contextOf(id)!;
+  const caller = new AbortController();
+  const call = (method: string) =>
+    ctx.server.call(method, {}, { signal: caller.signal });
+  const listeners = () =>
+    [ctx.signal, caller.signal].map(
+      (signal) => getEventListeners(signal, "abort").length,
+    );
+  const before = listeners();
+  assert.equal(await call("read"), "ok");
+  await assert.rejects(call("fail"), /offline/);
+  assert.deepEqual(listeners(), before);
+  const pending = call("wait");
+  caller.abort(new Error("cancelled"));
+  await assert.rejects(pending, /cancelled/);
+  assert.deepEqual(listeners(), before);
+
+  const other = new AbortController();
+  const onUnload = assert.rejects(
+    ctx.server.call("wait", {}, { signal: other.signal }),
+    { name: "AbortError" },
+  );
+  await registry.dispose();
+  await onUnload;
+  assert.equal(getEventListeners(other.signal, "abort").length, 0);
+});
+
+test("a stylesheet arriving after plugin unload never touches the document", async () => {
+  let finish!: () => void;
+  const registry = new PluginClientRegistry({
+    homeId: "main",
+    api: fakeApi({
+      asset: () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ mime: "text/css", base64: "" });
+        }),
+    }),
+  });
+  const id = "codex-deck.late-css";
+  await registry.reconcile(
+    { plugins: [snapshot(id)] },
+    builtinsOf({ [id]: { apply() {} } }),
+  );
+  const style = registry.contextOf(id)!.assets.style("theme.css");
+  await registry.dispose();
+  finish();
+  const dispose = await style;
+  dispose();
 });
 
 test("a custom assistant stays open across origin changes and closes on connection change or plugin unload", async (t) => {

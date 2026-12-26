@@ -644,43 +644,40 @@ function extractMessageText(message: ConversationMessage): string {
   return textParts.join("\n").trim();
 }
 
+/** Text for input recall, and the count including image-only prompts. */
 function extractUserInputHistory(
   messages: ConversationMessage[],
-  codexBootstrap = true,
-): string[] {
-  return getComposerUserMessages(messages, codexBootstrap)
-    .map(extractMessageText)
-    .filter((text) => text.length > 0);
-}
-
-/**
- * The user's messages. A Codex session opens with its AGENTS.md message
- * before the first prompt (two user messages in a row); `codexBootstrap`
- * leaves that one out. Other transcripts (an agent's) have no such message.
- */
-function getComposerUserMessages(
-  messages: ConversationMessage[],
-  codexBootstrap = true,
-): ConversationMessage[] {
-  const userMessages = messages.filter((message) => message.type === "user");
-  if (userMessages.length === 0) {
-    return [];
+  codexBootstrap: boolean,
+) {
+  // A Codex transcript starting with two user messages has an AGENTS.md
+  // bootstrap message before the first prompt. Agent transcripts do not.
+  let skipFirstUser = false;
+  if (codexBootstrap) {
+    let firstIsUser = false;
+    for (const { type } of messages) {
+      if (type === "task_started" || type === "task_complete") continue;
+      if (type !== "user") break;
+      if (firstIsUser) {
+        skipFirstUser = true;
+        break;
+      }
+      firstIsUser = true;
+    }
   }
 
-  const displayMessages = messages.filter(
-    (message) =>
-      message.type !== "task_started" && message.type !== "task_complete",
-  );
-  const firstMessage = displayMessages[0];
-  const secondMessage = displayMessages[1];
-  const skipFirstUserMessage =
-    codexBootstrap &&
-    firstMessage?.type === "user" &&
-    secondMessage?.type === "user";
-
-  return skipFirstUserMessage
-    ? userMessages.filter((message) => message !== firstMessage)
-    : userMessages;
+  const history: string[] = [];
+  let confirmedUserMessageCount = 0;
+  for (const message of messages) {
+    if (message.type !== "user") continue;
+    if (skipFirstUser) {
+      skipFirstUser = false;
+      continue;
+    }
+    confirmedUserMessageCount++;
+    const text = extractMessageText(message);
+    if (text) history.push(text);
+  }
+  return { history, confirmedUserMessageCount };
 }
 
 const SessionView = memo(
@@ -871,7 +868,6 @@ const SessionView = memo(
         setAutoScrollState(enabled);
       }, []);
       const remoteBootstrapInProgressRef = useRef(false);
-      const lastReportedHistoryKeyRef = useRef("");
       const refreshUserInputRequestsRef = useRef<() => void>(() => {});
       const userInputPollInFlightRef = useRef(false);
       const userInputPollRerunRequestedRef = useRef(false);
@@ -1170,7 +1166,6 @@ const SessionView = memo(
         setServerMessageCount(undefined);
         totalPagesRef.current = 1;
         remoteBootstrapInProgressRef.current = false;
-        lastReportedHistoryKeyRef.current = "";
         userInputPollInFlightRef.current = false;
         userInputPollRerunRequestedRef.current = false;
         approvalPollInFlightRef.current = false;
@@ -3180,27 +3175,13 @@ const SessionView = memo(
       }, [autoScroll, firstVisiblePage]);
 
       useEffect(() => {
-        const history = extractUserInputHistory(messages, isCodexSession);
-        const confirmedUserMessageCount = getComposerUserMessages(
+        const reportHistory = onMessageHistoryChangeRef.current;
+        if (!reportHistory) return;
+        const { history, confirmedUserMessageCount } = extractUserInputHistory(
           messages,
           isCodexSession,
-        ).length;
-        const nextHistoryKey = JSON.stringify(history);
-        if (nextHistoryKey === lastReportedHistoryKeyRef.current) {
-          onMessageHistoryChangeRef.current?.(
-            sessionId,
-            history,
-            confirmedUserMessageCount,
-          );
-          return;
-        }
-
-        lastReportedHistoryKeyRef.current = nextHistoryKey;
-        onMessageHistoryChangeRef.current?.(
-          sessionId,
-          history,
-          confirmedUserMessageCount,
         );
+        reportHistory(sessionId, history, confirmedUserMessageCount);
       }, [isCodexSession, messages, sessionId]);
 
       useEffect(() => {

@@ -371,46 +371,43 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     [enableViewOptions, pinnedSessionIds],
   );
 
-  const rowStates = useMemo(() => {
-    const states = new Map<string, SessionRowState>();
-    for (const session of sessions) {
-      states.set(
-        session.id,
-        session.rowState ??
-          getSessionRowState(session.status, pendingRequests?.[session.id]),
-      );
-    }
-    return states;
-  }, [pendingRequests, sessions]);
+  // Rendering, filtering and group counts already have the row in hand.
+  // Avoid building a second index of every session for those lookups.
   const stateOf = useCallback(
-    (id: string): SessionRowState => rowStates.get(id) ?? { kind: "idle" },
-    [rowStates],
+    (session: SessionListItem): SessionRowState =>
+      session.rowState ??
+      getSessionRowState(session.status, pendingRequests?.[session.id]),
+    [pendingRequests],
   );
 
+  const listedSessions = useMemo(
+    () =>
+      includeAttached || !hasAttached
+        ? sessions
+        : sessions.filter((session) => !session.origin?.attached),
+    [hasAttached, includeAttached, sessions],
+  );
   const visibleSessions = useMemo(() => {
-    const visible = sessions.filter(
-      (session) => includeAttached || !session.origin?.attached,
-    );
+    if (!searching && viewOptions.show === "all") return listedSessions;
     const deepMatches =
       onDeepSearch && deepSearchResult?.query === search.trim()
         ? deepSearchResult.sessionIds
         : null;
-    return visible.filter(
+    return listedSessions.filter(
       (session) =>
         (!searching ||
           (deepMatches
             ? deepMatches.has(session.id)
             : matchesQuery(session, query))) &&
-        matchesSessionListShow(stateOf(session.id), viewOptions.show),
+        matchesSessionListShow(stateOf(session), viewOptions.show),
     );
   }, [
     deepSearchResult,
-    includeAttached,
+    listedSessions,
     onDeepSearch,
     query,
     search,
     searching,
-    sessions,
     stateOf,
     viewOptions.show,
   ]);
@@ -459,7 +456,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
           failed: 0,
         };
         for (const session of group.sessions) {
-          const state = stateOf(session.id).kind;
+          const state = stateOf(session).kind;
           if (state === "running") aggregate.running += 1;
           else if (state === "waiting") aggregate.waiting += 1;
           else if (state === "unread") aggregate.unread += 1;
@@ -481,8 +478,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
           group.sessions,
           limit,
           (session) =>
-            session.id === selectedSession ||
-            stateOf(session.id).kind !== "idle",
+            session.id === selectedSession || stateOf(session).kind !== "idle",
         );
         const selectedIndex = selectedSession
           ? group.sessions.findIndex(
@@ -711,10 +707,6 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     [onCopyText],
   );
 
-  const sessionById = useMemo(
-    () => new Map(sessions.map((session) => [session.id, session])),
-    [sessions],
-  );
   const statusPieces = useSlotEntries("session-list.status");
   const rowStatusOrigin =
     statusOrigin && statusPieces.length > 0 ? statusOrigin : undefined;
@@ -812,7 +804,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
         </FloatingPanel>
       );
     }
-    const session = sessionById.get(menu.sessionId);
+    const session = sessions.find((item) => item.id === menu.sessionId);
     if (!session) return null;
     const pinned = pinnedSet.has(session.id);
     const extensions = extensionsFor(session.id).filter(
@@ -867,7 +859,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
         />
       )),
     ].filter(Boolean);
-    const rowState = stateOf(session.id);
+    const rowState = stateOf(session);
     const rowMenuCtx = {
       origin:
         statusOrigin ??
@@ -981,10 +973,10 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     );
   };
 
-  const hoveredSession = hoverCard ? sessionById.get(hoverCard.id) : undefined;
-  const total = sessions.filter(
-    (session) => includeAttached || !session.origin?.attached,
-  ).length;
+  const hoveredSession = hoverCard
+    ? sessions.find((item) => item.id === hoverCard.id)
+    : undefined;
+  const total = listedSessions.length;
   const shown = visibleSessions.length;
   const plural = (count: number) => (count === 1 ? "" : "s");
 
@@ -1207,7 +1199,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                     <SessionRow
                       kind={kind}
                       session={entry.session}
-                      state={stateOf(entry.session.id)}
+                      state={stateOf(entry.session)}
                       selected={selectedSession === entry.session.id}
                       density={viewOptions.density}
                       showProject={showProjectOnRows}
@@ -1263,7 +1255,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
       {hoveredSession && hoverCard ? (
         <SessionHoverCard
           session={hoveredSession}
-          state={stateOf(hoveredSession.id)}
+          state={stateOf(hoveredSession)}
           anchor={hoverCard.rect}
           pinned={pinnedSet.has(hoveredSession.id)}
           extensions={extensionsFor(hoveredSession.id)}

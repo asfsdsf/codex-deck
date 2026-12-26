@@ -174,6 +174,23 @@ test("date groups follow the chosen sort time", () => {
   assert.equal(getSessionDateBucket(now + 1000, now), "today");
 });
 
+test("a large date group preserves the source list and the order of tied sessions", () => {
+  const now = new Date(2026, 10, 27, 15, 0).getTime();
+  const rows = Array.from({ length: 2000 }, (_, listOrder) => ({
+    ...session(String(listOrder), "/work", now),
+    listOrder,
+  }));
+  const source = Object.freeze([...rows].reverse());
+  const groups = buildSessionListGroups(source, {
+    groupBy: "date",
+    sortBy: "activity",
+    now,
+  });
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].sessions, rows);
+  assert.equal(groups[0].sessions[0], rows[0]);
+});
+
 test("projects sharing a folder name are told apart by parent folders", () => {
   const labels = getProjectGroupLabels([
     { project: "/a/one/app", projectName: "app" },

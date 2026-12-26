@@ -220,6 +220,66 @@ test("asset modules, text and URLs come from base64 JSON assets", async () => {
   assert.deepEqual(requested, ["ui/app.css", "ui/app.mjs"]);
 });
 
+test("raw asset eviction keeps hot files, in-flight requests and imported modules", async () => {
+  const id = "acme.demo";
+  const rev = pluginClientRevision(snapshot(id));
+  const requested: string[] = [];
+  let finish!: () => void;
+  const cache = createPluginModuleCache();
+  const { loader, imported } = harness(
+    {
+      asset: async (_, path) => {
+        requested.push(path);
+        if (path === "pending")
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+        return { mime: "text/plain", base64: "" };
+      },
+    },
+    { cache },
+  );
+  const fetch = (path: string) => loader.fetchAsset(id, rev, path);
+  await loader.loadClient(snapshot(id), {});
+  const module = await loader.importAsset(id, rev, "view.mjs");
+  const pending = fetch("pending");
+  await fetch("old");
+  for (let i = 0; i < 150; i++) {
+    await fetch("file-" + i);
+    await fetch("hot");
+  }
+  assert.equal(fetch("pending"), pending);
+  finish();
+  await pending;
+  const again = harness({}, { cache });
+  await again.loader.loadClient(snapshot(id), {});
+  assert.equal(await again.loader.importAsset(id, rev, "view.mjs"), module);
+  assert.equal(imported.length, 2);
+  assert.equal(again.imported.length, 0);
+  await again.loader.fetchAsset(id, rev, "hot");
+  assert.equal(again.calls.asset, 0);
+  await again.loader.fetchAsset(id, rev, "old");
+  assert.equal(again.calls.asset, 1);
+  assert.equal(requested.filter((path) => path === "hot").length, 1);
+});
+
+test("the raw asset budget limits total base64 text without flushing small files for an oversized load", async () => {
+  const { loader } = harness({
+    asset: async (_, path) => ({
+      mime: "text/plain",
+      base64: "A".repeat((path === "huge" ? 9 : 3) * 1024 * 1024),
+    }),
+  });
+  const fetch = (path: string) => loader.fetchAsset("acme.demo", "r1", path);
+  const first = await fetch("first");
+  const second = await fetch("second");
+  await fetch("third");
+  const huge = await fetch("huge");
+  assert.notEqual(await fetch("huge"), huge);
+  assert.equal(await fetch("second"), second);
+  assert.notEqual(await fetch("first"), first);
+});
+
 test("source URLs encode their segments and revisions cover the package hash", () => {
   assert.equal(
     pluginSourceUrl("llm:a b", "acme.demo", "ui/my file.mjs"),

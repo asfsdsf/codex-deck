@@ -377,6 +377,25 @@ interface TimedCacheEntry<T> {
 function createKeyedTimedLoader<T>(ttlMs: number) {
   const cache = new Map<string, TimedCacheEntry<T>>();
   const inFlight = new Map<string, Promise<T>>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  // A key can contain an entire list of session IDs and never be read again.
+  // All entries have the same TTL, so one timer can drain them in write order.
+  function scheduleExpiry() {
+    if (timer !== undefined) return;
+    const now = Date.now();
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt > now) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          scheduleExpiry();
+        }, entry.expiresAt - now);
+        (timer as { unref?: () => void }).unref?.();
+        break;
+      }
+      cache.delete(key);
+    }
+  }
 
   return {
     async getOrLoad(key: string, load: () => Promise<T>): Promise<T> {
@@ -384,26 +403,26 @@ function createKeyedTimedLoader<T>(ttlMs: number) {
       if (cached && cached.expiresAt > Date.now()) {
         return cached.value;
       }
+      if (cached) cache.delete(key);
 
       const existing = inFlight.get(key);
       if (existing) {
         return existing;
       }
 
-      const promise = load()
-        .then((value) => {
-          cache.set(key, {
-            value,
-            expiresAt: Date.now() + ttlMs,
-          });
-          return value;
-        })
-        .finally(() => {
-          inFlight.delete(key);
-        });
-
+      const promise = load();
       inFlight.set(key, promise);
-      return promise;
+      try {
+        const value = await promise;
+        // An invalidated load must not overwrite or detach a newer request.
+        if (inFlight.get(key) === promise) {
+          cache.set(key, { value, expiresAt: Date.now() + ttlMs });
+          scheduleExpiry();
+        }
+        return value;
+      } finally {
+        if (inFlight.get(key) === promise) inFlight.delete(key);
+      }
     },
 
     clearKey(key: string): void {
@@ -421,6 +440,10 @@ function createKeyedTimedLoader<T>(ttlMs: number) {
         if (matcher(key)) {
           inFlight.delete(key);
         }
+      }
+      if (!cache.size && timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
       }
     },
   };
@@ -476,6 +499,7 @@ function resetApiRequestCaches(): void {
 }
 
 export const __TEST_ONLY__ = {
+  createKeyedTimedLoader,
   resetApiRequestCaches,
 };
 

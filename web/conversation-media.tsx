@@ -45,6 +45,10 @@ export function acquireRemoteMedia(
         .then((response) => response.blob())
         .then((blob) => {
           created.objectUrl = URL.createObjectURL(blob);
+          // The last viewer may have left and its keep timer fired while
+          // the relay was still loading the item.
+          if (remoteMedia.get(key) !== created)
+            URL.revokeObjectURL(created.objectUrl);
           return created.objectUrl;
         }),
       users: 0,

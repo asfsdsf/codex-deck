@@ -36,6 +36,31 @@ export type PluginModuleCache = Map<string, Promise<unknown>>;
 
 const sharedCache: PluginModuleCache = new Map();
 
+// Only the downloaded files are replaceable. Re-importing a module from a
+// new blob URL would run its top-level code again and keep both module records.
+const MAX_ASSETS = 128;
+const MAX_ASSET_CHARS = 8 * 1024 * 1024;
+const assetSizes = new WeakMap<Promise<unknown>, number>();
+
+function trimAssets(cache: PluginModuleCache) {
+  let count = 0;
+  let chars = 0;
+  for (const entry of cache.values()) {
+    const size = assetSizes.get(entry);
+    if (size === undefined) continue;
+    count++;
+    chars += size;
+  }
+  for (const [key, entry] of cache) {
+    if (count <= MAX_ASSETS && chars <= MAX_ASSET_CHARS) break;
+    const size = assetSizes.get(entry);
+    if (size === undefined) continue; // Module or still in flight.
+    cache.delete(key);
+    count--;
+    chars -= size;
+  }
+}
+
 export function createPluginModuleCache(): PluginModuleCache {
   return new Map();
 }
@@ -143,8 +168,10 @@ export class PluginModuleLoader {
     rev: string,
     path: string,
   ): Promise<PluginAssetResponse> {
-    return this.cached(["asset", pluginId, rev, path], () =>
-      this.source.asset(pluginId, path),
+    return this.cached(
+      ["asset", pluginId, rev, path],
+      () => this.source.asset(pluginId, path),
+      (asset) => asset.base64.length,
     );
   }
 
@@ -201,16 +228,37 @@ export class PluginModuleLoader {
   }
 
   /** Failed loads are evicted so a later attempt retries. */
-  private cached<T>(parts: string[], load: () => Promise<T>): Promise<T> {
+  private cached<T>(
+    parts: string[],
+    load: () => Promise<T>,
+    assetSize?: (value: T) => number,
+  ): Promise<T> {
     const key = [this.homeId, ...parts].join("\u0000");
-    let entry = this.cache.get(key) as Promise<T> | undefined;
-    if (!entry) {
-      entry = load();
-      this.cache.set(key, entry);
-      entry.catch(() => {
-        if (this.cache.get(key) === entry) this.cache.delete(key);
-      });
+    const existing = this.cache.get(key) as Promise<T> | undefined;
+    if (existing) {
+      if (assetSize) {
+        this.cache.delete(key);
+        this.cache.set(key, existing);
+      }
+      return existing;
     }
+    const entry = load();
+    this.cache.set(key, entry);
+    entry.then(
+      (value) => {
+        if (!assetSize || this.cache.get(key) !== entry) return;
+        const chars = assetSize(value);
+        if (chars > MAX_ASSET_CHARS) {
+          this.cache.delete(key);
+          return;
+        }
+        assetSizes.set(entry, chars);
+        trimAssets(this.cache);
+      },
+      () => {
+        if (this.cache.get(key) === entry) this.cache.delete(key);
+      },
+    );
     return entry;
   }
 

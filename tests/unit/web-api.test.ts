@@ -121,6 +121,57 @@ test.afterEach(() => {
   WEB_API_TEST_ONLY.resetApiRequestCaches();
 });
 
+test("timed API entries expire even if their keys are never read again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const loader = WEB_API_TEST_ONLY.createKeyedTimedLoader<number>(250);
+  const keys = () => {
+    const seen: string[] = [];
+    loader.clearMatching((key) => {
+      seen.push(key);
+      return false;
+    });
+    return seen;
+  };
+  await loader.getOrLoad("first", async () => 1);
+  t.mock.timers.tick(100);
+  await loader.getOrLoad("second", async () => 2);
+  assert.deepEqual(keys(), ["first", "second"]);
+  t.mock.timers.tick(150);
+  assert.deepEqual(keys(), ["second"]);
+  assert.equal(await loader.getOrLoad("second", async () => 3), 2);
+  t.mock.timers.tick(100);
+  assert.deepEqual(keys(), []);
+});
+
+test("invalidated loads cannot repopulate an API cache or detach their replacement", async () => {
+  const loader = WEB_API_TEST_ONLY.createKeyedTimedLoader<string>(30_000);
+  let finishOld!: (value: string) => void;
+  let finishNew!: (value: string) => void;
+  const old = loader.getOrLoad(
+    "key",
+    () =>
+      new Promise((resolve) => {
+        finishOld = resolve;
+      }),
+  );
+  loader.clearMatching(() => true);
+  const current = loader.getOrLoad(
+    "key",
+    () =>
+      new Promise((resolve) => {
+        finishNew = resolve;
+      }),
+  );
+  finishOld("old");
+  assert.equal(await old, "old");
+  const shared = loader.getOrLoad("key", async () => "unexpected");
+  finishNew("new");
+  assert.equal(await current, "new");
+  assert.equal(await shared, "new");
+  assert.equal(await loader.getOrLoad("key", async () => "unexpected"), "new");
+  loader.clearMatching(() => true);
+});
+
 function jsonResponse(body: unknown, status: number = 200): Response {
   return new Response(JSON.stringify(body), {
     status,

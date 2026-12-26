@@ -154,6 +154,7 @@ import {
   Suspense,
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useMemo,
   useRef,
@@ -202,7 +203,10 @@ import {
   resolveSessionSelection,
 } from "../session-selection";
 import type SessionListComponent from "../../builtin-plugins/sessions/session-list";
-import type { SessionStatusOrigin } from "../../builtin-plugins/sessions/types";
+import type {
+  SessionListItem,
+  SessionStatusOrigin,
+} from "../../builtin-plugins/sessions/types";
 import { type SessionDeleteMode } from "../components/session-delete-dialog";
 import { getConversationActivityDetails } from "../components/session-view";
 import type { LeftPaneProps } from "../../builtin-plugins/left-pane/left-pane";
@@ -913,8 +917,42 @@ function normalizeThreadUpdatedAt(updatedAt: number | null): number {
   return updatedAt >= 1e12 ? updatedAt : updatedAt * 1000;
 }
 
+// Event handlers in this component share the same large render scope. If
+// two callbacks are memoized on different inputs, alternating changes can
+// chain those scopes indefinitely. For actions invoked after commit, keep
+// just the current handler, behind a stable function in a separate scope.
+function useEventCallback<Args extends unknown[], Result>(
+  handler: (...args: Args) => Result,
+) {
+  const ref = useRef(handler);
+  useLayoutEffect(() => {
+    ref.current = handler;
+  });
+  return useCallback((...args: Args) => ref.current(...args), []);
+}
+
 function getSessionLastUserMessageAt(session: Session): number {
   return session.lastUserMessageAt ?? session.timestamp;
+}
+
+function mergeSessionUpdates(
+  current: Session[],
+  updates: Session[],
+): Session[] {
+  // A live reply usually changes a single row. Index just the incoming
+  // page, preserving the order of existing rows when timestamps tie.
+  const incoming = new Map<string, Session>();
+  for (const session of updates) incoming.set(session.id, session);
+  const next = current.map((session) => {
+    const update = incoming.get(session.id);
+    if (!update) return session;
+    incoming.delete(session.id);
+    return update;
+  });
+  for (const session of incoming.values()) next.push(session);
+  return next.sort(
+    (a, b) => getSessionLastUserMessageAt(b) - getSessionLastUserMessageAt(a),
+  );
 }
 
 function toSessionFromThreadSummary(thread: CodexThreadSummary): Session {
@@ -1683,7 +1721,7 @@ export default function CodexDeckApp() {
   // One plugin registry per Codex home and connection. It applies the
   // built-in and package client modules and holds what they registered.
   const pluginConnection = remoteConnected ? "remote" : "local";
-  const [pluginRegistry, setPluginRegistry] =
+  const [activeRegistry, setPluginRegistry] =
     useState<PluginClientRegistry | null>(null);
   // Agent homes and chat providers use the main home's plugins: its process
   // runs the agents and bridges their sessions.
@@ -1692,6 +1730,10 @@ export default function CodexDeckApp() {
     : apiReady
       ? selectedCodexHomeId
       : null;
+  // Never pair a new home's state with the previous home's plugin callbacks.
+  // They share render scopes, which can otherwise retain every prior registry.
+  const pluginRegistry =
+    activeRegistry?.homeId === pluginRegistryHomeId ? activeRegistry : null;
   useEffect(() => {
     if (!pluginRegistryHomeId) return;
     const registry = createPluginHost({
@@ -2101,6 +2143,7 @@ export default function CodexDeckApp() {
     setSelectedTerminalId(null);
     setPendingTerminalSelectionId(null);
     setLeftPluginKey(null);
+    setMountedMainKeys([]);
     setSelectedPaneMode("home");
     setWorkflows([]);
     setSelectedWorkflowProject(null);
@@ -2392,16 +2435,13 @@ export default function CodexDeckApp() {
     selectedRemoteMachine,
   ]);
 
-  const selectCodexHomeBase = useCallback(
-    (homeId: string) => {
-      const target = codexHomes.find((home) => home.id === homeId);
-      if (!target?.available || target.id === selectedCodexHomeId) {
-        return;
-      }
-      resetHomeBrowsingState(target.id);
-    },
-    [codexHomes, resetHomeBrowsingState, selectedCodexHomeId],
-  );
+  const selectCodexHomeBase = useEventCallback((homeId: string) => {
+    const target = codexHomes.find((home) => home.id === homeId);
+    if (!target?.available || target.id === selectedCodexHomeId) {
+      return;
+    }
+    resetHomeBrowsingState(target.id);
+  });
 
   const handleSelectCodexHome = useCallback(
     (homeId: string) => {
@@ -2862,34 +2902,54 @@ export default function CodexDeckApp() {
     [showCommandNoticeForDuration],
   );
 
+  // A new receipt or a one-row stream update should not duplicate every
+  // session in every snapshot. Keep one derived row per live source object.
+  const sessionRows = useMemo(
+    () => new WeakMap<Session, Session & SessionListItem>(),
+    [],
+  );
   const rawSessionsWithThreadNames = useMemo(
     () =>
       sessions.map((session) => {
-        const override = threadNameOverrides[session.id]?.trim();
-        const terminalRole = sessionTerminalRolesById[session.id] ?? null;
-        return {
+        const { id } = session;
+        const display = threadNameOverrides[id]?.trim() || session.display;
+        const sessionType = diffGuidesBySession[id]
+          ? ("diff-guide" as const)
+          : session.origin?.kind;
+        const workflowRoleLabel =
+          getTerminalSessionRoleLabel(sessionTerminalRolesById[id] ?? null) ??
+          getWorkflowSessionRoleLabel(sessionWorkflowRolesById[id] ?? null);
+        const readReceipt = getReadReceipt(threadReadStates.snapshot, id);
+        const status = resolveSessionReadStatus(
+          getSessionStatus(trackedSessionStatuses, id),
+          readReceipt,
+        );
+        const organizationLabel = getThreadOrganizationLabel(codexProjects, id);
+        const cached = sessionRows.get(session);
+        if (
+          cached &&
+          cached.display === display &&
+          cached.sessionType === sessionType &&
+          cached.workflowRoleLabel === workflowRoleLabel &&
+          cached.status === status &&
+          cached.readReceipt === readReceipt &&
+          cached.organizationLabel === organizationLabel
+        )
+          return cached;
+        const row = {
           ...session,
-          display: override || session.display,
-          sessionType: diffGuidesBySession[session.id]
-            ? ("diff-guide" as const)
-            : session.origin?.kind,
-          workflowRoleLabel:
-            getTerminalSessionRoleLabel(terminalRole) ??
-            getWorkflowSessionRoleLabel(
-              sessionWorkflowRolesById[session.id] ?? null,
-            ),
-          status: resolveSessionReadStatus(
-            getSessionStatus(trackedSessionStatuses, session.id),
-            getReadReceipt(threadReadStates.snapshot, session.id),
-          ),
-          readReceipt: getReadReceipt(threadReadStates.snapshot, session.id),
-          organizationLabel: getThreadOrganizationLabel(
-            codexProjects,
-            session.id,
-          ),
+          display,
+          sessionType,
+          workflowRoleLabel,
+          status,
+          readReceipt,
+          organizationLabel,
         };
+        sessionRows.set(session, row);
+        return row;
       }),
     [
+      sessionRows,
       codexProjects,
       threadReadStates.snapshot,
       sessionTerminalRolesById,
@@ -3437,14 +3497,17 @@ export default function CodexDeckApp() {
     [sessionToggles, sessionUi],
   );
 
-  const sessionProjectActivity = useMemo(
-    () =>
-      sessions.map((session) => ({
-        project: session.project,
-        time: getSessionActivityTime(session),
-      })),
-    [sessions],
-  );
+  const sessionProjectActivity = useMemo(() => {
+    // All three project pickers need only the newest time per project.
+    const latest = new Map<string, number>();
+    for (const session of sessions) {
+      const project = session.project?.trim();
+      if (!project) continue;
+      const time = getSessionActivityTime(session);
+      if (time > (latest.get(project) ?? -1)) latest.set(project, time);
+    }
+    return Array.from(latest, ([project, time]) => ({ project, time }));
+  }, [sessions]);
   const sessionProjectsByActivity = useMemo(
     () => getProjectsByActivity(sessionProjectActivity),
     [sessionProjectActivity],
@@ -4650,8 +4713,7 @@ export default function CodexDeckApp() {
     };
   }, [showAgentPicker]);
 
-  const handleSessionsFull = useCallback((event: MessageEvent) => {
-    const data: Session[] = JSON.parse(event.data);
+  const handleSessionsFull = useCallback((data: Session[]) => {
     setSessions((current) => {
       if (current.length === 0) {
         // A replayed list keeps updated sessions where they were.
@@ -4662,110 +4724,47 @@ export default function CodexDeckApp() {
         );
       }
 
-      const sessionMap = new Map(
-        current.map((session) => [session.id, session]),
-      );
-      for (const session of data) {
-        sessionMap.set(session.id, session);
-      }
-
-      return Array.from(sessionMap.values()).sort(
-        (left, right) =>
-          getSessionLastUserMessageAt(right) -
-          getSessionLastUserMessageAt(left),
-      );
+      return mergeSessionUpdates(current, data);
     });
     setLoading(false);
   }, []);
 
-  const handleSessionsUpdate = useCallback(
-    (event: MessageEvent) => {
-      const updates: Session[] = JSON.parse(event.data);
-      const includesSelectedSession =
-        !!selectedSession &&
-        updates.some((update) => update.id === selectedSession);
+  const handleSessionsUpdate = useEventCallback((updates: Session[]) => {
+    const includesSelectedSession =
+      !!selectedSession &&
+      updates.some((update) => update.id === selectedSession);
 
-      setSessions((prev) => {
-        const sessionMap = new Map(prev.map((s) => [s.id, s]));
-        for (const update of updates) {
-          sessionMap.set(update.id, update);
-        }
-        return Array.from(sessionMap.values()).sort(
-          (a, b) =>
-            getSessionLastUserMessageAt(b) - getSessionLastUserMessageAt(a),
-        );
-      });
+    setSessions((prev) => mergeSessionUpdates(prev, updates));
 
-      if (includesSelectedSession) {
-        setContextRefreshVersion((value) => value + 1);
-        if (centerView === "session" && isPageVisible && selectedSession) {
-          const requestedTurnId =
-            pendingTurnRef.current?.sessionId === selectedSession
-              ? pendingTurnRef.current.turnId
-              : null;
-          void syncSessionWaitState(selectedSession, requestedTurnId);
-        }
+    if (includesSelectedSession) {
+      setContextRefreshVersion((value) => value + 1);
+      if (centerView === "session" && isPageVisible && selectedSession) {
+        const requestedTurnId =
+          pendingTurnRef.current?.sessionId === selectedSession
+            ? pendingTurnRef.current.turnId
+            : null;
+        void syncSessionWaitState(selectedSession, requestedTurnId);
       }
-    },
-    [centerView, selectedSession, isPageVisible, syncSessionWaitState],
-  );
+    }
+  });
 
-  const handleSessionsRemoved = useCallback(
-    (event: MessageEvent) => {
-      const payload = JSON.parse(event.data) as {
-        sessionIds?: unknown;
-        actorClientId?: unknown;
-      };
-      const sessionIds = Array.isArray(payload.sessionIds)
-        ? payload.sessionIds.filter(
-            (sessionId): sessionId is string =>
-              typeof sessionId === "string" && sessionId.trim().length > 0,
-          )
-        : [];
+  const handleSkillsChanged = useEventCallback((rawSessionId: string) => {
+    const sessionId = rawSessionId.trim();
+    if (!sessionId) {
+      return;
+    }
 
-      if (sessionIds.length === 0) {
-        return;
-      }
+    if (
+      rightPaneTarget?.kind !== "session" ||
+      rightPaneTarget.sessionId !== sessionId ||
+      diffPaneCollapsed ||
+      (selectedPaneMode !== "skills" && secondaryPaneMode !== "skills")
+    ) {
+      return;
+    }
 
-      const actorClientId =
-        typeof payload.actorClientId === "string"
-          ? payload.actorClientId
-          : null;
-      if (actorClientId !== pageClientIdRef.current) {
-        return;
-      }
-
-      for (const sessionId of sessionIds) {
-        removeSessionFromLocalState(sessionId);
-      }
-    },
-    [removeSessionFromLocalState],
-  );
-
-  const handleSkillsChanged = useCallback(
-    (event: MessageEvent) => {
-      const payload = JSON.parse(event.data) as {
-        sessionId?: unknown;
-      };
-      const sessionId =
-        typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
-      if (!sessionId) {
-        return;
-      }
-
-      if (
-        rightPaneTarget?.kind !== "session" ||
-        rightPaneTarget.sessionId !== sessionId ||
-        diffPaneCollapsed ||
-        (selectedPaneMode !== "skills" && secondaryPaneMode !== "skills")
-      ) {
-        return;
-      }
-
-      setSkillsRefreshVersion((value) => value + 1);
-    },
-    [rightPaneTarget, diffPaneCollapsed, selectedPaneMode, secondaryPaneMode],
-  );
+    setSkillsRefreshVersion((value) => value + 1);
+  });
 
   const handleCodexAppServerEvent = useCallback(
     (event: CodexAppServerEvent) => {
@@ -5009,36 +5008,24 @@ export default function CodexDeckApp() {
         if (info?.replay && sessionsListGenerationRef.current === generation)
           return;
         sessionsListGenerationRef.current = generation;
-        const event = new MessageEvent("sessions", {
-          data: JSON.stringify(sessions),
-        });
-        handleSessionsFull(event);
+        handleSessionsFull(sessions);
         publishCodexRuntimeEvent(null);
         refreshPendingRequests();
       },
       onSessionsUpdate: (sessions) => {
         if (codexHomeGenerationRef.current !== generation) return;
-        const event = new MessageEvent("sessionsUpdate", {
-          data: JSON.stringify(sessions),
-        });
-        handleSessionsUpdate(event);
+        handleSessionsUpdate(sessions);
       },
       onSessionsRemoved: (sessionIds) => {
         if (codexHomeGenerationRef.current !== generation) return;
-        const event = new MessageEvent("sessionsRemoved", {
-          data: JSON.stringify({
-            sessionIds,
-            actorClientId: pageClientIdRef.current,
-          }),
-        });
-        handleSessionsRemoved(event);
+        for (const sessionId of sessionIds) {
+          if (typeof sessionId === "string")
+            removeSessionFromLocalState(sessionId);
+        }
       },
       onSkillsChanged: ({ sessionId }) => {
         if (codexHomeGenerationRef.current !== generation) return;
-        const event = new MessageEvent("skillsChanged", {
-          data: JSON.stringify({ sessionId }),
-        });
-        handleSkillsChanged(event);
+        handleSkillsChanged(sessionId);
       },
       onDiffGuides: (guides) => {
         if (codexHomeGenerationRef.current !== generation) return;
@@ -5062,7 +5049,7 @@ export default function CodexDeckApp() {
     apiReady,
     isPageVisible,
     handleSessionsFull,
-    handleSessionsRemoved,
+    removeSessionFromLocalState,
     handleSessionsUpdate,
     handleSkillsChanged,
     handleCodexAppServerEvent,
@@ -5109,10 +5096,18 @@ export default function CodexDeckApp() {
     };
   }, [apiReady, isPageVisible, selectedCodexHomeId]);
 
-  const { sessionIds, sessionIdsKey } = useMemo(
-    () => getStableSessionIds(sessions),
+  const sessionIdsRef = useRef<ReturnType<typeof getStableSessionIds>>({
+    sessionIds: [],
+    sessionIdsKey: "",
+  });
+  const stableIds = useMemo(
+    () => getStableSessionIds(sessions, sessionIdsRef.current),
     [sessions],
   );
+  const { sessionIds, sessionIdsKey } = stableIds;
+  useLayoutEffect(() => {
+    sessionIdsRef.current = stableIds;
+  }, [stableIds]);
 
   const workflowSessionRolesRefreshKey = useMemo(
     () =>
@@ -5126,8 +5121,6 @@ export default function CodexDeckApp() {
     [workflows],
   );
 
-  const sessionIdsRef = useRef(sessionIds);
-  sessionIdsRef.current = sessionIds;
   // One summaries request at a time per home: a long list arrives in pages,
   // and each page would otherwise ask again for every thread so far. A change
   // during a request asks once more, with the ids current by then.
@@ -5144,7 +5137,7 @@ export default function CodexDeckApp() {
       state.again = true;
       return;
     }
-    const threadIds = sessionIdsRef.current;
+    const threadIds = sessionIdsRef.current.sessionIds;
     if (threadIds.length === 0) return;
     const token = ++state.token;
     state.generation = generation;
@@ -5175,7 +5168,7 @@ export default function CodexDeckApp() {
 
         setThreadNameOverrides((current) => {
           const next: Record<string, string> = {};
-          for (const id of sessionIdsRef.current) {
+          for (const id of sessionIdsRef.current.sessionIds) {
             const name = namesById.get(id) ?? current[id];
             if (name) {
               next[id] = name;
@@ -5278,14 +5271,7 @@ export default function CodexDeckApp() {
     return () => {
       cancelled = true;
     };
-  }, [
-    terminalEnabled,
-    apiReady,
-    isPageVisible,
-    sessionIds,
-    sessionIdsKey,
-    terminals,
-  ]);
+  }, [terminalEnabled, apiReady, isPageVisible, sessions, terminals]);
 
   const filteredSessions = useMemo(() => {
     if (!selectedProject) {
@@ -5538,17 +5524,6 @@ export default function CodexDeckApp() {
       ? `Current mode: ${selectedModeLabel}`
       : "Toggle Plan mode";
 
-  const getSessionMode = useCallback(
-    (sessionId: string | null): CollaborationModeKey => {
-      if (!sessionId) {
-        return DEFAULT_MODE_KEY;
-      }
-
-      return normalizeModeKey(sessionModeById[sessionId] ?? DEFAULT_MODE_KEY);
-    },
-    [normalizeModeKey, sessionModeById],
-  );
-
   const setSessionMode = useCallback(
     (sessionId: string, mode: CollaborationModeKey) => {
       const normalizedMode = normalizeModeKey(mode);
@@ -5714,47 +5689,44 @@ export default function CodexDeckApp() {
     if (!activeComposerSessionId) {
       return;
     }
-    setSelectedModeKey(getSessionMode(activeComposerSessionId));
-  }, [activeComposerSessionId, getSessionMode]);
+    setSelectedModeKey(
+      normalizeModeKey(sessionModeById[activeComposerSessionId]),
+    );
+  }, [activeComposerSessionId, normalizeModeKey, sessionModeById]);
 
-  const selectSessionIfAvailable = useCallback(
-    (sessionId: string) => {
-      const normalizedSessionId = normalizeSessionSelectionId(sessionId);
-      if (!normalizedSessionId) {
+  const selectSessionIfAvailable = useEventCallback((sessionId: string) => {
+    const normalizedSessionId = normalizeSessionSelectionId(sessionId);
+    if (!normalizedSessionId) {
+      return;
+    }
+
+    const requestId = sessionSelectionRequestIdRef.current + 1;
+    sessionSelectionRequestIdRef.current = requestId;
+
+    if (isKnownSessionSelection(normalizedSessionId, sessionsWithThreadNames)) {
+      setSelectedSession(normalizedSessionId);
+      setCenterView("session");
+      setInteractionError(null);
+      if (sidePanesCoverPage) {
+        setSidebarCollapsed(true);
+      }
+      return;
+    }
+
+    void (async () => {
+      const exists = await ensureSessionExistsForUse(normalizedSessionId);
+      if (!exists || sessionSelectionRequestIdRef.current !== requestId) {
         return;
       }
 
-      const requestId = sessionSelectionRequestIdRef.current + 1;
-      sessionSelectionRequestIdRef.current = requestId;
-
-      if (
-        isKnownSessionSelection(normalizedSessionId, sessionsWithThreadNames)
-      ) {
-        setSelectedSession(normalizedSessionId);
-        setCenterView("session");
-        setInteractionError(null);
-        if (sidePanesCoverPage) {
-          setSidebarCollapsed(true);
-        }
-        return;
+      setSelectedSession(normalizedSessionId);
+      setCenterView("session");
+      setInteractionError(null);
+      if (sidePanesCoverPage) {
+        setSidebarCollapsed(true);
       }
-
-      void (async () => {
-        const exists = await ensureSessionExistsForUse(normalizedSessionId);
-        if (!exists || sessionSelectionRequestIdRef.current !== requestId) {
-          return;
-        }
-
-        setSelectedSession(normalizedSessionId);
-        setCenterView("session");
-        setInteractionError(null);
-        if (sidePanesCoverPage) {
-          setSidebarCollapsed(true);
-        }
-      })();
-    },
-    [ensureSessionExistsForUse, sidePanesCoverPage, sessionsWithThreadNames],
-  );
+    })();
+  });
 
   const handleSelectSession = useCallback(
     (sessionId: string) => {
@@ -7980,8 +7952,9 @@ export default function CodexDeckApp() {
         }
       }
 
-      const requestedMode = options?.modeOverride ?? getSessionMode(sessionId);
-      const modeToUse = normalizeModeKey(requestedMode);
+      const modeToUse = normalizeModeKey(
+        options?.modeOverride ?? sessionModeById[sessionId],
+      );
       const modeOption =
         collaborationModes.find((mode) => mode.mode === modeToUse) ?? null;
       const effectiveModelIdForRequest = getEffectiveModelId({
@@ -8363,7 +8336,7 @@ export default function CodexDeckApp() {
       clearConnectionFailureNoticeForSession,
       collaborationModes,
       configDefaults,
-      getSessionMode,
+      sessionModeById,
       models,
       sendingMessage,
       normalizeModeKey,
@@ -8941,9 +8914,10 @@ export default function CodexDeckApp() {
     ],
   );
 
-  const handleRenameThread = useCallback(
+  const handleRenameThread = useEventCallback(
     async (threadId: string, rawName: string): Promise<boolean> => {
-      if (sideThreadsById[threadId] && !sideThreadsById[threadId].attached) {
+      const sideThread = sideThreadsById[threadId];
+      if (sideThread && !sideThread.attached) {
         setInteractionError("This side conversation cannot be renamed.");
         return false;
       }
@@ -8973,7 +8947,6 @@ export default function CodexDeckApp() {
         setRenamingSession(false);
       }
     },
-    [showCommandNoticeForDuration, sideThreadsById],
   );
 
   const handleArchiveThread = useCallback(
@@ -9065,7 +9038,7 @@ export default function CodexDeckApp() {
 
   const rightPaneAgentRootThreadId =
     rightPaneTarget?.kind === "session" ? rightPaneTarget.sessionId : null;
-  const refreshRightPaneAgentThreads = useCallback(() => {
+  const refreshRightPaneAgentThreads = useEventCallback(() => {
     if (!rightPaneAgentRootThreadId || !isPageVisible) return;
     void refreshAgentThreads(rightPaneAgentRootThreadId)
       .then(() => setAgentThreadsError(null))
@@ -9075,7 +9048,7 @@ export default function CodexDeckApp() {
         ),
       )
       .finally(() => setLoadingAgentThreads(false));
-  }, [isPageVisible, refreshAgentThreads, rightPaneAgentRootThreadId]);
+  });
 
   useEffect(() => {
     if (
@@ -10797,63 +10770,50 @@ export default function CodexDeckApp() {
     ],
   );
 
-  const handleFilePathLinkClick = useCallback(
-    (href: string): boolean => {
-      const projectCandidates: string[] = [];
-      const seenProjects = new Set<string>();
-      const registerProjectCandidate = (value: string | null | undefined) => {
-        const normalized = value?.trim() ?? "";
-        if (!normalized || seenProjects.has(normalized)) {
-          return;
-        }
-        seenProjects.add(normalized);
-        projectCandidates.push(normalized);
-      };
-
-      registerProjectCandidate(agentPaneSessionForOrigin?.cwd);
-      registerProjectCandidate(selectedSessionData?.project);
-      registerProjectCandidate(selectedProject);
-      for (const session of sessions) {
-        registerProjectCandidate(session.project);
+  const handleFilePathLinkClick = useEventCallback((href: string): boolean => {
+    const projectCandidates: string[] = [];
+    const seenProjects = new Set<string>();
+    const registerProjectCandidate = (value: string | null | undefined) => {
+      const normalized = value?.trim() ?? "";
+      if (!normalized || seenProjects.has(normalized)) {
+        return;
       }
+      seenProjects.add(normalized);
+      projectCandidates.push(normalized);
+    };
 
-      let target = null;
-      for (const projectPath of projectCandidates) {
-        const resolved = resolveProjectFileLinkTargetFromHref(
-          href,
-          projectPath,
-        );
-        if (resolved) {
-          target = resolved;
-          break;
-        }
+    registerProjectCandidate(agentPaneSessionForOrigin?.cwd);
+    registerProjectCandidate(selectedSessionData?.project);
+    registerProjectCandidate(selectedProject);
+    for (const session of sessions) {
+      registerProjectCandidate(session.project);
+    }
+
+    let target = null;
+    for (const projectPath of projectCandidates) {
+      const resolved = resolveProjectFileLinkTargetFromHref(href, projectPath);
+      if (resolved) {
+        target = resolved;
+        break;
       }
+    }
 
-      if (!target) {
-        return false;
-      }
+    if (!target) {
+      return false;
+    }
 
-      if (!filesEnabled) return false;
-      pendingFilePathLinkTargetRef.current = target.path;
-      setFileLinkOpenVersion((current) => current + 1);
-      openRightPane();
-      setSelectedPaneMode("files");
-      setSelectedDiffFilePath(target.path);
-      setSelectedFileTargetLine(target.line);
-      setSelectedFileContentPage(1);
-      setSessionDiffError(null);
-      setSessionFileContentError(null);
-      return true;
-    },
-    [
-      agentPaneSessionForOrigin?.cwd,
-      filesEnabled,
-      openRightPane,
-      selectedSessionData?.project,
-      selectedProject,
-      sessions,
-    ],
-  );
+    if (!filesEnabled) return false;
+    pendingFilePathLinkTargetRef.current = target.path;
+    setFileLinkOpenVersion((current) => current + 1);
+    openRightPane();
+    setSelectedPaneMode("files");
+    setSelectedDiffFilePath(target.path);
+    setSelectedFileTargetLine(target.line);
+    setSelectedFileContentPage(1);
+    setSessionDiffError(null);
+    setSessionFileContentError(null);
+    return true;
+  });
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -10875,7 +10835,7 @@ export default function CodexDeckApp() {
     };
   }, [handleFilePathLinkClick]);
 
-  const stopConversationForSession = useCallback(
+  const stopConversationForSession = useEventCallback(
     async (sessionId: string | null) => {
       if (!sessionId || pendingTurn?.sessionId !== sessionId || stoppingTurn) {
         return;
@@ -10936,7 +10896,6 @@ export default function CodexDeckApp() {
         }
       })();
     },
-    [pendingTurn, stoppingTurn],
   );
 
   const handleStopConversation = useCallback(async () => {
@@ -11168,8 +11127,9 @@ export default function CodexDeckApp() {
         return false;
       }
 
-      const requestedMode = getSessionMode(terminalComposerSessionId);
-      const modeToUse = normalizeModeKey(requestedMode);
+      const modeToUse = normalizeModeKey(
+        sessionModeById[terminalComposerSessionId],
+      );
       const modeOption =
         collaborationModes.find((mode) => mode.mode === modeToUse) ?? null;
       const effectiveModelIdForRequest = getEffectiveModelId({
@@ -11267,7 +11227,7 @@ export default function CodexDeckApp() {
       configDefaults,
       clearConnectionFailureNoticeForSession,
       enqueuePendingUserMessage,
-      getSessionMode,
+      sessionModeById,
       markPendingUserMessageAwaitingConfirmation,
       models,
       normalizeModeKey,
@@ -11812,66 +11772,56 @@ export default function CodexDeckApp() {
     handleRequestDeleteWorkflow,
   ]);
 
-  const handleConfirmDeleteSession = useCallback(
-    async (deleteDiffGuide = true) => {
-      if (!deleteSessionTargetId || deletingSession) {
-        return;
-      }
+  const handleConfirmDeleteSession = async (deleteDiffGuide = true) => {
+    if (!deleteSessionTargetId || deletingSession) {
+      return;
+    }
 
-      const sessionId = deleteSessionTargetId;
-      const hasDiffGuide = !!diffGuidesBySession[sessionId];
-      const generation = codexHomeGenerationRef.current;
-      setSessionDeleteMode(
-        hasDiffGuide && deleteDiffGuide ? "session-and-diff-guide" : "session",
+    const sessionId = deleteSessionTargetId;
+    const hasDiffGuide = !!diffGuidesBySession[sessionId];
+    const generation = codexHomeGenerationRef.current;
+    setSessionDeleteMode(
+      hasDiffGuide && deleteDiffGuide ? "session-and-diff-guide" : "session",
+    );
+    setInteractionError(null);
+
+    try {
+      const response = await deleteSessionRequest(
+        sessionId,
+        pageClientIdRef.current,
+        { deleteDiffGuide },
       );
-      setInteractionError(null);
-
-      try {
-        const response = await deleteSessionRequest(
-          sessionId,
-          pageClientIdRef.current,
-          { deleteDiffGuide },
-        );
-        if (codexHomeGenerationRef.current !== generation) return;
-        removeSessionFromLocalState(response.sessionId);
-        if (deleteDiffGuide) {
-          setDiffGuidesBySession((current) => {
-            const next = { ...current };
-            delete next[response.sessionId];
-            return next;
-          });
-        }
-        setDeleteSessionTargetId(null);
-        showCommandNoticeForDuration(
-          hasDiffGuide
-            ? deleteDiffGuide
-              ? "Deleted session and diff guide files."
-              : "Deleted session; kept diff guide files."
-            : "Deleted session.",
-        );
-      } catch (error) {
-        if (codexHomeGenerationRef.current !== generation) return;
-        const message = error instanceof Error ? error.message : String(error);
-        if (isSessionUnavailableMessage(message)) {
-          notifyDeletedSessionAndCleanup(deleteSessionTargetId);
-          setDeleteSessionTargetId(null);
-        } else {
-          setInteractionError(message);
-        }
-      } finally {
-        if (codexHomeGenerationRef.current === generation)
-          setSessionDeleteMode(null);
+      if (codexHomeGenerationRef.current !== generation) return;
+      removeSessionFromLocalState(response.sessionId);
+      if (deleteDiffGuide) {
+        setDiffGuidesBySession((current) => {
+          const next = { ...current };
+          delete next[response.sessionId];
+          return next;
+        });
       }
-    },
-    [
-      deleteSessionTargetId,
-      deletingSession,
-      diffGuidesBySession,
-      removeSessionFromLocalState,
-      showCommandNoticeForDuration,
-      notifyDeletedSessionAndCleanup,
-    ],
-  );
+      setDeleteSessionTargetId(null);
+      showCommandNoticeForDuration(
+        hasDiffGuide
+          ? deleteDiffGuide
+            ? "Deleted session and diff guide files."
+            : "Deleted session; kept diff guide files."
+          : "Deleted session.",
+      );
+    } catch (error) {
+      if (codexHomeGenerationRef.current !== generation) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (isSessionUnavailableMessage(message)) {
+        notifyDeletedSessionAndCleanup(deleteSessionTargetId);
+        setDeleteSessionTargetId(null);
+      } else {
+        setInteractionError(message);
+      }
+    } finally {
+      if (codexHomeGenerationRef.current === generation)
+        setSessionDeleteMode(null);
+    }
+  };
 
   const handleConfirmDeleteTerminal = useCallback(
     async (options?: { deleteBoundSession?: boolean }) => {
@@ -14168,7 +14118,11 @@ export default function CodexDeckApp() {
             agentThreads={agentThreads}
             agentThreadsLoading={loadingAgentThreads}
             agentThreadsError={agentThreadsError}
-            onRefreshAgentThreads={refreshRightPaneAgentThreads}
+            // Restoring this prop on wake triggers the split Tasks pane's
+            // refresh effect. Only the primary pane has a polling interval.
+            onRefreshAgentThreads={
+              isPageVisible ? refreshRightPaneAgentThreads : undefined
+            }
             onOpenAgentThread={(threadId) => handleSelectSession(threadId)}
             workspacePath={
               rightPaneTarget?.kind === "session"
