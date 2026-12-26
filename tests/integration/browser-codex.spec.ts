@@ -437,17 +437,12 @@ test("the side panel shows Codex Deck itself and sends the page along", async ()
     deck.getByRole("button", { name: "Expand left pane" }),
   ).toBeVisible({ timeout: 30_000 });
   await deck.getByRole("button", { name: "New session" }).first().click();
-  // With no recent project the rail asks for a folder; otherwise it opens one.
-  const dialog = deck.getByRole("dialog", { name: "New session" });
-  if (
-    await dialog.waitFor({ timeout: 2_000 }).then(
-      () => true,
-      () => false,
-    )
-  ) {
-    await dialog.getByRole("textbox").fill(workDir);
-    await dialog.getByRole("button", { name: "Create session" }).click();
-  }
+  await deck
+    .getByRole("button", { name: "Choose project", exact: true })
+    .click();
+  const dialog = deck.getByRole("dialog", { name: "Choose project" });
+  await dialog.getByRole("combobox", { name: "Project path" }).fill(workDir);
+  await dialog.getByRole("button", { name: "Use project" }).click();
 
   // Its composer offers the tab the user is looking at, icon kept small.
   const chip = deck.getByTestId("browser-page-chip");

@@ -49,18 +49,24 @@ export class CodexDeckPage {
     await this.page.keyboard.press("Escape");
   }
 
-  /** Creates a session from the session list's New popover. */
+  /** Open a local draft, choose its project, and submit its first prompt. */
   async createSession(projectPath: string): Promise<void> {
     await this.page
       .getByRole("button", { name: "New session", exact: true })
+      .click();
+    await this.page
+      .getByRole("button", { name: "Choose project", exact: true })
       .click();
     await this.page
       // The path field suggests known projects as you type.
       .getByRole("combobox", { name: "Project path", exact: true })
       .fill(projectPath);
     await this.page
-      .getByRole("button", { name: "Create session", exact: true })
+      .getByRole("button", { name: "Use project", exact: true })
       .click();
+    const composer = this.page.getByPlaceholder("Ask Codex anything...");
+    await composer.fill("Start the session");
+    await composer.press("Enter");
   }
 
   async filterSessions(query: string): Promise<void> {

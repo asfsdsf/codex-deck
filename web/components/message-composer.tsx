@@ -117,6 +117,9 @@ interface MessageComposerProps {
   sessionId: string | null;
   draftKind?: SessionListKind;
   draftResetKey?: string;
+  /** Transfer the blank canvas into its real thread without dropping attachments or edits. */
+  adoptDraftKey?: string;
+  draftCwd?: string;
   history: string[];
   slashCommands: SlashCommandDefinition[];
   isGeneratingForSelectedSession: boolean;
@@ -282,6 +285,10 @@ const MessageComposer = memo(function MessageComposer(
     props.draftKind ?? "session",
     draftBuffer ? "" : (draftResetKey ?? sessionId ?? ""),
   );
+  const adoptFrom = useDraftKey(
+    props.draftKind ?? "session",
+    props.adoptDraftKey ?? "",
+  );
   const [draft, displayDraft] = useState(
     () => draftBuffer?.current ?? readDraft(composerResetKey),
   );
@@ -347,8 +354,9 @@ const MessageComposer = memo(function MessageComposer(
   const [skillSelectorError, setSkillSelectorError] = useState<string | null>(
     null,
   );
-  const [skillSelectorLoadedSessionId, setSkillSelectorLoadedSessionId] =
-    useState<string | null>(null);
+  const [skillSelectorLoadedKey, setSkillSelectorLoadedKey] = useState<
+    string | null
+  >(null);
   const [dismissedSkillSelectorQuery, setDismissedSkillSelectorQuery] =
     useState<string | null>(null);
   const [selectedSkillSelectorIndex, setSelectedSkillSelectorIndex] =
@@ -432,6 +440,14 @@ const MessageComposer = memo(function MessageComposer(
   }, [imageAttachments]);
 
   useLayoutEffect(() => {
+    if (adoptFrom && activeDraft.current.key === adoptFrom) {
+      const submitted = activeDraft.current;
+      clearSubmittedDraft(submitted.key, submitted.text);
+      // Keep object identity so a late success clears only this submission.
+      submitted.key = composerResetKey;
+      saveDraft(composerResetKey, submitted.text);
+      return;
+    }
     const text = draftBuffer?.current ?? readDraft(composerResetKey);
     activeDraft.current = { key: composerResetKey, text };
     displayDraft(text);
@@ -451,7 +467,7 @@ const MessageComposer = memo(function MessageComposer(
     setSkillSelectorOptions([]);
     setSkillSelectorLoading(false);
     setSkillSelectorError(null);
-    setSkillSelectorLoadedSessionId(null);
+    setSkillSelectorLoadedKey(null);
     setDismissedSkillSelectorQuery(null);
     setSelectedSkillSelectorIndex(0);
     skillSelectorRequestIdRef.current += 1;
@@ -464,6 +480,7 @@ const MessageComposer = memo(function MessageComposer(
     clearAudioAttachments,
     clearImageAttachments,
     composerResetKey,
+    adoptFrom,
     draftBuffer,
     resetDraftTranslation,
   ]);
@@ -945,13 +962,16 @@ const MessageComposer = memo(function MessageComposer(
     slashPaletteCommands.length > 0 &&
     !slashPaletteDismissed;
 
+  const projectTarget = useMemo(
+    () => sessionId || (props.draftCwd ? { cwd: props.draftCwd } : null),
+    [sessionId, props.draftCwd],
+  );
+  const projectKey =
+    sessionId || (props.draftCwd ? `draft:${props.draftCwd}` : null);
+
   useEffect(() => {
-    if (!activeFileMention) {
-      setFileMentionResults([]);
-      setFileMentionSearchLoading(false);
-      return;
-    }
-    if (!sessionId) {
+    const requestId = ++fileMentionSearchRequestIdRef.current;
+    if (!activeFileMention || !projectTarget) {
       setFileMentionResults([]);
       setFileMentionSearchLoading(false);
       return;
@@ -959,8 +979,6 @@ const MessageComposer = memo(function MessageComposer(
 
     const query = activeFileMention.query;
     const normalizedQuery = query.trim().replace(/^["']+/, "");
-    const requestId = fileMentionSearchRequestIdRef.current + 1;
-    fileMentionSearchRequestIdRef.current = requestId;
 
     if (!normalizedQuery) {
       setFileMentionResults([]);
@@ -969,7 +987,7 @@ const MessageComposer = memo(function MessageComposer(
     }
 
     setFileMentionSearchLoading(true);
-    searchSessionFiles(sessionId, query, 40, props.embeddedHomeId)
+    searchSessionFiles(projectTarget, query, 40, props.embeddedHomeId)
       .then((response) => {
         if (fileMentionSearchRequestIdRef.current !== requestId) {
           return;
@@ -989,20 +1007,21 @@ const MessageComposer = memo(function MessageComposer(
           setFileMentionSearchLoading(false);
         }
       });
-  }, [activeFileMention, sessionId, props.embeddedHomeId]);
+  }, [activeFileMention, projectTarget, props.embeddedHomeId]);
 
   useEffect(() => {
     if (!showSkillSelectorPalette) {
       return;
     }
-    if (!sessionId) {
+    if (!projectTarget) {
+      skillSelectorRequestIdRef.current++;
       setSkillSelectorLoading(false);
       setSkillSelectorError(null);
       setSkillSelectorOptions([]);
-      setSkillSelectorLoadedSessionId(null);
+      setSkillSelectorLoadedKey(null);
       return;
     }
-    if (skillSelectorLoadedSessionId === sessionId) {
+    if (skillSelectorLoadedKey === projectKey) {
       return;
     }
 
@@ -1011,7 +1030,7 @@ const MessageComposer = memo(function MessageComposer(
     setSkillSelectorLoading(true);
     setSkillSelectorError(null);
 
-    getSessionSkills(sessionId, props.embeddedHomeId)
+    getSessionSkills(projectTarget, props.embeddedHomeId)
       .then((response) => {
         if (skillSelectorRequestIdRef.current !== requestId) {
           return;
@@ -1025,7 +1044,7 @@ const MessageComposer = memo(function MessageComposer(
           }));
         setSkillSelectorOptions(options);
         setSkillSelectorError(response.unavailableReason);
-        setSkillSelectorLoadedSessionId(sessionId);
+        setSkillSelectorLoadedKey(projectKey);
       })
       .catch((error) => {
         if (skillSelectorRequestIdRef.current !== requestId) {
@@ -1035,7 +1054,7 @@ const MessageComposer = memo(function MessageComposer(
         setSkillSelectorError(
           error instanceof Error ? error.message : String(error),
         );
-        setSkillSelectorLoadedSessionId(sessionId);
+        setSkillSelectorLoadedKey(projectKey);
       })
       .finally(() => {
         if (skillSelectorRequestIdRef.current === requestId) {
@@ -1043,9 +1062,10 @@ const MessageComposer = memo(function MessageComposer(
         }
       });
   }, [
-    sessionId,
+    projectKey,
+    projectTarget,
     showSkillSelectorPalette,
-    skillSelectorLoadedSessionId,
+    skillSelectorLoadedKey,
     props.embeddedHomeId,
   ]);
 

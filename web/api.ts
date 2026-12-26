@@ -1949,15 +1949,29 @@ export async function getSessionTerminalRunOutput(
   );
 }
 
+/** Project lookups before the first send do not require a Codex thread. */
+type ComposerTarget = string | { cwd: string };
+
+function composerProjectUrl(
+  target: ComposerTarget,
+  action: "file-search" | "skills",
+  params = new URLSearchParams(),
+) {
+  const base =
+    typeof target === "string"
+      ? `/api/sessions/${encodeURIComponent(target)}`
+      : "/api/codex/draft";
+  if (typeof target !== "string") params.set("cwd", target.cwd);
+  const query = params.toString();
+  return `${base}/${action}${query ? `?${query}` : ""}`;
+}
+
 export async function getSessionSkills(
-  sessionId: string,
+  target: ComposerTarget,
   homeId?: string,
 ): Promise<SessionSkillsResponse> {
   return requestJson<SessionSkillsResponse>(
-    pinCodexHomeToApiUrl(
-      `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
-      homeId,
-    ),
+    pinCodexHomeToApiUrl(composerProjectUrl(target, "skills"), homeId),
   );
 }
 
@@ -2252,7 +2266,7 @@ export async function getWorkflowProjectFileTreeNodes(
 }
 
 export async function searchSessionFiles(
-  sessionId: string,
+  target: ComposerTarget,
   query: string,
   limit: number = 40,
   homeId?: string,
@@ -2263,7 +2277,7 @@ export async function searchSessionFiles(
   });
   return requestJson<SessionFileSearchResponse>(
     pinCodexHomeToApiUrl(
-      `/api/sessions/${encodeURIComponent(sessionId)}/file-search?${params.toString()}`,
+      composerProjectUrl(target, "file-search", params),
       homeId,
     ),
   );
@@ -2815,12 +2829,25 @@ export function approveCodexAutoReviewDenial(
   );
 }
 
+export async function getSessionBranches(cwd: string) {
+  const result = await requestJson<{
+    repository: import("@codex-deck/api").SessionBranches | null;
+  }>(`/api/codex/worktrees/branches?cwd=${encodeURIComponent(cwd)}`);
+  return result.repository;
+}
+
+function worktreePath(threadId: string | null) {
+  return threadId
+    ? `/api/codex/threads/${encodeURIComponent(threadId)}/worktrees`
+    : "/api/codex/worktrees";
+}
+
 export function getCodexWorktrees(
-  threadId: string,
+  threadId: string | null,
   cwd: string | null,
 ): Promise<import("@codex-deck/api").CodexWorktreeList> {
   return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/worktrees${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`,
+    `${worktreePath(threadId)}${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`,
   );
 }
 export function startCodexWorktree(
@@ -2828,18 +2855,18 @@ export function startCodexWorktree(
   mode: import("@codex-deck/api").CodexWorktreeMode,
   currentCwd: string | null,
 ): Promise<import("@codex-deck/api").CodexWorktreeStartResult> {
-  return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/worktrees`,
-    { method: "POST", body: JSON.stringify({ mode, currentCwd }) },
-  );
+  return requestJson(worktreePath(threadId), {
+    method: "POST",
+    body: JSON.stringify({ mode, currentCwd }),
+  });
 }
 export function removeCodexWorktree(
-  threadId: string,
+  threadId: string | null,
   root: string,
   currentCwd: string | null,
 ): Promise<{ message: string }> {
-  return requestJson(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/worktrees/remove`,
-    { method: "POST", body: JSON.stringify({ root, currentCwd }) },
-  );
+  return requestJson(`${worktreePath(threadId)}/remove`, {
+    method: "POST",
+    body: JSON.stringify({ root, currentCwd }),
+  });
 }

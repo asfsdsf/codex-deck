@@ -1,0 +1,513 @@
+import { execFileSync } from "node:child_process";
+import { readFile, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test, expect } from "./helpers/codex-deck-fixture";
+import { CodexDeckPage } from "./pages/codex-deck-page";
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync(
+    "git",
+    ["-c", "user.email=test@example.org", "-c", "user.name=Test", ...args],
+    { cwd, encoding: "utf8" },
+  ).trim();
+}
+
+async function prepareProject(cwd: string) {
+  git(cwd, "init", "-q", "-b", "main");
+  git(cwd, "add", ".");
+  git(cwd, "commit", "-qm", "initial");
+  git(cwd, "branch", "release/preview");
+  await writeFile(join(cwd, "src/main.ts"), "// only in the project folder\n");
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`New session chooses a branch before the first send in ${theme} mode`, async ({
+    page,
+    app,
+  }, testInfo) => {
+    await page.addInitScript(
+      (value) => localStorage.setItem("codex-deck:theme:v1", value),
+      theme,
+    );
+    await prepareProject(app.projects.alpha);
+    const ui = new CodexDeckPage(page);
+    const threadId = "aaaaaaaa-2222-4444-8888-111111111111";
+    const cwd = join(app.rootDir, "worktrees", "abcd", "project-alpha");
+    const created: unknown[] = [];
+    const sent: { cwd: string; input: unknown[] }[] = [];
+    await page.route("**/api/codex/threads", (route) => {
+      created.push(route.request().postDataJSON());
+      return route.fulfill({ json: { threadId, cwd } });
+    });
+    await page.route(`**/api/codex/threads/${threadId}/messages`, (route) => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ json: { turnId: "new-turn" } });
+    });
+    await ui.goto(app.baseURL);
+    await ui.selectSession("Review the launch checklist");
+    if (theme === "light") {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await ui.collapseLeftPane();
+    }
+    await page
+      .getByRole("button", { name: "New session", exact: true })
+      .first()
+      .click();
+    const canvas = page.getByRole("region", { name: "Message canvas" });
+    const worktree = canvas.getByRole("button", {
+      name: "Worktree",
+      exact: true,
+    });
+    await expect(worktree).toBeEnabled();
+    await expect(
+      canvas.getByRole("button", { name: "Local branch: main" }),
+    ).toBeVisible();
+    const composer = page.getByPlaceholder("Ask Codex anything...");
+    await composer.fill("Review this branch");
+    await worktree.click();
+    const changes = canvas.getByRole("checkbox", {
+      name: "Include uncommitted changes",
+    });
+    await expect(changes).toBeChecked();
+    await page.screenshot({
+      path: testInfo.outputPath(`new-session-${theme}.png`),
+    });
+    await canvas.getByRole("button", { name: "Starting branch: main" }).click();
+    const search = page.getByRole("combobox", { name: "Search branches" });
+    await search.fill("preview");
+    await page.screenshot({
+      path: testInfo.outputPath(`branches-${theme}.png`),
+    });
+    await search.press("Enter");
+    await expect(changes).toHaveCount(0);
+    await expect(
+      canvas.getByRole("button", { name: "Starting branch: release/preview" }),
+    ).toBeVisible();
+    await expect(composer).toHaveValue("Review this branch");
+    expect(created).toHaveLength(0);
+    await composer.press("Enter");
+    await expect.poll(() => sent.length).toBe(1);
+    expect(created).toEqual([
+      expect.objectContaining({
+        cwd: app.projects.alpha,
+        checkout: {
+          mode: "worktree",
+          ref: "refs/heads/release/preview",
+          includeChanges: false,
+        },
+      }),
+    ]);
+    expect(sent[0]).toMatchObject({
+      cwd,
+      input: [{ type: "text", text: "Review this branch" }],
+    });
+    await expect(composer).toHaveValue("");
+    await expect(
+      canvas.getByRole("heading", { name: "New session" }),
+    ).toHaveCount(0);
+  });
+}
+
+test("/worktree from a draft browses this project without starting an empty session", async ({
+  page,
+  app,
+}) => {
+  await prepareProject(app.projects.alpha);
+  const ui = new CodexDeckPage(page);
+  const creates: string[] = [];
+  await page.route("**/api/codex/threads", (route) => {
+    creates.push(route.request().url());
+    return route.abort();
+  });
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await page.getByRole("button", { name: "New session", exact: true }).click();
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  await composer.fill("/worktree");
+  await composer.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Worktrees" });
+  const first = dialog.getByRole("button", {
+    name: "Continue current conversation",
+  });
+  await expect(first).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    dialog.getByRole("button", { name: "Start new conversation" }),
+  ).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(
+    dialog.getByText(/No worktrees in this repository/),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(first).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  expect(creates).toHaveLength(0);
+});
+
+test("Git project lookup and retry preserve the prompt after a branch is removed", async ({
+  page,
+  app,
+}) => {
+  await prepareProject(app.projects.alpha);
+  const ui = new CodexDeckPage(page);
+  const repo = await realpath(app.projects.alpha);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await page.getByRole("button", { name: "New session", exact: true }).click();
+  await page.getByRole("button", { name: "Worktree", exact: true }).click();
+  await page.getByRole("button", { name: "Starting branch: main" }).click();
+  await page.getByRole("option", { name: /release\/preview/ }).click();
+  git(repo, "branch", "-D", "release/preview");
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  await composer.fill("Do not lose this prompt");
+  await composer.press("Enter");
+  await expect(
+    page.getByText(/The selected branch is no longer available/).first(),
+  ).toBeVisible();
+  await expect(composer).toHaveValue("Do not lose this prompt");
+  expect(
+    git(repo, "worktree", "list", "--porcelain").match(/^worktree /gm),
+  ).toHaveLength(1);
+  expect(await readFile(join(repo, "src/main.ts"), "utf8")).toContain(
+    "only in the project folder",
+  );
+});
+
+const alpha = "Review the launch checklist";
+const threadId = "aaaaaaaa-2222-4444-8888-222222222222";
+
+test("project suggestions work on the blank canvas and do not allocate a thread", async ({
+  page,
+  app,
+}) => {
+  const ui = new CodexDeckPage(page);
+  let creations = 0;
+  await page.route("**/api/codex/threads", (route) => {
+    creations++;
+    return route.abort();
+  });
+  await page.route("**/api/codex/draft/skills?*", (route) => {
+    expect(new URL(route.request().url()).searchParams.get("cwd")).toBe(
+      app.projects.alpha,
+    );
+    return route.fulfill({
+      json: {
+        skills: [
+          {
+            name: "review-project",
+            description: "Check this project",
+            enabled: true,
+          },
+        ],
+      },
+    });
+  });
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+  await page.getByRole("button", { name: "New session", exact: true }).click();
+  await expect(
+    page.getByText("Worktrees are available in Git repositories."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Worktree", exact: true }),
+  ).toBeDisabled();
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  await composer.fill("Review @main");
+  await expect(page.getByText("src/main.ts", { exact: true })).toBeVisible();
+  await composer.press("Enter");
+  await expect(composer).toHaveValue(/src\/main\.ts/);
+  await composer.fill("Use $review");
+  await expect(page.getByText("Check this project")).toBeVisible();
+  await composer.press("Enter");
+  await expect(composer).toHaveValue("Use $review-project ");
+  expect(creations).toBe(0);
+});
+
+test("retry after a failed first turn uses the same managed checkout and protects other drafts", async ({
+  page,
+  app,
+}) => {
+  await prepareProject(app.projects.alpha);
+  const ui = new CodexDeckPage(page);
+  const cwd = join(app.rootDir, "worktrees", "0dce", "project-alpha");
+  let creations = 0;
+  const turns: string[] = [];
+  let succeed!: () => void;
+  const send = new Promise<void>((resolve) => {
+    succeed = resolve;
+  });
+  await page.route("**/api/codex/threads", (route) => {
+    creations++;
+    expect(route.request().postDataJSON().checkout).toEqual({
+      mode: "worktree",
+      ref: "refs/heads/main",
+      includeChanges: true,
+    });
+    return route.fulfill({ json: { threadId, cwd } });
+  });
+  await page.route(
+    `**/api/codex/threads/${threadId}/messages`,
+    async (route) => {
+      turns.push(route.request().postDataJSON().cwd);
+      if (turns.length === 1)
+        return route.fulfill({
+          status: 500,
+          json: { error: "Temporary outage" },
+        });
+      await send;
+      return route.fulfill({ json: { turnId: "retried" } });
+    },
+  );
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+  await page.getByPlaceholder("Ask Codex anything...").fill("Unrelated notes");
+  await page.getByRole("button", { name: "New session", exact: true }).click();
+  await page.getByRole("button", { name: "Worktree", exact: true }).click();
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  await composer.fill("Run tests");
+  await composer.press("Enter");
+  await expect(
+    page.getByText("Temporary outage", { exact: true }),
+  ).toBeVisible();
+  await expect(composer).toHaveValue("Run tests");
+  await composer.press("Enter");
+  await expect.poll(() => turns).toEqual([cwd, cwd]);
+  const sent = page.waitForResponse((response) =>
+    response.url().endsWith(`${threadId}/messages`),
+  );
+  await expect(composer).toBeDisabled();
+  await ui.selectSession(alpha);
+  succeed();
+  await sent;
+  await expect(composer).toHaveValue("Unrelated notes");
+  expect(creations).toBe(1);
+});
+
+for (const mode of ["fork", "new"] as const) {
+  test(`/worktree ${mode} uses the selected thread and switches to the new checkout`, async ({
+    page,
+    app,
+  }) => {
+    await prepareProject(app.projects.alpha);
+    const ui = new CodexDeckPage(page);
+    const cwd = join(app.rootDir, "worktrees", "9def", "project-alpha");
+    const starts: unknown[] = [];
+    await page.route(
+      `**/api/codex/threads/${app.sessions.alpha}/worktrees`,
+      (route) => {
+        starts.push(route.request().postDataJSON());
+        return route.fulfill({
+          json: {
+            mode,
+            previousThreadId: app.sessions.alpha,
+            checkout: { cwd, root: cwd },
+            thread: {
+              threadId,
+              cwd,
+              preview: mode === "fork" ? "Forked launch checklist" : "",
+              updatedAt: Date.now(),
+              status: "idle",
+            },
+          },
+        });
+      },
+    );
+    const messages: unknown[] = [];
+    await page.route(`**/api/codex/threads/${threadId}/messages`, (route) => {
+      messages.push(route.request().postDataJSON());
+      return route.fulfill({ json: { turnId: "next" } });
+    });
+    await ui.goto(app.baseURL);
+    await ui.selectSession(alpha);
+    const composer = page.getByPlaceholder("Ask Codex anything...");
+    await composer.fill("/worktree");
+    await composer.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Worktrees" });
+    await expect(
+      dialog.getByRole("button", { name: "Continue current conversation" }),
+    ).toBeFocused();
+    await page.keyboard.press(mode === "fork" ? "1" : "2");
+    await expect(dialog).toHaveCount(0);
+    expect(starts).toEqual([{ mode, currentCwd: app.projects.alpha }]);
+    await expect(
+      page.getByText(`Working directory changed to: ${cwd}`),
+    ).toBeVisible();
+    await composer.fill("Next step");
+    await composer.press("Enter");
+    await expect.poll(() => messages.length).toBe(1);
+    expect(messages[0]).toMatchObject({
+      cwd,
+      input: [{ type: "text", text: "Next step" }],
+    });
+    await ui.expectSessionVisible(alpha);
+  });
+}
+
+test("/worktree browser distinguishes current, archived, resumable and ownerless checkouts", async ({
+  page,
+  app,
+  context,
+}) => {
+  await prepareProject(app.projects.alpha);
+  const ui = new CodexDeckPage(page);
+  const root = join(app.rootDir, "worktrees");
+  const statuses = ["resumable", "archived", "none", "unavailable"];
+  const entries = statuses.map((status, i) => {
+    const cwd = join(root, `aaaa${i}`, "project-alpha");
+    return {
+      cwd,
+      root: cwd,
+      headSha: "deadc0de",
+      ownerThreadId: status === "none" ? null : app.sessions.beta,
+      owner: {
+        status,
+        title: i === 0 ? "Resume this session" : i === 1 ? "Past work" : null,
+        updatedAt: Date.now(),
+      },
+      isCurrent: i === 3,
+    };
+  });
+  const removed: unknown[] = [];
+  const url = `**/api/codex/threads/${app.sessions.alpha}/worktrees`;
+  await page.route(`${url}?*`, (route) =>
+    route.fulfill({
+      json: { root, entries: removed.length ? entries.slice(0, 2) : entries },
+    }),
+  );
+  await page.route(`${url}/remove`, (route) => {
+    removed.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: { message: "Removed checkout. Thread history was kept." },
+    });
+  });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: app.baseURL,
+  });
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  await composer.fill("/worktree");
+  await composer.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Worktrees" });
+  await dialog.getByRole("button", { name: "Browse worktrees" }).click();
+  await dialog
+    .getByRole("button", { name: /Current.*Owner thread unavailable/ })
+    .click();
+  await expect(
+    dialog.getByRole("button", { name: /Delete worktree/ }),
+  ).toBeDisabled();
+  await dialog.getByRole("button", { name: "Copy working directory" }).click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe(entries[3].cwd);
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: /Past work.*Archived/ }).click();
+  await expect(
+    dialog.getByRole("button", { name: "Resume owner thread" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("button", { name: /No attached thread/ }).click();
+  await dialog.getByRole("button", { name: "Delete worktree" }).click();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  expect(removed).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Delete worktree" }).click();
+  await dialog
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Delete worktree" })
+    .click();
+  await expect(dialog.getByText(/Thread history was kept/)).toBeVisible();
+  expect(removed).toEqual([
+    { root: entries[2].root, currentCwd: app.projects.alpha },
+  ]);
+  const search = dialog.getByRole("searchbox");
+  await search.fill("no match");
+  await expect(dialog.getByText("No matching worktrees")).toBeVisible();
+  await search.fill("resume");
+  await search.press("Enter");
+  await dialog.getByRole("button", { name: "Resume owner thread" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByText("Beta release notes are ready.", { exact: true }),
+  ).toBeVisible();
+});
+
+test("Local guards a dirty branch switch and prepares a clean one only on first send", async ({
+  page,
+  app,
+}) => {
+  await prepareProject(app.projects.alpha);
+  const ui = new CodexDeckPage(page);
+  const creates: unknown[] = [];
+  await page.route("**/api/codex/threads", (route) => {
+    creates.push(route.request().postDataJSON());
+    return route.fulfill({ json: { threadId, cwd: app.projects.alpha } });
+  });
+  await page.route(`**/api/codex/threads/${threadId}/messages`, (route) =>
+    route.fulfill({ json: { turnId: "test" } }),
+  );
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  await composer.fill("/new");
+  await composer.press("Enter");
+  await page.getByRole("button", { name: "Local branch: main" }).click();
+  await page.getByRole("option", { name: /release\/preview/ }).click();
+  await expect(page.getByText(/This folder has local changes/)).toBeVisible();
+  await composer.fill("Review local files");
+  await composer.press("Enter");
+  await expect(composer).toHaveValue("Review local files");
+  git(app.projects.alpha, "commit", "-qam", "save edits");
+  await page.getByRole("button", { name: "Refresh branches" }).click();
+  await expect(
+    page.getByText(/Sending your first message will switch/),
+  ).toBeVisible();
+  expect(creates).toEqual([]);
+  expect(git(app.projects.alpha, "branch", "--show-current")).toBe("main");
+  await composer.press("Enter");
+  await expect(composer).toHaveValue("");
+  expect(creates).toEqual([
+    expect.objectContaining({
+      cwd: app.projects.alpha,
+      checkout: {
+        mode: "local",
+        ref: "refs/heads/release/preview",
+        expectedRef: "refs/heads/main",
+      },
+    }),
+  ]);
+});
+
+test("/worktree from a draft explicitly starts a clean checkout at HEAD", async ({
+  page,
+  app,
+}) => {
+  await prepareProject(app.projects.alpha);
+  const ui = new CodexDeckPage(page);
+  const cwd = join(app.rootDir, "worktrees", "1234", "project-alpha");
+  const creations: unknown[] = [];
+  await page.route("**/api/codex/threads", (route) => {
+    creations.push(route.request().postDataJSON());
+    return route.fulfill({ json: { threadId, cwd } });
+  });
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+  await page.getByRole("button", { name: "New session", exact: true }).click();
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  await composer.fill("/worktree");
+  await composer.press("Enter");
+  await page.getByRole("button", { name: "Start new conversation" }).click();
+  await expect(
+    page.getByText(`Working directory changed to: ${cwd}`),
+  ).toBeVisible();
+  expect(creations).toEqual([
+    expect.objectContaining({
+      cwd: app.projects.alpha,
+      checkout: { mode: "worktree", ref: "HEAD", includeChanges: false },
+    }),
+  ]);
+  await expect(composer).toHaveValue("");
+});

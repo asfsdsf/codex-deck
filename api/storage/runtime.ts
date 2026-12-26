@@ -1,4 +1,6 @@
 export type * from "../codex-organization";
+import type { SessionCheckout } from "../codex-worktree-git";
+export type { SessionCheckout, SessionBranches } from "../codex-worktree-git";
 export type {
   CodexWorktreeEntry,
   CodexWorktreeList,
@@ -241,12 +243,16 @@ export interface CodexCollaborationModeInput {
 
 export interface CreateCodexThreadRequest {
   cwd: string;
+  /** Supplied only for a worktree or an explicit Local branch switch. */
+  checkout?: SessionCheckout;
   model?: string | null;
   effort?: CodexReasoningEffort | null;
 }
 
 export interface CreateCodexThreadResponse {
   threadId: string;
+  /** Actual working directory after preparing the requested checkout. */
+  cwd?: string;
 }
 
 export interface SendCodexMessageRequest {

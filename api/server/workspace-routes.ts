@@ -11,7 +11,12 @@ import {
   parseApprovalPolicy,
   parseApprovalsReviewer,
 } from "../codex-permissions";
-import { responseStatusForError, toErrorMessage } from "./utils";
+import { readSessionBranches } from "../codex-worktree-git";
+import {
+  normalizeCwdPath,
+  responseStatusForError,
+  toErrorMessage,
+} from "./utils";
 
 type WorkspaceClient = Pick<
   CodexAppServerClientFacade,
@@ -166,15 +171,25 @@ export function registerWorkspaceRoutes(
     }),
   );
 
-  app.get("/api/codex/threads/:id/worktrees", (c) =>
-    run(c, async (client) => {
-      const threadId = c.req.param("id")?.trim();
-      if (!threadId) return c.json({ error: "Thread ID is required." }, 400);
-      if (!client.listWorktrees)
-        throw new Error("Managed worktrees are unavailable on this server.");
-      return client.listWorktrees(threadId, c.req.query("cwd") || null);
+  app.get("/api/codex/worktrees/branches", (c) =>
+    run(c, async () => {
+      const cwd = normalizeCwdPath(c.req.query("cwd") ?? "");
+      if (!cwd) return c.json({ error: "cwd is required" }, 400);
+      return { repository: await readSessionBranches(cwd) };
     }),
   );
+
+  const listWorktrees = (c: Context) =>
+    run(c, async (client) => {
+      const threadId = c.req.param("id")?.trim() || null;
+      const cwd = normalizeCwdPath(c.req.query("cwd") ?? "");
+      if (!threadId && !cwd) return c.json({ error: "cwd is required" }, 400);
+      if (!client.listWorktrees)
+        throw new Error("Managed worktrees are unavailable on this server.");
+      return client.listWorktrees(threadId, cwd || null);
+    });
+  app.get("/api/codex/threads/:id/worktrees", listWorktrees);
+  app.get("/api/codex/worktrees", listWorktrees);
 
   app.post("/api/codex/threads/:id/worktrees", (c) =>
     run(c, async (client) => {
@@ -195,23 +210,28 @@ export function registerWorkspaceRoutes(
     }),
   );
 
-  app.post("/api/codex/threads/:id/worktrees/remove", (c) =>
+  const removeWorktree = (c: Context) =>
     run(c, async (client) => {
-      const threadId = c.req.param("id")?.trim();
+      const threadId = c.req.param("id")?.trim() || null;
       const body = await c.req.json().catch(() => null);
       if (
-        !threadId ||
+        (!threadId && !body?.currentCwd) ||
         typeof body?.root !== "string" ||
         !body.root.trim() ||
         (body.currentCwd != null && typeof body.currentCwd !== "string")
       )
         return c.json(
-          { error: "Thread ID and a worktree root are required." },
+          { error: "A thread or project and a worktree root are required." },
           400,
         );
       if (!client.removeWorktree)
         throw new Error("Managed worktrees are unavailable on this server.");
-      return client.removeWorktree(threadId, body.root, body.currentCwd);
-    }),
-  );
+      return client.removeWorktree(
+        threadId,
+        body.root,
+        normalizeCwdPath(body.currentCwd ?? "") || null,
+      );
+    });
+  app.post("/api/codex/threads/:id/worktrees/remove", removeWorktree);
+  app.post("/api/codex/worktrees/remove", removeWorktree);
 }

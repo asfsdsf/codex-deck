@@ -3,6 +3,8 @@ import { registerNativeWorkflowRoutes } from "./native-workflow-routes";
 import { registerThreadQueueRoutes } from "./thread-queue-routes";
 import { parseOutputSchemaInput } from "../codex-output-schema";
 import { registerWorkspaceRoutes } from "./workspace-routes";
+import { parseSessionCheckout } from "../codex-worktree-git";
+import { CodexWorkspaceError } from "../codex-working-directory";
 import { registerRealtimeVoiceRoutes } from "./realtime-voice-routes";
 import { registerBackgroundTerminalRoutes } from "./background-terminal-routes";
 import { registerOperationalNotificationRoutes } from "./operational-notification-routes";
@@ -52,7 +54,7 @@ import { codexProxyEnvironment } from "../codex-proxy";
 import { registerThreadHistoryRoutes } from "./thread-history-routes";
 import { sideConversationItems } from "../session-origins";
 import { getAnswerRestriction } from "../conversation-item-metadata";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { generatedImageDataUrl } from "../generated-images";
 import type { CodexElicitationResponse } from "../mcp-elicitation";
 import { cors } from "hono/cors";
@@ -4268,16 +4270,17 @@ export function createServer(options: ServerOptions) {
     }
   });
 
-  app.get("/api/sessions/:id/file-search", async (c) => {
-    const sessionId = c.req.param("id")?.trim();
-    if (!sessionId) {
-      return c.json({ error: "session id is required" }, 400);
-    }
+  const searchComposerFiles = async (c: Context) => {
+    const sessionId = c.req.param("id")?.trim() ?? "";
 
     const query = c.req.query("query") ?? "";
     const limit = parseFileSearchLimit(c.req.query("limit"));
 
-    const projectPath = await resolveSessionProjectPath(sessionId);
+    const projectPath = sessionId
+      ? await resolveSessionProjectPath(sessionId)
+      : normalizeCwdPath(c.req.query("cwd") ?? "");
+    if (!sessionId && !projectPath)
+      return c.json({ error: "cwd is required" }, 400);
     if (projectPath === undefined) {
       return c.json({ error: "session not found" }, 404);
     }
@@ -4348,7 +4351,9 @@ export function createServer(options: ServerOptions) {
       };
       return c.json(response);
     }
-  });
+  };
+  app.get("/api/sessions/:id/file-search", searchComposerFiles);
+  app.get("/api/codex/draft/file-search", searchComposerFiles);
 
   app.get("/api/workflow-project/:key/file-search", async (c) => {
     if (workflowRouteUnavailable(c.req.raw.headers))
@@ -4637,13 +4642,14 @@ export function createServer(options: ServerOptions) {
     }
   });
 
-  app.get("/api/sessions/:id/skills", async (c) => {
-    const sessionId = c.req.param("id")?.trim();
-    if (!sessionId) {
-      return c.json({ error: "session id is required" }, 400);
-    }
+  const listComposerSkills = async (c: Context) => {
+    const sessionId = c.req.param("id")?.trim() ?? "";
 
-    const projectPath = await resolveSessionProjectPath(sessionId);
+    const projectPath = sessionId
+      ? await resolveSessionProjectPath(sessionId)
+      : normalizeCwdPath(c.req.query("cwd") ?? "");
+    if (!sessionId && !projectPath)
+      return c.json({ error: "cwd is required" }, 400);
     if (projectPath === undefined) {
       return c.json({ error: "session not found" }, 404);
     }
@@ -4721,7 +4727,9 @@ export function createServer(options: ServerOptions) {
         responseStatusForError(error),
       );
     }
-  });
+  };
+  app.get("/api/sessions/:id/skills", listComposerSkills);
+  app.get("/api/codex/draft/skills", listComposerSkills);
 
   app.get("/api/workflow-project/:key/skills", async (c) => {
     const workflowKey = c.req.param("key")?.trim();
@@ -5430,6 +5438,19 @@ export function createServer(options: ServerOptions) {
         return c.json({ error: "effort is invalid" }, 400);
       }
 
+      if (body.checkout !== undefined) {
+        const checkout = parseSessionCheckout(body.checkout);
+        const client = getCodexAppServerClient();
+        if (!client.createWorkspaceThread)
+          return c.json(
+            { error: "Checkout selection is unavailable on this server." },
+            503,
+          );
+        ensureAppServerEventSourceSubscribed();
+        return c.json(
+          await client.createWorkspaceThread({ cwd, model, effort, checkout }),
+        );
+      }
       const threadId = await getCodexAppServerClient().createThread({
         cwd,
         model,
@@ -5438,6 +5459,8 @@ export function createServer(options: ServerOptions) {
 
       return c.json({ threadId });
     } catch (error) {
+      if (error instanceof CodexWorkspaceError)
+        return c.json({ error: error.message }, error.status);
       return c.json(
         {
           error: toErrorMessage(error),

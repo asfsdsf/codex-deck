@@ -1725,7 +1725,12 @@ can wrap or replace them too:
   `interactionError`).
 - **`ctx.app.actions`** invokes the composed core actions (`selectSession`,
   `createSession`, `selectHome`, `selectCenterView`, `sendMessage`, `stopTurn`,
-  `setInteractionError`, and `navigate`).
+  `setInteractionError`, and `navigate`). The Codex **New** action passes
+  `draft: true` to `createSession`, optionally with `cwd`. This opens the
+  canvas with no selected thread. The first send prepares the chosen checkout,
+  starts the thread, and runs first-message hooks with its actual working
+  directory. Calling `createSession` without `draft` still creates a thread
+  immediately.
 - **`ctx.app.register({ id?, priority?, transformState?, actions? })`** lets a
   plugin synchronously transform `DeckAppState` (for example filtering, sorting
   or annotating `sessions`) and wrap or replace any subset of `DeckAppActions`

@@ -31,7 +31,10 @@ export default function NativeDialog({
   );
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    panel.current?.focus();
+    const initial = panel.current?.querySelector<HTMLElement>(
+      "[data-dialog-initial-focus]:not(:disabled)",
+    );
+    (initial ?? panel.current)?.focus({ preventScroll: true });
     const key = (event: KeyboardEvent) => {
       if (event.key === "Escape") requestCloseRef.current();
       if (event.key !== "Tab") return;

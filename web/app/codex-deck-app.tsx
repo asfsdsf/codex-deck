@@ -141,6 +141,9 @@ import {
 } from "../components/organization-dialog";
 import { publishCodexRuntimeEvent } from "../codex-runtime-events";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
+import NewSessionCanvas from "../components/new-session-canvas";
+import { useNewSessionCheckout } from "../hooks/use-new-session-checkout";
+import { newSessionDraft, type NewSessionDraft } from "../new-session-checkout";
 import { useThreadWriter } from "../hooks/use-thread-writer";
 import {
   mergeSharedQueueIntoPending,
@@ -178,6 +181,7 @@ import type {
   CodexThreadStatusDetails,
   CodexThreadSummary,
   ConversationMessage,
+  SessionCheckout,
   Session,
   SessionDiffResponse,
   SessionFileContentResponse,
@@ -360,6 +364,7 @@ import {
   getSessionTerminalRuns,
   getSessionTerminalRunOutput,
   getSessionSkills,
+  getSessionBranches,
   getWorkflowProjectSkills,
   setSessionSkillEnabled,
   setWorkflowProjectSkillEnabled,
@@ -372,6 +377,7 @@ import {
   forkCodexThread,
   changeCodexWorkingDirectory,
   getCodexPermissions,
+  previewCodexPermissions,
   setCodexPermissions,
   forkCodexThreadAtTurn,
   startDiffGuide,
@@ -1490,6 +1496,30 @@ export default function CodexDeckApp() {
     useState<Record<string, PendingUserMessage[]>>({});
   const [newSessionCwdState, setNewSessionCwdState] =
     useState<NewSessionCwdState>(EMPTY_NEW_SESSION_CWD_STATE);
+  // A draft has no server ID. Keeping it separate from the session list also
+  // prevents subscriptions and thread-specific commands from using a fake ID.
+  const [sessionDraft, setSessionDraft] = useState<NewSessionDraft | null>(
+    null,
+  );
+  const activeDraft =
+    centerView === "session" && !selectedSession ? sessionDraft : null;
+  const draftWorkspace = useNewSessionCheckout(
+    activeDraft,
+    selectedCodexHomeId,
+  );
+  const [draftPermission, setDraftPermission] = useState<{
+    key: string;
+    selection: CodexPermissionSelection;
+  } | null>(null);
+  const draftStarting = useRef(false);
+  const startedFromDraft = useRef<{
+    threadId: string;
+    composerKey: string;
+  } | null>(null);
+  useEffect(() => {
+    if (selectedSession) setSessionDraft(null);
+  }, [selectedSession]);
+  useEffect(() => setDraftPermission(null), [sessionDraft?.cwd]);
   const [sendingMessage, setSendingMessage] = useState(false);
   const [firstMessageHookWaitBySession, setFirstMessageHookWaitBySession] =
     useState<Record<string, FirstMessageWait>>({});
@@ -1903,11 +1933,11 @@ export default function CodexDeckApp() {
     useState<ExtensionDialogState | null>(null);
   const closeExtensionDialog = useCallback(() => setExtensionDialog(null), []);
   // Permissions, auto-review, and worktree dialogs (kept apart from nativeDialog).
-  const [workspaceDialog, setWorkspaceDialog] = useState<{
-    kind: "permissions" | "approve" | "worktree";
-    threadId: string;
-    cwd?: string | null;
-  } | null>(null);
+  const [workspaceDialog, setWorkspaceDialog] = useState<
+    | { kind: "permissions" | "approve"; threadId: string }
+    | { kind: "worktree"; threadId: string | null; cwd: string | null }
+    | null
+  >(null);
   const closeWorkspaceDialog = useCallback(() => setWorkspaceDialog(null), []);
   const [attachmentsThreadId, setAttachmentsThreadId] = useState<string | null>(
     null,
@@ -2096,6 +2126,9 @@ export default function CodexDeckApp() {
     setSessions([]);
     setSelectedProject(null);
     setSelectedSession(null);
+    setSessionDraft(null);
+    startedFromDraft.current = null;
+    draftStarting.current = false;
     setTerminals([]);
     setSelectedTerminalProject(null);
     setSelectedTerminalId(null);
@@ -3199,12 +3232,15 @@ export default function CodexDeckApp() {
   // The toolbar's permissions picker. It reads without loading the thread on
   // the app server, which would take the thread's writer from a Codex CLI.
   const composerPermissionThreadId = apiReady ? activeComposerSessionId : null;
+  const previewCwd = apiReady ? activeDraft?.cwd : undefined;
   const loadComposerPermissions = useCallback(
     () =>
       composerPermissionThreadId
         ? getCodexPermissions(composerPermissionThreadId, { resume: false })
-        : Promise.resolve(null),
-    [composerPermissionThreadId],
+        : previewCwd
+          ? previewCodexPermissions(selectedCodexHomeId, previewCwd)
+          : Promise.resolve(null),
+    [composerPermissionThreadId, previewCwd, selectedCodexHomeId],
   );
   const {
     data: composerPermissionData,
@@ -3219,7 +3255,17 @@ export default function CodexDeckApp() {
     composerPermissionThreadId &&
     composerPermissionData?.settings.threadId === composerPermissionThreadId
       ? composerPermissionData
-      : null;
+      : previewCwd && composerPermissionData?.settings.threadId === ""
+        ? draftPermission
+          ? {
+              ...composerPermissionData,
+              options: composerPermissionData.options.map((option) => ({
+                ...option,
+                isCurrent: option.key === draftPermission.key,
+              })),
+            }
+          : composerPermissionData
+        : null;
   const [applyingComposerPermissions, setApplyingComposerPermissions] =
     useState(false);
   const activeComposerSessionData = useMemo(() => {
@@ -5295,7 +5341,7 @@ export default function CodexDeckApp() {
   }, [sessionsWithThreadNames, selectedProject]);
 
   useEffect(() => {
-    if (centerView !== "session" || selectedSession) {
+    if (centerView !== "session" || selectedSession || sessionDraft) {
       return;
     }
 
@@ -5306,7 +5352,7 @@ export default function CodexDeckApp() {
     }
 
     setSelectedSession(firstSessionId);
-  }, [centerView, filteredSessions, selectedSession]);
+  }, [centerView, filteredSessions, selectedSession, sessionDraft]);
 
   const terminalProjects = useMemo(
     () => [...new Set(terminals.map((terminal) => terminal.project))].sort(),
@@ -5401,6 +5447,7 @@ export default function CodexDeckApp() {
   ]);
 
   const modelFetchCwd =
+    activeDraft?.cwd ||
     activeComposerSessionData?.project?.trim() ||
     selectedTerminalData?.cwd?.trim() ||
     workflowRightPaneProjectPath?.trim() ||
@@ -5924,7 +5971,10 @@ export default function CodexDeckApp() {
     "";
 
   const sessionCurrentCwd =
-    selectedProject?.trim() || selectedSessionData?.project?.trim() || "";
+    selectedProject?.trim() ||
+    selectedSessionData?.project?.trim() ||
+    activeDraft?.cwd ||
+    "";
 
   const handleCreateTerminal = useCallback(
     async (cwdOverride?: string): Promise<boolean> => {
@@ -5968,6 +6018,27 @@ export default function CodexDeckApp() {
     [sidePanesCoverPage, newSessionCwd, terminalCurrentCwd],
   );
 
+  const beginSessionDraft = useCallback(
+    (cwdOverride?: string) => {
+      const cwd =
+        cwdOverride?.trim() ||
+        sessionCurrentCwd ||
+        sessionProjectsByActivity[0] ||
+        "";
+      sessionSelectionRequestIdRef.current += 1;
+      startedFromDraft.current = null;
+      setSelectedSession(null);
+      setSessionDraft(newSessionDraft(cwd));
+      setDraftPermission(null);
+      setSelectedModeKey(DEFAULT_MODE_KEY);
+      setCenterView("session");
+      setInteractionError(null);
+      if (sidePanesCoverPage) setSidebarCollapsed(true);
+      return true;
+    },
+    [sessionCurrentCwd, sessionProjectsByActivity, sidePanesCoverPage],
+  );
+
   const createSessionBase = useCallback(
     async (
       cwdOverride?: string,
@@ -5976,8 +6047,10 @@ export default function CodexDeckApp() {
         model?: string | null;
         effort?: string | null;
         select?: boolean;
+        checkout?: SessionCheckout;
+        draftKey?: string;
       },
-    ): Promise<boolean> => {
+    ): Promise<{ threadId: string; cwd: string } | null> => {
       const normalizedOverride =
         typeof cwdOverride === "string" ? cwdOverride.trim() : "";
       const cwd =
@@ -5988,10 +6061,11 @@ export default function CodexDeckApp() {
         setInteractionError(
           "Set a project path before creating a new session.",
         );
-        return false;
+        return null;
       }
 
       const generation = codexHomeGenerationRef.current;
+      const selectionRequest = sessionSelectionRequestIdRef.current;
       setCreatingSession(true);
       setInteractionError(null);
 
@@ -6003,13 +6077,19 @@ export default function CodexDeckApp() {
       try {
         const created = await createCodexThread({
           cwd,
+          ...(options?.checkout ? { checkout: options.checkout } : {}),
           ...(model ? { model } : {}),
           ...(effort ? { effort: effort as CodexReasoningEffort } : {}),
         });
         if (codexHomeGenerationRef.current !== generation) {
-          return false;
+          return null;
         }
 
+        if (options?.checkout?.mode === "worktree" && !created.cwd)
+          throw new Error(
+            "The server did not return a worktree. Update Codex Deck before sending.",
+          );
+        const actualCwd = created.cwd || cwd;
         // A rollout may not exist until the first turn. Show the session and
         // its project immediately, without overwriting an earlier stream update.
         const createdAt = Date.now();
@@ -6019,8 +6099,8 @@ export default function CodexDeckApp() {
           createdAt,
           lastUserMessageAt: createdAt,
           timestamp: createdAt,
-          project: cwd,
-          projectName: getPathBaseName(cwd),
+          project: actualCwd,
+          projectName: getPathBaseName(actualCwd),
         };
         setSessions((current) =>
           current.some((item) => item.id === session.id)
@@ -6038,21 +6118,34 @@ export default function CodexDeckApp() {
         freshSessionIdsRef.current.add(created.threadId);
         firstMessageHookDoneSessionsRef.current.delete(created.threadId);
         if (initialDraft) requestComposerDraft(created.threadId, initialDraft);
-        if (options?.select !== false) {
+        if (
+          options?.select !== false &&
+          selectionRequest === sessionSelectionRequestIdRef.current
+        ) {
+          if (options?.draftKey)
+            startedFromDraft.current = {
+              threadId: created.threadId,
+              composerKey: options.draftKey,
+            };
+          if (options?.draftKey || options?.checkout?.mode === "worktree") {
+            setSelectedProject((current) =>
+              current === actualCwd ? current : null,
+            );
+          }
           setSelectedSession(created.threadId);
           setCenterView("session");
           if (sidePanesCoverPage) {
             setSidebarCollapsed(true);
           }
         }
-        return true;
+        return { threadId: created.threadId, cwd: actualCwd };
       } catch (error) {
         if (codexHomeGenerationRef.current === generation) {
           setInteractionError(
             error instanceof Error ? error.message : String(error),
           );
         }
-        return false;
+        return null;
       } finally {
         if (codexHomeGenerationRef.current === generation) {
           setCreatingSession(false);
@@ -6070,15 +6163,19 @@ export default function CodexDeckApp() {
 
   const handleCreateSession = useCallback(
     (cwdOverride?: string, initialDraft?: string): Promise<boolean> => {
+      const draft = initialDraft === undefined && centerView === "session";
       if (pluginRegistry) {
         return pluginRegistry.appActions().createSession({
+          ...(draft ? { draft: true } : {}),
           ...(cwdOverride !== undefined ? { cwd: cwdOverride } : {}),
           ...(initialDraft !== undefined ? { initialDraft } : {}),
         });
       }
-      return createSessionBase(cwdOverride, initialDraft);
+      return draft
+        ? Promise.resolve(beginSessionDraft(cwdOverride))
+        : createSessionBase(cwdOverride, initialDraft).then(Boolean);
     },
-    [pluginRegistry, createSessionBase],
+    [pluginRegistry, centerView, beginSessionDraft, createSessionBase],
   );
 
   const selectLeftEntry = useCallback(
@@ -8692,31 +8789,108 @@ export default function CodexDeckApp() {
     [refreshSharedQueue, removePendingUserMessageById, setSharedQueueData],
   );
 
+  const startDraftSession = useCallback(
+    async (
+      checkout: SessionCheckout | undefined,
+      mode: CollaborationModeKey,
+    ) => {
+      if (!activeDraft) return null;
+      const generation = codexHomeGenerationRef.current;
+      const created = await createSessionBase(activeDraft.cwd, undefined, {
+        checkout,
+        draftKey: activeDraft.composerKey,
+      });
+      if (!created || generation !== codexHomeGenerationRef.current)
+        return null;
+      setSessionMode(created.threadId, mode);
+      if (draftPermission) {
+        setApplyingComposerPermissions(true);
+        try {
+          await setCodexPermissions(
+            created.threadId,
+            draftPermission.selection,
+            selectedCodexHomeId,
+          );
+        } catch (error) {
+          if (generation === codexHomeGenerationRef.current)
+            setInteractionError(errorMessage(error));
+          return null;
+        } finally {
+          setApplyingComposerPermissions(false);
+        }
+      }
+      return generation === codexHomeGenerationRef.current ? created : null;
+    },
+    [
+      activeDraft,
+      createSessionBase,
+      draftPermission,
+      selectedCodexHomeId,
+      setSessionMode,
+    ],
+  );
+
   const submitSelectedSessionMessage = useCallback(
     async (
       payload: MessageComposerSubmitPayload,
       mode: "default" | "queue" | "interrupt" = "default",
+      modeOverride?: CollaborationModeKey,
     ): Promise<boolean> => {
-      const sessionId = selectedSession;
+      let sessionId = selectedSession;
       const normalizedText = payload.text.trim();
-      if (mode === "interrupt") {
-        if (!sessionId || sendingMessage || stoppingTurn) {
+      if (activeDraft) {
+        if (
+          draftStarting.current ||
+          creatingSession ||
+          sendingMessage ||
+          (!normalizedText && !payload.images.length)
+        )
+          return false;
+        if (draftWorkspace.error) {
+          setInteractionError(draftWorkspace.error);
           return false;
         }
-        if (!(await interruptRunningTurnForSession(sessionId))) {
-          return false;
+        const generation = codexHomeGenerationRef.current;
+        draftStarting.current = true;
+        try {
+          const created = await startDraftSession(
+            draftWorkspace.checkout,
+            modeOverride ?? selectedModeKey,
+          );
+          if (!created) return false;
+          sessionId = created.threadId;
+          // The render that submitted the draft has no selected thread yet.
+          // Pass the actual checkout to hooks, the pending row, and turn/start.
+          const sent = await sendMessageText(payload, {
+            sessionIdOverride: sessionId,
+            cwdOverride: created.cwd,
+            modeOverride: modeOverride ?? selectedModeKey,
+          });
+          if (!sent) return false;
+        } finally {
+          if (generation === codexHomeGenerationRef.current)
+            draftStarting.current = false;
         }
-      }
-      const sent = await sendMessageText(
-        payload,
-        mode === "interrupt"
-          ? { bypassQueue: true }
-          : mode === "queue"
-            ? { intent: "queue" }
-            : undefined,
-      );
-      if (!sent || !sessionId) {
-        return sent;
+      } else {
+        if (mode === "interrupt") {
+          if (!sessionId || sendingMessage || stoppingTurn) {
+            return false;
+          }
+          if (!(await interruptRunningTurnForSession(sessionId))) {
+            return false;
+          }
+        }
+        const sent = await sendMessageText(
+          payload,
+          mode === "interrupt"
+            ? { bypassQueue: true }
+            : mode === "queue"
+              ? { intent: "queue" }
+              : undefined,
+        );
+        if (!sent || !sessionId) {
+          return sent;
+        }
       }
 
       if (!normalizedText) {
@@ -8733,6 +8907,12 @@ export default function CodexDeckApp() {
       return true;
     },
     [
+      activeDraft,
+      startDraftSession,
+      creatingSession,
+      draftWorkspace.checkout,
+      draftWorkspace.error,
+      selectedModeKey,
       interruptRunningTurnForSession,
       selectedSession,
       sendMessageText,
@@ -9403,9 +9583,12 @@ export default function CodexDeckApp() {
   );
 
   const handleSelectComposerPermission = useCallback(
-    async (selection: CodexPermissionSelection): Promise<void> => {
+    async (selection: CodexPermissionSelection, key: string): Promise<void> => {
       const threadId = composerPermissionThreadId;
-      if (!threadId) return;
+      if (!threadId) {
+        if (previewCwd) setDraftPermission({ key, selection });
+        return;
+      }
       setApplyingComposerPermissions(true);
       try {
         setComposerPermissionData(
@@ -9422,6 +9605,7 @@ export default function CodexDeckApp() {
     },
     [
       composerPermissionThreadId,
+      previewCwd,
       refreshComposerPermissions,
       setComposerPermissionData,
     ],
@@ -9705,6 +9889,13 @@ export default function CodexDeckApp() {
           return true;
         }
 
+        if (!commandSessionId && activeDraft && hasPlanMode) {
+          return submitSelectedSessionMessage(
+            { text: normalizedArgs, images: [] },
+            "default",
+            "plan",
+          );
+        }
         if (!commandSessionId) {
           setInteractionError(
             "Select a session before using /plan with a prompt.",
@@ -9951,26 +10142,54 @@ export default function CodexDeckApp() {
       }
 
       if (commandName === "/worktree") {
-        if (!commandSessionId) {
-          setInteractionError("Select a session before using /worktree.");
+        const cwd = commandSessionData?.project || activeDraft?.cwd || null;
+        if (!commandSessionId && !cwd) {
+          setInteractionError("Choose a Git project before using /worktree.");
           return false;
         }
         if (
-          sideThreadsById[commandSessionId] ||
-          pendingTurn?.sessionId === commandSessionId ||
-          pendingUserMessagesBySessionRef.current[commandSessionId]?.some(
-            (entry) => entry.status === "queued",
-          )
+          commandSessionId &&
+          (sideThreadsById[commandSessionId] ||
+            pendingTurn?.sessionId === commandSessionId ||
+            (commandSessionId === selectedSession &&
+              selectedSharedQueueItems.length > 0) ||
+            pendingUserMessagesBySessionRef.current[commandSessionId]?.some(
+              (entry) => entry.status === "queued",
+            ))
         ) {
           setInteractionError(
             "Creating a worktree requires an idle primary session without queued input.",
           );
           return false;
         }
+        const selection = sessionSelectionRequestIdRef.current;
+        const generation = codexHomeGenerationRef.current;
+        if (cwd) {
+          try {
+            const repo =
+              draftWorkspace.repository ?? (await getSessionBranches(cwd));
+            if (!repo)
+              throw new Error(
+                "Managed worktrees require a local Git repository.",
+              );
+          } catch (error) {
+            if (
+              selection === sessionSelectionRequestIdRef.current &&
+              generation === codexHomeGenerationRef.current
+            )
+              setInteractionError(errorMessage(error));
+            return false;
+          }
+        }
+        if (
+          selection !== sessionSelectionRequestIdRef.current ||
+          generation !== codexHomeGenerationRef.current
+        )
+          return false;
         setWorkspaceDialog({
           kind: "worktree",
           threadId: commandSessionId,
-          cwd: commandSessionData?.project ?? null,
+          cwd,
         });
         return true;
       }
@@ -9985,6 +10204,8 @@ export default function CodexDeckApp() {
       }
 
       if (commandName === "/permissions") {
+        if (activeDraft && !normalizedArgs)
+          return composerCardRef.current?.openControl("permissions") ?? false;
         if (!commandSessionId) {
           setInteractionError("Select a session before using /permissions.");
           return false;
@@ -10098,9 +10319,10 @@ export default function CodexDeckApp() {
 
       if (commandName === "/new" || commandName === "/clear") {
         const preferredCwd =
-          selectedTerminalData?.cwd?.trim() ||
+          activeDraft?.cwd ||
+          (centerView === "terminal" && selectedTerminalData?.cwd?.trim()) ||
           commandSessionData?.project?.trim() ||
-          selectedTerminalProject?.trim() ||
+          (centerView === "terminal" && selectedTerminalProject?.trim()) ||
           selectedProject?.trim() ||
           newSessionCwd.trim();
         return centerView === "terminal"
@@ -10152,8 +10374,8 @@ export default function CodexDeckApp() {
           setInteractionError("Usage: /pwd");
           return false;
         }
-        const cwd = commandSessionData?.project?.trim();
-        if (!commandSessionId || !cwd) {
+        const cwd = commandSessionData?.project?.trim() || activeDraft?.cwd;
+        if (!cwd) {
           setInteractionError("Select a session before using /pwd.");
           return false;
         }
@@ -10259,14 +10481,17 @@ export default function CodexDeckApp() {
       }
 
       if (commandName === "/init") {
-        if (!commandSessionId) {
+        const project =
+          commandSessionId ||
+          (activeDraft?.cwd ? { cwd: activeDraft.cwd } : null);
+        if (!project) {
           setInteractionError("Select a session before using /init.");
           return false;
         }
 
         try {
           const searchResult = await searchSessionFiles(
-            commandSessionId,
+            project,
             "AGENTS.md",
             10,
           );
@@ -10280,6 +10505,11 @@ export default function CodexDeckApp() {
             return true;
           }
 
+          if (!commandSessionId)
+            return submitSelectedSessionMessage({
+              text: INIT_AGENTS_PROMPT,
+              images: [],
+            });
           return sendMessageText(
             {
               text: INIT_AGENTS_PROMPT,
@@ -10424,6 +10654,11 @@ export default function CodexDeckApp() {
     },
     [
       ideContext.runCommand,
+      activeDraft,
+      draftWorkspace.repository,
+      selectedSession,
+      selectedSharedQueueItems.length,
+      submitSelectedSessionMessage,
       selectedSessionData?.project,
       selectedSessionData?.display,
       selectedTerminalData?.cwd,
@@ -10483,7 +10718,7 @@ export default function CodexDeckApp() {
     ? (agentPaneSessionForOrigin?.cwd ?? null)
     : selectedProvider
       ? null
-      : (activeComposerSessionData?.project ?? null);
+      : (activeComposerSessionData?.project ?? activeDraft?.cwd ?? null);
   useEffect(() => {
     pluginRegistry?.setContext({
       homeKind,
@@ -10956,11 +11191,13 @@ export default function CodexDeckApp() {
   pluginAppActionsRef.current = {
     selectSession: (sessionId) => selectSessionIfAvailable(sessionId),
     createSession: (input?: DeckCreateSessionInput) =>
-      createSessionBase(input?.cwd, input?.initialDraft, {
-        model: input?.model,
-        effort: input?.effort,
-        select: input?.select,
-      }),
+      input?.draft
+        ? Promise.resolve(beginSessionDraft(input.cwd))
+        : createSessionBase(input?.cwd, input?.initialDraft, {
+            model: input?.model,
+            effort: input?.effort,
+            select: input?.select,
+          }).then(Boolean),
     selectHome: (homeId) => selectCodexHomeBase(homeId),
     selectCenterView: (view) => {
       if (view === "workflow") selectWorkflowBase();
@@ -12187,6 +12424,7 @@ export default function CodexDeckApp() {
   const renderComposerFooter = (input: {
     sessionId: string | null;
     draftResetKey?: string;
+    adoptDraftKey?: string;
     history: string[];
     slashCommands: SlashCommandDefinition[];
     isGeneratingForSession: boolean;
@@ -12288,6 +12526,8 @@ export default function CodexDeckApp() {
               sessionId={input.sessionId}
               draftKind={centerView}
               draftResetKey={input.draftResetKey}
+              adoptDraftKey={input.adoptDraftKey}
+              draftCwd={activeDraft?.cwd}
               history={input.history}
               slashCommands={input.slashCommands}
               isGeneratingForSelectedSession={input.isGeneratingForSession}
@@ -12785,6 +13025,10 @@ export default function CodexDeckApp() {
                     (centerView === "workflow" && workflowActionBusy)
                   }
                   onClick={() => {
+                    if (centerView === "session") {
+                      void handleCreateSession();
+                      return;
+                    }
                     if (
                       // A workflow always needs an ID first; otherwise ask
                       // only when there is no folder to start in yet, where
@@ -12801,9 +13045,7 @@ export default function CodexDeckApp() {
                       setNewSessionPromptRequested(true);
                       openLeftPane();
                     } else {
-                      void (centerView === "terminal"
-                        ? handleCreateTerminal()
-                        : handleCreateSession());
+                      void handleCreateTerminal();
                     }
                   }}
                   className="flex h-9 w-full items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-50"
@@ -12923,6 +13165,11 @@ export default function CodexDeckApp() {
                   ) : (
                     <NewSessionPopover
                       noun={centerView}
+                      onBeginDraft={
+                        centerView === "session"
+                          ? () => void handleCreateSession()
+                          : undefined
+                      }
                       cwd={newSessionCwd}
                       placeholder={newSessionPlaceholder}
                       onCwdChange={(value) =>
@@ -13285,8 +13532,26 @@ export default function CodexDeckApp() {
                 key={`${selectedCodexHomeId}:${workspaceDialog.threadId}`}
                 threadId={workspaceDialog.threadId}
                 cwd={workspaceDialog.cwd ?? null}
+                onStartEmpty={async () => {
+                  const result = await startDraftSession(
+                    { mode: "worktree", ref: "HEAD", includeChanges: false },
+                    selectedModeKey,
+                  );
+                  setWorkspaceDialog((current) =>
+                    current === workspaceDialog ? null : current,
+                  );
+                  if (result)
+                    showCommandNoticeForDuration(
+                      `Working directory changed to: ${result.cwd}`,
+                    );
+                }}
                 onStarted={(result) => {
+                  if (result.mode === "new") {
+                    freshSessionIdsRef.current.add(result.thread.threadId);
+                    waitSuppressSessionsRef.current.add(result.thread.threadId);
+                  }
                   upsertSessionFromThreadSummary(result.thread);
+                  setSelectedProject(null);
                   setSelectedSession(result.thread.threadId);
                   setCenterView("session");
                   setWorkspaceDialog(null);
@@ -13294,7 +13559,14 @@ export default function CodexDeckApp() {
                     `Working directory changed to: ${result.checkout.cwd}`,
                   );
                 }}
-                onResume={(threadId) => {
+                onResume={(threadId, cwd) => {
+                  if (
+                    !sessionsWithThreadNames.some(
+                      (session) => session.id === threadId,
+                    )
+                  )
+                    void ensureSessionVisibleInLocalState(threadId, cwd);
+                  setSelectedProject(null);
                   setSelectedSession(threadId);
                   setCenterView("session");
                   setWorkspaceDialog(null);
@@ -13861,9 +14133,9 @@ export default function CodexDeckApp() {
                   })
                 : null}
             </div>
-          ) : selectedSession ? (
+          ) : selectedSession || activeDraft ? (
             <div className="h-full flex flex-col">
-              {apiReady && sideChatParentId && (
+              {apiReady && selectedSession && sideChatParentId && (
                 <SideChatTabs
                   key={`${selectedCodexHomeId}:${sideChatParentId}`}
                   parentId={sideChatParentId}
@@ -13889,95 +14161,111 @@ export default function CodexDeckApp() {
                 viewMode={conversationViewMode}
                 onViewModeChange={setConversationViewMode}
               >
-                <SessionView
-                  // A new instance per session: memoized callbacks keep the
-                  // render that made them, so a reused instance would keep
-                  // every earlier session's messages alive.
-                  key={selectedSession}
-                  ref={search.view}
-                  sessionId={selectedSession}
-                  projectPath={selectedSessionData?.project ?? null}
-                  pendingUserMessages={selectedSessionPendingUserMessages}
-                  pluginHookWait={getPluginHookWaitForSession(selectedSession)}
-                  onForceSendPendingUserMessage={forceSendPendingUserMessage}
-                  onCancelPendingUserMessage={cancelPendingUserMessage}
-                  onEditPendingUserMessage={editPendingUserMessage}
-                  onMovePendingUserMessage={movePendingUserMessage}
-                  turnActive={isGeneratingForSelectedSession}
-                  onAnswerAsyncQuestion={handleAnswerAsyncQuestion}
-                  railCollapsedByDefault={railCollapsedByDefault}
-                  conversationSearchOpen={search.open}
-                  conversationSearchQuery={search.query}
-                  conversationSearchTarget={search.target}
-                  workflowShortcut={
-                    workflowEnabled && selectedSessionWorkflowShortcut
-                      ? {
-                          label: selectedSessionWorkflowShortcut.label,
-                          title: selectedSessionWorkflowShortcut.title,
-                          onClick: handleOpenWorkflowForSession,
-                        }
-                      : null
-                  }
-                  diffGuideShortcut={
-                    diffGuidesBySession[selectedSession]
-                      ? {
-                          label:
-                            diffGuidesBySession[selectedSession].status ===
-                            "ready"
-                              ? "Diff guide"
-                              : diffGuidesBySession[selectedSession].status ===
-                                    "generating" ||
-                                  diffGuidesBySession[selectedSession]
-                                    .status === "starting"
-                                ? "Diff guide · generating…"
-                                : "Diff guide · unavailable",
-                          title: "Open this session's Git diff guide",
-                          onClick: () =>
-                            setDiffGuideViewerSessionId(selectedSession),
-                        }
-                      : null
-                  }
-                  originSessionShortcut={
-                    selectedSessionOriginId
-                      ? {
-                          label: "Origin session",
-                          title:
-                            "Open the session this conversation was started from",
-                          onClick: () =>
-                            handleSelectSession(selectedSessionOriginId),
-                        }
-                      : null
-                  }
-                  terminalShortcut={
-                    terminalEnabled && selectedSessionTerminalShortcut
-                      ? {
-                          label: selectedSessionTerminalShortcut.label,
-                          title: selectedSessionTerminalShortcut.title,
-                          onClick: handleOpenTerminalForSession,
-                        }
-                      : null
-                  }
-                  latestButtonBottomOffsetPx={
-                    isGeneratingForSelectedSession && showFixDangling
-                      ? 56
-                      : undefined
-                  }
-                  turnError={selectedSessionTurnError}
-                  onPlanAction={handlePlanProposalAction}
-                  onFilePathLinkClick={handleFilePathLinkClick}
-                  onMessageHistoryChange={handleMessageHistoryChange}
-                  onConversationActivity={handleConversationActivity}
-                  onConversationSearchStatusChange={search.setStatus}
-                  onStreamConnect={handleStreamConnect}
-                  aiTerminalTerminalId={
-                    selectedSessionTerminalRole?.terminalId ?? null
-                  }
-                  onApproveAiTerminalStep={handleApproveAiTerminalStep}
-                  onRejectAiTerminalStep={handleRejectAiTerminalStep}
-                  turnActionsRunning={isGeneratingForSelectedSession}
-                  onTurnAction={handleTurnAction}
-                  renderTurnEnd={renderTurnEnd}
-                />
+                {activeDraft && (
+                  <NewSessionCanvas
+                    draft={activeDraft}
+                    onChange={(draft) => {
+                      setSessionDraft(draft);
+                      setInteractionError(null);
+                    }}
+                    projects={sessionProjectsByActivity}
+                    workspace={draftWorkspace}
+                    busy={creatingSession}
+                  />
+                )}
+                {selectedSession && (
+                  <SessionView
+                    // A new instance per session: memoized callbacks keep the
+                    // render that made them, so a reused instance would keep
+                    // every earlier session's messages alive.
+                    key={selectedSession}
+                    ref={search.view}
+                    sessionId={selectedSession}
+                    projectPath={selectedSessionData?.project ?? null}
+                    pendingUserMessages={selectedSessionPendingUserMessages}
+                    pluginHookWait={getPluginHookWaitForSession(
+                      selectedSession,
+                    )}
+                    onForceSendPendingUserMessage={forceSendPendingUserMessage}
+                    onCancelPendingUserMessage={cancelPendingUserMessage}
+                    onEditPendingUserMessage={editPendingUserMessage}
+                    onMovePendingUserMessage={movePendingUserMessage}
+                    turnActive={isGeneratingForSelectedSession}
+                    onAnswerAsyncQuestion={handleAnswerAsyncQuestion}
+                    railCollapsedByDefault={railCollapsedByDefault}
+                    conversationSearchOpen={search.open}
+                    conversationSearchQuery={search.query}
+                    conversationSearchTarget={search.target}
+                    workflowShortcut={
+                      workflowEnabled && selectedSessionWorkflowShortcut
+                        ? {
+                            label: selectedSessionWorkflowShortcut.label,
+                            title: selectedSessionWorkflowShortcut.title,
+                            onClick: handleOpenWorkflowForSession,
+                          }
+                        : null
+                    }
+                    diffGuideShortcut={
+                      diffGuidesBySession[selectedSession]
+                        ? {
+                            label:
+                              diffGuidesBySession[selectedSession].status ===
+                              "ready"
+                                ? "Diff guide"
+                                : diffGuidesBySession[selectedSession]
+                                      .status === "generating" ||
+                                    diffGuidesBySession[selectedSession]
+                                      .status === "starting"
+                                  ? "Diff guide · generating…"
+                                  : "Diff guide · unavailable",
+                            title: "Open this session's Git diff guide",
+                            onClick: () =>
+                              setDiffGuideViewerSessionId(selectedSession),
+                          }
+                        : null
+                    }
+                    originSessionShortcut={
+                      selectedSessionOriginId
+                        ? {
+                            label: "Origin session",
+                            title:
+                              "Open the session this conversation was started from",
+                            onClick: () =>
+                              handleSelectSession(selectedSessionOriginId),
+                          }
+                        : null
+                    }
+                    terminalShortcut={
+                      terminalEnabled && selectedSessionTerminalShortcut
+                        ? {
+                            label: selectedSessionTerminalShortcut.label,
+                            title: selectedSessionTerminalShortcut.title,
+                            onClick: handleOpenTerminalForSession,
+                          }
+                        : null
+                    }
+                    latestButtonBottomOffsetPx={
+                      isGeneratingForSelectedSession && showFixDangling
+                        ? 56
+                        : undefined
+                    }
+                    turnError={selectedSessionTurnError}
+                    onPlanAction={handlePlanProposalAction}
+                    onFilePathLinkClick={handleFilePathLinkClick}
+                    onMessageHistoryChange={handleMessageHistoryChange}
+                    onConversationActivity={handleConversationActivity}
+                    onConversationSearchStatusChange={search.setStatus}
+                    onStreamConnect={handleStreamConnect}
+                    aiTerminalTerminalId={
+                      selectedSessionTerminalRole?.terminalId ?? null
+                    }
+                    onApproveAiTerminalStep={handleApproveAiTerminalStep}
+                    onRejectAiTerminalStep={handleRejectAiTerminalStep}
+                    turnActionsRunning={isGeneratingForSelectedSession}
+                    onTurnAction={handleTurnAction}
+                    renderTurnEnd={renderTurnEnd}
+                  />
+                )}
                 {/* The conversation shows the turn working; this corner
                     keeps only a retry notice and Fix dangling. */}
                 {isGeneratingForSelectedSession &&
@@ -14017,12 +14305,26 @@ export default function CodexDeckApp() {
 
               {renderComposerFooter({
                 sessionId: selectedSession,
+                draftResetKey: activeDraft?.composerKey,
+                adoptDraftKey:
+                  selectedSession &&
+                  startedFromDraft.current?.threadId === selectedSession
+                    ? startedFromDraft.current.composerKey
+                    : undefined,
                 audioInput: selectedSessionAudioInput,
-                history: messageHistoryBySession[selectedSession] ?? [],
+                history: selectedSession
+                  ? (messageHistoryBySession[selectedSession] ?? [])
+                  : [],
                 slashCommands: sessionSlashCommands,
                 isGeneratingForSession: isGeneratingForSelectedSession,
-                isSendingLocked,
-                sendingMessage,
+                isSendingLocked:
+                  isSendingLocked ||
+                  (!!activeDraft && creatingSession) ||
+                  applyingComposerPermissions,
+                sendingMessage:
+                  sendingMessage ||
+                  (!!activeDraft && creatingSession) ||
+                  applyingComposerPermissions,
                 stoppingTurn,
                 onSendMessage: handleSendMessage,
                 onQueueMessage: handleQueueMessage,
