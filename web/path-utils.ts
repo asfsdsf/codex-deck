@@ -104,103 +104,78 @@ export interface ResolvedProjectFileLinkTarget {
   column: number | null;
 }
 
-export function resolveProjectFileLinkTargetFromHref(
+export function isAbsoluteFilePath(path: string): boolean {
+  return /^(?:[A-Za-z]:)?[\\/](?![\\/])/.test(path);
+}
+
+/** Keep absolute paths outside the current workspace intact, even for other known projects. */
+export function toWorkspaceFilePath(
+  input: string,
+  projectPath?: string | null,
+): string {
+  const path = input
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/{2,}/g, "/")
+    .replace(/(^|\/)(?:\.\/)+/g, "$1");
+  if (!isAbsoluteFilePath(path) || !projectPath?.trim()) return path;
+  const project = projectPath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const windows = /^[a-z]:/i.test(project);
+  const root = windows ? project.toLowerCase() : project;
+  const target = windows ? path.toLowerCase() : path;
+  if (target === root) return "";
+  return target.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+}
+
+/** Only paths inside the active project become editable, project-relative files. */
+export function resolveMessageFileLinkTargetFromHref(
   href: string,
-  projectPath: string,
+  projectPath?: string | null,
 ): ResolvedProjectFileLinkTarget | null {
-  const trimmedHref = href.trim();
-  const trimmedProject = projectPath.trim();
-  if (!trimmedHref || !trimmedProject) {
-    return null;
-  }
-
-  if (
-    /^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|tel:)/i.test(trimmedHref) &&
-    !trimmedHref.toLowerCase().startsWith("file://")
-  ) {
-    return null;
-  }
-
-  let decodedHref = trimmedHref;
-  try {
-    decodedHref = decodeURIComponent(trimmedHref);
-  } catch {
-    // Keep original href if percent-decoding fails.
-  }
-
-  let candidatePath = decodedHref;
-  if (trimmedHref.toLowerCase().startsWith("file://")) {
+  let candidate = href.trim();
+  if (/^(?:mailto|tel):/i.test(candidate)) return null;
+  if (/^file:\/\//i.test(candidate)) {
     try {
-      // Parse the raw href: URL.pathname re-encodes an already-decoded path
-      // and splits "#L3" into the hash, so decode the parts afterwards.
-      const parsed = new URL(trimmedHref);
-      let pathname = parsed.pathname || "";
-      try {
-        pathname = decodeURIComponent(pathname);
-      } catch {
-        // Keep the encoded pathname if percent-decoding fails.
-      }
-      candidatePath = `${pathname}${parsed.hash}`;
-      if (/^\/[A-Za-z]:\//.test(candidatePath)) {
-        candidatePath = candidatePath.slice(1);
-      }
+      const url = new URL(candidate);
+      if (url.hostname) return null;
+      candidate = url.pathname.replace(/^\/([a-z]:\/)/i, "$1") + url.hash;
     } catch {
       return null;
     }
   }
 
-  const parsedReference = parseFileReference(candidatePath.trim());
-  candidatePath = parsedReference.path.trim();
-  if (!candidatePath) {
-    return null;
+  // Split the line before decoding, so an encoded '#' in a filename stays literal.
+  const reference = parseFileReference(candidate);
+  let path = reference.path;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // A file name can contain a literal percent sign.
   }
-
-  const normalizedProject = trimmedProject
-    .replace(/\\/g, "/")
-    .replace(/\/+$/, "");
-  const normalizedCandidate = candidatePath.replace(/\\/g, "/");
-  const compareCaseInsensitive = /^[A-Za-z]:\//.test(normalizedProject);
-  const projectForCompare = compareCaseInsensitive
-    ? normalizedProject.toLowerCase()
-    : normalizedProject;
-  const candidateForCompare = compareCaseInsensitive
-    ? normalizedCandidate.toLowerCase()
-    : normalizedCandidate;
-
+  path = path.trim().replace(/\\/g, "/");
   if (
-    candidateForCompare === projectForCompare ||
-    candidateForCompare.startsWith(`${projectForCompare}/`)
+    !path ||
+    path.startsWith("//") ||
+    path.startsWith("#") ||
+    path.startsWith("?") ||
+    path.includes("\0") ||
+    path.split("/").includes("..") ||
+    (/^[a-z][a-z\d+.-]*:/i.test(path) && !isAbsoluteFilePath(path))
   ) {
-    const relative = normalizedCandidate
-      .slice(normalizedProject.length)
-      .replace(/^\/+/, "");
-    if (!relative) {
-      return null;
-    }
-    return {
-      path: relative,
-      line: parsedReference.line,
-      column: parsedReference.column,
-    };
-  }
-
-  if (/^\/|^[A-Za-z]:\//.test(normalizedCandidate)) {
     return null;
   }
 
-  const normalizedRelative = normalizedCandidate.replace(/^\.\/+/, "");
-  if (!normalizedRelative || normalizedRelative.startsWith("../")) {
-    return null;
-  }
-  if (normalizedRelative.split("/").some((segment) => segment === "..")) {
-    return null;
-  }
+  path = toWorkspaceFilePath(path, projectPath);
+  return path ? { ...reference, path } : null;
+}
 
-  return {
-    path: normalizedRelative,
-    line: parsedReference.line,
-    column: parsedReference.column,
-  };
+export function resolveProjectFileLinkTargetFromHref(
+  href: string,
+  projectPath: string,
+): ResolvedProjectFileLinkTarget | null {
+  if (!projectPath.trim()) return null;
+  const target = resolveMessageFileLinkTargetFromHref(href, projectPath);
+  return target && !isAbsoluteFilePath(target.path) ? target : null;
 }
 
 export function resolveProjectRelativePathFromHref(

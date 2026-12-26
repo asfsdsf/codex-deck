@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
 
@@ -40,6 +41,112 @@ test("conversation file links open the preview with the file tree closed", async
 
   await link.click();
   await expect(tree).toBeHidden();
+});
+
+test("absolute message links preview the exact file while Files stays rooted at the session", async ({
+  page,
+  context,
+  app,
+}) => {
+  const outside = join(app.rootDir, "linked file.txt").replaceAll("\\", "/");
+  const otherProject = join(app.projects.beta, "docs", "notes.md").replaceAll(
+    "\\",
+    "/",
+  );
+  const inside = join(app.projects.alpha, "src", "main.ts").replaceAll(
+    "\\",
+    "/",
+  );
+  await writeFile(outside, "first page\n".repeat(1000) + "linked line\n");
+  await app.appendSessionMessage(
+    "alpha",
+    "assistant",
+    [
+      `[Outside](${encodeURI(outside)}:1001:2)`,
+      `[Other project](${pathToFileURL(otherProject).href})`,
+      `[Inside](${encodeURI(inside)}#L2)`,
+    ].join("\n\n"),
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  const pane = page.locator(".pane-right");
+  const path = pane.locator(".right-pane__path-form input");
+  const edit = pane.getByRole("button", { name: "Edit", exact: true });
+  await page.getByRole("link", { name: "Outside", exact: true }).click();
+  await expect(path).toHaveValue(outside);
+  await expect(pane.getByText("linked line")).toBeVisible();
+  await expect(pane.getByLabel("Current page")).toHaveValue("2");
+  await expect(edit).toBeDisabled();
+  await pane.getByRole("button", { name: "File tree panel" }).click();
+  await expect(pane.getByRole("treeitem", { name: "src" })).toBeVisible();
+  await expect(
+    pane.getByRole("treeitem", { name: "linked file.txt" }),
+  ).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Other project" }).click();
+  await expect(path).toHaveValue(otherProject);
+  await expect(pane.getByRole("heading", { name: "Beta notes" })).toBeVisible();
+  await expect(edit).toBeDisabled();
+  await page.getByRole("link", { name: "Inside", exact: true }).click();
+  await expect(path).toHaveValue("src/main.ts");
+  await expect(pane.getByText("review launch notes")).toBeVisible();
+  await expect(edit).toBeEnabled();
+  // Even a previously clicked link does not make its folder browsable.
+  await path.fill(otherProject);
+  await path.press("Enter");
+  await expect(
+    pane.getByRole("tab", { name: "main.ts Close" }),
+  ).toHaveAttribute("aria-selected", "true");
+  await pane.getByRole("tab", { name: "notes.md Close" }).click();
+  await expect(pane.getByRole("heading", { name: "Beta notes" })).toBeVisible();
+  await expect(edit).toBeDisabled();
+  await writeFile(otherProject, "# Revised notes\n");
+  await page.getByRole("link", { name: "Other project" }).click();
+  await expect(
+    pane.getByRole("heading", { name: "Revised notes" }),
+  ).toBeVisible();
+  await ui.selectSession("Investigate the stalled turn");
+  await expect(pane.getByRole("tab", { name: "notes.md Close" })).toHaveCount(
+    0,
+  );
+  await expect(
+    pane.getByRole("tree", { name: "Workspace files" }),
+  ).toBeVisible();
+  expect(context.pages()).toHaveLength(1);
+});
+
+test("a missing linked file can be opened again on mobile after it appears", async ({
+  page,
+  app,
+}) => {
+  const outside = join(app.rootDir, "report.md");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await app.appendSessionMessage(
+    "alpha",
+    "assistant",
+    `[Report](${pathToFileURL(outside).href})`,
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await ui.collapseLeftPane();
+  const link = page.getByRole("link", { name: "Report", exact: true });
+  await link.click();
+  await expect(
+    ui.rightPane.getByText("file not found", { exact: true }),
+  ).toBeVisible();
+  await ui.rightPane
+    .getByRole("button", { name: "Collapse right sidebar" })
+    .click();
+  await writeFile(outside, "# A new report\n");
+  await link.click();
+  await expect(
+    ui.rightPane.getByRole("heading", { name: "A new report" }),
+  ).toBeVisible();
+  await expect(
+    ui.rightPane.getByRole("button", { name: "File tree panel" }),
+  ).toBeInViewport();
 });
 
 for (const theme of ["light", "dark"] as const) {

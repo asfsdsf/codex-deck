@@ -14,7 +14,11 @@ import {
   getSessionGitStatus,
   getWorkflowProjectGitStatus,
 } from "../../web/api";
-import { isMarkdownPath } from "../../web/path-utils";
+import {
+  isAbsoluteFilePath,
+  isMarkdownPath,
+  toWorkspaceFilePath,
+} from "../../web/path-utils";
 import { bytesToBase64 } from "../../web/bytes-to-base64";
 import { subscribeCodexRuntimeEvents } from "../../web/codex-runtime-events";
 import { SourceCodeRenderer } from "../../web/components/patch-text-renderer";
@@ -378,7 +382,7 @@ export default function FilesView(props: RightPaneToolProps) {
     setFilePathInput(selectedFilePath ?? "");
     setShowFileSource(targetLineNumber !== null);
     setEditingFile(false);
-  }, [selectedFilePath, targetLineNumber]);
+  }, [selectedFilePath, targetLineNumber, fileLinkOpenVersion]);
 
   useEffect(() => {
     if (!fileContent || fileContent.totalPages !== 1) return;
@@ -501,14 +505,19 @@ export default function FilesView(props: RightPaneToolProps) {
     }
   }
   const draft = selectedFilePath ? fileDrafts[selectedFilePath] : undefined;
+  const projectPath = fileTreeNodesData?.projectPath ?? props.workspacePath;
+  const isExternalFile =
+    selectedFilePath !== null && isAbsoluteFilePath(selectedFilePath);
   const canEditFile =
+    !isExternalFile &&
     fileContent?.path === selectedFilePath &&
     !fileContent?.isBinary &&
     fileContent?.totalPages === 1 &&
     !fileContent?.unavailableReason;
   const dirtyFile = Boolean(draft && draft.base !== draft.content);
   async function saveFile() {
-    if (!selectedFilePath || !draft || !dirtyFile || savingFile) return;
+    if (!canEditFile || !selectedFilePath || !draft || !dirtyFile || savingFile)
+      return;
     const path = selectedFilePath;
     const saved = draft.content;
     setSavingFile(path);
@@ -582,6 +591,7 @@ export default function FilesView(props: RightPaneToolProps) {
   );
   const fileViewers = useFileViewers();
   const selectedViewer = fileViewerFor(fileViewers, selectedFilePath);
+  const markdown = selectedFilePath && isMarkdownPath(selectedFilePath);
   const fileViewer = useMemo<FileViewerChoice | null>(
     () =>
       selectedViewer
@@ -654,20 +664,19 @@ export default function FilesView(props: RightPaneToolProps) {
             className="right-pane__path-form"
             onSubmit={(event) => {
               event.preventDefault();
-              const input = filePathInput.trim().replaceAll("\\", "/");
-              const root = (
-                fileTreeNodesData?.projectPath ??
-                props.workspacePath ??
-                ""
-              )
-                .replaceAll("\\", "/")
-                .replace(/\/$/, "");
-              if (input)
-                onSelectFilePath(
-                  root && input.startsWith(root + "/")
-                    ? input.slice(root.length + 1)
-                    : input,
+              const path = toWorkspaceFilePath(filePathInput, projectPath);
+              if (!path || (isExternalFile && path === selectedFilePath))
+                return;
+              if (isAbsoluteFilePath(path) || path.split("/").includes("..")) {
+                const input = event.currentTarget.querySelector("input")!;
+                input.setCustomValidity(
+                  "Enter a file path inside the current project.",
                 );
+                input.reportValidity();
+                input.setCustomValidity("");
+                return;
+              }
+              onSelectFilePath(path);
             }}
           >
             <input
@@ -675,27 +684,31 @@ export default function FilesView(props: RightPaneToolProps) {
               onChange={(event) => setFilePathInput(event.target.value)}
               aria-label={
                 selectedFilePath
-                  ? `${fileTreeNodesData?.projectPath ?? props.workspacePath ?? ""}/${selectedFilePath}`
+                  ? isExternalFile
+                    ? selectedFilePath
+                    : `${projectPath ?? ""}/${selectedFilePath}`
                   : "File path"
               }
               title={selectedFilePath ?? "File path"}
-              placeholder="File path (relative to the session directory or absolute), Enter to open"
+              placeholder="File path inside the project, Enter to open"
             />
           </form>
           {selectedFilePath && !fileContent?.isBinary ? (
             <div className="right-pane__preview-modes">
               <button
                 type="button"
-                aria-pressed={!showFileSource}
+                aria-pressed={
+                  !showFileSource || (!fileViewer && !markdown && !editingFile)
+                }
                 onClick={() => setShowFileSource(false)}
               >
                 {fileViewer
                   ? fileViewer.viewer.title
-                  : isMarkdownPath(selectedFilePath)
+                  : markdown
                     ? "Preview"
                     : "Code"}
               </button>
-              {fileViewer ? (
+              {fileViewer || (isExternalFile && markdown) ? (
                 <button
                   type="button"
                   aria-pressed={showFileSource && !editingFile}
@@ -709,13 +722,16 @@ export default function FilesView(props: RightPaneToolProps) {
               ) : null}
               <button
                 type="button"
-                aria-pressed={
-                  fileViewer ? showFileSource && editingFile : showFileSource
-                }
+                aria-pressed={showFileSource && editingFile && canEditFile}
                 onClick={() => {
                   setShowFileSource(true);
                   setEditingFile(true);
                 }}
+                title={
+                  isExternalFile
+                    ? "Files outside the project are read-only"
+                    : undefined
+                }
                 disabled={!canEditFile}
               >
                 Edit
@@ -738,11 +754,13 @@ export default function FilesView(props: RightPaneToolProps) {
             className="right-pane__icon-button"
             aria-label="Save"
             title={
-              !canEditFile
-                ? "Only complete text files can be edited"
-                : dirtyFile
-                  ? "Save (Cmd/Ctrl+S)"
-                  : "Saved"
+              isExternalFile
+                ? "Files outside the project are read-only"
+                : !canEditFile
+                  ? "Only complete text files can be edited"
+                  : dirtyFile
+                    ? "Save (Cmd/Ctrl+S)"
+                    : "Saved"
             }
             disabled={!dirtyFile || savingFile !== null || !canEditFile}
             onClick={() => void saveFile()}

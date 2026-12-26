@@ -12,6 +12,7 @@ import {
   getPathTail,
   isMarkdownPath,
   parseFileReference,
+  resolveMessageFileLinkTargetFromHref,
   resolveProjectFileLinkTargetFromHref,
   resolveProjectRelativePathFromHref,
   splitPathSegments as splitWebPathSegments,
@@ -149,6 +150,51 @@ test("parseFileReference parses markdown and colon line references", () => {
     line: null,
     column: null,
   });
+});
+
+test("message links retain an absolute target unless it belongs to the active project", () => {
+  for (const [href, project, path] of [
+    ["/repo/src/index.ts:12:5", "/repo/", "src/index.ts"],
+    ["/repo/./src//index.ts#L12C5", "/repo", "src/index.ts"],
+    ["/repo-other/a%20b.ts#L12C5", "/repo", "/repo-other/a b.ts"],
+    ["file:///tmp/a%23b.ts#L12C5", "/repo", "/tmp/a#b.ts"],
+    ["file:///tmp/notes.md:12:5", "", "/tmp/notes.md"],
+    ["file:///C:/repo/src/Test.ts#L12C5", "c:\\REPO", "src/Test.ts"],
+    ["D:\\other\\Test.ts:12:5", "C:/repo", "D:/other/Test.ts"],
+    ["D:%5Cother%5CTest.ts:12:5", "C:/repo", "D:/other/Test.ts"],
+    ["notes.md:12:5", "/repo", "notes.md"],
+  ]) {
+    assert.deepEqual(
+      resolveMessageFileLinkTargetFromHref(href, project),
+      {
+        path,
+        line: 12,
+        column: 5,
+      },
+      href,
+    );
+  }
+});
+
+test("message file links exclude URL schemes, network hosts, and traversal", () => {
+  for (const href of [
+    "https://example.com/src.ts:12",
+    "//example.com/src.ts",
+    "file://example.com/src.ts",
+    "mailto:test@example.com",
+    "tel:1234",
+    "javascript:alert(1)",
+    "#heading",
+    "../another.ts",
+    "/repo/%2e%2e/another.ts",
+    "/tmp/invalid%00path",
+  ]) {
+    assert.equal(
+      resolveMessageFileLinkTargetFromHref(href, "/repo"),
+      null,
+      href,
+    );
+  }
 });
 
 test("resolveProjectFileLinkTargetFromHref returns path and line info", () => {

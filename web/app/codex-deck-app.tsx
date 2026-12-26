@@ -244,7 +244,8 @@ import { useCodexPets } from "../hooks/use-codex-pets";
 import { useSessionHooksPane } from "../hooks/use-session-hooks-pane";
 import {
   getPathBaseName,
-  resolveProjectFileLinkTargetFromHref,
+  isAbsoluteFilePath,
+  resolveMessageFileLinkTargetFromHref,
 } from "../path-utils";
 import { getStableSessionIds } from "../session-ids";
 import {
@@ -2009,7 +2010,7 @@ export default function CodexDeckApp() {
   const terminalSkillInstallPromptResolveRef = useRef<
     ((choice: TerminalSkillInstallChoice) => void) | null
   >(null);
-  const pendingFilePathLinkTargetRef = useRef<string | null>(null);
+  const externalFileScopeRef = useRef<string | null>(null);
   const sessionSelectionRequestIdRef = useRef(0);
   const activeWaitSessionRef = useRef<string | null>(null);
   const pendingTurnRef = useRef<PendingTurn | null>(null);
@@ -2295,7 +2296,6 @@ export default function CodexDeckApp() {
     sessionSelectionRequestIdRef.current += 1;
     workflowLogRequestIdRef.current += 1;
     daemonCommandHistoryLoggedRef.current.clear();
-    pendingFilePathLinkTargetRef.current = null;
     settleChimeTrackerRef.current.clear();
     workflowCreateChatAbortRequestedRef.current = true;
     workflowCreateChatRequestIdRef.current += 1;
@@ -3646,20 +3646,26 @@ export default function CodexDeckApp() {
     rightPaneTarget,
     sessionsWithThreadNames,
   ]);
+  const rightPaneProjectPath =
+    rightPaneTarget?.kind === "session"
+      ? rightPaneSessionData?.project
+      : rightPaneTarget?.projectPath;
   const rightPaneRefreshToken =
     rightPaneTarget?.kind === "session"
       ? rightPaneSessionData?.timestamp
       : (selectedWorkflowSummary?.updatedAt ??
         workflowDetail?.summary.updatedAt ??
         null);
-  const rightPaneDataKey =
+  const rightPaneScope =
     rightPaneTarget === null
       ? null
       : `${rightPaneTarget.kind}:${
           rightPaneTarget.kind === "session"
             ? rightPaneTarget.sessionId
             : rightPaneTarget.workflowKey
-        }:${selectedPaneMode}`;
+        }`;
+  const rightPaneDataKey =
+    rightPaneScope && `${rightPaneScope}:${selectedPaneMode}`;
   const {
     sessionHooks,
     loadingSessionHooks,
@@ -3684,7 +3690,6 @@ export default function CodexDeckApp() {
   selectedPaneModeRef.current = selectedPaneMode;
   const handleChangePaneMode = useCallback(
     (mode: RightPaneMode) => {
-      pendingFilePathLinkTargetRef.current = null;
       // Picking the pane already shown (a file's tab while Files shows)
       // keeps what it shows; clearing it would leave the file unloaded.
       if (mode === selectedPaneModeRef.current) return;
@@ -3751,7 +3756,6 @@ export default function CodexDeckApp() {
   );
 
   const handleSelectDiffFilePath = useCallback((path: string) => {
-    pendingFilePathLinkTargetRef.current = null;
     setSelectedDiffFilePath(path);
     setSelectedFileTargetLine(null);
     setSelectedFileContentPage(1);
@@ -3852,14 +3856,9 @@ export default function CodexDeckApp() {
 
   const handleChangeFileContentPage = useCallback((page: number) => {
     // A file:line jump should focus the line once, but manual paging must win.
-    pendingFilePathLinkTargetRef.current = null;
     setSelectedFileTargetLine(null);
     setSelectedFileContentPage(page);
   }, []);
-
-  useEffect(() => {
-    pendingFilePathLinkTargetRef.current = null;
-  }, [rightPaneSessionId]);
 
   useEffect(() => {
     if (!rightPaneTarget) {
@@ -4004,8 +4003,16 @@ export default function CodexDeckApp() {
       return;
     }
 
+    // Outside previews belong to the conversation that linked them. Never
+    // request the previous conversation's file when switching targets.
+    const external = isAbsoluteFilePath(selectedDiffFilePath);
+    if (external && externalFileScopeRef.current !== rightPaneScope) {
+      setSelectedDiffFilePath(null);
+      setSelectedFileTargetLine(null);
+      return;
+    }
     const shouldPreserveExistingFileContent =
-      sessionFileContent?.path === selectedDiffFilePath;
+      !external && sessionFileContent?.path === selectedDiffFilePath;
     let cancelled = false;
     setLoadingSessionFileContent(true);
     setSessionFileContentError(null);
@@ -4061,9 +4068,6 @@ export default function CodexDeckApp() {
         if (cancelled) {
           return;
         }
-        if (pendingFilePathLinkTargetRef.current === selectedDiffFilePath) {
-          pendingFilePathLinkTargetRef.current = null;
-        }
         if (!shouldPreserveExistingFileContent) {
           setSessionFileContent(null);
           setSessionFileContentError(
@@ -4084,6 +4088,8 @@ export default function CodexDeckApp() {
     rightPaneTarget,
     selectedPaneMode,
     selectedDiffFilePath,
+    rightPaneScope,
+    fileLinkOpenVersion,
     selectedFileContentPage,
     selectedFileTargetLine,
     diffPaneCollapsed,
@@ -11034,42 +11040,15 @@ export default function CodexDeckApp() {
 
   const handleFilePathLinkClick = useCallback(
     (href: string): boolean => {
-      const projectCandidates: string[] = [];
-      const seenProjects = new Set<string>();
-      const registerProjectCandidate = (value: string | null | undefined) => {
-        const normalized = value?.trim() ?? "";
-        if (!normalized || seenProjects.has(normalized)) {
-          return;
-        }
-        seenProjects.add(normalized);
-        projectCandidates.push(normalized);
-      };
+      if (!filesEnabled || !rightPaneScope) return false;
+      const target = resolveMessageFileLinkTargetFromHref(
+        href,
+        rightPaneProjectPath,
+      );
+      if (!target) return false;
 
-      registerProjectCandidate(agentPaneSessionForOrigin?.cwd);
-      registerProjectCandidate(selectedSessionData?.project);
-      registerProjectCandidate(selectedProject);
-      for (const session of sessions) {
-        registerProjectCandidate(session.project);
-      }
-
-      let target = null;
-      for (const projectPath of projectCandidates) {
-        const resolved = resolveProjectFileLinkTargetFromHref(
-          href,
-          projectPath,
-        );
-        if (resolved) {
-          target = resolved;
-          break;
-        }
-      }
-
-      if (!target) {
-        return false;
-      }
-
-      if (!filesEnabled) return false;
-      pendingFilePathLinkTargetRef.current = target.path;
+      if (isAbsoluteFilePath(target.path))
+        externalFileScopeRef.current = rightPaneScope;
       setFileLinkOpenVersion((current) => current + 1);
       openRightPane();
       setSelectedPaneMode("files");
@@ -11080,14 +11059,7 @@ export default function CodexDeckApp() {
       setSessionFileContentError(null);
       return true;
     },
-    [
-      agentPaneSessionForOrigin?.cwd,
-      filesEnabled,
-      openRightPane,
-      selectedSessionData?.project,
-      selectedProject,
-      sessions,
-    ],
+    [filesEnabled, openRightPane, rightPaneProjectPath, rightPaneScope],
   );
 
   useEffect(() => {
@@ -14472,13 +14444,7 @@ export default function CodexDeckApp() {
             agentThreadsError={agentThreadsError}
             onRefreshAgentThreads={refreshRightPaneAgentThreads}
             onOpenAgentThread={(threadId) => handleSelectSession(threadId)}
-            workspacePath={
-              rightPaneTarget?.kind === "session"
-                ? rightPaneSessionData?.project
-                : rightPaneTarget?.kind === "workflow-project"
-                  ? rightPaneTarget.projectPath
-                  : null
-            }
+            workspacePath={rightPaneProjectPath ?? null}
             workflowKey={
               rightPaneTarget?.kind === "workflow-project"
                 ? rightPaneTarget.workflowKey

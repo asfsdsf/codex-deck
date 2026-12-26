@@ -7,6 +7,7 @@ import {
 import type { SessionFileContentResponse } from "@codex-deck/api";
 import type { DeckContext, UiPiece } from "../../plugin-sdk";
 import RightPaneTab from "../../web/components/right-pane-tab";
+import { isAbsoluteFilePath } from "../../web/path-utils";
 import { FileTypeIcon } from "../../web/components/deepseek/FileTypeIcon";
 import { RightPaneIcon } from "../../web/components/deepseek/right-pane-icons";
 import { PluginMount } from "../../web/plugin-host/mount";
@@ -92,7 +93,19 @@ function DiffPaneContent(props: PaneContentProps) {
     );
   }, [mode]);
   useEffect(() => {
-    if (mode !== "files" || !selectedFilePath) return;
+    // Only the conversation that linked an outside file can reopen its tab.
+    setOpenTabs((current) =>
+      current.filter(
+        (key) => !key.startsWith("file:") || !isAbsoluteFilePath(key.slice(5)),
+      ),
+    );
+  }, [props.threadId, props.workflowKey]);
+  useEffect(() => {
+    if (!selectedFilePath) {
+      setIsSelectedFilePreviewOpen(false);
+      return;
+    }
+    if (mode !== "files") return;
     setIsSelectedFilePreviewOpen(true);
     const key: PaneTabKey = `file:${selectedFilePath}`;
     setOpenTabs((current) => [

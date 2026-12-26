@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { sessionLinksToFile } from "../../api/server/message-file-links";
+import type { ConversationMessage } from "../../api/storage";
 import {
   addSessionConversationResolver,
   addSessionProjectResolver,
@@ -42,4 +44,52 @@ test("an agent session's transcript comes from its resolver", async () => {
   } finally {
     remove();
   }
+});
+
+test("linked previews follow the current agent transcript and its rendered review locations", async (t) => {
+  const sessionId = "agent/linked-files";
+  const messages: ConversationMessage[] = [
+    {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content:
+          "[First][path]\n\n[path]: /tmp/first.txt\n[path]: /tmp/ignored.txt\n\n`[Example](/tmp/ignored.txt)`",
+      },
+    },
+  ];
+  t.after(
+    addSessionConversationResolver(async (id) =>
+      id === sessionId ? messages : undefined,
+    ),
+  );
+  const linked = (path: string) => sessionLinksToFile(sessionId, path);
+  assert.equal(await linked("/tmp/first.txt"), true);
+  assert.equal(await linked("/tmp/ignored.txt"), false);
+  messages[0] = {
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            findings: [
+              {
+                title: "Review",
+                body: "[Details](/tmp/details.md#L2)",
+                code_location: {
+                  absolute_file_path: "/tmp/example #1.ts",
+                  line_range: { start: 1, end: 3 },
+                },
+              },
+            ],
+          }),
+        },
+      ],
+    },
+  };
+  assert.equal(await linked("/tmp/first.txt"), false);
+  assert.equal(await linked("/tmp/example #1.ts"), true);
+  assert.equal(await linked("/tmp/details.md"), true);
 });

@@ -15,7 +15,8 @@ Browse, search, edit, preview, and upload workspace files inside the right pane.
 - Previews Markdown (with relative workspace image/link resolution), syntax-highlighted paged source code (with optional line-focus and line wrapping), images, PDFs, and plugin-contributed `fileViewers`.
 - Supports inline UTF-8 text editing (up to 2 MB, single-page files) with optimistic compare-and-save (`expectedContent`) and atomic temporary-file writes.
 - Supports uploading files or folders (up to 8 MB per file) without overwriting existing files, and exposes an AI `create-file` action (`uploadWorkspaceFile`).
-- Confines all reads and writes to the session or workflow project root and blocks `.git` metadata access.
+- Opens file links from messages in Files. Absolute paths inside the active project open as workspace files. An explicit link to a file outside the project opens a read-only preview of that file, including any requested line.
+- Keeps the file tree, search, path input, linked assets, editing, and uploads within the project. Git metadata stays blocked.
 
 ## UI & Server Surfaces
 
@@ -34,7 +35,7 @@ All HTTP endpoints below use `<origin>`, the dynamic Codex Deck server URL from 
 ## AI Assistant Guidance
 
 - Prefer calling the documented HTTP / RPC endpoints via `curl` (or proposing `create-file`) instead of using browser control (`codex-deck-browser` / clicking the UI).
-- Use relative paths from the project root; reads/writes outside the project directory or inside `.git` are rejected.
+- Use project-relative paths for workspace operations. The read-only preview for an absolute message link grants no access to its directory or neighboring files.
 - Inspect workspace files via `GET <origin>/api/sessions/<sessionId>/file-tree`, `GET <origin>/api/sessions/<sessionId>/file-search?q=...`, `GET <origin>/api/sessions/<sessionId>/file-content?path=...`, or `POST <origin>/api/plugins/services/files/{list,stat,read}`. Fetch `<origin>/doc/plugins/codex-deck.files` and `/config` for live docs.
 - Never overwrite existing files with `create-file` or `file-upload`; for edits via `PUT .../file-content`, confirm with the user first and pass the exact `expectedContent` to avoid `409` conflicts.
 - Do not edit plugin registry files directly or trigger `fixDanglingTurns` ("Fix dangling") automatically.

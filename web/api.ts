@@ -153,6 +153,7 @@ import {
 import { readRemoteConversationSnapshot } from "./transport/remote";
 import { requestTranslation } from "./transport/translation";
 import { requestLocalJson } from "./transport/shared";
+import { isAbsoluteFilePath } from "./path-utils";
 import {
   addCodexHomeToApiUrl,
   getActiveCodexHomeId,
@@ -2294,12 +2295,17 @@ export async function searchWorkflowProjectFiles(
   );
 }
 
+function fileContentQuery(path: string, page: number): URLSearchParams {
+  const key = isAbsoluteFilePath(path) ? "linkedPath" : "path";
+  return new URLSearchParams({ [key]: path, page: String(page) });
+}
+
 export async function getSessionFileContent(
   sessionId: string,
   path: string,
   page: number = 1,
 ): Promise<SessionFileContentResponse> {
-  const params = new URLSearchParams({ path, page: String(page) });
+  const params = fileContentQuery(path, page);
   return requestJson<SessionFileContentResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/file-content?${params.toString()}`,
   );
@@ -2371,7 +2377,7 @@ export async function getWorkflowProjectFileContent(
   path: string,
   page: number = 1,
 ): Promise<SessionFileContentResponse> {
-  const params = new URLSearchParams({ path, page: String(page) });
+  const params = fileContentQuery(path, page);
   return requestJson<SessionFileContentResponse>(
     `/api/workflow-project/${encodeURIComponent(workflowKey)}/file-content?${params.toString()}`,
   );

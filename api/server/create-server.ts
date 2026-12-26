@@ -195,7 +195,7 @@ import {
   onDiffGuideChange,
   onLlmProvidersChange,
 } from "../watcher";
-import { basename, dirname, join, resolve } from "path";
+import { basename, dirname, isAbsolute, join, resolve } from "path";
 import { homedir } from "os";
 import { fileURLToPath } from "url";
 import { createReadStream } from "fs";
@@ -203,6 +203,8 @@ import { readFileSync, existsSync, realpathSync } from "fs";
 import { open as openFile, readdir, realpath, stat } from "fs/promises";
 import open from "open";
 import { isPathWithinDirectory, splitPathSegments } from "../path-utils";
+import { isAbsoluteFilePath } from "../../web/path-utils";
+import { sessionLinksToFile, workflowLinksToFile } from "./message-file-links";
 import {
   CodexAppServerClient,
   CodexAppServerRpcError,
@@ -816,6 +818,7 @@ function parseSessionDiffMode(
 }
 
 function normalizeRelativeProjectPath(value: string): string | null {
+  if (/^(?:[a-z]:|[\\/])/i.test(value.trim())) return null;
   const normalized = value
     .trim()
     .replace(/\\/g, "/")
@@ -4426,221 +4429,128 @@ export function createServer(options: ServerOptions) {
     }
   });
 
-  app.get("/api/sessions/:id/file-content", async (c) => {
-    const sessionId = c.req.param("id")?.trim();
-    if (!sessionId) {
-      return c.json({ error: "session id is required" }, 400);
-    }
-
-    const relativePathRaw = c.req.query("path");
-    if (!relativePathRaw) {
-      return c.json({ error: "path query is required" }, 400);
-    }
-    const pageRaw = c.req.query("page");
-    const page = pageRaw ? Number.parseInt(pageRaw, 10) : 1;
-    if (!Number.isFinite(page) || page < 1) {
-      return c.json({ error: "page query must be a positive integer" }, 400);
-    }
-
-    const relativePath = normalizeRelativeProjectPath(relativePathRaw);
-    if (!relativePath) {
-      return c.json({ error: "path query is invalid" }, 400);
-    }
-
-    if (splitPathSegments(relativePath).includes(".git")) {
-      return c.json({ error: "path is outside allowed tree" }, 403);
-    }
-
-    const projectPath = await resolveSessionProjectPath(sessionId);
-    if (projectPath === undefined) {
-      return c.json({ error: "session not found" }, 404);
-    }
-
-    if (!projectPath) {
-      const response: SessionFileContentResponse = {
-        sessionId,
-        projectPath: null,
-        path: relativePath,
-        content: "",
-        page: 1,
-        totalPages: 1,
-        paginationMode: "bytes",
-        lineStart: null,
-        lineEnd: null,
-        isBinary: false,
-        previewKind: null,
-        previewMediaType: null,
-        previewDataUrl: null,
-        previewUnavailableReason: null,
-        unavailableReason: "Session has no project directory.",
-      };
-      return c.json(response);
-    }
-
-    const absolutePath = resolve(projectPath, relativePath);
-    if (!isPathWithinDirectory(absolutePath, projectPath)) {
-      return c.json({ error: "path is outside project directory" }, 403);
-    }
-
-    try {
-      const contentPage = await readProjectFilePage(absolutePath, page);
-      const response: SessionFileContentResponse = {
-        sessionId,
-        projectPath,
-        path: relativePath,
-        content: contentPage.content,
-        page: contentPage.page,
-        totalPages: contentPage.totalPages,
-        paginationMode: contentPage.paginationMode,
-        lineStart: contentPage.lineStart,
-        lineEnd: contentPage.lineEnd,
-        isBinary: contentPage.isBinary,
-        previewKind: contentPage.previewKind,
-        previewMediaType: contentPage.previewMediaType,
-        previewDataUrl: contentPage.previewDataUrl,
-        previewUnavailableReason: contentPage.previewUnavailableReason,
-        unavailableReason: null,
-      };
-      return c.json(response);
-    } catch (error) {
-      if (error && typeof error === "object" && "code" in error) {
-        const errorCode = (error as { code?: string }).code;
-        if (errorCode === "ENOENT") {
-          return c.json({ error: "file not found" }, 404);
-        }
+  for (const [scope, resolveProject, linksToFile] of [
+    ["sessions", resolveSessionProjectPath, sessionLinksToFile],
+    ["workflow-project", resolveWorkflowProjectPath, workflowLinksToFile],
+  ] as const) {
+    app.get(`/api/${scope}/:id/file-content`, async (c) => {
+      const sessionId = c.req.param("id").trim();
+      const workflow = scope === "workflow-project";
+      if (!sessionId) {
+        return c.json(
+          {
+            error: workflow
+              ? "workflow key is required"
+              : "session id is required",
+          },
+          400,
+        );
+      }
+      if (workflow && workflowRouteUnavailable(c.req.raw.headers)) {
+        return c.json(
+          { error: "Workflow pane is unavailable in remote mode." },
+          501,
+        );
       }
 
-      const response: SessionFileContentResponse = {
-        sessionId,
-        projectPath,
-        path: relativePath,
-        content: "",
-        page: 1,
-        totalPages: 1,
-        paginationMode: "bytes",
-        lineStart: null,
-        lineEnd: null,
-        isBinary: false,
-        previewKind: null,
-        previewMediaType: null,
-        previewDataUrl: null,
-        previewUnavailableReason: null,
-        unavailableReason: "Failed to read file content.",
-      };
-      return c.json(response);
-    }
-  });
-
-  app.get("/api/workflow-project/:key/file-content", async (c) => {
-    const workflowKey = c.req.param("key")?.trim();
-    if (!workflowKey) {
-      return c.json({ error: "workflow key is required" }, 400);
-    }
-    if (workflowRouteUnavailable(c.req.raw.headers)) {
-      return c.json(
-        { error: "Workflow pane is unavailable in remote mode." },
-        501,
-      );
-    }
-
-    const relativePathRaw = c.req.query("path");
-    if (!relativePathRaw) {
-      return c.json({ error: "path query is required" }, 400);
-    }
-    const pageRaw = c.req.query("page");
-    const page = pageRaw ? Number.parseInt(pageRaw, 10) : 1;
-    if (!Number.isFinite(page) || page < 1) {
-      return c.json({ error: "page query must be a positive integer" }, 400);
-    }
-
-    const relativePath = normalizeRelativeProjectPath(relativePathRaw);
-    if (!relativePath) {
-      return c.json({ error: "path query is invalid" }, 400);
-    }
-
-    if (splitPathSegments(relativePath).includes(".git")) {
-      return c.json({ error: "path is outside allowed tree" }, 403);
-    }
-
-    const projectPath = await resolveWorkflowProjectPath(workflowKey);
-    if (projectPath === undefined) {
-      return c.json({ error: "workflow not found" }, 404);
-    }
-
-    if (!projectPath) {
-      const response: SessionFileContentResponse = {
-        sessionId: workflowKey,
-        projectPath: null,
-        path: relativePath,
-        content: "",
-        page: 1,
-        totalPages: 1,
-        paginationMode: "bytes",
-        lineStart: null,
-        lineEnd: null,
-        isBinary: false,
-        previewKind: null,
-        previewMediaType: null,
-        previewDataUrl: null,
-        previewUnavailableReason: null,
-        unavailableReason: "Workflow has no project directory.",
-      };
-      return c.json(response);
-    }
-
-    const absolutePath = resolve(projectPath, relativePath);
-    if (!isPathWithinDirectory(absolutePath, projectPath)) {
-      return c.json({ error: "path is outside project directory" }, 403);
-    }
-
-    try {
-      const contentPage = await readProjectFilePage(absolutePath, page);
-      const response: SessionFileContentResponse = {
-        sessionId: workflowKey,
-        projectPath,
-        path: relativePath,
-        content: contentPage.content,
-        page: contentPage.page,
-        totalPages: contentPage.totalPages,
-        paginationMode: contentPage.paginationMode,
-        lineStart: contentPage.lineStart,
-        lineEnd: contentPage.lineEnd,
-        isBinary: contentPage.isBinary,
-        previewKind: contentPage.previewKind,
-        previewMediaType: contentPage.previewMediaType,
-        previewDataUrl: contentPage.previewDataUrl,
-        previewUnavailableReason: contentPage.previewUnavailableReason,
-        unavailableReason: null,
-      };
-      return c.json(response);
-    } catch (error) {
-      if (error && typeof error === "object" && "code" in error) {
-        const errorCode = (error as { code?: string }).code;
-        if (errorCode === "ENOENT") {
-          return c.json({ error: "file not found" }, 404);
-        }
+      const requested = c.req.query("path");
+      const linkedPath = c.req.query("linkedPath");
+      if (!requested && !linkedPath) {
+        return c.json({ error: "path query is required" }, 400);
+      }
+      const pageRaw = c.req.query("page");
+      const page = pageRaw ? Number.parseInt(pageRaw, 10) : 1;
+      if (!Number.isFinite(page) || page < 1) {
+        return c.json({ error: "page query must be a positive integer" }, 400);
       }
 
-      const response: SessionFileContentResponse = {
-        sessionId: workflowKey,
-        projectPath,
-        path: relativePath,
-        content: "",
-        page: 1,
-        totalPages: 1,
-        paginationMode: "bytes",
-        lineStart: null,
-        lineEnd: null,
-        isBinary: false,
-        previewKind: null,
-        previewMediaType: null,
-        previewDataUrl: null,
-        previewUnavailableReason: null,
-        unavailableReason: "Failed to read file content.",
-      };
-      return c.json(response);
-    }
-  });
+      // The ordinary path parameter always names a workspace file. Only an
+      // exact message link can request a single absolute, read-only preview.
+      const path = linkedPath ?? normalizeRelativeProjectPath(requested ?? "");
+      if (
+        !path ||
+        path.includes("\0") ||
+        (linkedPath !== undefined &&
+          (requested !== undefined ||
+            !isAbsolute(path) ||
+            !isAbsoluteFilePath(path) ||
+            splitPathSegments(path).includes("..")))
+      ) {
+        return c.json({ error: "path query is invalid" }, 400);
+      }
+      if (splitPathSegments(path).includes(".git")) {
+        return c.json({ error: "path is outside allowed tree" }, 403);
+      }
+
+      const projectPath = await resolveProject(sessionId);
+      if (projectPath === undefined) {
+        return c.json(
+          { error: workflow ? "workflow not found" : "session not found" },
+          404,
+        );
+      }
+      const unavailable = (unavailableReason: string) =>
+        c.json({
+          sessionId,
+          projectPath,
+          path,
+          content: "",
+          page: 1,
+          totalPages: 1,
+          paginationMode: "bytes",
+          lineStart: null,
+          lineEnd: null,
+          isBinary: false,
+          previewKind: null,
+          previewMediaType: null,
+          previewDataUrl: null,
+          previewUnavailableReason: null,
+          unavailableReason,
+        } satisfies SessionFileContentResponse);
+
+      try {
+        let filePath: string;
+        if (linkedPath) {
+          if (!(await linksToFile(sessionId, path))) {
+            return c.json(
+              { error: "File is not linked in this conversation." },
+              403,
+            );
+          }
+          filePath = await realpath(path);
+        } else {
+          if (!projectPath) {
+            return unavailable(
+              workflow
+                ? "Workflow has no project directory."
+                : "Session has no project directory.",
+            );
+          }
+          const root = await realpath(projectPath);
+          filePath = await realpath(resolve(root, path));
+          if (!isPathWithinDirectory(filePath, root)) {
+            return c.json({ error: "path is outside project directory" }, 403);
+          }
+        }
+        if (splitPathSegments(filePath).includes(".git")) {
+          return c.json({ error: "path is outside allowed tree" }, 403);
+        }
+        const contentPage = await readProjectFilePage(filePath, page);
+        return c.json({
+          sessionId,
+          projectPath,
+          path,
+          ...contentPage,
+          unavailableReason: null,
+        } satisfies SessionFileContentResponse);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          return c.json({ error: "file not found" }, 404);
+        }
+        return unavailable("Failed to read file content.");
+      }
+    });
+  }
 
   const listComposerSkills = async (c: Context) => {
     const sessionId = c.req.param("id")?.trim() ?? "";
