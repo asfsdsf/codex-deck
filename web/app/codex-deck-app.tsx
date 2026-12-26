@@ -240,6 +240,7 @@ import { useCodexPets } from "../hooks/use-codex-pets";
 import { useSessionHooksPane } from "../hooks/use-session-hooks-pane";
 import {
   getPathBaseName,
+  resolveAbsoluteFileLinkTargetFromHref,
   resolveProjectFileLinkTargetFromHref,
 } from "../path-utils";
 import { getStableSessionIds } from "../session-ids";
@@ -1457,6 +1458,8 @@ export default function CodexDeckApp() {
   const [selectedFileTargetLine, setSelectedFileTargetLine] = useState<
     number | null
   >(null);
+  const [selectedFilePathIsExternal, setSelectedFilePathIsExternal] =
+    useState(false);
   const [fileLinkOpenVersion, setFileLinkOpenVersion] = useState(0);
   const [copied, setCopied] = useState(false);
   const search = useConversationSearch(
@@ -3644,6 +3647,7 @@ export default function CodexDeckApp() {
       if (mode === selectedPaneModeRef.current) return;
       setSelectedPaneMode(mode);
       setSelectedDiffFilePath(null);
+      setSelectedFilePathIsExternal(false);
       setSelectedFileTargetLine(null);
       setSessionFileContent(null);
       setSessionFileContentError(null);
@@ -3704,12 +3708,18 @@ export default function CodexDeckApp() {
     [resetHooksPane, secondaryPaneMode],
   );
 
-  const handleSelectDiffFilePath = useCallback((path: string) => {
-    pendingFilePathLinkTargetRef.current = null;
-    setSelectedDiffFilePath(path);
-    setSelectedFileTargetLine(null);
-    setSelectedFileContentPage(1);
-  }, []);
+  const handleSelectDiffFilePath = useCallback(
+    (path: string) => {
+      pendingFilePathLinkTargetRef.current = null;
+      setSelectedFilePathIsExternal(
+        (current) => current && path === selectedDiffFilePath,
+      );
+      setSelectedDiffFilePath(path);
+      setSelectedFileTargetLine(null);
+      setSelectedFileContentPage(1);
+    },
+    [selectedDiffFilePath],
+  );
 
   const handleOpenFileTreeDirectory = useCallback(
     async (dirPath: string) => {
@@ -3813,6 +3823,7 @@ export default function CodexDeckApp() {
 
   useEffect(() => {
     pendingFilePathLinkTargetRef.current = null;
+    setSelectedFilePathIsExternal(false);
   }, [rightPaneSessionId]);
 
   useEffect(() => {
@@ -3828,6 +3839,7 @@ export default function CodexDeckApp() {
       setLoadingSessionDiff(false);
       setLoadingSessionFileContent(false);
       setSelectedFileContentPage(1);
+      setSelectedFilePathIsExternal(false);
       setSelectedFileTargetLine(null);
       setTerminalRuns([]);
       setLoadingTerminalRuns(false);
@@ -3969,11 +3981,13 @@ export default function CodexDeckApp() {
           rightPaneTarget.sessionId,
           selectedDiffFilePath,
           selectedFileContentPage,
+          selectedFilePathIsExternal,
         )
       : getWorkflowProjectFileContent(
           rightPaneTarget.workflowKey,
           selectedDiffFilePath,
           selectedFileContentPage,
+          selectedFilePathIsExternal,
         )
     )
       .then((response) => {
@@ -4039,6 +4053,7 @@ export default function CodexDeckApp() {
     selectedPaneMode,
     selectedDiffFilePath,
     selectedFileContentPage,
+    selectedFilePathIsExternal,
     selectedFileTargetLine,
     diffPaneCollapsed,
     rightPaneRefreshToken,
@@ -10799,6 +10814,22 @@ export default function CodexDeckApp() {
 
   const handleFilePathLinkClick = useCallback(
     (href: string): boolean => {
+      const absoluteTarget = resolveAbsoluteFileLinkTargetFromHref(href);
+      if (absoluteTarget) {
+        if (!filesEnabled) return false;
+        pendingFilePathLinkTargetRef.current = absoluteTarget.path;
+        setFileLinkOpenVersion((current) => current + 1);
+        setSelectedFilePathIsExternal(true);
+        openRightPane();
+        setSelectedPaneMode("files");
+        setSelectedDiffFilePath(absoluteTarget.path);
+        setSelectedFileTargetLine(absoluteTarget.line);
+        setSelectedFileContentPage(1);
+        setSessionDiffError(null);
+        setSessionFileContentError(null);
+        return true;
+      }
+
       const projectCandidates: string[] = [];
       const seenProjects = new Set<string>();
       const registerProjectCandidate = (value: string | null | undefined) => {
@@ -10836,6 +10867,7 @@ export default function CodexDeckApp() {
       if (!filesEnabled) return false;
       pendingFilePathLinkTargetRef.current = target.path;
       setFileLinkOpenVersion((current) => current + 1);
+      setSelectedFilePathIsExternal(false);
       openRightPane();
       setSelectedPaneMode("files");
       setSelectedDiffFilePath(target.path);
@@ -14122,6 +14154,7 @@ export default function CodexDeckApp() {
             fileContentError={sessionFileContentError}
             fileContentPage={selectedFileContentPage}
             selectedFilePath={selectedDiffFilePath}
+            selectedFilePathIsExternal={selectedFilePathIsExternal}
             targetLineNumber={selectedFileTargetLine}
             terminalRuns={terminalRuns}
             terminalRunsLoading={loadingTerminalRuns}

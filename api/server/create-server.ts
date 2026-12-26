@@ -829,6 +829,18 @@ function normalizeRelativeProjectPath(value: string): string | null {
   return normalized;
 }
 
+function normalizeAbsoluteFilePath(value: string): string | null {
+  const normalized = value.trim().replace(/\\/g, "/");
+  if (
+    !normalized ||
+    normalized.includes("\0") ||
+    (!normalized.startsWith("/") && !/^[A-Za-z]:\//.test(normalized))
+  ) {
+    return null;
+  }
+  return normalized;
+}
+
 function parseFileSearchLimit(value: string | undefined): number {
   if (!value) {
     return FILE_SEARCH_DEFAULT_LIMIT;
@@ -4427,8 +4439,8 @@ export function createServer(options: ServerOptions) {
       return c.json({ error: "session id is required" }, 400);
     }
 
-    const relativePathRaw = c.req.query("path");
-    if (!relativePathRaw) {
+    const pathRaw = c.req.query("path");
+    if (!pathRaw) {
       return c.json({ error: "path query is required" }, 400);
     }
     const pageRaw = c.req.query("page");
@@ -4437,12 +4449,18 @@ export function createServer(options: ServerOptions) {
       return c.json({ error: "page query must be a positive integer" }, 400);
     }
 
-    const relativePath = normalizeRelativeProjectPath(relativePathRaw);
-    if (!relativePath) {
+    const allowAbsolutePath = c.req.query("absolute") === "true";
+    const absolutePath = allowAbsolutePath
+      ? normalizeAbsoluteFilePath(pathRaw)
+      : null;
+    const relativePath = absolutePath
+      ? null
+      : normalizeRelativeProjectPath(pathRaw);
+    if (!absolutePath && !relativePath) {
       return c.json({ error: "path query is invalid" }, 400);
     }
 
-    if (splitPathSegments(relativePath).includes(".git")) {
+    if (relativePath && splitPathSegments(relativePath).includes(".git")) {
       return c.json({ error: "path is outside allowed tree" }, 403);
     }
 
@@ -4451,11 +4469,11 @@ export function createServer(options: ServerOptions) {
       return c.json({ error: "session not found" }, 404);
     }
 
-    if (!projectPath) {
+    if (!projectPath && !absolutePath) {
       const response: SessionFileContentResponse = {
         sessionId,
         projectPath: null,
-        path: relativePath,
+        path: relativePath as string,
         content: "",
         page: 1,
         totalPages: 1,
@@ -4472,17 +4490,21 @@ export function createServer(options: ServerOptions) {
       return c.json(response);
     }
 
-    const absolutePath = resolve(projectPath, relativePath);
-    if (!isPathWithinDirectory(absolutePath, projectPath)) {
+    const filePath =
+      absolutePath ?? resolve(projectPath as string, relativePath as string);
+    if (
+      !absolutePath &&
+      !isPathWithinDirectory(filePath, projectPath as string)
+    ) {
       return c.json({ error: "path is outside project directory" }, 403);
     }
 
     try {
-      const contentPage = await readProjectFilePage(absolutePath, page);
+      const contentPage = await readProjectFilePage(filePath, page);
       const response: SessionFileContentResponse = {
         sessionId,
         projectPath,
-        path: relativePath,
+        path: absolutePath ?? (relativePath as string),
         content: contentPage.content,
         page: contentPage.page,
         totalPages: contentPage.totalPages,
@@ -4508,7 +4530,7 @@ export function createServer(options: ServerOptions) {
       const response: SessionFileContentResponse = {
         sessionId,
         projectPath,
-        path: relativePath,
+        path: absolutePath ?? (relativePath as string),
         content: "",
         page: 1,
         totalPages: 1,
@@ -4538,8 +4560,8 @@ export function createServer(options: ServerOptions) {
       );
     }
 
-    const relativePathRaw = c.req.query("path");
-    if (!relativePathRaw) {
+    const pathRaw = c.req.query("path");
+    if (!pathRaw) {
       return c.json({ error: "path query is required" }, 400);
     }
     const pageRaw = c.req.query("page");
@@ -4548,12 +4570,18 @@ export function createServer(options: ServerOptions) {
       return c.json({ error: "page query must be a positive integer" }, 400);
     }
 
-    const relativePath = normalizeRelativeProjectPath(relativePathRaw);
-    if (!relativePath) {
+    const allowAbsolutePath = c.req.query("absolute") === "true";
+    const absolutePath = allowAbsolutePath
+      ? normalizeAbsoluteFilePath(pathRaw)
+      : null;
+    const relativePath = absolutePath
+      ? null
+      : normalizeRelativeProjectPath(pathRaw);
+    if (!absolutePath && !relativePath) {
       return c.json({ error: "path query is invalid" }, 400);
     }
 
-    if (splitPathSegments(relativePath).includes(".git")) {
+    if (relativePath && splitPathSegments(relativePath).includes(".git")) {
       return c.json({ error: "path is outside allowed tree" }, 403);
     }
 
@@ -4562,11 +4590,11 @@ export function createServer(options: ServerOptions) {
       return c.json({ error: "workflow not found" }, 404);
     }
 
-    if (!projectPath) {
+    if (!projectPath && !absolutePath) {
       const response: SessionFileContentResponse = {
         sessionId: workflowKey,
         projectPath: null,
-        path: relativePath,
+        path: relativePath as string,
         content: "",
         page: 1,
         totalPages: 1,
@@ -4583,17 +4611,21 @@ export function createServer(options: ServerOptions) {
       return c.json(response);
     }
 
-    const absolutePath = resolve(projectPath, relativePath);
-    if (!isPathWithinDirectory(absolutePath, projectPath)) {
+    const filePath =
+      absolutePath ?? resolve(projectPath as string, relativePath as string);
+    if (
+      !absolutePath &&
+      !isPathWithinDirectory(filePath, projectPath as string)
+    ) {
       return c.json({ error: "path is outside project directory" }, 403);
     }
 
     try {
-      const contentPage = await readProjectFilePage(absolutePath, page);
+      const contentPage = await readProjectFilePage(filePath, page);
       const response: SessionFileContentResponse = {
         sessionId: workflowKey,
         projectPath,
-        path: relativePath,
+        path: absolutePath ?? (relativePath as string),
         content: contentPage.content,
         page: contentPage.page,
         totalPages: contentPage.totalPages,
@@ -4619,7 +4651,7 @@ export function createServer(options: ServerOptions) {
       const response: SessionFileContentResponse = {
         sessionId: workflowKey,
         projectPath,
-        path: relativePath,
+        path: absolutePath ?? (relativePath as string),
         content: "",
         page: 1,
         totalPages: 1,

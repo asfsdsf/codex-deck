@@ -2284,8 +2284,12 @@ export async function getSessionFileContent(
   sessionId: string,
   path: string,
   page: number = 1,
+  allowAbsolute = false,
 ): Promise<SessionFileContentResponse> {
   const params = new URLSearchParams({ path, page: String(page) });
+  if (allowAbsolute) {
+    params.set("absolute", "true");
+  }
   return requestJson<SessionFileContentResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/file-content?${params.toString()}`,
   );
@@ -2356,8 +2360,12 @@ export async function getWorkflowProjectFileContent(
   workflowKey: string,
   path: string,
   page: number = 1,
+  allowAbsolute = false,
 ): Promise<SessionFileContentResponse> {
   const params = new URLSearchParams({ path, page: String(page) });
+  if (allowAbsolute) {
+    params.set("absolute", "true");
+  }
   return requestJson<SessionFileContentResponse>(
     `/api/workflow-project/${encodeURIComponent(workflowKey)}/file-content?${params.toString()}`,
   );
