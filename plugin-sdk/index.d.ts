@@ -980,6 +980,8 @@ export interface DeckSendMessageInput {
 
 export interface DeckCreateSessionInput {
   cwd?: string;
+  /** Open the blank Codex canvas and defer thread creation until the first send. */
+  draft?: boolean;
   initialDraft?: string;
   model?: string | null;
   effort?: string | null;

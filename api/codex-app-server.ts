@@ -12,6 +12,8 @@ import {
   sideConversationItems,
 } from "./session-origins";
 import { CodexOrganizationService } from "./codex-organization";
+import { resolveRolloutSource } from "./rollout-files";
+import { isPathWithinDirectory } from "./path-utils";
 import {
   readConfigDiagnostics,
   retainedWarnings,
@@ -52,6 +54,7 @@ import {
 } from "./codex-native";
 import {
   WorktreeService,
+  type WorktreeBinding,
   type CodexWorktreeList,
   type CodexWorktreeMode,
   type CodexWorktreeStartResult,
@@ -105,7 +108,7 @@ import {
 } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import {
@@ -1093,7 +1096,11 @@ export class CodexAppServerClient {
   >();
   private readonly readCoalescer = createReadCoalescer();
   private readonly liveActiveTurnIdsByThread = new Map<string, string>();
-  private readonly newlyStartedThreadIds = new Set<string>();
+  /** Keep the user's choices across an empty thread replacement until the first turn. */
+  private readonly newlyStartedThreads = new Map<
+    string,
+    { worktree?: WorktreeBinding; permissions?: CodexPermissionSelection }
+  >();
   /** Sessions this app-server holds (see `CodexHeldThread`). */
   private readonly heldThreads = new Map<string, "idle" | "active" | "error">();
   /** Held sessions asked to stop that have not unloaded yet. */
@@ -1270,23 +1277,51 @@ export class CodexAppServerClient {
 
   private worktrees = new WorktreeService({
     codexHome: () => this.env?.CODEX_HOME || getCodexDir(),
-    readDesktopConfig: async (cwd) => {
+    // The managed pool is a host preference. Project config cannot redirect it.
+    readDesktopConfig: async () => {
+      const result = asRecord(
+        await this.request("config/read", { includeLayers: false }),
+      );
+      return asRecord(asRecord(result?.config)?.desktop);
+    },
+    readProjects: async (cwd) => {
       const result = asRecord(
         await this.request("config/read", { includeLayers: false, cwd }),
       );
-      return asRecord(asRecord(result?.config)?.desktop) ?? null;
+      return asRecord(asRecord(result?.config)?.projects);
     },
+    listAgents: (id) => this.listAgentThreads(id),
     getThreadSummary: (id) => this.getThreadSummary(id),
     forkThread: (id, options) => this.forkThread(id, options),
-    createThread: async (cwd) =>
-      this.getThreadSummary(await this.createThread({ cwd })),
+    createThread: (cwd, settings) => this.startThread({ cwd, ...settings }),
+    isEmptyThread: (id) => this.newlyStartedThreads.has(id),
+    onNewOwner: (id, binding) => {
+      const pending = this.newlyStartedThreads.get(id);
+      if (pending) pending.worktree = binding;
+    },
+    readOwner: async (id) => {
+      const result = await this.readThread(id, false);
+      const path = asTrimmedString(asRecord(asRecord(result)?.thread)?.path);
+      if (!path) return null;
+      const home = this.env?.CODEX_HOME || getCodexDir();
+      const rollout = await realpath(await resolveRolloutSource(path));
+      const archived = isPathWithinDirectory(
+        rollout,
+        join(await realpath(home), "archived_sessions"),
+      );
+      return { ...extractThreadSummaryFromResult(result), archived };
+    },
+    hasQueuedInput: async (id) =>
+      (await this.listThreadQueue(id)).items.length > 0,
     archiveThread: (id) => this.archiveThread(id),
     hasBackgroundTerminals: async (id) =>
       (await this.listBackgroundTerminals(id)).length > 0,
     notify: () => this.notifyNativeState("worktrees"),
   });
+  public createWorkspaceThread: WorktreeService["createSession"] = (input) =>
+    this.worktrees.createSession(input);
   public listWorktrees(
-    threadId: string,
+    threadId: string | null,
     cwd?: string | null,
   ): Promise<CodexWorktreeList> {
     return this.worktrees.list(threadId, cwd);
@@ -1299,7 +1334,7 @@ export class CodexAppServerClient {
     return this.worktrees.start(threadId, mode, cwd);
   }
   public removeWorktree(
-    threadId: string,
+    threadId: string | null,
     root: string,
     cwd?: string | null,
   ): Promise<{ message: string }> {
@@ -1342,7 +1377,7 @@ export class CodexAppServerClient {
     threadId: string,
   ): Promise<{ loaded: boolean; path: string | null }> {
     if (
-      this.newlyStartedThreadIds.has(threadId) ||
+      this.newlyStartedThreads.has(threadId) ||
       this.sharedThreadSubscriptions.has(threadId)
     )
       return { loaded: true, path: null };
@@ -1357,11 +1392,14 @@ export class CodexAppServerClient {
       path: asTrimmedString(thread?.path) ?? null,
     };
   }
-  public applyPermissions(
+  public async applyPermissions(
     threadId: string,
     selection: CodexPermissionSelection,
   ): Promise<CodexPermissionSnapshot> {
-    return this.permissions.apply(threadId, selection);
+    const snapshot = await this.permissions.apply(threadId, selection);
+    const pending = this.newlyStartedThreads.get(threadId);
+    if (pending) pending.permissions = selection;
+    return snapshot;
   }
   private recaps = new RecapManager(
     (method, params) => this.request(method, params),
@@ -1462,7 +1500,7 @@ export class CodexAppServerClient {
       await this.ensureInitialized();
       if (
         this.sharedSocket &&
-        !this.newlyStartedThreadIds.has(threadId) &&
+        !this.newlyStartedThreads.has(threadId) &&
         !this.sharedThreadSubscriptions.has(threadId)
       )
         await this.resumeThread(threadId);
@@ -2258,6 +2296,13 @@ export class CodexAppServerClient {
   }
 
   public async createThread(input: CreateCodexThreadInput): Promise<string> {
+    return (await this.startThread(input)).threadId;
+  }
+
+  /** An empty thread may have no rollout to read yet. Use the summary from thread/start. */
+  private async startThread(
+    input: CreateCodexThreadInput,
+  ): Promise<CodexThreadSummary> {
     const readOnly = input.readOnly || this.readOnly;
     const cwd = input.cwd.trim();
     if (!cwd) {
@@ -2308,28 +2353,9 @@ export class CodexAppServerClient {
           { cwd, mcpServerNames: activeConfig.mcpServerNames },
           (startParams) => this.request("thread/start", startParams),
         );
-    if (!result || typeof result !== "object") {
-      throw new CodexAppServerTransportError(
-        "Invalid thread/start response from codex app-server",
-      );
-    }
-
-    const thread = (result as { thread?: unknown }).thread;
-    if (!thread || typeof thread !== "object") {
-      throw new CodexAppServerTransportError(
-        "Missing thread payload in thread/start response",
-      );
-    }
-
-    const threadId = asString((thread as Record<string, unknown>).id)?.trim();
-    if (!threadId) {
-      throw new CodexAppServerTransportError(
-        "Missing thread id in thread/start response",
-      );
-    }
-
-    this.newlyStartedThreadIds.add(threadId);
-    return threadId;
+    const summary = extractThreadSummaryFromResult(result);
+    this.newlyStartedThreads.set(summary.threadId, {});
+    return summary;
   }
 
   private readonly planHandoffs = new Set<string>();
@@ -2401,7 +2427,7 @@ export class CodexAppServerClient {
       return { thread, turnId };
     } catch (error) {
       if (!prepared && threadId) {
-        this.newlyStartedThreadIds.delete(threadId);
+        this.newlyStartedThreads.delete(threadId);
         await this.request("thread/unsubscribe", { threadId }).catch(() => {});
         if (attachmentDirectory) {
           await rm(attachmentDirectory, { recursive: true, force: true }).catch(
@@ -2527,12 +2553,33 @@ export class CodexAppServerClient {
         "A session's system prompt can only be set before its first message.",
       );
     }
-    return this.createThread({
+    const pending = this.newlyStartedThreads.get(threadId);
+    const binding = pending?.worktree;
+    if (binding && resolve(input.cwd) !== resolve(binding.checkout.cwd))
+      throw new CodexInputError(
+        "The new session must stay in its managed worktree.",
+      );
+    const replacement = await this.createThread({
       cwd: input.cwd,
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
       baseInstructions: input.baseInstructions,
     });
+    if (pending?.permissions)
+      await this.applyPermissions(replacement, pending.permissions);
+    if (binding) {
+      await binding.manager.replaceOwner(
+        binding.checkout.root,
+        threadId,
+        replacement,
+      );
+      this.notifyNativeState("worktrees");
+    }
+    if (pending) {
+      this.newlyStartedThreads.delete(threadId);
+      this.newlyStartedThreads.set(replacement, pending);
+    }
+    return replacement;
   }
 
   public async startSideChat(threadId: string): Promise<CodexThreadSummary> {
@@ -3157,7 +3204,7 @@ export class CodexAppServerClient {
         asRecord(await this.request("thread/unsubscribe", { threadId: id }))
           ?.status,
       );
-      this.newlyStartedThreadIds.delete(id);
+      this.newlyStartedThreads.delete(id);
       this.sharedThreadSubscriptions.delete(id);
       this.clearThreadStateCache(id);
       if (status === "notSubscribed" && !this.sharedSocket) {
@@ -3446,7 +3493,7 @@ export class CodexAppServerClient {
 
     if (
       this.sharedSocket &&
-      !this.newlyStartedThreadIds.has(threadId) &&
+      !this.newlyStartedThreads.has(threadId) &&
       !this.sharedThreadSubscriptions.has(threadId)
     ) {
       // The daemon may already have this thread loaded for another app. A
@@ -3477,7 +3524,9 @@ export class CodexAppServerClient {
       input.beforeSubmit?.();
       const result = await this.startTurn(threadId, params);
       this.organization.environments.confirmSelection(threadId, params);
-      this.newlyStartedThreadIds.delete(threadId);
+      if (this.newlyStartedThreads.get(threadId)?.worktree)
+        this.notifyNativeState("worktrees");
+      this.newlyStartedThreads.delete(threadId);
       const turnId = extractTurnIdFromTurnStartResult(result);
       if (withContext) await this.confirmThreadContext(threadId, turnId);
       return { turnId };
@@ -3491,7 +3540,7 @@ export class CodexAppServerClient {
         activeConfig,
         input.inheritModelSettings === true,
       );
-      this.newlyStartedThreadIds.delete(threadId);
+      this.newlyStartedThreads.delete(threadId);
       this.clearThreadStateCache(threadId);
       await this.updateThreadSettingsForTurn(threadId, params);
       const withContext = await this.attachThreadContext(threadId, params);
@@ -3805,7 +3854,7 @@ export class CodexAppServerClient {
     await this.ensureInitialized();
     if (
       this.sharedSocket &&
-      !this.newlyStartedThreadIds.has(id) &&
+      !this.newlyStartedThreads.has(id) &&
       !this.sharedThreadSubscriptions.has(id)
     ) {
       // A loaded shared thread can accept review/start without subscribing our
@@ -3826,7 +3875,7 @@ export class CodexAppServerClient {
     };
     this.clearThreadStateCache(id);
     const reviewThreadId = record.reviewThreadId ?? id;
-    this.newlyStartedThreadIds.delete(id);
+    this.newlyStartedThreads.delete(id);
     this.clearThreadStateCache(reviewThreadId);
     if (this.sharedSocket && reviewThreadId !== id) {
       await this.resumeThread(reviewThreadId);
@@ -4781,7 +4830,7 @@ export class CodexAppServerClient {
     const wasShared = this.sharedSocket !== null;
     const wasRunning = this.process !== null || wasShared;
     this.readCoalescer.clearMatching(() => true);
-    this.newlyStartedThreadIds.clear();
+    this.newlyStartedThreads.clear();
     this.lastKnownProviderId = null;
     this.lastKnownProviderBaseUrl = null;
     if (!wasRunning) {
@@ -5638,7 +5687,7 @@ export class CodexAppServerClient {
       // Unloaded (stopped here, or by Codex): its writer lock is free.
       const threadId = asTrimmedString(asRecord(params)?.threadId);
       if (threadId) {
-        this.newlyStartedThreadIds.delete(threadId);
+        this.newlyStartedThreads.delete(threadId);
         this.sharedThreadSubscriptions.delete(threadId);
         this.liveActiveTurnIdsByThread.delete(threadId);
         this.clearThreadStateCache(threadId);
@@ -8374,8 +8423,9 @@ let configuredAppServerProxy: (() => CodexDeckProxyConfig | undefined) | null =
   null;
 
 export interface CodexAppServerClientFacade {
+  createWorkspaceThread?: WorktreeService["createSession"];
   listWorktrees?: (
-    threadId: string,
+    threadId: string | null,
     cwd?: string | null,
   ) => Promise<CodexWorktreeList>;
   startWorktree?: (
@@ -8384,7 +8434,7 @@ export interface CodexAppServerClientFacade {
     cwd?: string | null,
   ) => Promise<CodexWorktreeStartResult>;
   removeWorktree?: (
-    threadId: string,
+    threadId: string | null,
     root: string,
     cwd?: string | null,
   ) => Promise<{ message: string }>;
@@ -8704,6 +8754,7 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
     startRecap: (id, history) => client!.startRecap(id, history),
     readUsageDashboard: (id) => client!.readUsageDashboard(id),
     consumeResetCredit: (key, id) => client!.consumeResetCredit(key, id),
+    createWorkspaceThread: (input) => client!.createWorkspaceThread(input),
     listWorktrees: (id, cwd) => client!.listWorktrees(id, cwd),
     startWorktree: (id, mode, cwd) => client!.startWorktree(id, mode, cwd),
     removeWorktree: (id, root, cwd) => client!.removeWorktree(id, root, cwd),

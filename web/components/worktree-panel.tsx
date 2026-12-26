@@ -1,4 +1,11 @@
-import { useCallback, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import type {
   CodexWorktreeEntry,
   CodexWorktreeMode,
@@ -47,7 +54,65 @@ const MENU: Array<{
 ];
 
 const itemClass =
-  "block w-full rounded-lg border border-zinc-700 bg-zinc-950/40 p-3 text-left hover:border-zinc-500 disabled:cursor-not-allowed disabled:opacity-60";
+  "block w-full rounded-lg border border-[var(--deck-border)] bg-[var(--deck-surface)] p-3 text-left hover:border-zinc-500 focus-visible:outline-2 focus-visible:outline-[var(--deck-accent)] disabled:cursor-not-allowed disabled:opacity-60";
+
+/** The CLI focuses the first available choice on entry, including Cancel on
+ * the confirmation screen. Escape backs out one level at a time. */
+function usePicker(view: string, back?: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  const previous = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    // NativeDialog handles initial focus and restores the composer on close.
+    // On each subsequent step the old button is gone, so focus immediately.
+    const opening = previous.current === null && view === "menu";
+    previous.current = view;
+    const root = ref.current;
+    if (opening || !root) return;
+    const target =
+      root.querySelector<HTMLElement>("[data-choice]:not(:disabled)") ??
+      root.querySelector("button");
+    target?.focus({ preventScroll: true });
+  }, [view]);
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.nativeEvent.isComposing ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey
+    )
+      return;
+    if (event.key === "Escape" && back) {
+      event.stopPropagation();
+      event.preventDefault();
+      back();
+      return;
+    }
+    const buttons = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>(
+        "[data-choice]:not(:disabled)",
+      ),
+    );
+    if (!buttons.length) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const index = buttons.indexOf(
+        document.activeElement as HTMLButtonElement,
+      );
+      const down = event.key === "ArrowDown";
+      const next =
+        index < 0
+          ? down
+            ? 0
+            : buttons.length - 1
+          : (index + (down ? 1 : -1) + buttons.length) % buttons.length;
+      buttons[next]?.focus();
+    } else if (view === "menu" && /^[1-3]$/.test(event.key)) {
+      event.preventDefault();
+      buttons[Number(event.key) - 1]?.click();
+    }
+  };
+  return { ref, onKeyDown };
+}
 
 function WorktreeBrowser({
   threadId,
@@ -55,9 +120,9 @@ function WorktreeBrowser({
   onResume,
   onBack,
 }: {
-  threadId: string;
+  threadId: string | null;
   cwd: string | null;
-  onResume: (threadId: string) => void;
+  onResume: (threadId: string, cwd: string) => void;
   onBack: () => void;
 }) {
   const load = useCallback(
@@ -69,25 +134,43 @@ function WorktreeBrowser({
     null,
     load,
   );
-  const [selected, setSelected] = useState<CodexWorktreeEntry | null>(null);
+  const [selectedRoot, setSelectedRoot] = useState<string | null>(null);
+  const selected = data?.entries.find((entry) => entry.root === selectedRoot);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState("");
-  const title = (entry: CodexWorktreeEntry) =>
-    entry.owner.status === "resumable" && entry.owner.title
-      ? entry.owner.title
-      : entry.cwd;
+  const back = () => {
+    if (busy) return;
+    if (confirmDelete) setConfirmDelete(false);
+    else if (selected) {
+      setSelectedRoot(null);
+      setMessage("");
+    } else onBack();
+  };
+  const picker = usePicker(
+    selected
+      ? confirmDelete
+        ? "confirm"
+        : "actions"
+      : data
+        ? "list"
+        : "loading",
+    back,
+  );
+  const title = (entry: CodexWorktreeEntry) => entry.owner.title || entry.cwd;
   const describe = (entry: CodexWorktreeEntry) =>
-    entry.owner.status === "resumable"
-      ? `updated ${updatedAgo(entry.owner.updatedAt)} · ${entry.cwd}`
+    entry.owner.status === "resumable" || entry.owner.status === "archived"
+      ? `${entry.owner.status === "archived" ? "Archived · " : ""}updated ${updatedAgo(entry.owner.updatedAt)} · ${entry.cwd}`
       : `${entry.owner.status === "none" ? "No attached thread" : "Owner thread unavailable"} · ${entry.cwd}`;
   const copy = async (entry: CodexWorktreeEntry) => {
     try {
       await navigator.clipboard.writeText(entry.cwd);
       setMessage("Copied worktree working directory.");
     } catch {
-      setMessage("Copy failed; select the path shown above instead.");
+      setMessage(
+        "Copy failed. Select the path shown above to copy it manually.",
+      );
     }
   };
   const remove = async (entry: CodexWorktreeEntry) => {
@@ -96,7 +179,7 @@ function WorktreeBrowser({
     try {
       const result = await removeCodexWorktree(threadId, entry.root, cwd);
       setMessage(result.message);
-      setSelected(null);
+      setSelectedRoot(null);
       refresh();
     } catch (reason) {
       setMessage(reason instanceof Error ? reason.message : String(reason));
@@ -108,10 +191,10 @@ function WorktreeBrowser({
 
   if (selected) {
     return (
-      <div className="space-y-3 text-sm">
+      <div {...picker} className="space-y-3 text-sm">
         <div>
           <h3 className="break-words font-semibold text-zinc-100">
-            {selected.owner.status === "resumable" && selected.owner.title
+            {selected.owner.title
               ? `Worktree: ${selected.owner.title}`
               : "Worktree"}
           </h3>
@@ -127,7 +210,7 @@ function WorktreeBrowser({
           <section
             role="alertdialog"
             aria-label="Delete this worktree?"
-            className="space-y-2 rounded-lg border border-red-500/50 bg-red-950/30 p-3"
+            className="space-y-2 rounded-lg border border-red-500/50 bg-red-500/10 p-3"
           >
             <h4 className="font-semibold text-zinc-100">
               Delete this worktree?
@@ -135,24 +218,27 @@ function WorktreeBrowser({
             <p className="break-all text-xs text-zinc-400">{selected.root}</p>
             <div className="flex flex-wrap gap-2">
               <button
+                data-choice
                 type="button"
-                onClick={() => setConfirmDelete(false)}
+                disabled={busy}
+                onClick={back}
                 className="min-h-9 rounded border border-zinc-700 px-3 py-1"
               >
                 Cancel
               </button>
               <button
+                data-choice
                 type="button"
                 disabled={busy}
                 onClick={() => void remove(selected)}
-                title="Keeps thread history; may disrupt other sessions"
+                title="Keeps thread history and may disrupt other sessions"
                 className="min-h-9 rounded bg-red-600 px-3 py-1 text-white disabled:opacity-50"
               >
                 {busy ? "Deleting…" : "Delete worktree"}
               </button>
             </div>
             <p className="text-xs text-zinc-400">
-              Keeps thread history; may disrupt other sessions
+              Keeps thread history and may disrupt other sessions
             </p>
           </section>
         ) : (
@@ -160,14 +246,18 @@ function WorktreeBrowser({
             {selected.owner.status === "resumable" &&
               selected.ownerThreadId && (
                 <button
+                  data-choice
                   type="button"
                   className={itemClass}
-                  onClick={() => onResume(selected.ownerThreadId!)}
+                  onClick={() =>
+                    onResume(selected.ownerThreadId!, selected.cwd)
+                  }
                 >
                   Resume owner thread
                 </button>
               )}
             <button
+              data-choice
               type="button"
               className={itemClass}
               onClick={() => void copy(selected)}
@@ -175,6 +265,7 @@ function WorktreeBrowser({
               Copy working directory
             </button>
             <button
+              data-choice
               type="button"
               className={itemClass}
               disabled={selected.isCurrent}
@@ -189,10 +280,7 @@ function WorktreeBrowser({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setSelected(null);
-                setMessage("");
-              }}
+              onClick={back}
               className="min-h-9 rounded border border-zinc-700 px-3 py-1"
             >
               Back to worktrees
@@ -214,7 +302,7 @@ function WorktreeBrowser({
       !needle || `${title(entry)} ${entry.cwd}`.toLowerCase().includes(needle),
   );
   return (
-    <div className="space-y-3 text-sm">
+    <div {...picker} className="space-y-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold text-zinc-100">Managed worktrees</h3>
         <button
@@ -243,26 +331,45 @@ function WorktreeBrowser({
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (
+              event.key === "Enter" &&
+              !event.nativeEvent.isComposing &&
+              entries.length
+            ) {
+              event.preventDefault();
+              setMessage("");
+              setConfirmDelete(false);
+              setSelectedRoot(entries[0].root);
+            }
+          }}
           placeholder="Search worktrees"
           aria-label="Search worktrees"
-          className="min-h-9 w-full rounded border border-zinc-700 bg-zinc-950 px-2 text-zinc-100"
+          className="min-h-9 w-full rounded border border-zinc-700 bg-[var(--app-surface-composer)] px-2 text-zinc-100"
         />
+      )}
+      {needle && !entries.length && (
+        <p role="status" className="text-zinc-400">
+          No matching worktrees
+        </p>
       )}
       <ul className="space-y-2">
         {entries.map((entry) => (
           <li key={entry.root}>
             <button
+              data-choice
               type="button"
               className={itemClass}
               onClick={() => {
-                setSelected(entry);
+                setSelectedRoot(entry.root);
+                setConfirmDelete(false);
                 setMessage("");
               }}
             >
               <span className="flex flex-wrap items-center gap-2 break-all font-semibold text-zinc-100">
                 {title(entry)}
                 {entry.isCurrent && (
-                  <span className="rounded bg-cyan-900/60 px-1.5 py-0.5 text-[11px] font-medium text-cyan-200">
+                  <span className="rounded bg-[var(--app-border-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--deck-accent)]">
                     Current
                   </span>
                 )}
@@ -291,22 +398,35 @@ export default function WorktreePanel({
   threadId,
   cwd,
   onStarted,
+  onStartEmpty,
   onResume,
 }: {
-  threadId: string;
+  threadId: string | null;
   cwd: string | null;
+  onStartEmpty: () => Promise<void>;
   onStarted: (result: CodexWorktreeStartResult) => void;
-  onResume: (threadId: string) => void;
+  onResume: (threadId: string, cwd: string) => void;
 }) {
   const [view, setView] = useState<"menu" | "browse">("menu");
   const [creating, setCreating] = useState<CodexWorktreeMode | null>(null);
   const [error, setError] = useState("");
+  const picker = usePicker(view);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const start = async (mode: CodexWorktreeMode) => {
     if (creating) return;
     setCreating(mode);
     setError("");
     try {
-      onStarted(await startCodexWorktree(threadId, mode, cwd));
+      if (threadId) {
+        const result = await startCodexWorktree(threadId, mode, cwd);
+        if (mounted.current) onStarted(result);
+      } else await onStartEmpty();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -323,13 +443,17 @@ export default function WorktreePanel({
       />
     );
   return (
-    <div className="space-y-3 text-sm">
+    <div {...picker} className="space-y-3 text-sm">
       <p className="text-zinc-400">
-        Managed worktrees are separate checkouts of this repository on the Codex
-        Deck host, shared with the Codex CLI and desktop app.
+        A new worktree starts at the current commit. Uncommitted changes stay in
+        this folder.
       </p>
-      {MENU.map((item) => (
+      {MENU.map((item, index) => (
         <button
+          data-choice
+          data-dialog-initial-focus={index === 0 || undefined}
+          aria-keyshortcuts={String(index + 1)}
+          aria-label={item.label}
           key={item.mode}
           type="button"
           disabled={!!creating}
@@ -339,6 +463,9 @@ export default function WorktreePanel({
           }
         >
           <span className="block font-semibold text-zinc-100">
+            <span aria-hidden className="mr-2 font-mono text-zinc-400">
+              {index + 1}.
+            </span>
             {item.label}
           </span>
           <span className="mt-1 block text-xs text-zinc-400">

@@ -8,6 +8,12 @@ import {
   writeSessionFile,
 } from "../unit/test-utils";
 
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/codex/threads/*/messages", (route) =>
+    route.fulfill({ json: { turnId: "first-turn" } }),
+  );
+});
+
 test("adds a new project to the open project filter without reloading", async ({
   page,
   app,
@@ -101,8 +107,13 @@ test("a failed New session request does not add a project", async ({
   await expect(
     page.getByText("Project path does not exist", { exact: true }),
   ).toBeVisible();
-  // A failed request keeps the form open for a corrected path.
-  await expect(page.getByRole("dialog", { name: "New session" })).toBeVisible();
+  // A failed request keeps the canvas open for a corrected path.
+  await expect(
+    page.getByRole("region", { name: "New session setup" }),
+  ).toBeVisible();
+  await expect(page.getByPlaceholder("Ask Codex anything...")).toHaveValue(
+    "Start the session",
+  );
   const select = await ui.openProjectFilter();
   await expect(select.locator("option")).toHaveCount(3);
   await expect(ui.projectFilterOption(select, ".vim")).toHaveCount(0);

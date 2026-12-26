@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Folder, Plus } from "lucide-react";
+import { ChevronDown, Folder, Plus } from "lucide-react";
 import {
   formatPathPlaceholder,
   searchProjectPaths,
@@ -47,6 +47,8 @@ export function NewSessionPopover({
   onOpenRequestHandled,
   noun = "session",
   nameField,
+  projectPicker,
+  onBeginDraft,
 }: {
   cwd: string;
   placeholder: string;
@@ -61,6 +63,10 @@ export function NewSessionPopover({
   /** What the button creates: "session", "terminal" or "workflow". */
   noun?: string;
   nameField?: NewItemNameField;
+  /** Project selector on the blank session canvas. */
+  projectPicker?: boolean;
+  /** Session toolbar shortcut. Terminal and workflow keep the path form. */
+  onBeginDraft?: () => void;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -100,28 +106,67 @@ export function NewSessionPopover({
       if (created) setAnchor(null);
     });
   };
-  const title = `New ${noun}`;
+  const title = projectPicker ? "Choose project" : `New ${noun}`;
+  const submitLabel = projectPicker ? "Use project" : `Create ${noun}`;
 
   return (
     <>
-      <button
-        ref={triggerRef}
-        type="button"
-        aria-haspopup="dialog"
-        aria-expanded={Boolean(anchor)}
-        title={title}
-        aria-label={title}
-        disabled={creating}
-        onClick={() =>
-          setAnchor((current) =>
-            current ? null : anchorBelow(triggerRef.current!, "end"),
-          )
-        }
-        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-zinc-100 px-2 text-[12px] font-medium text-zinc-950 transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 disabled:cursor-wait disabled:opacity-60 pointer-coarse:h-9"
-      >
-        <Plus className="h-3.5 w-3.5" strokeWidth={2.25} aria-hidden="true" />
-        <span className="@max-[15rem]:hidden">New</span>
-      </button>
+      {projectPicker ? (
+        <button
+          ref={triggerRef}
+          type="button"
+          title={placeholder || title}
+          aria-label={title}
+          aria-haspopup="dialog"
+          aria-expanded={Boolean(anchor)}
+          disabled={creating}
+          onClick={() =>
+            setAnchor((current) =>
+              current ? null : anchorBelow(triggerRef.current!),
+            )
+          }
+          className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-[var(--app-border-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--deck-accent)]"
+        >
+          <Folder className="size-4 shrink-0 text-zinc-400" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium text-zinc-100">
+              {placeholder ? projectName(placeholder) : title}
+            </span>
+            <span
+              dir="rtl"
+              className="mt-0.5 block truncate text-left text-xs text-zinc-400"
+            >
+              <bdi>
+                {placeholder
+                  ? abbreviateHomePath(placeholder)
+                  : "Enter a path or choose a recent project"}
+              </bdi>
+            </span>
+          </span>
+          <ChevronDown className="size-4 shrink-0 text-zinc-400" />
+        </button>
+      ) : (
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-haspopup={onBeginDraft ? undefined : "dialog"}
+          aria-expanded={onBeginDraft ? undefined : Boolean(anchor)}
+          title={title}
+          aria-label={title}
+          disabled={creating}
+          onClick={
+            onBeginDraft ??
+            (() =>
+              setAnchor((current) =>
+                current ? null : anchorBelow(triggerRef.current!, "end"),
+              ))
+          }
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-zinc-100 px-2 text-[12px] font-medium text-zinc-950 transition-colors hover:bg-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 disabled:cursor-wait disabled:opacity-60 pointer-coarse:h-9"
+        >
+          <Plus className="h-3.5 w-3.5" strokeWidth={2.25} aria-hidden="true" />
+          <span className="@max-[15rem]:hidden">New</span>
+        </button>
+      )}
       {anchor ? (
         <FloatingPanel
           anchor={anchor}
@@ -192,7 +237,7 @@ export function NewSessionPopover({
                 activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined
               }
               value={cwd}
-              placeholder={formatPathPlaceholder(placeholder)}
+              placeholder={formatPathPlaceholder(placeholder || "Project path")}
               onChange={(event) => {
                 setHighlighted(-1);
                 onCwdChange(event.target.value);
@@ -220,7 +265,7 @@ export function NewSessionPopover({
               disabled={creating}
               className="h-8 w-full rounded-md bg-zinc-100 text-[12px] font-medium text-zinc-950 transition-colors hover:bg-zinc-200 disabled:cursor-wait disabled:opacity-60 pointer-coarse:h-10"
             >
-              {creating ? "Creating..." : `Create ${noun}`}
+              {creating ? "Creating..." : submitLabel}
             </button>
           </form>
           {projects.length ? (
@@ -276,7 +321,7 @@ export function NewSessionPopover({
                 </ul>
               ) : (
                 <p className="px-0.5 pb-0.5 text-[11px] text-zinc-500">
-                  No known project matches. Create {noun} uses the path as
+                  No known project matches. {submitLabel} uses the path as
                   typed.
                 </p>
               )}

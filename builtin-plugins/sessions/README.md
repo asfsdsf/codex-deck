@@ -13,7 +13,7 @@ Browse, group, filter, search, and manage Codex conversations in the left pane.
 
 - Renders the virtualized conversation list (`SessionList`) for the active Codex home, with inline rename, pin/unpin, read/unread receipt toggles, hover preview cards, archive, and delete confirmation.
 - Supports substring filtering across session title, project name/path, session ID, organization label, and workflow role, plus deep history search (`onDeepSearch`) via `Deep` / `Enter`.
-- Provides `NewSessionPopover` to start a session in a custom or recently active project path, and project-group menus (`New session here`, `Copy project path`, `Show only this project`).
+- **New** and **New session here** open the blank session canvas. `NewSessionPopover` lets the user choose a custom path or a recent project there. The first send creates the thread in the selected local checkout or a new worktree. Terminal and workflow creation keep their toolbar forms.
 - Exposes extension slots and menus so other built-ins (such as `codex-deck.session-process` and `codex-deck.deep-search`) can enrich session rows.
 
 ## UI & Server Surfaces

@@ -1,12 +1,23 @@
-import { execFile } from "node:child_process";
+import {
+  copyWorkingChanges,
+  gitText,
+  readSessionBranches,
+  repositoryRoot,
+  runGit,
+  switchLocalBranch,
+  workingTreeGit,
+  type SessionCheckout,
+} from "./codex-worktree-git";
 import { randomUUID } from "node:crypto";
 import {
   lstat,
   mkdir,
   readFile,
   realpath,
+  rename,
   rmdir,
   stat,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import {
@@ -20,7 +31,11 @@ import {
 } from "node:path";
 import { isPathWithinDirectory } from "./path-utils";
 import { CodexWorkspaceError } from "./codex-working-directory";
-import type { CodexThreadSummary } from "./storage/runtime";
+import type {
+  CodexThreadSummary,
+  CreateCodexThreadRequest,
+  CreateCodexThreadResponse,
+} from "./storage/runtime";
 
 /**
  * Codex-compatible managed worktrees (upstream `codex-worktree` crate): detached
@@ -40,7 +55,7 @@ export interface CodexManagedWorktree {
 export interface CodexWorktreeEntry extends CodexManagedWorktree {
   ownerThreadId: string | null;
   owner: {
-    status: "none" | "unavailable" | "resumable";
+    status: "none" | "unavailable" | "archived" | "resumable";
     title: string | null;
     updatedAt: number | null;
   };
@@ -64,113 +79,6 @@ export interface CodexWorktreeStartResult {
 }
 
 const OWNER_FILENAME = "codex-thread.json";
-const DISABLED_HOOKS_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
-const INHERITED_GIT_ENV = [
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_CONFIG",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_COUNT",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_IMPLICIT_WORK_TREE",
-  "GIT_GRAFT_FILE",
-  "GIT_INDEX_FILE",
-  "GIT_NO_REPLACE_OBJECTS",
-  "GIT_REPLACE_REF_BASE",
-  "GIT_PREFIX",
-  "GIT_SHALLOW_FILE",
-  "GIT_COMMON_DIR",
-];
-
-function gitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const name of INHERITED_GIT_ENV) delete env[name];
-  env.GIT_LFS_SKIP_SMUDGE = "1";
-  env.GIT_TERMINAL_PROMPT = "0";
-  return env;
-}
-
-async function runGit(
-  cwd: string,
-  args: string[],
-  options: { allowStatus1?: boolean } = {},
-): Promise<Buffer> {
-  return new Promise((resolvePromise, reject) => {
-    execFile(
-      "git",
-      [
-        "-c",
-        "safe.bareRepository=explicit",
-        "-c",
-        `core.hooksPath=${DISABLED_HOOKS_PATH}`,
-        "-c",
-        "core.fsmonitor=",
-        "-c",
-        "attr.tree=",
-        "-c",
-        "core.attributesFile=",
-        ...args,
-      ],
-      {
-        cwd,
-        env: gitEnv(),
-        encoding: "buffer",
-        maxBuffer: 16 * 1024 * 1024,
-      },
-      (error, stdout, stderr) => {
-        if (!error) return resolvePromise(stdout);
-        if (options.allowStatus1 && (error as { code?: unknown }).code === 1)
-          return resolvePromise(Buffer.alloc(0));
-        const detail = stderr?.toString().trim() || error.message;
-        reject(new Error(`git command failed: ${detail}`));
-      },
-    );
-  });
-}
-
-async function gitText(cwd: string, args: string[]): Promise<string> {
-  return (await runGit(cwd, args)).toString("utf8").trim();
-}
-
-/** Working-tree operations disable configured clean/smudge/process filters. */
-async function filterOverrides(cwd: string): Promise<string[]> {
-  const output = await runGit(
-    cwd,
-    ["config", "--null", "--name-only", "--get-regexp", "^filter\\."],
-    { allowStatus1: true },
-  );
-  const drivers = new Set<string>();
-  for (const name of output.toString("utf8").split("\0")) {
-    const match = /^filter\.(.+)\.(clean|smudge|process|required)$/.exec(name);
-    if (match?.[1]) drivers.add(match[1]);
-  }
-  return [...drivers].flatMap((driver) => [
-    "-c",
-    `filter.${driver}.process=`,
-    "-c",
-    `filter.${driver}.clean=`,
-    "-c",
-    `filter.${driver}.smudge=`,
-    "-c",
-    `filter.${driver}.required=false`,
-  ]);
-}
-
-async function workingTreeGit(cwd: string, args: string[]): Promise<Buffer> {
-  return runGit(cwd, [...(await filterOverrides(cwd)), ...args]);
-}
-
-async function repositoryRoot(cwd: string): Promise<string> {
-  try {
-    return await realpath(await gitText(cwd, ["rev-parse", "--show-toplevel"]));
-  } catch {
-    throw new CodexWorkspaceError(
-      "Managed worktrees require a local Git repository.",
-    );
-  }
-}
 
 async function resolveGitPath(checkout: string, arg: string): Promise<string> {
   return realpath(
@@ -223,7 +131,10 @@ export function resolveWorktreeRoot(
 export class WorktreeManager {
   public constructor(public readonly root: string) {}
 
-  public async create(sourceCwdInput: string): Promise<CodexManagedWorktree> {
+  public async create(
+    sourceCwdInput: string,
+    options?: Extract<SessionCheckout, { mode: "worktree" }>,
+  ): Promise<CodexManagedWorktree> {
     if (!isAbsolute(this.root))
       throw new Error("managed worktree root must be an absolute path");
     const sourceCwd = await realpath(sourceCwdInput).catch(() => {
@@ -231,15 +142,35 @@ export class WorktreeManager {
     });
     const sourceRoot = await repositoryRoot(sourceCwd);
     const relativeCwd = relative(sourceRoot, sourceCwd);
-    if (relativeCwd.startsWith("..") || isAbsolute(relativeCwd))
+    if (!isPathWithinDirectory(sourceCwd, sourceRoot))
       throw new Error("working directory is outside the repository root");
+    // CLI /worktree always starts at HEAD. The new-session canvas can also
+    // choose a branch. Never interpret arbitrary revision expressions here.
+    const base = options?.ref ?? "HEAD";
+    if (options) {
+      const state = await readSessionBranches(sourceRoot);
+      if (!state?.head)
+        throw new CodexWorkspaceError(
+          "Cannot create a worktree from a repository without commits.",
+        );
+      if (base !== "HEAD" && !state.branches.includes(base))
+        throw new CodexWorkspaceError(
+          "The selected branch is no longer available. Refresh the branches and try again.",
+          409,
+        );
+      if (options.includeChanges && base !== (state.currentRef ?? "HEAD"))
+        throw new CodexWorkspaceError(
+          "Local changes can only be included from the current branch.",
+          409,
+        );
+    }
     let headSha: string;
     try {
       headSha = await gitText(sourceRoot, [
         "rev-parse",
         "--verify",
         "--end-of-options",
-        "HEAD^{commit}",
+        `${base}^{commit}`,
       ]);
     } catch {
       throw new CodexWorkspaceError(
@@ -280,7 +211,7 @@ export class WorktreeManager {
     }
     try {
       // Write only the destination's config without enabling worktreeConfig
-      // for the source repository, then materialize files at HEAD.
+      // for the source repository, then materialize the selected commit.
       const config = await gitText(root, [
         "rev-parse",
         "--path-format=absolute",
@@ -295,8 +226,17 @@ export class WorktreeManager {
         "--no-recurse-submodules",
         headSha,
       ]);
+      if (options?.includeChanges) {
+        await copyWorkingChanges(sourceRoot, root, headSha);
+        if ((await gitText(sourceRoot, ["rev-parse", "HEAD"])) !== headSha)
+          throw new CodexWorkspaceError(
+            "The project branch changed while copying local edits. Please try again.",
+            409,
+          );
+      }
     } catch (error) {
       await this.forceRemove(sourceRoot, root);
+      if (error instanceof CodexWorkspaceError) throw error;
       throw new Error(
         `cannot populate managed worktree: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -449,6 +389,29 @@ export class WorktreeManager {
     }
   }
 
+  /** First-message plugins can replace the empty thread to set base instructions.
+   * Only move that exact owner, publishing the new record atomically. */
+  public async replaceOwner(checkout: string, previous: string, next: string) {
+    if (!previous || !next)
+      throw new Error("A worktree owner thread ID is required.");
+    const path = await this.ownerPath(await this.managedCheckout(checkout));
+    const lock = `${path}.lock`;
+    await writeFile(lock, JSON.stringify({ version: 1, ownerThreadId: next }), {
+      flag: "wx",
+    });
+    try {
+      if ((await this.owner(checkout)) !== previous)
+        throw new CodexWorkspaceError(
+          "The worktree owner changed before the first message.",
+          409,
+        );
+      await rename(lock, path);
+    } catch (error) {
+      await unlink(lock).catch(() => undefined);
+      throw error;
+    }
+  }
+
   /** Removes a registered checkout, refusing ignored local files. */
   public async remove(sourceCwd: string, root: string): Promise<void> {
     const checkout = (await this.list(sourceCwd)).find(
@@ -478,17 +441,33 @@ export class WorktreeManager {
   }
 }
 
+export interface WorktreeBinding {
+  manager: WorktreeManager;
+  checkout: CodexManagedWorktree;
+}
+
 export interface WorktreeFlowDeps {
   codexHome: () => string;
-  readDesktopConfig: (cwd: string) => Promise<Record<string, unknown> | null>;
+  readDesktopConfig: () => Promise<Record<string, unknown> | null>;
+  readProjects?: (cwd: string) => Promise<Record<string, unknown> | null>;
+  listAgents?: (threadId: string) => Promise<CodexThreadSummary[]>;
   getThreadSummary: (threadId: string) => Promise<CodexThreadSummary>;
+  readOwner?: (
+    threadId: string,
+  ) => Promise<(CodexThreadSummary & { archived: boolean }) | null>;
+  isEmptyThread?: (threadId: string) => boolean;
+  onNewOwner?: (threadId: string, binding: WorktreeBinding) => void;
   forkThread: (
     threadId: string,
     options?: { cwd?: string },
   ) => Promise<CodexThreadSummary>;
-  createThread: (cwd: string) => Promise<CodexThreadSummary>;
+  createThread: (
+    cwd: string,
+    settings?: Pick<CreateCodexThreadRequest, "model" | "effort">,
+  ) => Promise<CodexThreadSummary>;
   archiveThread?: (threadId: string) => Promise<void>;
   hasBackgroundTerminals?: (threadId: string) => Promise<boolean>;
+  hasQueuedInput?: (threadId: string) => Promise<boolean>;
   notify: () => void;
 }
 
@@ -501,19 +480,49 @@ function retained(checkout: CodexManagedWorktree, reason: string): Error {
   );
 }
 
+// Different homes and tabs can share a single working directory. Keep branch
+// validation, switching and thread/start together for that directory.
+const switchingBranches = new Set<string>();
+
 /** Upstream `/worktree` flows with a per-source-thread creation lock. */
 export class WorktreeService {
   private creating = new Set<string>();
 
   public constructor(private readonly deps: WorktreeFlowDeps) {}
 
-  private async manager(cwd: string): Promise<WorktreeManager> {
+  private async manager(): Promise<WorktreeManager> {
     return new WorktreeManager(
       resolveWorktreeRoot(
         this.deps.codexHome(),
-        await this.deps.readDesktopConfig(cwd).catch(() => null),
+        await this.deps.readDesktopConfig(),
       ),
     );
+  }
+
+  /** Codex checks the exact project first, then the main Git checkout.
+   * A linked worktree must not bypass explicit distrust of the project. */
+  private async checkProjectTrust(cwd: string) {
+    const projects = await this.deps.readProjects?.(cwd);
+    if (!projects || !Object.keys(projects).length) return;
+    const registered = await runGit(cwd, [
+      "worktree",
+      "list",
+      "--porcelain",
+      "-z",
+    ]);
+    const main = registered
+      .toString("utf8")
+      .split("\0", 1)[0]
+      .replace(/^worktree /, "");
+    for (const path of [resolve(cwd), await realpath(cwd), main]) {
+      const project = projects[path] as { trust_level?: unknown } | undefined;
+      if (!project) continue;
+      if (project.trust_level === "untrusted")
+        throw new CodexWorkspaceError(
+          "Cannot create a worktree from an explicitly untrusted source.",
+        );
+      return;
+    }
   }
 
   private async sourceCwd(threadId: string, fallback?: string | null) {
@@ -526,12 +535,19 @@ export class WorktreeService {
     return { summary, cwd };
   }
 
+  private async browseCwd(threadId: string | null, fallback?: string | null) {
+    if (threadId) return (await this.sourceCwd(threadId, fallback)).cwd;
+    if (!fallback?.trim())
+      throw new CodexWorkspaceError("Choose a project directory.");
+    return fallback.trim();
+  }
+
   public async list(
-    threadId: string,
+    threadId: string | null,
     fallbackCwd?: string | null,
   ): Promise<CodexWorktreeList> {
-    const { cwd } = await this.sourceCwd(threadId, fallbackCwd);
-    const manager = await this.manager(cwd);
+    const cwd = await this.browseCwd(threadId, fallbackCwd);
+    const manager = await this.manager();
     const checkouts = await manager.list(cwd);
     const resolvedCwd = await realpath(cwd).catch(() => cwd);
     const entries = await Promise.all(
@@ -545,16 +561,19 @@ export class WorktreeService {
           updatedAt: null,
         };
         if (ownerThreadId) {
-          const thread = await this.deps
-            .getThreadSummary(ownerThreadId)
-            .catch(() => null);
+          const thread = await (
+            this.deps.readOwner ?? this.deps.getThreadSummary
+          )(ownerThreadId).catch(() => null);
           if (thread) {
             const title =
               thread.name?.trim() ||
               thread.preview.split("\n")[0]?.trim() ||
               "Untitled conversation";
             owner = {
-              status: "resumable",
+              status:
+                "archived" in thread && thread.archived
+                  ? "archived"
+                  : "resumable",
               title:
                 [...title].length > 80
                   ? `${[...title].slice(0, 79).join("")}…`
@@ -577,6 +596,108 @@ export class WorktreeService {
     return { root: manager.root, sourceCwd: cwd, entries };
   }
 
+  private async createManagedSession(
+    cwd: string,
+    start: (checkout: CodexManagedWorktree) => Promise<CodexThreadSummary>,
+    options?: Extract<SessionCheckout, { mode: "worktree" }>,
+    forkSource?: string,
+  ) {
+    await this.checkProjectTrust(cwd);
+    const manager = await this.manager();
+    const checkout = await manager.create(cwd, options);
+    this.deps.notify();
+    let thread: CodexThreadSummary;
+    try {
+      await this.checkProjectTrust(cwd);
+      thread = await start(checkout);
+    } catch (error) {
+      throw retained(
+        checkout,
+        `Could not start a session in the managed worktree: ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
+    try {
+      if (
+        thread.threadId === forkSource ||
+        (thread.cwd && resolve(thread.cwd) !== resolve(checkout.cwd))
+      )
+        throw new Error("Requested directory or permissions not applied.");
+      await manager.bindThread(checkout.root, thread.threadId);
+      if (!forkSource)
+        this.deps.onNewOwner?.(thread.threadId, { manager, checkout });
+    } catch (error) {
+      // A malformed fork response must never archive the source thread.
+      if (forkSource && thread.threadId !== forkSource)
+        await this.deps.archiveThread?.(thread.threadId).catch(() => undefined);
+      throw retained(
+        checkout,
+        `Cannot register managed worktree ownership: ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
+    this.deps.notify();
+    return { checkout, thread: { ...thread, cwd: thread.cwd || checkout.cwd } };
+  }
+
+  /** First send from a blank canvas has no source thread to fork or resume. */
+  public async createSession({
+    cwd,
+    checkout,
+    model,
+    effort,
+  }: CreateCodexThreadRequest & {
+    checkout: SessionCheckout;
+  }): Promise<CreateCodexThreadResponse> {
+    const start = (dir: string) =>
+      this.deps.createThread(dir, { model, effort });
+    if (checkout.mode === "local") {
+      const root = await repositoryRoot(cwd);
+      if (switchingBranches.has(root))
+        throw new CodexWorkspaceError(
+          "Another session is switching this project's branch. Refresh and try again.",
+          409,
+        );
+      switchingBranches.add(root);
+      try {
+        await switchLocalBranch(cwd, checkout);
+        this.deps.notify();
+        const thread = await start(cwd);
+        return { threadId: thread.threadId, cwd: thread.cwd || cwd };
+      } finally {
+        switchingBranches.delete(root);
+      }
+    }
+    const result = await this.createManagedSession(
+      cwd,
+      (tree) => start(tree.cwd),
+      checkout,
+    );
+    return { threadId: result.thread.threadId, cwd: result.checkout.cwd };
+  }
+
+  private async checkIdle(summary: CodexThreadSummary) {
+    if (
+      summary.status === "active" ||
+      summary.attachedToThreadId ||
+      summary.canAcceptDirectInput === false ||
+      (await this.deps.hasQueuedInput?.(summary.threadId))
+    )
+      throw new CodexWorkspaceError(WORKTREE_BUSY_MESSAGE, 409);
+    const agents = (await this.deps.listAgents?.(summary.threadId)) ?? [];
+    if (agents.some((agent) => agent.status === "active"))
+      throw new CodexWorkspaceError(
+        "Cannot change: another agent is running.",
+        409,
+      );
+    for (const thread of [summary, ...agents]) {
+      if (thread !== summary && thread.status === "notLoaded") continue;
+      if (await this.deps.hasBackgroundTerminals?.(thread.threadId))
+        throw new CodexWorkspaceError(
+          "Stop background terminals before creating a worktree.",
+          409,
+        );
+    }
+  }
+
   public async start(
     threadId: string,
     mode: CodexWorktreeMode,
@@ -590,81 +711,38 @@ export class WorktreeService {
     this.creating.add(threadId);
     try {
       const { summary, cwd } = await this.sourceCwd(threadId, fallbackCwd);
-      if (summary.status === "active")
-        throw new CodexWorkspaceError(WORKTREE_BUSY_MESSAGE, 409);
-      if (await this.deps.hasBackgroundTerminals?.(threadId).catch(() => false))
-        throw new CodexWorkspaceError(
-          "Active background terminals block /cd.",
-          409,
-        );
-      const manager = await this.manager(cwd);
-      const checkout = await manager.create(cwd);
-      this.deps.notify();
-      const after = await this.deps
-        .getThreadSummary(threadId)
-        .catch(() => null);
-      if (!after || after.status === "active" || after.cwd !== summary.cwd)
-        throw retained(
-          checkout,
-          "Cannot continue into the new worktree while the source session changed or is unavailable.",
-        );
-      let thread: CodexThreadSummary;
-      try {
-        thread =
-          mode === "fork"
-            ? await this.deps.forkThread(threadId, { cwd: checkout.cwd })
-            : await this.deps.createThread(checkout.cwd);
-      } catch (error) {
-        throw retained(
-          checkout,
-          `Could not start a session in the managed worktree: ${error instanceof Error ? error.message : String(error)}.`,
-        );
-      }
-      const discard = async () => {
-        if (mode === "fork")
-          await this.deps
-            .archiveThread?.(thread.threadId)
-            .catch(() => undefined);
-      };
-      if (
-        thread.threadId === threadId ||
-        (thread.cwd && resolve(thread.cwd) !== resolve(checkout.cwd))
-      ) {
-        await discard();
-        throw retained(
-          checkout,
-          "Requested directory or permissions not applied.",
-        );
-      }
-      try {
-        await manager.bindThread(checkout.root, thread.threadId);
-      } catch (error) {
-        await discard();
-        throw retained(
-          checkout,
-          `Cannot register managed worktree ownership: ${error instanceof Error ? error.message : String(error)}.`,
-        );
-      }
-      this.deps.notify();
-      return {
-        mode,
-        checkout,
-        thread: { ...thread, cwd: thread.cwd || checkout.cwd },
-        previousThreadId: threadId,
-        warning: null,
-      };
+      await this.checkIdle(summary);
+      // Codex cannot fork an empty conversation before its first rollout.
+      if (mode === "fork" && this.deps.isEmptyThread?.(threadId)) mode = "new";
+      const result = await this.createManagedSession(
+        cwd,
+        async (checkout) => {
+          const after = await this.deps.getThreadSummary(threadId);
+          if (after.cwd !== summary.cwd)
+            throw new Error(
+              "The source session changed while creating the worktree.",
+            );
+          await this.checkIdle(after);
+          return mode === "fork"
+            ? this.deps.forkThread(threadId, { cwd: checkout.cwd })
+            : this.deps.createThread(checkout.cwd);
+        },
+        undefined,
+        mode === "fork" ? threadId : undefined,
+      );
+      return { mode, ...result, previousThreadId: threadId, warning: null };
     } finally {
       this.creating.delete(threadId);
     }
   }
 
   public async remove(
-    threadId: string,
+    threadId: string | null,
     root: string,
     fallbackCwd?: string | null,
   ): Promise<{ message: string }> {
-    const { cwd } = await this.sourceCwd(threadId, fallbackCwd);
-    const manager = await this.manager(cwd);
+    const cwd = await this.browseCwd(threadId, fallbackCwd);
+    const manager = await this.manager();
     try {
       await manager.remove(cwd, root);
     } catch (error) {

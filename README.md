@@ -31,6 +31,7 @@ AI Workflow lets you queue tasks, keep Codex working 24/7, and add new tasks at 
 Codex capabilities:
 
 - **Session controls** - Stop generation, rename thread, fork thread, compact context, switch agent threads, and delete sessions.
+- **Git worktrees** - Click **New**, choose a project in the canvas, and pick **Local** or **Worktree** and a starting branch. Sending the first message creates the session. Use `/worktree` to continue a conversation in a separate checkout, start fresh, or browse existing worktrees.
 - **In-browser messaging** - View and send messages across codex-deck instances with real-time updates.
 - **AI assistants** - Hover over the home picker, a pane, conversation header, plugin card or settings page and click the speech bubble with a star. Click again to close. Drag an edge or corner to resize the window, or the top grip on a phone. Choose a chat provider, agent home or Codex home in the title bar. The server remembers the choice and a separate conversation per destination for each button across browsers. Review proposed changes before applying them. **Open session** shows the full conversation and **Unbind** starts fresh without deleting the old one. [Plugin API and examples](docs/DECK_PLUGINS.md#ai)
 - **Persistent drafts** - Unsent text stays in this browser when you switch conversations or reload. A **Draft** badge helps you pick up where you left off. Attachments last only while the composer stays open.
