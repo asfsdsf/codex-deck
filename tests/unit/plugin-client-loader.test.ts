@@ -220,6 +220,43 @@ test("asset modules, text and URLs come from base64 JSON assets", async () => {
   assert.deepEqual(requested, ["ui/app.css", "ui/app.mjs"]);
 });
 
+test("the shared module cache evicts least recently used entries", async () => {
+  const cache = createPluginModuleCache();
+  const { loader, calls } = harness({}, { cache });
+  for (let index = 0; index < 300; index += 1) {
+    await loader.fetchAsset("acme.demo", "r1", `asset-${index}.txt`);
+  }
+
+  assert.equal(cache.size, 256);
+  await loader.fetchAsset("acme.demo", "r1", "asset-299.txt");
+  assert.equal(calls.asset, 300);
+  await loader.fetchAsset("acme.demo", "r1", "asset-0.txt");
+  assert.equal(calls.asset, 301);
+});
+
+test("large cached assets are evicted by their byte weight", async () => {
+  const cache = createPluginModuleCache();
+  let calls = 0;
+  const { loader } = harness(
+    {
+      asset: async () => {
+        calls += 1;
+        return {
+          mime: "application/octet-stream",
+          base64: "x".repeat(17 * 1024 * 1024),
+        };
+      },
+    },
+    { cache },
+  );
+
+  await loader.fetchAsset("acme.demo", "r1", "large-a.bin");
+  await loader.fetchAsset("acme.demo", "r1", "large-b.bin");
+  assert.equal(cache.size, 1);
+  await loader.fetchAsset("acme.demo", "r1", "large-a.bin");
+  assert.equal(calls, 3);
+});
+
 test("source URLs encode their segments and revisions cover the package hash", () => {
   assert.equal(
     pluginSourceUrl("llm:a b", "acme.demo", "ui/my file.mjs"),

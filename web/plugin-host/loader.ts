@@ -34,7 +34,27 @@ export interface PluginModuleLoaderOptions {
 
 export type PluginModuleCache = Map<string, Promise<unknown>>;
 
+const MAX_MODULE_CACHE_ENTRIES = 256;
+const MAX_MODULE_CACHE_WEIGHT = 32 * 1024 * 1024;
 const sharedCache: PluginModuleCache = new Map();
+const cacheWeights = new WeakMap<PluginModuleCache, Map<string, number>>();
+
+function getCacheWeights(cache: PluginModuleCache): Map<string, number> {
+  let weights = cacheWeights.get(cache);
+  if (!weights) {
+    weights = new Map();
+    cacheWeights.set(cache, weights);
+  }
+  return weights;
+}
+
+function moduleCacheWeight(key: string, value?: unknown): number {
+  const base64 =
+    value && typeof value === "object" && "base64" in value
+      ? (value as { base64?: unknown }).base64
+      : null;
+  return key.length * 2 + (typeof base64 === "string" ? base64.length : 0);
+}
 
 export function createPluginModuleCache(): PluginModuleCache {
   return new Map();
@@ -203,14 +223,48 @@ export class PluginModuleLoader {
   /** Failed loads are evicted so a later attempt retries. */
   private cached<T>(parts: string[], load: () => Promise<T>): Promise<T> {
     const key = [this.homeId, ...parts].join("\u0000");
+    const weights = getCacheWeights(this.cache);
     let entry = this.cache.get(key) as Promise<T> | undefined;
-    if (!entry) {
-      entry = load();
+    if (entry) {
+      this.cache.delete(key);
       this.cache.set(key, entry);
-      entry.catch(() => {
-        if (this.cache.get(key) === entry) this.cache.delete(key);
-      });
+      return entry;
     }
+
+    entry = load();
+    this.cache.set(key, entry);
+    weights.set(key, moduleCacheWeight(key));
+    while (this.cache.size > MAX_MODULE_CACHE_ENTRIES) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+      weights.delete(oldest);
+    }
+    entry.then(
+      (value) => {
+        if (this.cache.get(key) !== entry) return;
+        weights.set(key, moduleCacheWeight(key, value));
+        let totalWeight = 0;
+        for (const weight of weights.values()) totalWeight += weight;
+        while (
+          this.cache.size > MAX_MODULE_CACHE_ENTRIES ||
+          totalWeight > MAX_MODULE_CACHE_WEIGHT
+        ) {
+          const oldest = this.cache.keys().next().value;
+          if (oldest === undefined) break;
+          this.cache.delete(oldest);
+          totalWeight -= weights.get(oldest) ?? 0;
+          weights.delete(oldest);
+        }
+      },
+      () => {},
+    );
+    entry.catch(() => {
+      if (this.cache.get(key) === entry) {
+        this.cache.delete(key);
+        weights.delete(key);
+      }
+    });
     return entry;
   }
 
@@ -223,8 +277,10 @@ export class PluginModuleLoader {
     for (const key of [...this.cache.keys()]) {
       const [homeId, kind, id, rev] = key.split("\u0000");
       if (homeId !== this.homeId || id !== pluginId) continue;
-      if (kind === "client" ? rev !== clientRev : rev !== assetRev)
+      if (kind === "client" ? rev !== clientRev : rev !== assetRev) {
         this.cache.delete(key);
+        getCacheWeights(this.cache).delete(key);
+      }
     }
   }
 }

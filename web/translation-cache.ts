@@ -5,8 +5,14 @@
  */
 
 const MAX_CACHE_ENTRIES = 200;
+const MAX_CACHE_WEIGHT = 4 * 1024 * 1024;
 
 const translationCache = new Map<string, string>();
+let cachedWeight = 0;
+
+function entryWeight(key: string, translated: string): number {
+  return key.length + translated.length;
+}
 
 function cacheKey(
   sourceText: string,
@@ -21,7 +27,13 @@ export function getCachedTranslation(
   inputLang: string,
   outputLang: string,
 ): string | undefined {
-  return translationCache.get(cacheKey(sourceText, inputLang, outputLang));
+  const key = cacheKey(sourceText, inputLang, outputLang);
+  const translated = translationCache.get(key);
+  if (translated !== undefined) {
+    translationCache.delete(key);
+    translationCache.set(key, translated);
+  }
+  return translated;
 }
 
 export function setCachedTranslation(
@@ -31,14 +43,24 @@ export function setCachedTranslation(
   translated: string,
 ): void {
   const key = cacheKey(sourceText, inputLang, outputLang);
-  if (translationCache.has(key)) {
+  const previous = translationCache.get(key);
+  if (previous !== undefined) {
+    cachedWeight -= entryWeight(key, previous);
     translationCache.delete(key);
   }
   translationCache.set(key, translated);
-  while (translationCache.size > MAX_CACHE_ENTRIES) {
+  cachedWeight += entryWeight(key, translated);
+  while (
+    translationCache.size > MAX_CACHE_ENTRIES ||
+    cachedWeight > MAX_CACHE_WEIGHT
+  ) {
     const oldest = translationCache.keys().next().value;
     if (oldest === undefined) {
       break;
+    }
+    const oldestTranslation = translationCache.get(oldest);
+    if (oldestTranslation !== undefined) {
+      cachedWeight -= entryWeight(oldest, oldestTranslation);
     }
     translationCache.delete(oldest);
   }
