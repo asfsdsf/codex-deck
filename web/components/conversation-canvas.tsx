@@ -67,6 +67,12 @@ export default function ConversationCanvas({
 }) {
   const clickSequenceRef = useRef({ blocked: false, startedInViewMode: false });
 
+  function canEnterViewMode(event: MouseEvent<HTMLDivElement>): boolean {
+    // A double click used to exit must not immediately enter again.
+    const { blocked, startedInViewMode } = clickSequenceRef.current;
+    return !blocked && !startedInViewMode && isCanvasClick(event);
+  }
+
   useEffect(() => {
     if (!viewMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -84,6 +90,12 @@ export default function ConversationCanvas({
       aria-label="Message canvas"
       tabIndex={-1}
       className="relative flex-1 overflow-hidden touch-manipulation outline-none"
+      onMouseDown={(event) => {
+        // Word selection starts on the second press, before dblclick fires.
+        if (event.detail === 2 && canEnterViewMode(event)) {
+          event.preventDefault();
+        }
+      }}
       onClickCapture={(event) => {
         if (event.detail <= 1) {
           clickSequenceRef.current = {
@@ -100,15 +112,7 @@ export default function ConversationCanvas({
         }
       }}
       onDoubleClick={(event) => {
-        const sequence = clickSequenceRef.current;
-        // A double click used to exit must not immediately enter again.
-        if (
-          sequence.blocked ||
-          sequence.startedInViewMode ||
-          !isCanvasClick(event)
-        ) {
-          return;
-        }
+        if (!canEnterViewMode(event)) return;
         event.currentTarget.focus({ preventScroll: true });
         onViewModeChange(true);
       }}
