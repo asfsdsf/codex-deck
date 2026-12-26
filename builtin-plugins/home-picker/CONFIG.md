@@ -30,6 +30,9 @@
 # List all configured Codex homes, ACP agent homes, and LLM chat providers
 curl -s <origin>/api/codex-homes
 
+# Read current activity across all homes without starting a runtime
+curl -s <origin>/api/codex-homes/activity
+
 # Inspect plugin state, composition, and active components
 curl -s <origin>/api/plugins
 

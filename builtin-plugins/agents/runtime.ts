@@ -18,9 +18,14 @@ import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import type { CodexDeckProxyConfig } from "../../api/config";
+import { emptyHomeActivity } from "../../api/home-activity";
 import { codexProxyEnvironment } from "../../api/codex-proxy";
 import { PluginError } from "../../api/plugins/errors";
-import type { ConversationMessage } from "../../api/storage";
+import type {
+  ConversationMessage,
+  HomeActivity,
+  StopIdleResult,
+} from "../../api/storage";
 import { AcpConnection, AcpError } from "./acp-connection";
 import {
   ACP_ERRORS,
@@ -59,6 +64,7 @@ import {
 import { AcpTranscript } from "./transcript";
 import {
   agentLaunchSpecs,
+  agentOriginId,
   parseSessionKey,
   sessionKey,
   type AgentConfigOption,
@@ -1101,6 +1107,59 @@ export class AgentsRuntime {
             ? (sessionError ?? null)
             : null,
     };
+  }
+
+  /** Reading the picker must not start an agent or reset its idle timer. */
+  homeActivity(): Record<string, HomeActivity> {
+    const homes: Record<string, HomeActivity> = {};
+    for (const id of new Set([
+      ...this.processes.keys(),
+      ...this.startErrors.keys(),
+    ])) {
+      const { state, error } = this.runStatus(id);
+      homes[agentOriginId(id)] = {
+        ...emptyHomeActivity(state),
+        ...(error && { error }),
+      };
+    }
+    for (const session of this.sessions.values()) {
+      const home = homes[agentOriginId(session.process.launch.agentId)];
+      if (!home || !isHeld(session)) continue;
+      home.open++;
+      if (session.permissions.size) home.waiting.push(session.sessionId);
+      else if (session.status === "running")
+        home.running.push(session.sessionId);
+      else if (this.canStopIdle(session)) home.idle++;
+    }
+    return homes;
+  }
+
+  private canStopIdle(session: LiveSession): boolean {
+    return (
+      session.status === "idle" &&
+      !session.permissions.size &&
+      !session.outstanding &&
+      !session.queue.length &&
+      !this.opening.has(session.key)
+    );
+  }
+
+  async stopIdleSessions(agentId: string): Promise<StopIdleResult> {
+    const closing: Promise<void>[] = [];
+    for (const session of this.sessions.values()) {
+      // closeSession forgets it synchronously, before waiting for ACP.
+      if (
+        session.process.launch.agentId === agentId &&
+        this.canStopIdle(session)
+      ) {
+        closing.push(this.closeSession(session.key));
+      }
+    }
+    const results = await Promise.allSettled(closing);
+    const failed = results.filter(
+      (result) => result.status === "rejected",
+    ).length;
+    return { stopped: closing.length - failed, failed, skipped: 0 };
   }
 
   /**
@@ -2402,6 +2461,8 @@ export class AgentsRuntime {
     if (this.processes.get(id) === agent) {
       this.processes.delete(id);
       this.sessionErrors.delete(id);
+      // An intentional idle stop clears the connection before onExit runs.
+      this.startErrors.set(id, reason || "Agent stopped unexpectedly");
     }
     agent.buffered.clear();
     for (const session of [...this.sessions.values()]) {

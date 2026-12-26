@@ -54,6 +54,7 @@ const EXPOSED = [
   "setConfigOption",
   "setAutoApprove",
   "closeSession",
+  "stopIdleSessions",
   "cancelQueued",
   "editQueued",
   "moveQueued",
@@ -215,6 +216,9 @@ export function agentsServer(
       });
 
       const service = {
+        homeActivity: () => runtime.homeActivity(),
+        stopIdleSessions: (params: Params) =>
+          runtime.stopIdleSessions(text(params, "agentId")),
         // Server-only: Codex Deck lists the agent homes the user added next
         // to Codex homes and chat providers (none until one is added).
         async origins(): Promise<CodexHomeDescriptor[]> {

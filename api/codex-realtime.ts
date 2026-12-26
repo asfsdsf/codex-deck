@@ -331,6 +331,12 @@ export class RealtimeVoiceManager {
     return phase !== undefined && isLiveRealtimePhase(phase);
   }
 
+  public hasAnyLiveSession(): boolean {
+    return [...this.sessions.values()].some(({ view }) =>
+      isLiveRealtimePhase(view.phase),
+    );
+  }
+
   public async start(
     threadId: string,
     input: RealtimeVoiceStartInput,

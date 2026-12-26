@@ -19,6 +19,7 @@ import type { WorkspacePlugins } from "./workspace-plugins";
 import SessionList, {
   type SessionListItem,
 } from "../../builtin-plugins/sessions/session-list";
+import type { SessionListActivity } from "../home-activity";
 import type {
   CodexHomeDescriptor,
   LlmConversation,
@@ -71,6 +72,7 @@ function newConversationId(): string {
 
 export function LlmWorkspace({
   provider,
+  listActivity,
   leftPane,
   remote,
   header,
@@ -84,6 +86,7 @@ export function LlmWorkspace({
   onOpenConversationChange,
 }: {
   provider: CodexHomeDescriptor;
+  listActivity?: SessionListActivity;
   leftPane: Pick<
     ComponentProps<typeof LeftPane>,
     | "collapsed"
@@ -381,6 +384,7 @@ export function LlmWorkspace({
         >
           <SessionList
             kind="conversation"
+            listActivity={listActivity}
             sessions={listItems}
             selectedSession={isDraft ? null : id}
             onSelectSession={(nextId) => select(nextId, false)}

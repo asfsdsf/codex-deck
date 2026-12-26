@@ -1,23 +1,13 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import type { CodexHomeDescriptor } from "@codex-deck/api";
-import {
-  Check,
-  ChevronDown,
-  House,
-  LoaderCircle,
-  Plus,
-  type LucideIcon,
-} from "lucide-react";
+import type {
+  CodexHomeDescriptor,
+  HomeActivityResponse,
+} from "@codex-deck/api";
+import { Check, ChevronDown, House, Plus, type LucideIcon } from "lucide-react";
 import { AiButton } from "../ai/ai-button";
 
-/** Whether what the selected entry runs is up, shown left of the picker. */
-export interface HomeRunStatus {
-  state: "up" | "starting" | "down";
-  /** The button's tooltip and accessible name. */
-  title: string;
-  /** Offered while down: start it by hand. */
-  onStart?: () => void;
-}
+import { ActivityMark, HomeActivityButton } from "./home-activity";
+import { homeActivityView, type ActivityFilter } from "../home-activity";
 
 /** The picker's wording, so other home lists (agents' homes) can reuse it. */
 export interface HomeSelectorLabels {
@@ -66,8 +56,9 @@ interface CodexHomeSelectorProps {
   disabled?: boolean;
   /** The trigger's tooltip. */
   title?: string;
-  /** The selected entry's run status; no button without it. */
-  status?: HomeRunStatus | null;
+  activity?: HomeActivityResponse["activity"] | null;
+  onRefreshActivity?: () => void;
+  onShowActivity?: (show: ActivityFilter) => void;
 }
 
 export default function CodexHomeSelector({
@@ -84,7 +75,9 @@ export default function CodexHomeSelector({
   detail,
   disabled = false,
   title,
-  status,
+  activity,
+  onRefreshActivity,
+  onShowActivity,
 }: CodexHomeSelectorProps) {
   const labels = { ...CODEX_LABELS, ...labelOverrides };
   const [isOpen, setIsOpen] = useState(false);
@@ -169,31 +162,14 @@ export default function CodexHomeSelector({
       }}
     >
       <div data-ai-surface="" className="flex items-center gap-0.5">
-        {status && !loading && (
-          <button
-            type="button"
-            data-run-state={status.state}
-            aria-label={status.title}
-            title={status.title}
-            aria-busy={status.state === "starting"}
-            disabled={status.state !== "down" || !status.onStart}
-            onClick={status.onStart}
-            className="flex h-8 w-6 shrink-0 items-center justify-center rounded-lg transition-colors enabled:hover:bg-zinc-800/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/50 disabled:cursor-default"
-          >
-            {status.state === "starting" ? (
-              <span className="relative flex h-4 w-4 items-center justify-center">
-                <LoaderCircle
-                  className="absolute h-4 w-4 animate-spin text-amber-500"
-                  aria-hidden="true"
-                />
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
-              </span>
-            ) : (
-              <span
-                className={`h-2.5 w-2.5 rounded-full ${status.state === "up" ? "bg-emerald-500" : "bg-red-500"}`}
-              />
-            )}
-          </button>
+        {selectedHome && onRefreshActivity && !loading && !disabled && (
+          <HomeActivityButton
+            key={selectedHome.id}
+            home={selectedHome}
+            view={homeActivityView(selectedHome, activity)}
+            refresh={onRefreshActivity}
+            onShow={onShowActivity}
+          />
         )}
         <button
           ref={triggerRef}
@@ -256,7 +232,7 @@ export default function CodexHomeSelector({
           role="menu"
           aria-label={labels.menu}
           onKeyDown={handleMenuKeyDown}
-          className="absolute left-0 right-0 z-40 mt-1.5 overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-900 p-1 shadow-xl"
+          className="absolute left-0 right-0 z-40 mt-1.5 max-h-[calc(100dvh-6.5rem)] overflow-y-auto overscroll-contain rounded-xl border border-zinc-700/60 bg-zinc-900 p-1 shadow-xl"
         >
           <div
             className="px-2.5 pb-1.5 pt-2 text-[11px] font-medium text-zinc-500"
@@ -271,8 +247,11 @@ export default function CodexHomeSelector({
           >
             {homes.map((home) => {
               const selected = home.id === selectedHomeId;
+              const view = onRefreshActivity
+                ? homeActivityView(home, activity)
+                : null;
               const note = home.available
-                ? (detail?.(home) ?? null)
+                ? [detail?.(home), view?.note].filter(Boolean).join(" · ")
                 : home.unavailableReason || "Unavailable";
               return (
                 <button
@@ -282,7 +261,11 @@ export default function CodexHomeSelector({
                   aria-checked={selected}
                   disabled={!home.available}
                   tabIndex={-1}
-                  title={home.unavailableReason || home.label}
+                  title={
+                    view
+                      ? home.label + " · " + view.description
+                      : home.unavailableReason || home.label
+                  }
                   onClick={() => {
                     setIsOpen(false);
                     triggerRef.current?.focus();
@@ -290,14 +273,7 @@ export default function CodexHomeSelector({
                   }}
                   className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-zinc-800/70 focus:bg-zinc-800/70 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-9"
                 >
-                  <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-                    {selected && (
-                      <Check
-                        className="h-3.5 w-3.5 text-cyan-400"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </span>
+                  {view && <ActivityMark look={view.look} />}
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-medium text-zinc-100">
                       {home.label}
@@ -308,6 +284,12 @@ export default function CodexHomeSelector({
                       </span>
                     )}
                   </span>
+                  {selected && (
+                    <Check
+                      className="h-3.5 w-3.5 shrink-0 text-cyan-400"
+                      aria-hidden="true"
+                    />
+                  )}
                   {(home.isMain || home.kind) && (
                     <span className="shrink-0 text-[10px] text-zinc-500">
                       {home.isMain

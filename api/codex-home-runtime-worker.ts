@@ -1,4 +1,5 @@
 import type { ReadableStreamDefaultReader } from "node:stream/web";
+import type { HomeActivity } from "./storage";
 import {
   isCodexHomeRuntimeParentMessage,
   type CodexHomeRuntimeChildMessage,
@@ -12,6 +13,9 @@ interface RuntimeApp {
 }
 
 export interface CodexHomeRuntimeWorkerOptions {
+  /** This child's Codex activity goes up. Only a refresh signal comes back. */
+  subscribeActivity?: (send: (activity: HomeActivity) => void) => () => void;
+  onActivityChanged?: () => void;
   /**
    * Runs once when the IPC channel to the parent daemon closes (the daemon
    * exited, crashed or was killed). Nothing is left to serve, so the runtime
@@ -207,6 +211,10 @@ export async function startCodexHomeRuntimeWorker(
     if (!isCodexHomeRuntimeParentMessage(value)) {
       return;
     }
+    if (value.type === "codex-home-activity-changed") {
+      options.onActivityChanged?.();
+      return;
+    }
     if (value.type === "codex-home-runtime-abort") {
       const activeRequest = activeRequests.get(value.requestId);
       if (activeRequest) {
@@ -224,7 +232,9 @@ export async function startCodexHomeRuntimeWorker(
     void handleRequest(value);
   });
 
+  let stopActivity: (() => void) | undefined;
   const handleDisconnect = () => {
+    stopActivity?.();
     for (const activeRequest of activeRequests.values()) {
       abortActiveRequest(activeRequest);
     }
@@ -247,4 +257,9 @@ export async function startCodexHomeRuntimeWorker(
   process.once("disconnect", handleDisconnect);
 
   await sendRuntimeMessage({ type: "codex-home-runtime-ready" });
+  stopActivity = options.subscribeActivity?.((activity) => {
+    void sendRuntimeMessage({ type: "codex-home-activity", activity }).catch(
+      () => {},
+    );
+  });
 }

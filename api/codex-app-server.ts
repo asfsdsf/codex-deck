@@ -1,4 +1,6 @@
 import type { CoreSessionSnapshot } from "./plugins/core/types";
+import { emptyHomeActivity } from "./home-activity";
+import type { HomeActivity, StopIdleResult } from "./storage";
 import {
   CodexInputError,
   CodexThreadHeldElsewhereError,
@@ -1032,6 +1034,7 @@ interface CodexAppServerClientOptions {
   readOnly?: boolean;
   /** Called whenever the sessions this app-server holds change. */
   onHeldThreadsChanged?: () => void;
+  onHomeActivityChanged?: () => void;
 }
 
 export class CodexAppServerClient {
@@ -1053,6 +1056,11 @@ export class CodexAppServerClient {
   private stderrReader: ReadlineInterface | null = null;
   private readonly stdoutMessageParser = new AppServerStdoutMessageParser();
   private initialized = false;
+  private serverFailed = false;
+  /** A send, review, compact or queue action may precede turn/started. */
+  private readonly startingTurns = new Map<string, number>();
+  private turnStartRevision = 0;
+  private readonly onHomeActivityChanged?: () => void;
   private initializeInFlight: Promise<void> | null = null;
   private requestId = 0;
   private pending = new Map<number, PendingRequest>();
@@ -1140,6 +1148,7 @@ export class CodexAppServerClient {
     this.userAgent = options.userAgent ?? "codex-deck/0.2.4";
     this.sharedSocketPath = options.sharedSocketPath;
     this.readProxy = options.proxy ?? null;
+    this.onHomeActivityChanged = options.onHomeActivityChanged;
     if (options.onHeldThreadsChanged)
       this.heldThreadListeners.add(options.onHeldThreadsChanged);
   }
@@ -1539,7 +1548,9 @@ export class CodexAppServerClient {
   ): Promise<T> {
     this.clearThreadStateCache(threadId);
     try {
-      return await work(this.threadQueueRpc(threadId));
+      return await this.withTurnStart(threadId, () =>
+        work(this.threadQueueRpc(threadId)),
+      );
     } finally {
       this.clearThreadStateCache(threadId);
       // thread/queue/changed only reaches subscribed connections.
@@ -2761,6 +2772,10 @@ export class CodexAppServerClient {
   }
 
   public async compactThread(threadId: string): Promise<void> {
+    return this.withTurnStart(threadId, () => this.startCompaction(threadId));
+  }
+
+  private async startCompaction(threadId: string): Promise<void> {
     const normalizedThreadId = threadId.trim();
     if (!normalizedThreadId) {
       throw new Error("threadId is required");
@@ -2792,6 +2807,14 @@ export class CodexAppServerClient {
    * compaction does not start. The caller then sends the message normally.
    */
   public async compactThenQueueMessage(
+    input: CompactThenQueueMessageInput,
+  ): Promise<CodexQueuedMessage | null> {
+    return this.withTurnStart(input.threadId, () =>
+      this.tryCompactAndQueue(input),
+    );
+  }
+
+  private async tryCompactAndQueue(
     input: CompactThenQueueMessageInput,
   ): Promise<CodexQueuedMessage | null> {
     const threadId = input.threadId.trim();
@@ -3060,26 +3083,19 @@ export class CodexAppServerClient {
   }
 
   public async listLoadedThreadIds(): Promise<string[]> {
-    const result = await this.request("thread/loaded/list", {});
-    if (!result || typeof result !== "object") {
-      throw new CodexAppServerTransportError(
-        "Invalid thread/loaded/list response from codex app-server",
-      );
-    }
-
-    const data = (result as { data?: unknown }).data;
-    if (!Array.isArray(data)) {
-      throw new CodexAppServerTransportError(
-        "Missing loaded thread ids in codex app-server response",
-      );
-    }
+    // Stopping or restarting a large home must account for later pages too.
+    const data = await nativePages<unknown>(
+      (method, params) => this.request(method, params),
+      "thread/loaded/list",
+      {},
+    );
 
     const ids: string[] = [];
     for (const value of data) {
       const id = asString(value)?.trim();
-      if (id) {
-        ids.push(id);
-      }
+      if (!id)
+        throw new CodexAppServerTransportError("Invalid loaded thread id");
+      ids.push(id);
     }
 
     return ids;
@@ -3099,6 +3115,37 @@ export class CodexAppServerClient {
       threadId,
       status: this.releasingThreadIds.has(threadId) ? "stopping" : status,
     }));
+  }
+
+  /** A read of in-memory state only, even for a home that has never run Codex. */
+  public homeActivity(): HomeActivity {
+    const waiting = new Set(
+      this.listPendingRequestIdsByThread().map((item) => item.threadId),
+    );
+    const running: string[] = [];
+    let idle = 0;
+    let open = waiting.size;
+    for (const [threadId, status] of this.heldThreads) {
+      if (waiting.has(threadId)) continue;
+      open++;
+      if (this.threadRunning(threadId)) running.push(threadId);
+      else if (status === "idle" && !this.releasingThreadIds.has(threadId))
+        idle++;
+    }
+    return {
+      open,
+      idle,
+      running,
+      waiting: [...waiting],
+      state: this.initialized
+        ? "up"
+        : this.initializeInFlight
+          ? "starting"
+          : this.serverFailed
+            ? "failed"
+            : "down",
+      ...(this.sharedSocket && { shared: true }),
+    };
   }
 
   /**
@@ -3182,28 +3229,107 @@ export class CodexAppServerClient {
     if (!this.process && !this.sharedSocket) {
       return;
     }
+    await this.unloadThread(id, false);
+  }
+
+  private threadRunning(id: string): boolean {
+    return (
+      this.heldThreads.get(id) === "active" ||
+      this.liveActiveTurnIdsByThread.has(id) ||
+      this.startingTurns.has(id) ||
+      this.realtimeVoice.hasLiveSession(id)
+    );
+  }
+
+  private idleForRelease(id: string): boolean {
+    return (
+      this.heldThreads.get(id) === "idle" &&
+      !this.releasingThreadIds.has(id) &&
+      !this.threadRunning(id) &&
+      !this.listPendingRequestIdsByThread().some((item) => item.threadId === id)
+    );
+  }
+
+  /** Bulk Stop must never issue turn/interrupt, even if another tab just sent. */
+  public async stopIdleSessions(): Promise<StopIdleResult> {
+    const result = { stopped: 0, skipped: 0, failed: 0 };
+    const candidates = [...this.heldThreads.keys()].filter((id) =>
+      this.idleForRelease(id),
+    );
+    const connection = this.process ?? this.sharedSocket;
+    const stopNext = async () => {
+      for (let id = candidates.pop(); id; id = candidates.pop()) {
+        if (
+          !connection ||
+          connection !== (this.process ?? this.sharedSocket) ||
+          !this.idleForRelease(id)
+        ) {
+          result.skipped++;
+          continue;
+        }
+        try {
+          const thread = await this.requestRaw(
+            "thread/read",
+            {
+              threadId: id,
+              includeTurns: false,
+            },
+            this.requestTimeoutMs,
+          );
+          if (
+            extractThreadStatusFromReadResult(thread) !== "idle" ||
+            connection !== (this.process ?? this.sharedSocket) ||
+            !this.idleForRelease(id)
+          ) {
+            result.skipped++;
+            continue;
+          }
+          await this.unloadThread(id, true);
+          result.stopped++;
+        } catch {
+          result.failed++;
+        }
+      }
+    };
+    // Bound simultaneous reads and unload listeners even on a large home.
+    await Promise.all(
+      Array.from({ length: Math.min(candidates.length, 8) }, stopNext),
+    );
+    return result;
+  }
+
+  private async unloadThread(id: string, idleOnly: boolean): Promise<void> {
     const alreadyStopping = this.releasingThreadIds.has(id);
     this.releasingThreadIds.add(id);
     this.notifyHeldThreadsChanged();
     let stopping = false;
     try {
-      const liveTurnId = this.liveActiveTurnIdsByThread.get(id);
-      const turnId =
-        liveTurnId ??
-        (this.heldThreads.get(id) === "active"
-          ? (await this.getThreadState(id)).activeTurnId
-          : null);
-      if (turnId && turnId !== "unknown") {
-        await this.request("turn/interrupt", { threadId: id, turnId }).catch(
-          (error: unknown) => {
-            if (!shouldRetryAfterResume(error)) throw error;
-          },
-        );
+      if (!idleOnly) {
+        const turnId =
+          this.liveActiveTurnIdsByThread.get(id) ??
+          (this.heldThreads.get(id) === "active"
+            ? (await this.getThreadState(id)).activeTurnId
+            : null);
+        if (turnId && turnId !== "unknown") {
+          await this.request("turn/interrupt", { threadId: id, turnId }).catch(
+            (error: unknown) => {
+              if (!shouldRetryAfterResume(error)) throw error;
+            },
+          );
+        }
       }
-      const status = asString(
-        asRecord(await this.request("thread/unsubscribe", { threadId: id }))
-          ?.status,
-      );
+      // For idle-only release, write on the checked connection without any
+      // asynchronous reconnect or initialization between the check and write.
+      const response = idleOnly
+        ? await this.requestRaw(
+            "thread/unsubscribe",
+            { threadId: id },
+            this.requestTimeoutMs,
+          )
+        : await this.request("thread/unsubscribe", { threadId: id });
+      const status = asString(asRecord(response)?.status);
+      if (idleOnly && !status)
+        throw new Error("Missing thread/unsubscribe status");
       this.newlyStartedThreads.delete(id);
       this.sharedThreadSubscriptions.delete(id);
       this.clearThreadStateCache(id);
@@ -3310,6 +3436,7 @@ export class CodexAppServerClient {
   }
 
   private notifyHeldThreadsChanged(): void {
+    this.onHomeActivityChanged?.();
     for (const listener of [...this.heldThreadListeners]) {
       try {
         listener();
@@ -3372,11 +3499,31 @@ export class CodexAppServerClient {
     return threads;
   }
 
+  private async withTurnStart<T>(
+    threadId: string,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const id = threadId.trim();
+    this.turnStartRevision++;
+    this.startingTurns.set(id, (this.startingTurns.get(id) ?? 0) + 1);
+    this.onHomeActivityChanged?.();
+    try {
+      return await work();
+    } finally {
+      const remaining = (this.startingTurns.get(id) ?? 1) - 1;
+      if (remaining) this.startingTurns.set(id, remaining);
+      else this.startingTurns.delete(id);
+      this.onHomeActivityChanged?.();
+    }
+  }
+
   public async sendMessage(
     input: SendCodexMessageInput,
   ): Promise<SendCodexMessageResult> {
     try {
-      return await this.deliverMessage(input);
+      return await this.withTurnStart(input.threadId, () =>
+        this.deliverMessage(input),
+      );
     } catch (error) {
       this.noteHeldElsewhere(input.threadId.trim(), error);
       throw error;
@@ -3839,6 +3986,15 @@ export class CodexAppServerClient {
   }
 
   public async startReview(
+    threadId: string,
+    target: CodexReviewTarget,
+  ): Promise<CodexReviewResult> {
+    return this.withTurnStart(threadId, () =>
+      this.startInlineReview(threadId, target),
+    );
+  }
+
+  private async startInlineReview(
     threadId: string,
     target: CodexReviewTarget,
   ): Promise<CodexReviewResult> {
@@ -4810,6 +4966,42 @@ export class CodexAppServerClient {
     this.initialized = false;
     this.initializeInFlight = null;
     this.clearHeldThreads();
+    this.onHomeActivityChanged?.();
+  }
+
+  /** A manual restart is per home. Never kill work in another page or client. */
+  public async restartIfIdle(): Promise<void> {
+    const revision = this.turnStartRevision;
+    const connection = this.process ?? this.sharedSocket;
+    const busy = () =>
+      this.startingTurns.size > 0 ||
+      this.initializeInFlight ||
+      this.connectionInFlight ||
+      this.appServerRestartInFlight ||
+      this.releasingThreadIds.size > 0 ||
+      this.listPendingRequestIdsByThread().length > 0 ||
+      this.realtimeVoice.hasAnyLiveSession() ||
+      [...this.heldThreads].some(
+        ([id, status]) =>
+          status === "active" || this.liveActiveTurnIdsByThread.has(id),
+      );
+    if (
+      busy() ||
+      (connection &&
+        (!this.serverFailed || this.heldThreads.size > 0) &&
+        (await this.anyTurnRunning(true))) ||
+      revision !== this.turnStartRevision ||
+      connection !== (this.process ?? this.sharedSocket) ||
+      busy()
+    ) {
+      throw new CodexInputError(
+        "Wait for all sessions in this home to finish before restarting Codex.",
+      );
+    }
+    if (!(await this.restartAppServer())) {
+      await this.ensureConnected();
+      await this.ensureInitialized();
+    }
   }
 
   public async restartAppServer(): Promise<boolean> {
@@ -4839,8 +5031,8 @@ export class CodexAppServerClient {
 
     console.warn(
       wasShared
-        ? "[codex-deck] conversation history changed; reconnecting to shared codex app-server"
-        : "[codex-deck] conversation history changed; restarting codex app-server",
+        ? "[codex-deck] reconnecting to shared codex app-server"
+        : "[codex-deck] restarting codex app-server",
     );
     await this.close();
     if (wasShared) await this.ensureConnected();
@@ -5109,7 +5301,7 @@ export class CodexAppServerClient {
    * every session loaded in it; on Codex's shared daemon only the ones this
    * client opened are its own.
    */
-  private async anyTurnRunning(): Promise<boolean> {
+  private async anyTurnRunning(requireKnownStatus = false): Promise<boolean> {
     try {
       const threadIds = this.sharedSocket
         ? [...this.heldThreads.keys()]
@@ -5118,7 +5310,8 @@ export class CodexAppServerClient {
         const status = extractThreadStatusFromReadResult(
           await this.request("thread/read", { threadId, includeTurns: false }),
         );
-        if (status === "active") return true;
+        if (status === "active" || (requireKnownStatus && status === "unknown"))
+          return true;
       }
       return false;
     } catch {
@@ -5401,9 +5594,17 @@ export class CodexAppServerClient {
 
       await this.writeMessage({ method: "initialized", params: {} });
       this.initialized = true;
-    })().finally(() => {
-      this.initializeInFlight = null;
-    });
+      this.serverFailed = false;
+    })()
+      .catch((error) => {
+        this.serverFailed = true;
+        throw error;
+      })
+      .finally(() => {
+        this.initializeInFlight = null;
+        this.onHomeActivityChanged?.();
+      });
+    this.onHomeActivityChanged?.();
 
     return this.initializeInFlight;
   }
@@ -5895,6 +6096,13 @@ export class CodexAppServerClient {
     if (event.type === "thread_status") {
       this.noteHeldThread(event.threadId, event.status);
     }
+    if (
+      event.type === "approval_requests_changed" ||
+      event.type === "user_input_requests_changed" ||
+      event.type === "elicitation_requests_changed" ||
+      (event.type === "native_state_changed" && event.scope === "voice")
+    )
+      this.onHomeActivityChanged?.();
     for (const listener of this.appServerEventListeners) {
       listener(event);
     }
@@ -6549,9 +6757,11 @@ export class CodexAppServerClient {
     this.stderrReader = null;
 
     this.process = null;
+    this.serverFailed = true;
     this.clearHeldThreads();
     this.initialized = false;
     this.initializeInFlight = null;
+    this.onHomeActivityChanged?.();
     this.recaps.cancelAll();
     this.realtimeVoice.resetAll("The Codex app-server stopped, ending voice.");
     this.hookRuns.clear();
@@ -8542,6 +8752,9 @@ export interface CodexAppServerClientFacade {
   ) => Promise<void>;
   getExtensions?: () => CodexExtensions;
   restartAppServer?: () => Promise<boolean>;
+  homeActivity?: () => HomeActivity;
+  stopIdleSessions?: () => Promise<StopIdleResult>;
+  restartIfIdle?: () => Promise<void>;
   listModels: (limit?: number) => Promise<CodexModelOption[]>;
   fetchProviderModels?: (cwd?: string | null) => Promise<CodexModelOption[]>;
   listCollaborationModes: () => Promise<CodexCollaborationModeOption[]>;
@@ -8691,6 +8904,22 @@ export interface CodexAppServerClientFacade {
 
 /** Listeners of the held sessions of whichever client is current. */
 const heldThreadListeners = new Set<() => void>();
+const homeActivityListeners = new Set<() => void>();
+
+/** Reading the picker does not even construct a client for an unused home. */
+export function getCodexHomeActivity(): HomeActivity {
+  return (
+    (clientOverride ?? client)?.homeActivity?.() ?? emptyHomeActivity("down")
+  );
+}
+
+/** Subscribing never initializes Codex and survives client replacements. */
+export function onCodexHomeActivityChanged(listener: () => void): () => void {
+  homeActivityListeners.add(listener);
+  return () => {
+    homeActivityListeners.delete(listener);
+  };
+}
 
 function notifyHeldThreadListeners(): void {
   for (const listener of [...heldThreadListeners]) listener();
@@ -8707,6 +8936,9 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
       // Through the module setting, so configuring again reaches this client.
       proxy: () => configuredAppServerProxy?.(),
       onHeldThreadsChanged: notifyHeldThreadListeners,
+      onHomeActivityChanged: () => {
+        for (const listener of homeActivityListeners) listener();
+      },
     });
   }
 
@@ -8724,6 +8956,9 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
       };
     },
     restartAppServer: () => client!.restartAppServer(),
+    homeActivity: () => client!.homeActivity(),
+    stopIdleSessions: () => client!.stopIdleSessions(),
+    restartIfIdle: () => client!.restartIfIdle(),
     listModels: (limit?: number) => client!.listModels(limit),
     fetchProviderModels: (cwd?: string | null) =>
       client!.fetchProviderModels(cwd),

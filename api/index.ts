@@ -343,6 +343,8 @@ async function runServer(): Promise<void> {
             fetch: (request) => server.app.fetch(request),
           },
           {
+            subscribeActivity: server.homeActivity.subscribe,
+            onActivityChanged: server.homeActivity.publish,
             onDisconnect: () => {
               console.error(
                 `Codex home runtime for ${opts.dir} lost its parent daemon; shutting down.`,

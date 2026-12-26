@@ -1160,6 +1160,39 @@ describe("Agents runtime with a mock ACP agent", () => {
     );
   });
 
+  test("the home picker reports live agent activity and stops idle sessions in one home only", async () => {
+    const runtime = runtimeFor();
+    assert.deepEqual(runtime.homeActivity(), {});
+    const idle = await runtime.newSession("mock-a", project);
+    const pending = await runtime.newSession("mock-a", project);
+    const other = await runtime.newSession("mock-b", project);
+    await runtime.prompt(pending.key, { text: "permission" });
+    assert.deepEqual(runtime.homeActivity()["agent:mock-a"].running, [
+      pending.sessionId,
+    ]);
+    await until(runtime, pending, (item) => item.permissions.length === 1);
+    assert.deepEqual(runtime.homeActivity()["agent:mock-a"], {
+      state: "up",
+      open: 2,
+      idle: 1,
+      waiting: [pending.sessionId],
+      running: [],
+    });
+    assert.deepEqual(await runtime.stopIdleSessions("mock-a"), {
+      stopped: 1,
+      skipped: 0,
+      failed: 0,
+    });
+    assert.equal(runtime.wasStopped(idle.key), true);
+    assert.equal(runtime.wasStopped(other.key), false);
+    assert.equal(runtime.homeActivity()["agent:mock-b"].idle, 1);
+    assert.deepEqual(runtime.homeActivity()["agent:mock-a"].waiting, [
+      pending.sessionId,
+    ]);
+    runtime.cancel(pending.key);
+    await until(runtime, pending, (view) => view.status === "idle");
+  });
+
   test("the session list follows open sessions: running, approvals, closing", async () => {
     const runtime = runtimeFor();
     const first = await runtime.watchSessions("mock-a", { waitMs: 0 });

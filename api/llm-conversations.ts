@@ -1,4 +1,5 @@
 import { isChatImage } from "./llm-messages";
+import { emptyHomeActivity } from "./home-activity";
 import { randomUUID } from "node:crypto";
 import {
   link,
@@ -12,7 +13,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { HTTPException } from "hono/http-exception";
-import type { CodexHomeDescriptor } from "./storage";
+import type { CodexHomeDescriptor, HomeActivity } from "./storage";
 import type {
   LlmConversation,
   LlmProviderInput,
@@ -394,6 +395,28 @@ export interface LlmTurnEnded {
 }
 
 export class LlmConversations {
+  private readonly activeReplies = new Set<{
+    providerId: string;
+    id: string;
+  }>();
+  private readonly activityListeners = new Set<() => void>();
+
+  /** Providers only hold a conversation while a reply is in flight. */
+  homeActivity(): Record<string, HomeActivity> {
+    const homes: Record<string, HomeActivity> = {};
+    for (const { providerId, id } of this.activeReplies) {
+      const home = (homes["llm:" + providerId] ??= emptyHomeActivity());
+      home.running.push(id);
+      home.open++;
+    }
+    return homes;
+  }
+
+  onActivityChanged(listener: () => void): () => void {
+    this.activityListeners.add(listener);
+    return () => this.activityListeners.delete(listener);
+  }
+
   private readonly changeProvider = createSerializedRunner();
   private readonly turnEndListeners = new Set<(event: LlmTurnEnded) => void>();
   private readonly deckDir: string;
@@ -892,6 +915,9 @@ export class LlmConversations {
       throw conflict;
     }
     // Return the receipt before waiting on inference, including for short-lived relay RPCs.
+    const active = { providerId, id };
+    this.activeReplies.add(active);
+    for (const listener of this.activityListeners) listener();
     void this.complete({ ...provider, model: turn.model }, history, turn, path)
       .then((result) => {
         const event: LlmTurnEnded = {
@@ -914,6 +940,10 @@ export class LlmConversations {
           "[codex-deck] Could not persist a provider reply for conversation",
           id,
         );
+      })
+      .finally(() => {
+        this.activeReplies.delete(active);
+        for (const listener of this.activityListeners) listener();
       });
   }
 

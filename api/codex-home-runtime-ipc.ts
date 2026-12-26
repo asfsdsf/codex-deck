@@ -1,3 +1,5 @@
+import type { HomeActivity } from "./storage";
+
 export const CODEX_HOME_RUNTIME_CHILD_ENV = "CODEXDECK_RUNTIME_CHILD";
 export const CODEX_HOME_RUNTIME_MAIN_HOME_ENV =
   "CODEXDECK_RUNTIME_MAIN_CODEX_HOME";
@@ -57,11 +59,13 @@ export interface CodexHomeRuntimeResponseErrorMessage {
 }
 
 export type CodexHomeRuntimeParentMessage =
+  | { type: "codex-home-activity-changed" }
   | CodexHomeRuntimeRequestMessage
   | CodexHomeRuntimeAbortMessage
   | CodexHomeRuntimeResponseCreditMessage;
 
 export type CodexHomeRuntimeChildMessage =
+  | { type: "codex-home-activity"; activity: HomeActivity }
   | CodexHomeRuntimeReadyMessage
   | CodexHomeRuntimeStartupErrorMessage
   | CodexHomeRuntimeResponseStartMessage
@@ -79,6 +83,7 @@ export function isCodexHomeRuntimeParentMessage(
   if (!isRecord(value) || typeof value.type !== "string") {
     return false;
   }
+  if (value.type === "codex-home-activity-changed") return true;
   if (
     value.type === "codex-home-runtime-abort" ||
     value.type === "codex-home-runtime-response-credit"
@@ -103,6 +108,16 @@ export function isCodexHomeRuntimeChildMessage(
   }
   if (value.type === "codex-home-runtime-ready") {
     return true;
+  }
+  if (value.type === "codex-home-activity") {
+    const activity = value.activity;
+    return (
+      isRecord(activity) &&
+      Number.isSafeInteger(activity.open) &&
+      Number.isSafeInteger(activity.idle) &&
+      Array.isArray(activity.running) &&
+      Array.isArray(activity.waiting)
+    );
   }
   if (value.type === "codex-home-runtime-startup-error") {
     return typeof value.error === "string";

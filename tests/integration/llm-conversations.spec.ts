@@ -263,8 +263,35 @@ test("add a provider, continue chat from another window, and switch back to Code
       page.getByText("Checking the route.", { exact: true }),
     ).toBeVisible();
     await expect(page.getByText("Received 1 messages")).toHaveCount(0);
+    const activity = page.getByRole("button", {
+      name: /^Home activity for Test provider/,
+    });
+    await expect(activity.locator('[data-activity="running"]')).toBeVisible();
+    await activity.click();
+    const activityPanel = page.getByRole("dialog", {
+      name: "Home activity for Test provider",
+    });
+    await expect(
+      activityPanel.getByText(/Restart|Stop idle|Waiting/),
+    ).toHaveCount(0);
+    await activityPanel
+      .getByRole("button", { name: /Show running conversations/ })
+      .click();
+    await expect(
+      history.locator("[data-row-main][data-session-id]"),
+    ).toHaveCount(1);
     releaseAnswer();
     await expect(page.getByText("Received 1 messages")).toBeVisible();
+    await expect(activity.locator('[data-activity="free"]')).toBeVisible();
+    await expect(
+      history.locator("[data-row-main][data-session-id]"),
+    ).toHaveCount(0);
+    await history
+      .getByRole("button", { name: /Show all conversations/ })
+      .click();
+    await expect(
+      history.locator("[data-row-main][data-session-id]"),
+    ).toHaveCount(1);
     const id = await page.getByTitle("Conversation ID").textContent();
     expect(id).toMatch(/^[0-9a-f-]{36}$/);
     await context.grantPermissions(["clipboard-read", "clipboard-write"], {

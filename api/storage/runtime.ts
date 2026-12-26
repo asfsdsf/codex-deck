@@ -884,6 +884,30 @@ export interface CodexHomesResponse {
   agents?: boolean;
 }
 
+/** Live sessions in one home. A turn waiting for input only appears in waiting. */
+export interface HomeActivity {
+  open: number;
+  /** Only sessions that can be released without interrupting a turn. */
+  idle: number;
+  running: string[];
+  waiting: string[];
+  /** Chat providers have no persistent server. */
+  state?: "up" | "starting" | "opening" | "down" | "failing" | "failed";
+  error?: string;
+  shared?: boolean;
+}
+
+export interface HomeActivityResponse {
+  /** Only homes with a live runtime, activity or a failure need an entry. */
+  activity: Record<string, HomeActivity>;
+}
+
+export interface StopIdleResult {
+  stopped: number;
+  skipped: number;
+  failed: number;
+}
+
 export interface CodexDeckConfigFileResponse {
   path: string;
   content: string;

@@ -2,6 +2,8 @@ import { fork, type ChildProcess } from "node:child_process";
 import { access, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ResolvedCodexHome } from "./codex-home-registry";
+import { emptyHomeActivity } from "./home-activity";
+import type { HomeActivity } from "./storage";
 import { PLUGIN_MANIFEST_FILE } from "./plugins/manifest";
 import { globalPluginDeckDir } from "./plugins/paths";
 import {
@@ -198,6 +200,34 @@ function sendRuntimeMessage(
 }
 
 export class CodexHomeRuntimeManager {
+  private readonly activity = new Map<string, HomeActivity>();
+  private readonly activityListeners = new Set<() => void>();
+
+  /** Never start a runtime to populate the home picker. */
+  public activitySnapshot(): Record<string, HomeActivity> {
+    return Object.fromEntries(this.activity);
+  }
+
+  public onActivityChanged(listener: () => void): () => void {
+    this.activityListeners.add(listener);
+    return () => this.activityListeners.delete(listener);
+  }
+
+  private setActivity(homeId: string, value: HomeActivity | null): void {
+    if (value) this.activity.set(homeId, value);
+    else this.activity.delete(homeId);
+    for (const listener of this.activityListeners) listener();
+  }
+
+  /** A page of another home receives SSE from that home's child. */
+  public broadcastActivityChange(): void {
+    for (const child of this.children) {
+      void sendRuntimeMessage(child, {
+        type: "codex-home-activity-changed",
+      }).catch(() => {});
+    }
+  }
+
   private readonly homesById: Map<string, ResolvedCodexHome>;
   private readonly runtimes = new Map<string, Promise<RuntimeHandle>>();
   /** Every forked child that has not exited yet, including ones starting up. */
@@ -244,6 +274,7 @@ export class CodexHomeRuntimeManager {
     const stopped = Array.from(changedHomeIds, (homeId) =>
       this.stopRuntime(homeId),
     );
+    for (const id of changedHomeIds) this.setActivity(id, null);
     this.homesById.clear();
     for (const [homeId, home] of nextHomesById) {
       this.homesById.set(homeId, home);
@@ -393,6 +424,8 @@ export class CodexHomeRuntimeManager {
         .catch(() => {});
     }
     this.runtimes.clear();
+    this.activity.clear();
+    this.activityListeners.clear();
     await Promise.all(
       Array.from(this.children, (child) =>
         terminateChild(child, this.stopTimeoutMs),
@@ -412,9 +445,11 @@ export class CodexHomeRuntimeManager {
     }
     const runtime = this.startRuntime(home);
     this.runtimes.set(home.id, runtime);
+    this.setActivity(home.id, emptyHomeActivity("starting"));
     runtime.catch(() => {
       if (this.runtimes.get(home.id) === runtime) {
         this.runtimes.delete(home.id);
+        this.setActivity(home.id, emptyHomeActivity("failed"));
       }
     });
     return runtime;
@@ -595,6 +630,7 @@ export class CodexHomeRuntimeManager {
       this.runtimes.get(homeId) === runtimePromise
     ) {
       this.runtimes.delete(homeId);
+      this.setActivity(homeId, emptyHomeActivity("failed"));
     }
   }
 
@@ -662,7 +698,16 @@ export class CodexHomeRuntimeManager {
         if (!settled) {
           return;
         }
-        if (value.type === "codex-home-runtime-response-start") {
+        if (value.type === "codex-home-activity") {
+          // A replaced child can still send a final update during shutdown.
+          void this.runtimes.get(home.id)?.then(
+            (current) => {
+              if (current === runtime)
+                this.setActivity(home.id, value.activity);
+            },
+            () => {},
+          );
+        } else if (value.type === "codex-home-runtime-response-start") {
           this.handleResponseStart(runtime, value);
         } else if (value.type === "codex-home-runtime-response-chunk") {
           this.handleResponseChunk(runtime, value);
