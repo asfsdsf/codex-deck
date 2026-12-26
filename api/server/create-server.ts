@@ -1,4 +1,6 @@
 import { registerOrganizationRoutes } from "./organization-routes";
+import { registerHomeActivity } from "./home-activity";
+import { HOME_ACTIVITY_PATH } from "../home-activity";
 import { registerNativeWorkflowRoutes } from "./native-workflow-routes";
 import { registerThreadQueueRoutes } from "./thread-queue-routes";
 import { parseOutputSchemaInput } from "../codex-output-schema";
@@ -2803,6 +2805,7 @@ export function createServer(options: ServerOptions) {
 
   app.use("/api/*", async (c, next) => {
     if (
+      c.req.path === HOME_ACTIVITY_PATH ||
       c.req.path === "/api/codex-deck/config" ||
       c.req.path.startsWith("/api/codex-deck/config/") ||
       c.req.path.startsWith("/api/codex-deck/hover-settings") ||
@@ -3115,6 +3118,12 @@ export function createServer(options: ServerOptions) {
   };
 
   const conversationEventQueues = new Map<string, Promise<void>>();
+  const homeActivity = registerHomeActivity(app, {
+    host: pluginHost,
+    runtimes: homeRuntimeManager,
+    agents: agentsService,
+    chat: llm,
+  });
   const emitAppServerEvent = (event: CodexAppServerEvent) => {
     try {
       pluginIngest.appServerEvent(event);
@@ -6817,6 +6826,7 @@ export function createServer(options: ServerOptions) {
     app,
     port,
     initialize,
+    homeActivity,
     start: async () => {
       await initialize();
       httpServer = await new Promise<ServerType>((resolveServer, reject) => {
@@ -6894,6 +6904,7 @@ export function createServer(options: ServerOptions) {
     },
     stop: () => {
       serverStopping = true;
+      homeActivity.dispose();
       officeProxy.close();
       pluginSessionsTracking = false;
       pluginFirstMessage.dispose();

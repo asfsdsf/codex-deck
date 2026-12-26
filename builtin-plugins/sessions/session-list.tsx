@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import type { SessionListActivity } from "../../web/home-activity";
 import {
   Archive,
   Copy,
@@ -163,6 +164,7 @@ interface SessionListProps {
   ) => Promise<SessionContentSearchResponse>;
   /** Grouping, sorting, filters and pins; off keeps the given order. */
   enableViewOptions?: boolean;
+  listActivity?: SessionListActivity;
   toolbarActions?: ReactNode;
   pinnedSessionIds?: readonly string[];
   onTogglePin?: (sessionId: string) => void;
@@ -249,6 +251,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     onOpenSearchResult,
     onDeepSearch,
     enableViewOptions = false,
+    listActivity,
     toolbarActions,
     pinnedSessionIds,
     onTogglePin,
@@ -279,8 +282,11 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     useState<SessionListViewOptions>(() =>
       readSessionListViewOptions(undefined, kind),
     );
+  const activityRequest = listActivity?.request;
   const viewOptions: SessionListViewOptions = enableViewOptions
-    ? storedViewOptions
+    ? activityRequest
+      ? { ...storedViewOptions, show: activityRequest.show }
+      : storedViewOptions
     : {
         ...getDefaultSessionListViewOptions(kind),
         groupBy: "none",
@@ -288,10 +294,15 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
       };
   const updateViewOptions = useCallback(
     (next: SessionListViewOptions) => {
+      if (activityRequest) {
+        if (next.show === activityRequest.show)
+          next = { ...next, show: storedViewOptions.show };
+        else listActivity?.clear();
+      }
       setStoredViewOptions(next);
       persistSessionListViewOptions(next, undefined, kind);
     },
-    [kind],
+    [kind, activityRequest, listActivity, storedViewOptions.show],
   );
 
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
@@ -312,7 +323,8 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
 
   const query = search.trim().toLowerCase();
   const searching = query.length > 0;
-  const includeAttached = enableViewOptions && viewOptions.includeSideChats;
+  const includeAttached =
+    enableViewOptions && (viewOptions.includeSideChats || !!activityRequest);
   const hasAttached = useMemo(
     () => sessions.some((session) => session.origin?.attached),
     [sessions],
@@ -332,6 +344,15 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     setDeepSearchError(null);
     setDeepSearchLoading(false);
   };
+
+  // A home-wide shortcut must reveal results hidden by the previous search,
+  // selected project, collapsed groups or side-chat preference.
+  useEffect(() => {
+    if (!activityRequest) return;
+    handleSearchChange("");
+    if (projectFilter) onProjectFilterChange?.(null);
+    if (parentRef.current) parentRef.current.scrollTop = 0;
+  }, [activityRequest]);
 
   const handleDeepSearch = async () => {
     const trimmed = search.trim();
@@ -371,23 +392,42 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     [enableViewOptions, pinnedSessionIds],
   );
 
+  const activityIds = useMemo(() => {
+    const summary = listActivity?.summary;
+    return (
+      summary && {
+        running: new Set(summary.running),
+        waiting: new Set(summary.waiting),
+      }
+    );
+  }, [listActivity?.summary]);
   const rowStates = useMemo(() => {
     const states = new Map<string, SessionRowState>();
     for (const session of sessions) {
-      states.set(
-        session.id,
+      let state =
         session.rowState ??
-          getSessionRowState(session.status, pendingRequests?.[session.id]),
-      );
+        getSessionRowState(session.status, pendingRequests?.[session.id]);
+      if (!session.rowState && state.kind !== "waiting") {
+        if (activityIds?.waiting.has(session.id))
+          state = {
+            kind: "waiting",
+            label: "Answer",
+            title: "Waiting for you",
+          };
+        else if (activityIds?.running.has(session.id))
+          state = { kind: "running" };
+      }
+      states.set(session.id, state);
     }
     return states;
-  }, [pendingRequests, sessions]);
+  }, [pendingRequests, sessions, activityIds]);
   const stateOf = useCallback(
     (id: string): SessionRowState => rowStates.get(id) ?? { kind: "idle" },
     [rowStates],
   );
 
   const visibleSessions = useMemo(() => {
+    const matchingIds = activityRequest && activityIds?.[activityRequest.show];
     const visible = sessions.filter(
       (session) => includeAttached || !session.origin?.attached,
     );
@@ -401,10 +441,14 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
           (deepMatches
             ? deepMatches.has(session.id)
             : matchesQuery(session, query))) &&
-        matchesSessionListShow(stateOf(session.id), viewOptions.show),
+        (matchingIds
+          ? matchingIds.has(session.id)
+          : matchesSessionListShow(stateOf(session.id), viewOptions.show)),
     );
   }, [
     deepSearchResult,
+    activityRequest,
+    activityIds,
     includeAttached,
     onDeepSearch,
     query,
@@ -430,15 +474,16 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
         : [];
     }
     return buildSessionListGroups(visibleSessions, {
-      groupBy: searching ? "none" : viewOptions.groupBy,
+      groupBy: searching || activityRequest ? "none" : viewOptions.groupBy,
       sortBy: viewOptions.sortBy,
-      pinnedIds: searching ? undefined : pinnedSet,
+      pinnedIds: searching || activityRequest ? undefined : pinnedSet,
       now,
     });
   }, [
     enableViewOptions,
     now,
     pinnedSet,
+    activityRequest,
     searching,
     viewOptions.groupBy,
     viewOptions.sortBy,
@@ -729,10 +774,15 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   const pluginSessionRowMenuEntries = useMenuEntries("session-row");
   const pluginProjectGroupMenuEntries = useMenuEntries("project-group");
   const showProjectOnRows =
-    !enableViewOptions || searching || viewOptions.groupBy !== "project";
+    !enableViewOptions ||
+    searching ||
+    !!activityRequest ||
+    viewOptions.groupBy !== "project";
   const hasRowMenu = true;
   const filtersActive =
     viewOptions.show !== "all" || Boolean(projectFilter) || searching;
+  const restoreShow =
+    activityRequest && activityRequest.show !== storedViewOptions.show;
 
   const renderMenu = () => {
     if (!menu) return null;
@@ -1050,7 +1100,9 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
               projectFilter={projectFilter}
               onProjectFilterChange={onProjectFilterChange}
               showSideChatOption={
-                spec.sideChats && (hasAttached || viewOptions.includeSideChats)
+                !activityRequest &&
+                spec.sideChats &&
+                (hasAttached || viewOptions.includeSideChats)
               }
               kind={kind}
             />
@@ -1087,14 +1139,20 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
               <button
                 type="button"
                 onClick={() =>
-                  updateViewOptions({ ...viewOptions, show: "all" })
+                  restoreShow
+                    ? listActivity?.clear()
+                    : updateViewOptions({ ...viewOptions, show: "all" })
                 }
                 className="inline-flex h-6 items-center gap-1 rounded-full border border-zinc-700 pr-1.5 pl-2 text-[11px] text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-100"
               >
                 {SHOW_FILTER_LABELS[viewOptions.show]}
                 <X
                   className="h-3 w-3 shrink-0"
-                  aria-label={`Show all ${countLabel}s`}
+                  aria-label={
+                    restoreShow && storedViewOptions.show !== "all"
+                      ? `Restore ${SHOW_FILTER_LABELS[storedViewOptions.show]} filter`
+                      : `Show all ${countLabel}s`
+                  }
                 />
               </button>
             ) : null}

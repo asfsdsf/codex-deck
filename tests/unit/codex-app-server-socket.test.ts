@@ -243,6 +243,10 @@ test(
     assert.equal(methods.includes("thread/start"), false);
     assert.deepEqual(firstEvents, secondEvents);
     assert.equal(firstEvents.length, 2);
+    assert.equal(client.homeActivity().shared, true);
+    assert.deepEqual(client.homeActivity().running, ["locked-thread"]);
+    await assert.rejects(client.restartIfIdle(), /Wait for all sessions/);
+    assert.equal(connections, 1);
     await (
       client as unknown as {
         respondToServerRequest: (id: number, value: unknown) => Promise<void>;
@@ -258,6 +262,10 @@ test(
     // Restarting Deck only reconnects its client; the daemon and thread survive.
     assert.equal(await client.restartAppServer(), true);
     assert.equal(connections, 2);
+    assert.equal(client.homeActivity().open, 0);
+    await client.restartIfIdle();
+    assert.equal(connections, 3);
+    assert.equal(client.homeActivity().shared, true);
     assert.deepEqual(
       await client.sendMessage({
         threadId: "locked-thread",
@@ -271,7 +279,7 @@ test(
     );
     assert.equal(turns, 4, "an ambiguous failed send must never be replayed");
     await client.getThreadSummary("locked-thread");
-    assert.equal(connections, 3);
+    assert.equal(connections, 4);
     assert.equal(turns, 4);
   },
 );

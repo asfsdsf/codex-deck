@@ -12,7 +12,9 @@ Required shell-part built-in that renders the selector for switching between Cod
 ## What it does
 
 - Registers `CodexHomeSelector` (`app.home-picker`), displaying available Codex homes, agent homes (`kind: "agent"`), and chat providers (`kind: "llm"`) with availability notes and default/kind badges.
-- Shows an optional home run-status indicator (`up`, `starting`, or `down` with a manual start button when `down` and `onStart` is provided).
+- Shows live activity beside the current home and in every row of the menu. Gray means no sessions are open, green means sessions are open and idle, and a cyan spinner means work is running. A pulsing amber dot takes priority when a session needs input. An amber spinner indicates startup or session loading. Red indicates an unavailable home or a failed start. A hollow ring means the status is still loading or could not be read.
+- Click the indicator to see counts. Choose **Running** or **Waiting for you** to see matching sessions across projects, including side chats. The shortcut clears search and project filters and leaves saved view preferences intact. Chat providers show replies in progress.
+- **Stop idle sessions** releases idle sessions in the selected home for all connected pages after confirmation. **Restart Codex server** waits for the home to be idle before it can be used. For a shared daemon, **Reconnect to Codex server** reconnects only Codex Deck. These actions keep session history. Stopped agents offer **Start agent**.
 - Embeds an inline global assistant button (`AiButton`, id `"origin"`) linking to `/doc/homes/codex`, `/doc/homes/agents`, or `/doc/homes/chat`.
 - Provides menu actions to add a Codex home (`onAddHome`), add a chat provider (`onAddProvider`), or add an agent home (`onAddAgent`).
 
@@ -20,7 +22,8 @@ Required shell-part built-in that renders the selector for switching between Cod
 
 - **Registered shell component** (`ctx.components.register` via `partsClient`):
   - `app.home-picker` (`CodexHomeSelector`)
-- **HTTP routes / services**: None of its own (`builtin-plugins/server.ts` has no server entry). Receives home descriptors (`CodexHomeDescriptor[]`) and callbacks from the app shell.
+- **HTTP routes / services**: None of its own (`builtin-plugins/server.ts` has no server entry). The shell reads `GET /api/codex-homes/activity` without starting inactive homes. It refreshes on `codex-deck.home-picker/activity-changed` over local SSE or polls through the remote transport. Hidden pages refresh when they become visible.
+- Codex actions use `POST /api/codex/home/stop-idle` and `POST /api/codex/home/restart` with `?codexHome=<id>` and a JSON body. Agent actions use the Agents service on Main.
 
 ## AI Assistant Guidance
 

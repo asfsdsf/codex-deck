@@ -355,23 +355,22 @@ minute, so a change made in any Codex Deck process applies to a running
 agent without restarting it. Settings that change how it starts restart it
 once no turn runs.
 
-- **Run status.** A button left of the home picker shows whether the selected
-  agent home can be used. Green: its process runs and the last session it was
-  asked for opened. Red: the process does not run (never started, stopped
-  after sitting idle, exited, or failed to start), or it runs but the last
-  session did not open; the tooltip gives the reason. A spinning amber ring:
-  the process is starting, or it is creating or loading a session. Some
-  agents start a program of their own for each session (the Claude adapter
-  starts Claude Code), so a running process does not mean sessions open.
-  Clicking a red button of a process that does not run starts it (`connect`).
-  The page asks the read-only `status` method (`runStatus` in `runtime.ts`,
-  which never starts the agent or counts as use) every 3 s, every 0.8 s
-  while starting or opening, and right after its own requests, only while
-  the page is visible, so every page and remote browser shows the same state
-  (`useAgentRunStatus`, `builtin-plugins/agents/run-status.ts`). Only the
-  agent's own failures turn it red, not a sign-in it wants or a session that
-  is gone. A chat provider and an available Codex home are always green:
-  neither has a process the user starts.
+- **Home activity.** The button beside the house and the dots in the picker
+  show activity across homes. Gray means no sessions are open, green means
+  sessions are open and idle, and a cyan spinner indicates a running turn.
+  A pulsing amber dot takes priority when a permission request needs an
+  answer. An amber spinner indicates startup or a session opening. Red
+  indicates an unavailable home, a failed start or a failed session open.
+  Click the button to see counts and errors, filter the list by activity,
+  or start a stopped agent (`connect`). **Stop idle sessions** calls
+  `stopIdleSessions` for that agent home after confirmation. Running turns,
+  pending permissions, queued work and sessions opening stay untouched.
+- **Activity updates.** `web/hooks/use-home-activity.ts` reads one snapshot
+  for all homes from `GET /api/codex-homes/activity`. This reads the live
+  agent sessions and `runStatus` without starting an agent or extending
+  its idle timer. Local pages refresh on a shared SSE event. Remote pages
+  poll every three seconds, more often during startup or a session open.
+  Hidden pages pause updates and refresh when visible again.
 - **Error details.** An agent's error is shown with its `data.details` when
   it has them ("Internal error: <the failed program's output>").
 

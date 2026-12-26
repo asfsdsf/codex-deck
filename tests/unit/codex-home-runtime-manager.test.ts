@@ -258,6 +258,63 @@ test("additional Codex home runtime proxies requests to an isolated child", asyn
   }
 });
 
+test("home activity follows live children and forgets a replaced runtime", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-deck-activity-"));
+  const entryPath = join(root, "runtime.mjs");
+  const home = runtimeHome(root);
+  const activity = {
+    open: 1,
+    idle: 0,
+    running: ["turn"],
+    waiting: [],
+    state: "up",
+  };
+  await writeFile(
+    entryPath,
+    [
+      pidRuntimeSource("process.exit(0)"),
+      'process.send({ type: "codex-home-activity", activity: ' +
+        JSON.stringify(activity) +
+        " });",
+      'process.on("message", (message) => {',
+      '  if (message.type === "codex-home-activity-changed") process.exit(1);',
+      "});",
+    ].join("\n"),
+  );
+  const manager = new CodexHomeRuntimeManager([home], entryPath);
+  t.after(async () => {
+    await manager.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+  const states: (string | undefined)[] = [];
+  const stop = manager.onActivityChanged(() =>
+    states.push(manager.activitySnapshot().work?.state),
+  );
+  assert.deepEqual(manager.activitySnapshot(), {});
+  await fetchRuntimePid(manager);
+  assert.deepEqual(manager.activitySnapshot(), { work: activity });
+  assert.deepEqual(states, ["starting", "up"]);
+  await manager.updateHomes([{ ...home, label: "New label" }]);
+  assert.deepEqual(manager.activitySnapshot(), { work: activity });
+  await manager.updateHomes([{ ...home, path: join(root, "replacement") }]);
+  assert.deepEqual(manager.activitySnapshot(), {});
+  await fetchRuntimePid(manager);
+  // The fixture simulates an unexpected exit upon the parent broadcast.
+  const exited = new Promise<void>((resolve) => {
+    const unsubscribe = manager.onActivityChanged(() => {
+      if (manager.activitySnapshot().work?.state === "failed") {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+  manager.broadcastActivityChange();
+  await exited;
+  assert.equal(manager.activitySnapshot().work.open, 0);
+  assert.equal(states.at(-1), "failed");
+  stop();
+});
+
 test("additional Codex home runtime reports unknown and unavailable homes", async () => {
   const manager = new CodexHomeRuntimeManager(
     [

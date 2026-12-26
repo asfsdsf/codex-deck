@@ -219,9 +219,9 @@ import type {
 } from "../../builtin-plugins/right-pane/types";
 import type TerminalViewComponent from "../../builtin-plugins/terminal/terminal-view";
 import type WorkflowViewComponent from "../../builtin-plugins/workflow/workflow-view";
-import { type HomeRunStatus } from "../components/codex-home-selector";
+import { activityForHome, type ActivityFilter } from "../home-activity";
 import { parseSessionKey } from "../../builtin-plugins/agents/types";
-import { useAgentRunStatus } from "../../builtin-plugins/agents/run-status";
+import { useHomeActivity } from "../hooks/use-home-activity";
 import { subscribeOriginsChanged } from "../transport";
 import type { ComposerCardHandle } from "../components/composer-card";
 import CenteredConfirmDialog from "../components/centered-confirm-dialog";
@@ -1646,10 +1646,9 @@ export default function CodexDeckApp() {
   );
   const refreshThreadWriterRef = useRef(selectedThreadWriter.refresh);
   refreshThreadWriterRef.current = selectedThreadWriter.refresh;
-  const agentRunStatus = useAgentRunStatus(
-    selectedAgentOrigin?.agentId ?? null,
-    connectionReady && isPageVisible,
-  );
+  const [activityFilter, setActivityFilter] = useState<{
+    show: ActivityFilter;
+  } | null>(null);
   // The agent session open in the agent workspace: the right pane's Files
   // and Git panes show its project folder.
   const [agentPaneSession, setAgentPaneSession] =
@@ -1687,6 +1686,21 @@ export default function CodexDeckApp() {
     resolvedRemoteServerUrl,
     selectedRemoteMachine,
   ]);
+  const { activity, refresh: refreshActivity } = useHomeActivity(
+    selectedCodexHomeId,
+    configScopeKey,
+    connectionReady && isPageVisible,
+    remoteConnected,
+  );
+  const homeSummary = activityForHome(activity, selectedCodexHomeId);
+  const listActivity = useMemo(
+    () => ({
+      summary: homeSummary,
+      request: activityFilter,
+      clear: () => setActivityFilter(null),
+    }),
+    [homeSummary, activityFilter],
+  );
   useEffect(() => {
     if (apiReady) {
       preloadCodexDeckConfig();
@@ -2124,6 +2138,7 @@ export default function CodexDeckApp() {
     codexHomeGenerationRef.current += 1;
     setActiveCodexHomeId(normalizedHomeId);
     setSelectedCodexHomeId(normalizedHomeId);
+    setActivityFilter(null);
     setSessions([]);
     setSelectedProject(null);
     setSelectedSession(null);
@@ -12533,55 +12548,25 @@ export default function CodexDeckApp() {
     </div>
   );
 
-  // Left of the picker: whether what the selected entry runs is up. An
-  // agent home's process is asked for; a chat provider has nothing to start,
-  // and a Codex home's Codex starts by itself when a session needs it.
-  const selectedOrigin = codexHomes.find(
-    (home) => home.id === selectedCodexHomeId,
-  );
-  let originRunStatus: HomeRunStatus | null = null;
-  if (selectedAgentOrigin) {
-    const name = selectedAgentOrigin.label;
-    if (!selectedAgentOrigin.available)
-      originRunStatus = {
-        state: "down",
-        title: `${name} cannot start: ${selectedAgentOrigin.unavailableReason || "it is unavailable"}`,
-      };
-    else if (agentRunStatus.state === "up")
-      originRunStatus = { state: "up", title: `${name} is running` };
-    else if (agentRunStatus.state === "starting")
-      originRunStatus = { state: "starting", title: `Starting ${name}…` };
-    // Up, yet not ready: some agents start a program of their own for each
-    // session, which takes a while and can fail.
-    else if (agentRunStatus.state === "opening")
-      originRunStatus = {
-        state: "starting",
-        title: `${name} is opening a session…`,
-      };
-    else if (agentRunStatus.state === "failing")
-      originRunStatus = {
-        state: "down",
-        title: `${name} is running, but the last session did not open: ${agentRunStatus.error ?? "unknown reason"}`,
-      };
-    else if (agentRunStatus.state === "down")
-      originRunStatus = {
-        state: "down",
-        title: agentRunStatus.error
-          ? `${name} is not running: ${agentRunStatus.error} Click to start it.`
-          : `${name} is not running. Click to start it.`,
-        onStart: agentRunStatus.start,
-      };
-  } else if (selectedOrigin) {
-    originRunStatus = selectedOrigin.available
-      ? { state: "up", title: `${selectedOrigin.label} is ready` }
-      : {
-          state: "down",
-          title: `${selectedOrigin.label} is unavailable: ${selectedOrigin.unavailableReason || "unknown reason"}`,
-        };
-  }
+  const showActivity = (show: ActivityFilter) => {
+    setLeftPluginKey(null);
+    if (!nonCodexOrigin && centerView !== "session") handleSelectCodex();
+    setSidebarCollapsed(false);
+    setActivityFilter({ show });
+  };
   const originSelector = (
     <CodexHomeSelector
-      status={originRunStatus}
+      key={configScopeKey}
+      activity={activity}
+      onRefreshActivity={refreshActivity}
+      onShowActivity={
+        nonCodexOrigin ||
+        leftEntries.some(
+          (entry) => entry.key === "sessions" && entry.source === "builtin",
+        )
+          ? showActivity
+          : undefined
+      }
       homes={codexHomes}
       selectedHomeId={selectedCodexHomeId}
       loading={codexHomesLoading}
@@ -12591,7 +12576,10 @@ export default function CodexDeckApp() {
       onAddAgent={
         agentsEnabled ? () => setConfigModalAction("add-agent") : undefined
       }
-      onOpen={refreshOrigins}
+      onOpen={() => {
+        refreshActivity();
+        void refreshOrigins();
+      }}
     />
   );
   const leftPaneChrome = {
@@ -12903,6 +12891,7 @@ export default function CodexDeckApp() {
       }
       onOpenRequestHandled={() => setChatOpenRequest(null)}
       leftPane={leftPaneChrome}
+      listActivity={listActivity}
       plugins={workspacePlugins}
       onOpenConversationChange={(conversationId) =>
         setChatPaneSession(
@@ -12926,6 +12915,7 @@ export default function CodexDeckApp() {
       key={configScopeKey + selectedAgentOrigin.id}
       origin={selectedAgentOrigin}
       leftPane={leftPaneChrome}
+      listActivity={listActivity}
       plugins={workspacePlugins}
       expandRightPane={expandRightPane}
       viewMode={conversationViewMode}
@@ -13089,6 +13079,9 @@ export default function CodexDeckApp() {
                   layoutVersion,
                 ])}
                 kind={centerView}
+                listActivity={
+                  centerView === "session" ? listActivity : undefined
+                }
                 sessions={
                   centerView === "terminal"
                     ? terminalListItems

@@ -26,6 +26,7 @@ import type {
 } from "@codex-deck/api";
 import LeftPane from "../left-pane/left-pane";
 import SessionList, { type SessionListItem } from "../sessions/session-list";
+import type { SessionListActivity } from "../../web/home-activity";
 import type { SessionStatusOrigin } from "../sessions/types";
 import {
   type SessionSearchStatus,
@@ -211,6 +212,7 @@ function latestAgentText(view: AgentSessionView | null): string {
  */
 export function AgentWorkspace({
   origin,
+  listActivity,
   leftPane,
   header,
   composerSize,
@@ -227,6 +229,7 @@ export function AgentWorkspace({
   onOpenRequestHandled,
 }: {
   origin: CodexHomeDescriptor;
+  listActivity?: SessionListActivity;
   leftPane: Pick<
     ComponentProps<typeof LeftPane>,
     | "collapsed"
@@ -814,6 +817,7 @@ export function AgentWorkspace({
             <SessionList
               key={origin.id}
               kind="session"
+              listActivity={listActivity}
               sessions={shownItems}
               selectedSession={open?.sessionId ?? null}
               onSelectSession={(sessionId) => {

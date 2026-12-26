@@ -21,8 +21,8 @@ Run external coding agents over the Agent Client Protocol (ACP) alongside Codex 
 ## UI & Server Surfaces
 - **Client UI**: `hasClient: false` (UI is rendered directly by `codex-deck.workspace-views` (`app.agent-workspace`) and Settings → **Codex homes** / **Current agent home**).
 - **Provided service**: `codex-deck.agents`
-  - Browser-exposed methods (via `POST /api/plugins/services/codex-deck.agents/<method>`): `state`, `saveSettings`, `connect`, `status`, `authenticate`, `listSessions`, `newSession`, `openSession`, `watch`, `history`, `watchSessions`, `prompt`, `steer`, `cancel`, `respondPermission`, `setMode`, `setModel`, `setConfigOption`, `setAutoApprove`, `closeSession`, `cancelQueued`, `editQueued`, `moveQueued`, `sendQueuedNow`.
-  - Server-only methods: `origins`, `homes`, `sessionCwd`, `sessionMessages`, `sessionMedia`, `knownSessions`, `sessionState`, `assistantHistory`, `promptAssistant`, `extend`.
+  - Browser-exposed methods (via `POST /api/plugins/services/codex-deck.agents/<method>`): `state`, `saveSettings`, `connect`, `status`, `authenticate`, `listSessions`, `newSession`, `openSession`, `watch`, `history`, `watchSessions`, `prompt`, `steer`, `cancel`, `respondPermission`, `setMode`, `setModel`, `setConfigOption`, `setAutoApprove`, `closeSession`, `stopIdleSessions`, `cancelQueued`, `editQueued`, `moveQueued`, `sendQueuedNow`.
+  - Server-only methods: `origins`, `homeActivity`, `homes`, `sessionCwd`, `sessionMessages`, `sessionMedia`, `knownSessions`, `sessionState`, `assistantHistory`, `promptAssistant`, `extend`.
 - **Plugin HTTP routes** (`/api/plugins/codex-deck.agents/routes/*`): None.
 
 ## AI Assistant Guidance

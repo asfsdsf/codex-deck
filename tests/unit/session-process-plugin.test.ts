@@ -51,6 +51,228 @@ const resumed = (id: string, status = "idle") => ({
   thread: { id, status: { type: status } },
 });
 
+test("home activity counts each session once, prioritizes approvals and never starts Codex", async () => {
+  const client = new __TEST_ONLY__.CodexAppServerClient();
+  const rpc = client as unknown as {
+    handleStdoutMessage(message: Record<string, unknown>): void;
+    handleProcessExit(reason: string): void;
+  };
+  try {
+    assert.deepEqual(client.homeActivity(), {
+      state: "down",
+      open: 0,
+      idle: 0,
+      running: [],
+      waiting: [],
+    });
+    for (const [threadId, type] of [
+      ["a", "active"],
+      ["b", "active"],
+      ["c", "idle"],
+      ["d", "systemError"],
+    ]) {
+      rpc.handleStdoutMessage({
+        method: "thread/status/changed",
+        params: { threadId, status: { type } },
+      });
+    }
+    for (const id of [1, 2])
+      rpc.handleStdoutMessage({
+        id,
+        method: "item/commandExecution/requestApproval",
+        params: {
+          threadId: "a",
+          turnId: "turn",
+          itemId: "item" + id,
+          command: "echo test",
+        },
+      });
+    assert.deepEqual(client.homeActivity(), {
+      state: "down",
+      open: 4,
+      idle: 1,
+      running: ["b"],
+      waiting: ["a"],
+    });
+    rpc.handleStdoutMessage({
+      method: "serverRequest/resolved",
+      params: { requestId: 1 },
+    });
+    assert.deepEqual(client.homeActivity().waiting, ["a"]);
+    rpc.handleStdoutMessage({
+      method: "serverRequest/resolved",
+      params: { requestId: 2 },
+    });
+    assert.deepEqual(client.homeActivity().running, ["a", "b"]);
+    rpc.handleProcessExit("lost connection");
+    assert.deepEqual(client.homeActivity(), {
+      state: "failed",
+      open: 0,
+      idle: 0,
+      running: [],
+      waiting: [],
+    });
+  } finally {
+    await client.close();
+  }
+});
+
+test("Stop idle sessions rechecks each thread, never interrupts, and reports partial failures", async () => {
+  const reads: string[] = [];
+  const released: string[] = [];
+  const { client, notify, detach } = standaloneClient((method, params) => {
+    const id = String(params.threadId);
+    if (method === "thread/read") {
+      reads.push(id);
+      if (id === "racing")
+        notify("turn/started", { threadId: id, turn: { id: "new" } });
+      return resumed(id, id === "stale" ? "active" : "idle");
+    }
+    if (method === "thread/unsubscribe") {
+      released.push(id);
+      if (id === "parent") return { status: "notSubscribed" };
+      notify("thread/closed", { threadId: id });
+      return { status: "unsubscribed" };
+    }
+    throw new Error("Unexpected method " + method);
+  });
+  try {
+    for (const threadId of [
+      "idle",
+      "stale",
+      "racing",
+      "parent",
+      "active",
+      "error",
+    ]) {
+      notify("thread/status/changed", {
+        threadId,
+        status: {
+          type:
+            threadId === "active"
+              ? "active"
+              : threadId === "error"
+                ? "systemError"
+                : "idle",
+        },
+      });
+    }
+    assert.deepEqual(await client.stopIdleSessions(), {
+      stopped: 1,
+      skipped: 2,
+      failed: 1,
+    });
+    assert.deepEqual(reads.sort(), ["idle", "parent", "racing", "stale"]);
+    assert.deepEqual(released.sort(), ["idle", "parent"]);
+    assert.deepEqual(client.homeActivity().running.sort(), [
+      "active",
+      "racing",
+    ]);
+    assert.equal(client.homeActivity().open, 5);
+  } finally {
+    detach();
+    await client.close();
+  }
+});
+
+test("idle actions protect a turn before its first lifecycle event", async () => {
+  let finish!: () => void;
+  const started = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const calls: string[] = [];
+  const { client, notify, detach } = standaloneClient((method) => {
+    calls.push(method);
+    if (method === "thread/compact/start") return started;
+    if (method === "thread/read") return resumed("one");
+    throw new Error("Unexpected method " + method);
+  });
+  try {
+    notify("thread/status/changed", {
+      threadId: "one",
+      status: { type: "idle" },
+    });
+    const compact = client.compactThread("one");
+    const queued = client.mutateThreadQueue("one", async () => {});
+    await queued;
+    assert.deepEqual(client.homeActivity().running, ["one"]);
+    assert.equal(client.homeActivity().idle, 0);
+    await assert.rejects(client.restartIfIdle(), CodexInputError);
+    assert.deepEqual(await client.stopIdleSessions(), {
+      stopped: 0,
+      skipped: 0,
+      failed: 0,
+    });
+    assert.deepEqual(calls, ["thread/compact/start"]);
+    finish();
+    await compact;
+    assert.equal(client.homeActivity().idle, 1);
+  } finally {
+    finish();
+    detach();
+    await client.close();
+  }
+});
+
+test("a running session on a later page also blocks manual restart", async () => {
+  const { client, detach } = standaloneClient((method, params) => {
+    if (method === "thread/loaded/list")
+      return params.cursor
+        ? { data: ["busy"] }
+        : { data: ["idle"], nextCursor: "more" };
+    if (method === "thread/read")
+      return resumed(
+        String(params.threadId),
+        params.threadId === "idle" ? "idle" : "active",
+      );
+    throw new Error("Unexpected method " + method);
+  });
+  client.restartAppServer = async () =>
+    assert.fail("Cannot restart a busy home");
+  try {
+    assert.deepEqual(await client.listLoadedThreadIds(), ["idle", "busy"]);
+    await assert.rejects(client.restartIfIdle(), CodexInputError);
+  } finally {
+    detach();
+    await client.close();
+  }
+});
+
+test("manual Codex restart refuses busy, unknown and newly active sessions", async () => {
+  let mode = "active";
+  const { client, notify, detach } = standaloneClient((method) => {
+    if (method === "thread/loaded/list") return { data: ["t1"] };
+    if (method === "thread/read") {
+      if (mode === "race")
+        notify("turn/started", { threadId: "t1", turn: { id: "new" } });
+      if (mode === "failure") throw new Error("Unavailable");
+      return resumed("t1", mode === "race" ? "idle" : mode);
+    }
+    throw new Error("Unexpected method " + method);
+  });
+  let restarts = 0;
+  client.restartAppServer = async () => {
+    restarts++;
+    return true;
+  };
+  try {
+    for (mode of ["active", "unknown", "failure", "race"])
+      await assert.rejects(client.restartIfIdle(), CodexInputError);
+    mode = "idle";
+    await assert.rejects(client.restartIfIdle(), CodexInputError);
+    assert.equal(restarts, 0);
+    notify("thread/status/changed", {
+      threadId: "t1",
+      status: { type: "idle" },
+    });
+    await client.restartIfIdle();
+    assert.equal(restarts, 1);
+  } finally {
+    detach();
+    await client.close();
+  }
+});
+
 test("the app-server client tracks the sessions it holds", async () => {
   const calls: string[] = [];
   const { client, notify, detach } = standaloneClient((method, params) => {

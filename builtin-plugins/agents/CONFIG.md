@@ -41,6 +41,7 @@
   - `newSession` (`{"agentId":"<id>","cwd":"<path>"}`) / `openSession` (`{"agentId":"<id>","sessionId":"<id>","cwd":"<path>"}`) / `closeSession` (`{"key":"agent:<id>:<sessionId>"}`)
   - `watch` (`{"key":"...","epoch"?:"...","revision"?:number,"version"?:number,"waitMs"?:number}`) / `history` (`{"key":"...","before"?:number}`) / `watchSessions` (`{"agentId":"<id>","revision"?:number,"waitMs"?:number}`)
 - **Session controls & turns** *(mutating — confirm with user before sending prompts, changing permissions, or closing sessions)*:
+  - `stopIdleSessions` (`{"agentId":"<id>"}`) closes idle sessions in one agent home. Sessions with work in progress, queued prompts or pending permissions stay open.
   - `prompt` / `steer` (`{"key":"...","text":"...","images"?:[{"data":"...","mimeType":"..."}]}`)
   - `cancel` (`{"key":"..."}`) / `respondPermission` (`{"key":"...","requestId":"...","optionId":"..."}`)
   - `setMode` (`{"key":"...","modeId":"..."}`) / `setModel` (`{"key":"...","modelId":"..."}`) / `setConfigOption` (`{"key":"...","configId":"...","value":string|boolean}`) / `setAutoApprove` (`{"key":"...","on":boolean}`)

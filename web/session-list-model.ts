@@ -69,7 +69,7 @@ export const SESSION_LIST_KINDS: Record<SessionListKind, SessionListKindSpec> =
       pinsStorageKey: "codex-deck:conversation-pins:v1",
       defaultGroupBy: "none",
       sortBy: ["activity"],
-      show: ["all"],
+      show: ["all", "running"],
       sideChats: false,
     },
     // A terminal only knows when it started.

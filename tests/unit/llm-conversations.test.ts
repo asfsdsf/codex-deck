@@ -221,6 +221,22 @@ test("direct chat sends completed rounds, persists isolated history and handles 
     );
     assert.equal((await send("Racing writer", 0)).status, 409);
     assert.equal((await send("Too early", 1)).status, 409);
+    const activity = async () =>
+      (await (await server.app.request("/api/codex-homes/activity")).json())
+        .activity;
+    const expectIdle = async () => {
+      // The atomic rename is visible to another reader just before writeJson
+      // returns and the server retires the in-flight request.
+      for (let i = 0; i < 100 && (await activity())[descriptor.id]; i++)
+        await delay(10);
+      assert.equal((await activity())[descriptor.id], undefined);
+    };
+    assert.deepEqual((await activity())[descriptor.id], {
+      open: 1,
+      idle: 0,
+      running: [id],
+      waiting: [],
+    });
     finishFirst();
     const store = new LlmConversations(rootDir);
     async function settled(index: number) {
@@ -232,6 +248,7 @@ test("direct chat sends completed rounds, persists isolated history and handles 
       throw Error("Turn did not settle");
     }
     assert.equal((await settled(0)).assistant, "Reply 1");
+    await expectIdle();
     const followupKey = randomUUID();
     assert.equal(
       (await send("Follow up", 1, followupKey, "custom/fast")).status,
@@ -257,6 +274,7 @@ test("direct chat sends completed rounds, persists isolated history and handles 
     });
     assert.equal((await send("Failure", 2)).status, 202);
     assert.match((await settled(2)).error!, /401/);
+    await expectIdle();
     assert.equal((await send("Retry", 3)).status, 202);
     assert.equal((await settled(3)).assistant, "Reply 4");
     assert.equal(requests[3].body.model, "test-model");

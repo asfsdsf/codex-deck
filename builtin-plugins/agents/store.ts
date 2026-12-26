@@ -13,7 +13,6 @@ import {
   type AgentConnectionInfo,
   type AgentDescriptor,
   type AgentHistoryResult,
-  type AgentRunStatus,
   type AgentSessionChangedEvent,
   type AgentSessionsChangedEvent,
   type AgentSessionList,
@@ -81,14 +80,6 @@ export function saveAgentsSettings(
   settings: AgentsSettings,
 ): Promise<AgentsState> {
   return callAgents<AgentsState>("saveSettings", { settings });
-}
-
-/** Whether an agent home's process is up; asking never starts it. */
-export function loadAgentRunStatus(
-  agentId: string,
-  signal?: AbortSignal,
-): Promise<AgentRunStatus> {
-  return callAgents<AgentRunStatus>("status", { agentId }, signal);
 }
 
 const agentStartedListeners = new Set<(agentId: string) => void>();
