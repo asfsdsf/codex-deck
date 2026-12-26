@@ -60,7 +60,7 @@ function abortReason(signal: AbortSignal): unknown {
 }
 
 /** Settle with `promise`, or reject as soon as `signal` aborts. */
-function untilAborted<T>(
+export function untilAborted<T>(
   promise: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
@@ -82,16 +82,16 @@ function untilAborted<T>(
   });
 }
 
-function pause(ms: number, signal?: AbortSignal): Promise<void> {
-  return untilAborted(
-    new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, ms);
-      signal?.addEventListener("abort", () => clearTimeout(timer), {
-        once: true,
-      });
-    }),
-    signal,
-  );
+async function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const delay = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  try {
+    await untilAborted(delay, signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function callPluginService<T = unknown>(

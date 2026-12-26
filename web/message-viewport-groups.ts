@@ -920,14 +920,20 @@ function hasAssistantPrimaryText(
   content: string | ContentBlock[] | undefined,
 ): boolean {
   if (typeof content === "string") {
-    return normalizeInlineText(sanitizeText(content)).length > 0;
+    return sanitizeText(content).length > 0;
   }
 
   if (!Array.isArray(content)) {
     return false;
   }
 
-  return extractNonEmptyTextBlocks(content).length > 0;
+  // Grouping only needs the first visible block. Leave whitespace folding
+  // and preview strings to the rows that actually show a preview.
+  return content.some((block) => {
+    if (block.type !== "text" || typeof block.text !== "string") return false;
+    const text = sanitizeText(block.text);
+    return (parseGoalInternalContext(text)?.body ?? text).length > 0;
+  });
 }
 
 export function getViewportMessageGroup(

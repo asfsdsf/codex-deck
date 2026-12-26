@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
+import { CodeLineGroups } from "./code-line-groups";
 import hljs from "highlight.js/lib/core";
 import bashLanguage from "highlight.js/lib/languages/bash";
 import cppLanguage from "highlight.js/lib/languages/cpp";
@@ -327,7 +328,9 @@ function handlePatchFilePathClick(
   return false;
 }
 
-export function PatchTextRenderer(props: PatchTextRendererProps) {
+export const PatchTextRenderer = memo(function PatchTextRenderer(
+  props: PatchTextRendererProps,
+) {
   const {
     raw,
     filePathHint = null,
@@ -503,7 +506,7 @@ export function PatchTextRenderer(props: PatchTextRendererProps) {
       })()}
     </pre>
   );
-}
+});
 
 export interface SourceCodeRendererProps {
   content: string;
@@ -513,7 +516,9 @@ export interface SourceCodeRendererProps {
   maxHeightClassName?: string;
 }
 
-export function SourceCodeRenderer(props: SourceCodeRendererProps) {
+export const SourceCodeRenderer = memo(function SourceCodeRenderer(
+  props: SourceCodeRendererProps,
+) {
   const {
     content,
     filePathHint = null,
@@ -530,9 +535,11 @@ export function SourceCodeRenderer(props: SourceCodeRendererProps) {
       ? "whitespace-pre-wrap break-words"
       : "whitespace-pre";
   const focusedLineRef = useRef<HTMLDivElement | null>(null);
+
+  const numbered = typeof firstLineNumber === "number" && firstLineNumber > 0;
   const lines = useMemo(
-    () => content.replace(/\r\n/g, "\n").split("\n"),
-    [content],
+    () => (numbered ? content.split(/\r?\n/) : []),
+    [content, numbered],
   );
 
   useEffect(() => {
@@ -545,32 +552,47 @@ export function SourceCodeRenderer(props: SourceCodeRendererProps) {
     });
   }, [focusLineNumber, content, firstLineNumber]);
 
-  if (typeof firstLineNumber === "number" && firstLineNumber > 0) {
+  if (numbered) {
     return (
       <pre
         className={`m-0 ${maxHeightClassName} overflow-auto rounded-none border-0 bg-transparent p-0 text-xs leading-relaxed ${preWhitespaceClassName}`}
       >
-        {lines.map((line, index) => {
-          const lineNumber = firstLineNumber + index;
-          const isFocused = focusLineNumber === lineNumber;
-          return (
-            <div
-              key={`${lineNumber}:${line}`}
-              ref={isFocused ? focusedLineRef : null}
-              className={`px-3 py-0.5 font-mono ${isFocused ? "bg-amber-500/14 ring-1 ring-amber-400/35 ring-inset" : ""}`}
-            >
-              <span className="inline-block w-[6ch] select-none pr-2 text-right tabular-nums text-zinc-500">
-                {lineNumber}
-              </span>
-              <span
-                className={syntaxClassName}
-                dangerouslySetInnerHTML={{
-                  __html: highlightPatchCode(line, activeLanguage),
-                }}
-              />
-            </div>
-          );
-        })}
+        <CodeLineGroups
+          key={filePathHint}
+          lines={lines}
+          language={activeLanguage}
+          focusIndex={
+            focusLineNumber === null
+              ? undefined
+              : focusLineNumber - firstLineNumber
+          }
+        >
+          {(line, index, highlight) => {
+            const lineNumber = firstLineNumber + index;
+            const isFocused = focusLineNumber === lineNumber;
+            return (
+              <div
+                key={lineNumber}
+                ref={isFocused ? focusedLineRef : null}
+                className={`px-3 py-0.5 font-mono ${isFocused ? "bg-amber-500/14 ring-1 ring-amber-400/35 ring-inset" : ""}`}
+              >
+                <span className="inline-block w-[6ch] select-none pr-2 text-right tabular-nums text-zinc-500">
+                  {lineNumber}
+                </span>
+                {highlight ? (
+                  <span
+                    className={syntaxClassName}
+                    dangerouslySetInnerHTML={{
+                      __html: highlightPatchCode(line, activeLanguage),
+                    }}
+                  />
+                ) : (
+                  <span className="patch-syntax">{line || "\u00a0"}</span>
+                )}
+              </div>
+            );
+          }}
+        </CodeLineGroups>
       </pre>
     );
   }
@@ -587,4 +609,4 @@ export function SourceCodeRenderer(props: SourceCodeRendererProps) {
       />
     </pre>
   );
-}
+});

@@ -207,22 +207,25 @@ function isolationOf(value: unknown): UiIsolation {
   throw new TypeError('isolation must be "none" or "shadow".');
 }
 
-/** One signal that aborts when any input aborts. */
-function anySignal(signals: Array<AbortSignal | undefined>): AbortSignal {
-  const inputs = signals.filter((signal): signal is AbortSignal => !!signal);
-  if (inputs.length === 1) return inputs[0];
-  const controller = new AbortController();
-  for (const signal of inputs) {
-    if (signal.aborted) {
-      controller.abort(signal.reason);
-      break;
-    }
-    signal.addEventListener("abort", () => controller.abort(signal.reason), {
-      once: true,
-      signal: controller.signal,
-    });
+/** Cancel on unload or caller abort, without retaining completed calls until unload. */
+async function withCallSignal<T>(
+  plugin: AbortSignal,
+  caller: AbortSignal | undefined,
+  call: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (!caller || caller === plugin || plugin.aborted) return call(plugin);
+  if (caller.aborted) return call(caller);
+  const combined = new AbortController();
+  const onUnload = () => combined.abort(plugin.reason);
+  const onCancel = () => combined.abort(caller.reason);
+  plugin.addEventListener("abort", onUnload);
+  caller.addEventListener("abort", onCancel);
+  try {
+    return await call(combined.signal);
+  } finally {
+    plugin.removeEventListener("abort", onUnload);
+    caller.removeEventListener("abort", onCancel);
   }
-  return controller.signal;
 }
 
 export function createClientContext(
@@ -312,13 +315,15 @@ export function createClientContext(
       params?: unknown,
       callOptions: ServiceCallOptions = {},
     ): Promise<unknown> {
-      return host.callService({
+      const input = {
         service: requireText(service, "service"),
         method: requireText(method, "method"),
         params,
         pluginId,
-        signal: anySignal([controller.signal, callOptions.signal]),
-      });
+      };
+      return withCallSignal(controller.signal, callOptions.signal, (signal) =>
+        host.callService({ ...input, signal }),
+      );
     },
   } as ClientContext["services"];
 
@@ -933,16 +938,18 @@ export function createClientContext(
       import: (path) => host.loader.importAsset(pluginId, rev, path),
       async style(path, styleOptions = {}) {
         const css = await host.loader.assetText(pluginId, rev, path);
-        if (typeof document === "undefined")
-          throw new Error("Styles need a document.");
-        const root = styleOptions.root ?? document;
-        const style = document.createElement("style");
-        style.dataset.deckPlugin = pluginId;
-        style.dataset.deckAsset = path;
-        style.textContent = css;
-        if ("head" in root && root.head) root.head.append(style);
-        else (root as ShadowRoot | HTMLElement).append(style);
-        return register(() => () => style.remove());
+        return register(() => {
+          if (typeof document === "undefined")
+            throw new Error("Styles need a document.");
+          const root = styleOptions.root ?? document;
+          const style = document.createElement("style");
+          style.dataset.deckPlugin = pluginId;
+          style.dataset.deckAsset = path;
+          style.textContent = css;
+          if ("head" in root && root.head) root.head.append(style);
+          else (root as ShadowRoot | HTMLElement).append(style);
+          return () => style.remove();
+        });
       },
     },
   };

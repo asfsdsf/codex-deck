@@ -1143,56 +1143,87 @@ const MessageComposer = memo(function MessageComposer(
     showSlashPalette,
   ]);
 
-  const insertSelectedFileMention = useCallback(
-    (path: string) => {
-      if (!activeFileMention) {
+  // These handlers are called only by this render's event handlers. Memoizing
+  // them separately can link every previous draft and session through their
+  // shared closure when typing alternates with incoming messages.
+  const insertSelectedFileMention = (path: string) => {
+    if (!activeFileMention) {
+      return;
+    }
+
+    const needsQuotes = path.split("").some((char) => /\s/u.test(char));
+    const inserted = needsQuotes && !path.includes('"') ? `"${path}"` : path;
+    const nextDraft = `${draft.slice(0, activeFileMention.start)}${inserted} ${draft.slice(activeFileMention.end)}`;
+    const nextCursor = activeFileMention.start + inserted.length + 1;
+    setDraft(nextDraft);
+    if (historyNavigation.index !== null) {
+      setHistoryNavigation({
+        index: null,
+        draftBeforeNavigation: "",
+      });
+    }
+    setCursorPosition(nextCursor);
+    setDismissedFileMentionQuery(null);
+    setSelectedFileMentionIndex(0);
+
+    window.requestAnimationFrame(() => {
+      const textarea = composerTextareaRef.current;
+      if (!textarea) {
         return;
       }
+      textarea.focus();
+      textarea.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
 
-      const needsQuotes = path.split("").some((char) => /\s/u.test(char));
-      const inserted = needsQuotes && !path.includes('"') ? `"${path}"` : path;
-      const nextDraft = `${draft.slice(0, activeFileMention.start)}${inserted} ${draft.slice(activeFileMention.end)}`;
-      const nextCursor = activeFileMention.start + inserted.length + 1;
-      setDraft(nextDraft);
-      if (historyNavigation.index !== null) {
-        setHistoryNavigation({
-          index: null,
-          draftBeforeNavigation: "",
-        });
+  const insertSelectedSkillSelector = (skillName: string) => {
+    if (!activeSkillSelector) {
+      return;
+    }
+
+    const inserted = `$${skillName}`;
+    const nextDraft = `${draft.slice(0, activeSkillSelector.start)}${inserted} ${draft.slice(activeSkillSelector.end)}`;
+    const nextCursor = activeSkillSelector.start + inserted.length + 1;
+    setDraft(nextDraft);
+    if (historyNavigation.index !== null) {
+      setHistoryNavigation({
+        index: null,
+        draftBeforeNavigation: "",
+      });
+    }
+    setCursorPosition(nextCursor);
+    setDismissedSkillSelectorQuery(null);
+    setSelectedSkillSelectorIndex(0);
+
+    window.requestAnimationFrame(() => {
+      const textarea = composerTextareaRef.current;
+      if (!textarea) {
+        return;
       }
-      setCursorPosition(nextCursor);
+      textarea.focus();
+      textarea.setSelectionRange(nextCursor, nextCursor);
+    });
+  };
+
+  const slashCommandBusyRef = useRef(false);
+  const executeSlashCommand = async (
+    command: SlashCommandDefinition,
+    args: string,
+    options?: { fromPalette?: boolean },
+  ): Promise<void> => {
+    if (command.name === "/mention") {
+      const mentionQuery = args.trim();
+      const nextDraft = mentionQuery ? `@${mentionQuery}` : "@";
+      setDraft(nextDraft);
+      setCursorPosition(nextDraft.length);
+      setHistoryNavigation({
+        index: null,
+        draftBeforeNavigation: "",
+      });
+      setSlashPaletteDismissed(true);
+      setSelectedSlashCommandIndex(0);
       setDismissedFileMentionQuery(null);
       setSelectedFileMentionIndex(0);
-
-      window.requestAnimationFrame(() => {
-        const textarea = composerTextareaRef.current;
-        if (!textarea) {
-          return;
-        }
-        textarea.focus();
-        textarea.setSelectionRange(nextCursor, nextCursor);
-      });
-    },
-    [activeFileMention, draft, historyNavigation.index, setDraft],
-  );
-
-  const insertSelectedSkillSelector = useCallback(
-    (skillName: string) => {
-      if (!activeSkillSelector) {
-        return;
-      }
-
-      const inserted = `$${skillName}`;
-      const nextDraft = `${draft.slice(0, activeSkillSelector.start)}${inserted} ${draft.slice(activeSkillSelector.end)}`;
-      const nextCursor = activeSkillSelector.start + inserted.length + 1;
-      setDraft(nextDraft);
-      if (historyNavigation.index !== null) {
-        setHistoryNavigation({
-          index: null,
-          draftBeforeNavigation: "",
-        });
-      }
-      setCursorPosition(nextCursor);
       setDismissedSkillSelectorQuery(null);
       setSelectedSkillSelectorIndex(0);
 
@@ -1202,208 +1233,130 @@ const MessageComposer = memo(function MessageComposer(
           return;
         }
         textarea.focus();
-        textarea.setSelectionRange(nextCursor, nextCursor);
+        textarea.setSelectionRange(nextDraft.length, nextDraft.length);
       });
-    },
-    [activeSkillSelector, draft, historyNavigation.index, setDraft],
-  );
+      return;
+    }
 
-  const slashCommandBusyRef = useRef(false);
-  const executeSlashCommand = useCallback(
-    async (
-      command: SlashCommandDefinition,
-      args: string,
-      options?: { fromPalette?: boolean },
-    ): Promise<void> => {
-      if (command.name === "/mention") {
-        const mentionQuery = args.trim();
-        const nextDraft = mentionQuery ? `@${mentionQuery}` : "@";
-        setDraft(nextDraft);
-        setCursorPosition(nextDraft.length);
-        setHistoryNavigation({
-          index: null,
-          draftBeforeNavigation: "",
-        });
-        setSlashPaletteDismissed(true);
-        setSelectedSlashCommandIndex(0);
-        setDismissedFileMentionQuery(null);
-        setSelectedFileMentionIndex(0);
-        setDismissedSkillSelectorQuery(null);
-        setSelectedSkillSelectorIndex(0);
-
-        window.requestAnimationFrame(() => {
-          const textarea = composerTextareaRef.current;
-          if (!textarea) {
-            return;
-          }
-          textarea.focus();
-          textarea.setSelectionRange(nextDraft.length, nextDraft.length);
-        });
-        return;
-      }
-
-      if (options?.fromPalette && command.supportsInlineArgs) {
-        const nextDraft = `${command.name} `;
-        setDraft(nextDraft);
-        setCursorPosition(nextDraft.length);
-        setHistoryNavigation({
-          index: null,
-          draftBeforeNavigation: "",
-        });
-        setSlashPaletteDismissed(true);
-        setSelectedSlashCommandIndex(0);
-        return;
-      }
-
-      if (slashCommandBusyRef.current) return;
-      const submittedDraft = activeDraft.current;
-      slashCommandBusyRef.current = true;
-      try {
-        const handled = await onRunSlashCommand?.(command.name, args);
-        if (handled) clearAfterSendSuccess(submittedDraft);
-      } finally {
-        slashCommandBusyRef.current = false;
-      }
-    },
-    [clearAfterSendSuccess, onRunSlashCommand, setDraft],
-  );
-
-  const handleSendMessage = useCallback(
-    async (
-      trigger: ComposerSendTrigger = "other",
-      submit: (
-        payload: MessageComposerSubmitPayload,
-      ) => Promise<boolean> = onSendMessage,
-    ) => {
-      const invocation = parseSlashCommandInvocation(draft, slashCommands);
-      if (invocation) {
-        await executeSlashCommand(invocation.command, invocation.args);
-        return;
-      }
-      if (!hasMessageContent) {
-        return;
-      }
-
-      const submittedDraft = activeDraft.current;
-      let imageDataUrls: string[] = [];
-      try {
-        imageDataUrls = await Promise.all(
-          normalizedImageFiles.map((file) => fileToDataUrl(file)),
-        );
-      } catch {
-        return;
-      }
-
-      if (sidePanelPage) sidePanel.announceSending(sidePanelPage.tabId);
-      // Audio rides in `images` as data:audio URLs; the send path maps them
-      // to `{ type: "audio" }` inputs.
-      const sent = await submit({
-        text: withPageContext(draft, sidePanelPage),
-        images: [
-          ...imageDataUrls,
-          ...(audioInput && !audioInput.unavailableReason
-            ? audio.attachments.map((attachment) => attachment.dataUrl)
-            : []),
-        ],
+    if (options?.fromPalette && command.supportsInlineArgs) {
+      const nextDraft = `${command.name} `;
+      setDraft(nextDraft);
+      setCursorPosition(nextDraft.length);
+      setHistoryNavigation({
+        index: null,
+        draftBeforeNavigation: "",
       });
-      if (!sent) {
-        return;
-      }
+      setSlashPaletteDismissed(true);
+      setSelectedSlashCommandIndex(0);
+      return;
+    }
 
-      clearAfterSendSuccess(submittedDraft);
-      if (trigger === "textarea-enter" || trigger === "send-button") {
-        focusComposerInput();
-      }
-    },
-    [
-      clearAfterSendSuccess,
-      draft,
-      focusComposerInput,
-      hasMessageContent,
-      normalizedImageFiles,
-      onSendMessage,
-      slashCommands,
-      executeSlashCommand,
-      audioInput,
-      audio.attachments,
-      sidePanelPage,
-      sidePanel.announceSending,
-    ],
-  );
-  const handleIdlePrimaryAction = useCallback(
-    async (trigger: ComposerSendTrigger = "other") => {
-      if (!onIdlePrimaryAction) {
-        return;
-      }
+    if (slashCommandBusyRef.current) return;
+    const submittedDraft = activeDraft.current;
+    slashCommandBusyRef.current = true;
+    try {
+      const handled = await onRunSlashCommand?.(command.name, args);
+      if (handled) clearAfterSendSuccess(submittedDraft);
+    } finally {
+      slashCommandBusyRef.current = false;
+    }
+  };
 
-      const submittedDraft = activeDraft.current;
-      let imageDataUrls: string[] = [];
-      try {
-        imageDataUrls = await Promise.all(
-          normalizedImageFiles.map((file) => fileToDataUrl(file)),
-        );
-      } catch {
-        return;
-      }
+  const handleSendMessage = async (
+    trigger: ComposerSendTrigger = "other",
+    submit: (
+      payload: MessageComposerSubmitPayload,
+    ) => Promise<boolean> = onSendMessage,
+  ) => {
+    const invocation = parseSlashCommandInvocation(draft, slashCommands);
+    if (invocation) {
+      await executeSlashCommand(invocation.command, invocation.args);
+      return;
+    }
+    if (!hasMessageContent) {
+      return;
+    }
 
-      const handled = await onIdlePrimaryAction({
-        text: draft,
-        images: imageDataUrls,
-      });
-      if (!handled) {
-        return;
-      }
+    const submittedDraft = activeDraft.current;
+    let imageDataUrls: string[] = [];
+    try {
+      imageDataUrls = await Promise.all(
+        normalizedImageFiles.map((file) => fileToDataUrl(file)),
+      );
+    } catch {
+      return;
+    }
 
-      clearAfterSendSuccess(submittedDraft);
-      if (trigger === "textarea-enter" || trigger === "send-button") {
-        focusComposerInput();
-      }
-    },
-    [
-      clearAfterSendSuccess,
-      draft,
-      focusComposerInput,
-      normalizedImageFiles,
-      onIdlePrimaryAction,
-    ],
-  );
-  const navigateInputHistory = useCallback(
-    (direction: "up" | "down") => {
-      if (history.length === 0) {
-        return;
-      }
+    if (sidePanelPage) sidePanel.announceSending(sidePanelPage.tabId);
+    // Audio rides in `images` as data:audio URLs; the send path maps them
+    // to `{ type: "audio" }` inputs.
+    const sent = await submit({
+      text: withPageContext(draft, sidePanelPage),
+      images: [
+        ...imageDataUrls,
+        ...(audioInput && !audioInput.unavailableReason
+          ? audio.attachments.map((attachment) => attachment.dataUrl)
+          : []),
+      ],
+    });
+    if (!sent) {
+      return;
+    }
 
-      if (direction === "up") {
-        if (historyNavigation.index === null) {
-          const nextDraft = history[history.length - 1];
-          setHistoryNavigation({
-            index: history.length - 1,
-            draftBeforeNavigation: draft,
-          });
-          displayDraft(nextDraft);
-          setCursorPosition(nextDraft.length);
-          return;
-        }
+    clearAfterSendSuccess(submittedDraft);
+    if (trigger === "textarea-enter" || trigger === "send-button") {
+      focusComposerInput();
+    }
+  };
+  const handleIdlePrimaryAction = async (
+    trigger: ComposerSendTrigger = "other",
+  ) => {
+    if (!onIdlePrimaryAction) {
+      return;
+    }
 
-        if (historyNavigation.index > 0) {
-          const nextIndex = historyNavigation.index - 1;
-          const nextDraft = history[nextIndex];
-          setHistoryNavigation((current) => ({
-            ...current,
-            index: nextIndex,
-          }));
-          displayDraft(nextDraft);
-          setCursorPosition(nextDraft.length);
-        }
-        return;
-      }
+    const submittedDraft = activeDraft.current;
+    let imageDataUrls: string[] = [];
+    try {
+      imageDataUrls = await Promise.all(
+        normalizedImageFiles.map((file) => fileToDataUrl(file)),
+      );
+    } catch {
+      return;
+    }
 
+    const handled = await onIdlePrimaryAction({
+      text: draft,
+      images: imageDataUrls,
+    });
+    if (!handled) {
+      return;
+    }
+
+    clearAfterSendSuccess(submittedDraft);
+    if (trigger === "textarea-enter" || trigger === "send-button") {
+      focusComposerInput();
+    }
+  };
+  const navigateInputHistory = (direction: "up" | "down") => {
+    if (history.length === 0) {
+      return;
+    }
+
+    if (direction === "up") {
       if (historyNavigation.index === null) {
+        const nextDraft = history[history.length - 1];
+        setHistoryNavigation({
+          index: history.length - 1,
+          draftBeforeNavigation: draft,
+        });
+        displayDraft(nextDraft);
+        setCursorPosition(nextDraft.length);
         return;
       }
 
-      if (historyNavigation.index < history.length - 1) {
-        const nextIndex = historyNavigation.index + 1;
+      if (historyNavigation.index > 0) {
+        const nextIndex = historyNavigation.index - 1;
         const nextDraft = history[nextIndex];
         setHistoryNavigation((current) => ({
           ...current,
@@ -1411,19 +1364,34 @@ const MessageComposer = memo(function MessageComposer(
         }));
         displayDraft(nextDraft);
         setCursorPosition(nextDraft.length);
-        return;
       }
+      return;
+    }
 
-      const restoredDraft = historyNavigation.draftBeforeNavigation;
-      setHistoryNavigation({
-        index: null,
-        draftBeforeNavigation: "",
-      });
-      displayDraft(restoredDraft);
-      setCursorPosition(restoredDraft.length);
-    },
-    [draft, history, historyNavigation],
-  );
+    if (historyNavigation.index === null) {
+      return;
+    }
+
+    if (historyNavigation.index < history.length - 1) {
+      const nextIndex = historyNavigation.index + 1;
+      const nextDraft = history[nextIndex];
+      setHistoryNavigation((current) => ({
+        ...current,
+        index: nextIndex,
+      }));
+      displayDraft(nextDraft);
+      setCursorPosition(nextDraft.length);
+      return;
+    }
+
+    const restoredDraft = historyNavigation.draftBeforeNavigation;
+    setHistoryNavigation({
+      index: null,
+      draftBeforeNavigation: "",
+    });
+    displayDraft(restoredDraft);
+    setCursorPosition(restoredDraft.length);
+  };
 
   const setPluginDraft = useCallback(
     (next: string) => {
@@ -1433,7 +1401,7 @@ const MessageComposer = memo(function MessageComposer(
       setDraft(next);
       setCursorPosition(next.length);
     },
-    [draftTranslation.status, resetDraftTranslation],
+    [draftTranslation.status, resetDraftTranslation, setDraft],
   );
 
   const insertPluginText = useCallback(
@@ -1456,7 +1424,13 @@ const MessageComposer = memo(function MessageComposer(
         }
       });
     },
-    [cursorPosition, draft, draftTranslation.status, resetDraftTranslation],
+    [
+      cursorPosition,
+      draft,
+      draftTranslation.status,
+      resetDraftTranslation,
+      setDraft,
+    ],
   );
 
   const composerSlotProps = useMemo(

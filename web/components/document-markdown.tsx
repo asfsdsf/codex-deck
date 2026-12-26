@@ -1,7 +1,9 @@
 import {
   Children,
   isValidElement,
+  memo,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -116,7 +118,7 @@ const documentSchema: NonNullable<Parameters<typeof rehypeSanitize>[0]> = {
 };
 
 /** Document typography follows ui-sidebar-documentpreview and ui-primitives, not chat bubbles. */
-export default function DocumentMarkdown({
+function DocumentMarkdown({
   content,
   onOpenPath,
   resolveImage,
@@ -169,6 +171,52 @@ export default function DocumentMarkdown({
       cancelled = true;
     };
   }, [body, resolveImage]);
+  // Collecting headings and toggling the table of contents should leave
+  // the document, including image and code elements, intact.
+  const documentBody = useMemo(
+    () => (
+      <Markdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[
+          rehypeRaw,
+          [rehypeSanitize, documentSchema],
+          rehypeKatex,
+        ]}
+        components={{
+          ...components,
+          a: ({ href, children }) => (
+            <a
+              href={href}
+              target={href?.startsWith("#") ? undefined : "_blank"}
+              rel="noreferrer"
+              onClick={(event) => {
+                if (href?.startsWith("#")) {
+                  const target = Array.from(
+                    ref.current?.querySelectorAll("h1,h2,h3,h4,h5,h6") ?? [],
+                  ).find(
+                    (el) =>
+                      el.textContent
+                        ?.toLowerCase()
+                        .replace(/[^\p{L}\p{N}\s-]/gu, "")
+                        .replace(/\s+/g, "-") === decodeFragment(href.slice(1)),
+                  );
+                  if (target) {
+                    event.preventDefault();
+                    target.scrollIntoView({ block: "start" });
+                  }
+                } else if (href && onOpenPath?.(href)) event.preventDefault();
+              }}
+            >
+              {children}
+            </a>
+          ),
+        }}
+      >
+        {body}
+      </Markdown>
+    ),
+    [body, onOpenPath],
+  );
   const [headings, setHeadings] = useState<string[]>([]);
   useEffect(() => {
     setHeadings(
@@ -214,45 +262,9 @@ export default function DocumentMarkdown({
       {frontmatter ? (
         <pre className="right-pane-document__frontmatter">{frontmatter[1]}</pre>
       ) : null}
-      <Markdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[
-          rehypeRaw,
-          [rehypeSanitize, documentSchema],
-          rehypeKatex,
-        ]}
-        components={{
-          ...components,
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              target={href?.startsWith("#") ? undefined : "_blank"}
-              rel="noreferrer"
-              onClick={(event) => {
-                if (href?.startsWith("#")) {
-                  const target = Array.from(
-                    ref.current?.querySelectorAll("h1,h2,h3,h4,h5,h6") ?? [],
-                  ).find(
-                    (el) =>
-                      el.textContent
-                        ?.toLowerCase()
-                        .replace(/[^\p{L}\p{N}\s-]/gu, "")
-                        .replace(/\s+/g, "-") === decodeFragment(href.slice(1)),
-                  );
-                  if (target) {
-                    event.preventDefault();
-                    target.scrollIntoView({ block: "start" });
-                  }
-                } else if (href && onOpenPath?.(href)) event.preventDefault();
-              }}
-            >
-              {children}
-            </a>
-          ),
-        }}
-      >
-        {body}
-      </Markdown>
+      {documentBody}
     </div>
   );
 }
+
+export default memo(DocumentMarkdown);

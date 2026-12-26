@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
@@ -106,6 +107,35 @@ const alwaysVisible: VisibilitySource = {
   subscribe: () => () => {},
 };
 
+test("plugin lists reuse unchanged clients and preserve earlier home settings", async (t) => {
+  const registry = new PluginClientRegistry({ homeId: "main", api: fakeApi() });
+  t.after(() => registry.dispose());
+  const first = snapshot("example.notes");
+  const second = snapshot("example.files");
+  const modules = builtinsOf({
+    "example.notes": { apply() {} },
+    "example.files": { apply() {} },
+  });
+  await registry.reconcile({ plugins: [first] }, modules);
+  const original = registry.plugins.getSnapshot()[0];
+  await registry.reconcile({ plugins: [first, second] }, modules);
+  const both = registry.plugins.getSnapshot();
+  assert.equal(both[0], original);
+  const changed: PluginSnapshot = {
+    ...first,
+    info: { ...first.info, name: "Updated notes" },
+    disabledHomes: ["chat"],
+  };
+  await registry.reconcile({ plugins: [changed, second] }, modules);
+  const next = registry.plugins.getSnapshot();
+  assert.equal(next[1], both[1]);
+  assert.notEqual(next[0], original);
+  assert.equal(next[0].name, "Updated notes");
+  assert.deepEqual(next[0].serves, ["codex", "agent"]);
+  assert.deepEqual(original.serves, ["codex", "agent", "chat"]);
+  assert.equal(original.status, "active");
+});
+
 test("AI calls follow their destination for both submission and polling, other services stay in the plugin home", async (t) => {
   const calls: string[] = [];
   const apiForHome = (home: string) =>
@@ -154,6 +184,73 @@ test("AI calls follow their destination for both submission and polling, other s
     "work/codex-deck.demo/codex-deck.demo/save",
     "work/job",
   ]);
+});
+
+test("plugin service calls detach both abort listeners when settled", async (t) => {
+  const registry = new PluginClientRegistry({
+    homeId: "main",
+    api: fakeApi({
+      async startServiceCall(_service, method) {
+        if (method === "fail") throw new Error("offline");
+        if (method === "wait") return new Promise<never>(() => {});
+        return { done: true, result: "ok" };
+      },
+    }),
+  });
+  t.after(() => registry.dispose());
+  const id = "codex-deck.demo";
+  await registry.reconcile(
+    { plugins: [snapshot(id)] },
+    builtinsOf({ [id]: { apply() {} } }),
+  );
+  const ctx = registry.contextOf(id)!;
+  const caller = new AbortController();
+  const call = (method: string) =>
+    ctx.server.call(method, {}, { signal: caller.signal });
+  const listeners = () =>
+    [ctx.signal, caller.signal].map(
+      (signal) => getEventListeners(signal, "abort").length,
+    );
+  const before = listeners();
+  assert.equal(await call("read"), "ok");
+  await assert.rejects(call("fail"), /offline/);
+  assert.deepEqual(listeners(), before);
+  const pending = call("wait");
+  caller.abort(new Error("cancelled"));
+  await assert.rejects(pending, /cancelled/);
+  assert.deepEqual(listeners(), before);
+
+  const other = new AbortController();
+  const onUnload = assert.rejects(
+    ctx.server.call("wait", {}, { signal: other.signal }),
+    { name: "AbortError" },
+  );
+  await registry.dispose();
+  await onUnload;
+  assert.equal(getEventListeners(other.signal, "abort").length, 0);
+});
+
+test("a stylesheet arriving after plugin unload never touches the document", async () => {
+  let finish!: () => void;
+  const registry = new PluginClientRegistry({
+    homeId: "main",
+    api: fakeApi({
+      asset: () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ mime: "text/css", base64: "" });
+        }),
+    }),
+  });
+  const id = "codex-deck.late-css";
+  await registry.reconcile(
+    { plugins: [snapshot(id)] },
+    builtinsOf({ [id]: { apply() {} } }),
+  );
+  const style = registry.contextOf(id)!.assets.style("theme.css");
+  await registry.dispose();
+  finish();
+  const dispose = await style;
+  dispose();
 });
 
 test("a custom assistant stays open across origin changes and closes on connection change or plugin unload", async (t) => {
@@ -517,6 +614,78 @@ test("a new revision re-applies a plugin while an unchanged one is kept", async 
   assert.deepEqual(disposed, ["version 1", "version 2"]);
   assert.equal(applied.length, 3);
   assert.equal(registry.plugins.getSnapshot()[0].status, "active");
+});
+
+test("switching homes releases applied plugins even during a pending import or apply", async () => {
+  for (const phase of ["import", "apply"]) {
+    const registry = new PluginClientRegistry({
+      homeId: "main",
+      api: fakeApi(),
+    });
+    const log: string[] = [];
+    const active = snapshot("example.active");
+    const slow = snapshot("example.slow");
+    const modules = builtinsOf({
+      "example.active": {
+        apply(ctx) {
+          ctx.signal.addEventListener("abort", () => log.push("aborted"));
+        },
+      },
+    });
+    await registry.reconcile({ plugins: [active] }, modules);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const loading = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const pending = registry.reconcile(
+      { plugins: [active, slow] },
+      {
+        ...modules,
+        "example.slow": async () => {
+          if (phase === "import") {
+            started();
+            await gate;
+          }
+          return {
+            default: {
+              async apply(ctx) {
+                log.push("apply");
+                await ctx.effect(() => () => {
+                  log.push("disposed");
+                });
+                started();
+                await gate;
+                ctx.panes.register("right", {
+                  id: "late",
+                  title: "Late",
+                  component: Piece,
+                });
+              },
+            },
+          };
+        },
+      },
+    );
+    await loading;
+    const closed = registry.dispose();
+    try {
+      // Unload must not wait on a module that may itself be waiting on ctx.signal.
+      await delay(0);
+      assert.deepEqual(
+        log,
+        phase === "apply" ? ["apply", "disposed", "aborted"] : ["aborted"],
+      );
+      assert.deepEqual(registry.plugins.getSnapshot(), []);
+    } finally {
+      release();
+      await Promise.all([closed, pending]);
+    }
+    assert.deepEqual(registry.stores.panes.right.getSnapshot(), []);
+  }
 });
 
 test("reconcile calls are serialized and coalesce to the newest snapshot", async () => {

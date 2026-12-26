@@ -1,11 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { derived, ValueStore } from "../../web/plugin-host/store";
 import {
   createPluginState,
   pluginStatePrefix,
   type StateEventSource,
   type StateStorage,
 } from "../../web/plugin-host/state";
+
+test("derived snapshots update when any input changes and preserve prior values", () => {
+  const first = new ValueStore(1);
+  const second = new ValueStore("before");
+  const last = new ValueStore(false);
+  const view = derived([first, second, last], (a, b, c) => [a, b, c]);
+  const initial = view.getSnapshot();
+  assert.equal(view.getSnapshot(), initial);
+  last.set(true);
+  assert.deepEqual(view.getSnapshot(), [1, "before", true]);
+  second.set("after");
+  last.set(false);
+  assert.deepEqual(view.getSnapshot(), [1, "after", false]);
+  first.set(2);
+  assert.deepEqual(view.getSnapshot(), [2, "after", false]);
+  assert.deepEqual(initial, [1, "before", false]);
+});
 
 function memoryStorage(): StateStorage & { values: Map<string, string> } {
   const values = new Map<string, string>();

@@ -17,8 +17,22 @@ export interface BlockTranslationState {
   toggle: () => void;
 }
 
+interface TranslationSource {
+  sourceText: string | null;
+  inputLang: string;
+  outputLang: string;
+}
+
+function sameSource(a: TranslationSource, b: TranslationSource): boolean {
+  return (
+    a.sourceText === b.sourceText &&
+    a.inputLang === b.inputLang &&
+    a.outputLang === b.outputLang
+  );
+}
+
 interface TranslationState extends Omit<BlockTranslationState, "toggle"> {
-  key: string;
+  source: TranslationSource;
   request: object;
 }
 
@@ -28,18 +42,20 @@ export function useBlockTranslation(
   inputLang: string,
   outputLang: string,
 ): BlockTranslationState {
-  const key = JSON.stringify([sourceText, inputLang, outputLang]);
-  const currentKey = useRef(key);
-  currentKey.current = key;
+  // Every visible block has this hook. Share its text with the renderer
+  // instead of keeping a serialized copy for each render.
+  const source = { sourceText, inputLang, outputLang };
+  const currentSource = useRef(source);
+  currentSource.current = source;
   const [state, setState] = useState<TranslationState | null>(null);
   const cached = sourceText
     ? getCachedTranslation(sourceText, inputLang, outputLang)
     : undefined;
   const current =
-    state?.key === key
+    state && sameSource(state.source, source)
       ? state
       : {
-          key,
+          source,
           request: {},
           status: cached !== undefined ? ("ready" as const) : ("idle" as const),
           translated: cached ?? null,
@@ -54,7 +70,7 @@ export function useBlockTranslation(
       return;
     }
     const pending: TranslationState = {
-      key,
+      source,
       request: {},
       status: "loading",
       translated: null,
@@ -64,7 +80,8 @@ export function useBlockTranslation(
     setState(pending);
     const update = (changes: Partial<TranslationState>) => {
       setState((latest) =>
-        currentKey.current === key && latest?.request === pending.request
+        sameSource(currentSource.current, source) &&
+        latest?.request === pending.request
           ? { ...latest, ...changes }
           : latest,
       );

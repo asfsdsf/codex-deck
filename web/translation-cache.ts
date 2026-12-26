@@ -21,6 +21,7 @@ export function getCachedTranslation(
   inputLang: string,
   outputLang: string,
 ): string | undefined {
+  if (translationCache.size === 0) return undefined;
   return translationCache.get(cacheKey(sourceText, inputLang, outputLang));
 }
 

@@ -378,6 +378,25 @@ interface TimedCacheEntry<T> {
 function createKeyedTimedLoader<T>(ttlMs: number) {
   const cache = new Map<string, TimedCacheEntry<T>>();
   const inFlight = new Map<string, Promise<T>>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  // A key can contain an entire list of session IDs and never be read again.
+  // All entries have the same TTL, so one timer can drain them in write order.
+  function scheduleExpiry() {
+    if (timer !== undefined) return;
+    const now = Date.now();
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt > now) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          scheduleExpiry();
+        }, entry.expiresAt - now);
+        (timer as { unref?: () => void }).unref?.();
+        break;
+      }
+      cache.delete(key);
+    }
+  }
 
   return {
     async getOrLoad(key: string, load: () => Promise<T>): Promise<T> {
@@ -385,26 +404,26 @@ function createKeyedTimedLoader<T>(ttlMs: number) {
       if (cached && cached.expiresAt > Date.now()) {
         return cached.value;
       }
+      if (cached) cache.delete(key);
 
       const existing = inFlight.get(key);
       if (existing) {
         return existing;
       }
 
-      const promise = load()
-        .then((value) => {
-          cache.set(key, {
-            value,
-            expiresAt: Date.now() + ttlMs,
-          });
-          return value;
-        })
-        .finally(() => {
-          inFlight.delete(key);
-        });
-
+      const promise = load();
       inFlight.set(key, promise);
-      return promise;
+      try {
+        const value = await promise;
+        // An invalidated load must not overwrite or detach a newer request.
+        if (inFlight.get(key) === promise) {
+          cache.set(key, { value, expiresAt: Date.now() + ttlMs });
+          scheduleExpiry();
+        }
+        return value;
+      } finally {
+        if (inFlight.get(key) === promise) inFlight.delete(key);
+      }
     },
 
     clearKey(key: string): void {
@@ -422,6 +441,10 @@ function createKeyedTimedLoader<T>(ttlMs: number) {
         if (matcher(key)) {
           inFlight.delete(key);
         }
+      }
+      if (!cache.size && timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
       }
     },
   };
@@ -477,6 +500,7 @@ function resetApiRequestCaches(): void {
 }
 
 export const __TEST_ONLY__ = {
+  createKeyedTimedLoader,
   resetApiRequestCaches,
 };
 
@@ -1814,12 +1838,14 @@ export async function editConversationMessage(
 export async function getSessionDiff(
   sessionId: string,
   mode: Exclude<SessionDiffMode, "file-tree">,
+  signal?: AbortSignal,
 ): Promise<SessionDiffResponse> {
   const params = new URLSearchParams({
     mode,
   });
   return requestJson<SessionDiffResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/diff?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -1916,9 +1942,11 @@ export async function getGitGraph(
 export async function getGitCommitPatch(
   scope: GitProjectScope,
   hash: string,
+  signal?: AbortSignal,
 ): Promise<SessionGitPatchResponse> {
   return requestJson<SessionGitPatchResponse>(
     `${gitRouteBase(scope)}/commit?${new URLSearchParams({ hash }).toString()}`,
+    { signal },
   );
 }
 
@@ -1926,10 +1954,12 @@ export async function getGitFilePatch(
   scope: GitProjectScope,
   path: string,
   staged: boolean,
+  signal?: AbortSignal,
 ): Promise<SessionGitPatchResponse> {
   const params = new URLSearchParams({ path, staged: staged ? "1" : "0" });
   return requestJson<SessionGitPatchResponse>(
     `${gitRouteBase(scope)}/file-diff?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -2239,6 +2269,7 @@ export async function getSessionFileTreeNodes(
   dir: string = "",
   cursor: number = 0,
   limit: number = 500,
+  signal?: AbortSignal,
 ): Promise<SessionFileTreeNodesResponse> {
   const params = new URLSearchParams({
     dir,
@@ -2247,6 +2278,7 @@ export async function getSessionFileTreeNodes(
   });
   return requestJson<SessionFileTreeNodesResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/file-tree/nodes?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -2255,6 +2287,7 @@ export async function getWorkflowProjectFileTreeNodes(
   dir: string = "",
   cursor: number = 0,
   limit: number = 500,
+  signal?: AbortSignal,
 ): Promise<SessionFileTreeNodesResponse> {
   const params = new URLSearchParams({
     dir,
@@ -2263,6 +2296,7 @@ export async function getWorkflowProjectFileTreeNodes(
   });
   return requestJson<SessionFileTreeNodesResponse>(
     `/api/workflow-project/${encodeURIComponent(workflowKey)}/file-tree/nodes?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -2304,10 +2338,12 @@ export async function getSessionFileContent(
   sessionId: string,
   path: string,
   page: number = 1,
+  signal?: AbortSignal,
 ): Promise<SessionFileContentResponse> {
   const params = fileContentQuery(path, page);
   return requestJson<SessionFileContentResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/file-content?${params.toString()}`,
+    { signal },
   );
 }
 
@@ -2363,12 +2399,14 @@ export async function getGeneratedImage(
   sessionId: string,
   itemId: string,
   homeId?: string,
+  signal?: AbortSignal,
 ): Promise<{ dataUrl: string }> {
   return requestJson(
     pinCodexHomeToApiUrl(
       `/api/sessions/${encodeURIComponent(sessionId)}/generated-image/${encodeURIComponent(itemId)}`,
       homeId,
     ),
+    { signal },
   );
 }
 
@@ -2376,10 +2414,12 @@ export async function getWorkflowProjectFileContent(
   workflowKey: string,
   path: string,
   page: number = 1,
+  signal?: AbortSignal,
 ): Promise<SessionFileContentResponse> {
   const params = fileContentQuery(path, page);
   return requestJson<SessionFileContentResponse>(
     `/api/workflow-project/${encodeURIComponent(workflowKey)}/file-content?${params.toString()}`,
+    { signal },
   );
 }
 

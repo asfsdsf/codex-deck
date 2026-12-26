@@ -64,9 +64,11 @@ import {
   type ConversationStreamPhase,
 } from "../api";
 import { usePageVisibility } from "../hooks/use-page-visibility";
+import { useRendererEntries } from "../plugin-host/react";
 import {
   clampPage,
   formatLocalTimestamp,
+  localTimeZoneFormatter,
   getTotalPages,
   parseResolvedUserInputAnswers,
   sanitizeText,
@@ -625,62 +627,40 @@ export function getConversationActivityDetails(
   };
 }
 
-function extractMessageText(message: ConversationMessage): string {
-  const content = message.message?.content;
-  if (typeof content === "string") {
-    return content.trim();
-  }
-  if (!Array.isArray(content)) {
-    return "";
-  }
-
-  const textParts = content
-    .flatMap((block) =>
-      block?.type === "text" && typeof block.text === "string"
-        ? [block.text.trim()]
-        : [],
-    )
-    .filter((text) => text.length > 0);
-  return textParts.join("\n").trim();
-}
-
+/** Text for input recall, and the count including image-only prompts. */
 function extractUserInputHistory(
   messages: ConversationMessage[],
-  codexBootstrap = true,
-): string[] {
-  return getComposerUserMessages(messages, codexBootstrap)
-    .map(extractMessageText)
-    .filter((text) => text.length > 0);
-}
-
-/**
- * The user's messages. A Codex session opens with its AGENTS.md message
- * before the first prompt (two user messages in a row); `codexBootstrap`
- * leaves that one out. Other transcripts (an agent's) have no such message.
- */
-function getComposerUserMessages(
-  messages: ConversationMessage[],
-  codexBootstrap = true,
-): ConversationMessage[] {
-  const userMessages = messages.filter((message) => message.type === "user");
-  if (userMessages.length === 0) {
-    return [];
+  codexBootstrap: boolean,
+) {
+  // A Codex transcript starting with two user messages has an AGENTS.md
+  // bootstrap message before the first prompt. Agent transcripts do not.
+  let skipFirstUser = false;
+  if (codexBootstrap) {
+    let firstIsUser = false;
+    for (const { type } of messages) {
+      if (type === "task_started" || type === "task_complete") continue;
+      if (type !== "user") break;
+      if (firstIsUser) {
+        skipFirstUser = true;
+        break;
+      }
+      firstIsUser = true;
+    }
   }
 
-  const displayMessages = messages.filter(
-    (message) =>
-      message.type !== "task_started" && message.type !== "task_complete",
-  );
-  const firstMessage = displayMessages[0];
-  const secondMessage = displayMessages[1];
-  const skipFirstUserMessage =
-    codexBootstrap &&
-    firstMessage?.type === "user" &&
-    secondMessage?.type === "user";
-
-  return skipFirstUserMessage
-    ? userMessages.filter((message) => message !== firstMessage)
-    : userMessages;
+  const history: string[] = [];
+  let confirmedUserMessageCount = 0;
+  for (const message of messages) {
+    if (message.type !== "user") continue;
+    if (skipFirstUser) {
+      skipFirstUser = false;
+      continue;
+    }
+    confirmedUserMessageCount++;
+    const text = extractConversationMessageText(message);
+    if (text) history.push(text);
+  }
+  return { history, confirmedUserMessageCount };
 }
 
 const SessionView = memo(
@@ -802,6 +782,9 @@ const SessionView = memo(
         }
       }, [loading, streamMessages]);
       const [autoScroll, setAutoScrollState] = useState(true);
+      const [initialTailPage, setInitialTailPage] = useState<number | null>(
+        null,
+      );
       const [resizingAnswer, setResizingAnswer] = useState(false);
       const answerResizeCleanupRef = useRef<(() => void) | null>(null);
       const answerResizeAnchorRef = useRef<(() => void) | null>(null);
@@ -855,6 +838,7 @@ const SessionView = memo(
       const serverMessageCountRef = useRef<number | undefined>(undefined);
       const isScrollingProgrammaticallyRef = useRef(false);
       const readingAnchorRef = useRef<ConversationScrollAnchor | null>(null);
+      const readingScrollTopRef = useRef(0);
       const programmaticScrollTopRef = useRef<number | null>(null);
       const streamCleanupRef = useRef<(() => void) | null>(null);
       const lastEventAtRef = useRef(0);
@@ -871,7 +855,6 @@ const SessionView = memo(
         setAutoScrollState(enabled);
       }, []);
       const remoteBootstrapInProgressRef = useRef(false);
-      const lastReportedHistoryKeyRef = useRef("");
       const refreshUserInputRequestsRef = useRef<() => void>(() => {});
       const userInputPollInFlightRef = useRef(false);
       const userInputPollRerunRequestedRef = useRef(false);
@@ -982,6 +965,9 @@ const SessionView = memo(
               MESSAGES_PER_PAGE,
             );
             const nextPages = getTotalPages(nextCount, MESSAGES_PER_PAGE);
+            if (previousCount === undefined && nextPages > 1) {
+              setInitialTailPage(nextPages);
+            }
             // Select the final page in the same render as its first messages.
             setCurrentPage((page) =>
               autoScrollRef.current &&
@@ -1145,6 +1131,7 @@ const SessionView = memo(
         railAlignmentEpochRef.current += 1;
         setLoading(true);
         setAutoScroll(true);
+        setInitialTailPage(null);
         readingAnchorRef.current = null;
         programmaticScrollTopRef.current = null;
 
@@ -1170,7 +1157,6 @@ const SessionView = memo(
         setServerMessageCount(undefined);
         totalPagesRef.current = 1;
         remoteBootstrapInProgressRef.current = false;
-        lastReportedHistoryKeyRef.current = "";
         userInputPollInFlightRef.current = false;
         userInputPollRerunRequestedRef.current = false;
         approvalPollInFlightRef.current = false;
@@ -1894,6 +1880,7 @@ const SessionView = memo(
         }
 
         readingAnchorRef.current = captureConversationScrollAnchor(container);
+        readingScrollTopRef.current = container.scrollTop;
         const programmaticScrollTop = programmaticScrollTopRef.current;
         programmaticScrollTopRef.current = null;
         // Navigation can clamp again while pages are measured. While following
@@ -2099,6 +2086,9 @@ const SessionView = memo(
       );
       const visibleMessageEntries = useMemo<PagedMessageEntry[]>(() => {
         let transientCount = 0;
+        // Share Intl's native locale data across a history batch while
+        // retaining date-specific daylight saving abbreviations.
+        const timeZone = localTimeZoneFormatter();
         return visibleConversationMessages.map((displayEntry, visibleIndex) => {
           const { message, pendingUserMessage } = displayEntry;
           if (message.sequence === undefined) transientCount += 1;
@@ -2118,7 +2108,7 @@ const SessionView = memo(
             message.type === "thread_goal" ||
             isLastVisibleMessage;
           const timestampText = shouldShowTimestamp
-            ? formatLocalTimestamp(message.timestamp)
+            ? formatLocalTimestamp(message.timestamp, timeZone)
             : null;
           const timestampAlignment =
             message.type === "user" ? "justify-end pr-2" : "justify-start pl-2";
@@ -2221,6 +2211,7 @@ const SessionView = memo(
         });
       }, []);
       const latestAiTerminalPlanEntryKey = useMemo(() => {
+        if (!aiTerminalTerminalId) return null;
         for (
           let index = visibleMessageEntries.length - 1;
           index >= 0;
@@ -2235,15 +2226,17 @@ const SessionView = memo(
           }
         }
         return null;
-      }, [visibleMessageEntries]);
+      }, [visibleMessageEntries, aiTerminalTerminalId]);
       const persistedAiTerminalStepStatesByMessageKey = useMemo(
         () =>
-          deriveAiTerminalStepStatesByMessageKey(visibleMessageEntries, {
-            getMessage: (entry) => entry.message,
-            getMessageKey: (entry) =>
-              getAiTerminalMessageKey(entry.message) ?? entry.entryKey,
-          }),
-        [visibleMessageEntries],
+          latestAiTerminalPlanEntryKey !== null
+            ? deriveAiTerminalStepStatesByMessageKey(visibleMessageEntries, {
+                getMessage: (entry) => entry.message,
+                getMessageKey: (entry) =>
+                  getAiTerminalMessageKey(entry.message) ?? entry.entryKey,
+              })
+            : undefined,
+        [visibleMessageEntries, latestAiTerminalPlanEntryKey],
       );
       const chatMessages = useMemo(
         () =>
@@ -2267,12 +2260,21 @@ const SessionView = memo(
         totalPages,
       );
       const isLatestPage = safeCurrentPage === totalPages;
+      // A freshly opened thread often has many screens of messages on its
+      // last page alone. Start there and measure it before rendering another
+      // hundred messages. Once the reader browses, keep normal overscan.
+      const startAtTail =
+        initialTailPage === totalPages &&
+        autoScroll &&
+        isLatestPage &&
+        !conversationSearchOpen;
       const getPageKey = useCallback(
         (index: number) => `${sessionId}:${railCollapsedByDefault}:${index}`,
         [sessionId, railCollapsedByDefault],
       );
       const extractPageRange = useCallback<typeof defaultRangeExtractor>(
         (range) => {
+          if (startAtTail && range.count > 1) return [range.count - 1];
           // Estimated offsets may still point at an earlier page while the
           // tail is being measured. Keep its blocks mounted during that gap.
           if (autoScroll && isLatestPage && range.endIndex < range.count - 1) {
@@ -2283,9 +2285,9 @@ const SessionView = memo(
           }
           return defaultRangeExtractor(range);
         },
-        [autoScroll, isLatestPage],
+        [autoScroll, isLatestPage, startAtTail],
       );
-      // Virtualize whole pages: every intersecting page plus one on either side.
+      // After opening, keep every intersecting page plus one on either side.
       // Only numeric height measurements survive after a page is unmounted.
       const pageVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
         count: totalMessageCount > 0 ? totalPages : 0,
@@ -2599,7 +2601,7 @@ const SessionView = memo(
             .map((entry) => ({
               messageNumber: entry.visibleIndex + 1,
               preview:
-                sanitizeText(extractMessageText(entry.message))
+                sanitizeText(extractConversationMessageText(entry.message))
                   .replace(/\s+/g, " ")
                   .trim()
                   .slice(0, 500) || "Image or attachment",
@@ -2868,261 +2870,231 @@ const SessionView = memo(
         },
         [cachedMessagesByNumber, toolTimestampMapByCallId, hoverSettings],
       );
-      const renderMessageEntry = useCallback(
-        (entry: PagedMessageEntry) => {
-          const {
-            message,
-            usesUserInputState,
-            timestampText,
-            timestampAlignment,
-          } = entry;
-          const isActiveSearchEntry = activeSearchEntryKey === entry.entryKey;
-          const aiTerminalMessageKey =
-            getAiTerminalMessageKey(message) ?? entry.entryKey;
-          const aiTerminalContext =
-            message.type === "assistant" &&
-            aiTerminalTerminalId &&
-            entry.entryKey === latestAiTerminalPlanEntryKey
-              ? {
-                  sessionId,
-                  terminalId: aiTerminalTerminalId,
-                  messageKey: aiTerminalMessageKey,
-                  isActionable: true,
-                  showStepActions: false,
-                  stepStates:
-                    persistedAiTerminalStepStatesByMessageKey[
-                      aiTerminalMessageKey
-                    ],
-                  onApproveStep: onApproveAiTerminalStep,
-                  onRejectStep: onRejectAiTerminalStep,
-                }
-              : undefined;
+      const hasMessageRenderers = useRendererEntries("message").length > 0;
+      const renderMessageEntry = (entry: PagedMessageEntry) => {
+        const {
+          message,
+          usesUserInputState,
+          timestampText,
+          timestampAlignment,
+        } = entry;
+        const isActiveSearchEntry = activeSearchEntryKey === entry.entryKey;
+        const aiTerminalMessageKey =
+          aiTerminalTerminalId &&
+          entry.entryKey === latestAiTerminalPlanEntryKey
+            ? (getAiTerminalMessageKey(message) ?? entry.entryKey)
+            : null;
+        const aiTerminalContext =
+          message.type === "assistant" &&
+          aiTerminalTerminalId &&
+          aiTerminalMessageKey
+            ? {
+                sessionId,
+                terminalId: aiTerminalTerminalId,
+                messageKey: aiTerminalMessageKey,
+                isActionable: true,
+                showStepActions: false,
+                stepStates:
+                  persistedAiTerminalStepStatesByMessageKey?.[
+                    aiTerminalMessageKey
+                  ],
+                onApproveStep: onApproveAiTerminalStep,
+                onRejectStep: onRejectAiTerminalStep,
+              }
+            : undefined;
 
-          if (entry.pendingUserMessage) {
-            const pendingMessage = entry.pendingUserMessage;
-            const sharedQueueIndex = sharedQueuePendingIds.indexOf(
-              pendingMessage.pendingId,
-            );
-            return (
-              <div
-                key={entry.entryKey}
-                data-search-entry={entry.entryKey}
-                data-conversation-message={entry.visibleIndex + 1}
-                data-message-hover
-              >
-                <div data-search-message>
-                  <MessageBlock message={message} userTone="pending" />
-                </div>
-                {pendingMessage.steered &&
-                pendingMessage.status !== "queued" ? (
-                  <div className="mt-1 text-right text-[11px] text-zinc-500">
-                    {STEERED_MESSAGE_CAPTION}
-                  </div>
-                ) : null}
-                {pendingMessage.status === "queued" ? (
-                  <QueuedMessageActions
-                    message={pendingMessage}
-                    turnActive={turnActive}
-                    sendingNow={
-                      forceSendingPendingId === pendingMessage.pendingId
-                    }
-                    busy={forceSendingPendingId !== null}
-                    canMoveUp={sharedQueueIndex > 0}
-                    canMoveDown={
-                      sharedQueueIndex >= 0 &&
-                      sharedQueueIndex < sharedQueuePendingIds.length - 1
-                    }
-                    onSendNow={
-                      onForceSendPendingUserMessage
-                        ? () => {
-                            setForceSendingPendingId(pendingMessage.pendingId);
-                            void onForceSendPendingUserMessage(
-                              sessionId,
-                              pendingMessage.pendingId,
-                            ).finally(() => {
-                              setForceSendingPendingId((current) =>
-                                current === pendingMessage.pendingId
-                                  ? null
-                                  : current,
-                              );
-                            });
-                          }
-                        : null
-                    }
-                    onCancel={
-                      onCancelPendingUserMessage
-                        ? () =>
-                            onCancelPendingUserMessage(
-                              sessionId,
-                              pendingMessage.pendingId,
-                            )
-                        : null
-                    }
-                    onEdit={
-                      pendingMessage.sharedQueueId && onEditPendingUserMessage
-                        ? (text) =>
-                            onEditPendingUserMessage(
-                              sessionId,
-                              pendingMessage.pendingId,
-                              text,
-                            )
-                        : null
-                    }
-                    onMove={
-                      pendingMessage.sharedQueueId &&
-                      onMovePendingUserMessage &&
-                      sharedQueuePendingIds.length > 1
-                        ? (direction) =>
-                            onMovePendingUserMessage(
-                              sessionId,
-                              pendingMessage.pendingId,
-                              direction,
-                            )
-                        : null
-                    }
-                  />
-                ) : null}
-              </div>
-            );
-          }
-
-          const taskCompletion = completedTaskAnswers.get(message);
-          const turnEnd = turnEndAnchors?.get(message);
-          const presentation = presentMessage?.(message);
+        if (entry.pendingUserMessage) {
+          const pendingMessage = entry.pendingUserMessage;
+          const sharedQueueIndex = sharedQueuePendingIds.indexOf(
+            pendingMessage.pendingId,
+          );
           return (
             <div
               key={entry.entryKey}
               data-search-entry={entry.entryKey}
               data-conversation-message={entry.visibleIndex + 1}
-              data-message-kind={message.type}
               data-message-hover
             >
               <div data-search-message>
-                <MessageBlock
-                  message={presentation?.message ?? message}
-                  sessionId={sessionId}
-                  aiTerminalContext={aiTerminalContext}
-                  isAgentsBootstrap={message === agentsBootstrapMessage}
-                  searchForcePrimaryExpanded={
-                    isActiveSearchEntry && activeSearchBlockIndex === null
+                <MessageBlock message={message} userTone="pending" />
+              </div>
+              {pendingMessage.steered && pendingMessage.status !== "queued" ? (
+                <div className="mt-1 text-right text-[11px] text-zinc-500">
+                  {STEERED_MESSAGE_CAPTION}
+                </div>
+              ) : null}
+              {pendingMessage.status === "queued" ? (
+                <QueuedMessageActions
+                  message={pendingMessage}
+                  turnActive={turnActive}
+                  sendingNow={
+                    forceSendingPendingId === pendingMessage.pendingId
                   }
-                  searchForceBlockIndex={
-                    isActiveSearchEntry ? activeSearchBlockIndex : null
+                  busy={forceSendingPendingId !== null}
+                  canMoveUp={sharedQueueIndex > 0}
+                  canMoveDown={
+                    sharedQueueIndex >= 0 &&
+                    sharedQueueIndex < sharedQueuePendingIds.length - 1
                   }
-                  fallbackToolMap={toolMapByCallId}
-                  fallbackToolInputMap={toolInputMapByCallId}
-                  fallbackToolTimestampMap={toolTimestampMapByCallId}
-                  onPlanAction={onPlanAction ? handlePlanAction : undefined}
-                  onFilePathLinkClick={onFilePathLinkClick}
-                  onEditMessage={handleEditMessage}
-                  turnActionRole={
-                    onTurnAction
-                      ? getMessageTurnRole(message, turnPrompts)
+                  onSendNow={
+                    onForceSendPendingUserMessage
+                      ? () => {
+                          setForceSendingPendingId(pendingMessage.pendingId);
+                          void onForceSendPendingUserMessage(
+                            sessionId,
+                            pendingMessage.pendingId,
+                          ).finally(() => {
+                            setForceSendingPendingId((current) =>
+                              current === pendingMessage.pendingId
+                                ? null
+                                : current,
+                            );
+                          });
+                        }
                       : null
                   }
-                  turnActionBusy={
-                    !turnActionsRunning
-                      ? "idle"
-                      : messageTurnId(message) === inProgressTurnId
-                        ? "turn"
-                        : "thread"
+                  onCancel={
+                    onCancelPendingUserMessage
+                      ? () =>
+                          onCancelPendingUserMessage(
+                            sessionId,
+                            pendingMessage.pendingId,
+                          )
+                      : null
                   }
-                  onTurnAction={onTurnAction ? handleTurnAction : undefined}
-                  pendingUserInputRequests={
-                    usesUserInputState ? answerableUserInputRequests : undefined
+                  onEdit={
+                    pendingMessage.sharedQueueId && onEditPendingUserMessage
+                      ? (text) =>
+                          onEditPendingUserMessage(
+                            sessionId,
+                            pendingMessage.pendingId,
+                            text,
+                          )
+                      : null
                   }
-                  selectedUserInputAnswers={
-                    usesUserInputState ? selectedUserInputAnswers : undefined
-                  }
-                  submittingUserInputRequestIds={
-                    usesUserInputState
-                      ? submittingUserInputRequestIds
-                      : undefined
-                  }
-                  onSelectUserInputOption={
-                    usesUserInputState ? handleSelectUserInputOption : undefined
-                  }
-                  onChangeUserInputOtherText={
-                    usesUserInputState
-                      ? handleChangeUserInputOtherText
-                      : undefined
-                  }
-                  onSubmitUserInputAnswers={
-                    usesUserInputState
-                      ? handleSubmitUserInputAnswers
-                      : undefined
-                  }
-                  resolvedUserInputAnswersByItemId={
-                    resolvedUserInputAnswersByItemId
-                  }
-                  suppressedRequestUserInputResultIds={
-                    suppressedRequestUserInputResultIds
+                  onMove={
+                    pendingMessage.sharedQueueId &&
+                    onMovePendingUserMessage &&
+                    sharedQueuePendingIds.length > 1
+                      ? (direction) =>
+                          onMovePendingUserMessage(
+                            sessionId,
+                            pendingMessage.pendingId,
+                            direction,
+                          )
+                      : null
                   }
                 />
-              </div>
-              {presentation?.after}
-              {taskCompletion && (
-                <TaskAnswerActions
-                  key={`${sessionId}:${taskCompletion.sequence ?? taskCompletion.uuid ?? taskCompletion.turnId}`}
-                  sessionId={sessionId}
-                  completion={taskCompletion}
-                  onFilePathLinkClick={onFilePathLinkClick}
-                />
-              )}
-              {turnEnd && renderTurnEnd ? renderTurnEnd(turnEnd) : null}
-              {timestampText && (
-                <div
-                  className={`mt-1 flex ${timestampAlignment} text-[10px] font-mono leading-none text-zinc-500/90`}
-                >
-                  {timestampText}
-                </div>
-              )}
+              ) : null}
             </div>
           );
-        },
-        [
-          activeSearchBlockIndex,
-          activeSearchEntryKey,
-          aiTerminalTerminalId,
-          agentsBootstrapMessage,
-          completedTaskAnswers,
-          turnEndAnchors,
-          renderTurnEnd,
-          embeddedHomeId,
-          presentMessage,
-          forceSendingPendingId,
-          handleChangeUserInputOtherText,
-          handleEditMessage,
-          handlePlanAction,
-          handleSelectUserInputOption,
-          handleTurnAction,
-          inProgressTurnId,
-          onTurnAction,
-          turnActionsRunning,
-          turnPrompts,
-          handleSubmitUserInputAnswers,
-          latestAiTerminalPlanEntryKey,
-          onApproveAiTerminalStep,
-          onCancelPendingUserMessage,
-          onEditPendingUserMessage,
-          onMovePendingUserMessage,
-          sharedQueuePendingIds,
-          turnActive,
-          onFilePathLinkClick,
-          onForceSendPendingUserMessage,
-          onPlanAction,
-          onRejectAiTerminalStep,
-          answerableUserInputRequests,
-          resolvedUserInputAnswersByItemId,
-          sessionId,
-          selectedUserInputAnswers,
-          submittingUserInputRequestIds,
-          suppressedRequestUserInputResultIds,
-          toolInputMapByCallId,
-          toolMapByCallId,
-          toolTimestampMapByCallId,
-        ],
-      );
+        }
+
+        const taskCompletion = completedTaskAnswers.get(message);
+        const turnEnd = turnEndAnchors?.get(message);
+        const presentation = presentMessage?.(message);
+        const displayedMessage = presentation?.message ?? message;
+        const content = displayedMessage.message?.content;
+        // Lookup maps change on each append. Keep ordinary text rows stable,
+        // but allow a plugin renderer to substitute a message containing tools.
+        const needsToolData =
+          hasMessageRenderers ||
+          (Array.isArray(content) &&
+            content.some(
+              (block) =>
+                block.type === "tool_use" || block.type === "tool_result",
+            ));
+        return (
+          <div
+            key={entry.entryKey}
+            data-search-entry={entry.entryKey}
+            data-conversation-message={entry.visibleIndex + 1}
+            data-message-kind={message.type}
+            data-message-hover
+          >
+            <div data-search-message>
+              <MessageBlock
+                message={displayedMessage}
+                sessionId={sessionId}
+                aiTerminalContext={aiTerminalContext}
+                isAgentsBootstrap={message === agentsBootstrapMessage}
+                searchForcePrimaryExpanded={
+                  isActiveSearchEntry && activeSearchBlockIndex === null
+                }
+                searchForceBlockIndex={
+                  isActiveSearchEntry ? activeSearchBlockIndex : null
+                }
+                fallbackToolMap={needsToolData ? toolMapByCallId : undefined}
+                fallbackToolInputMap={
+                  needsToolData ? toolInputMapByCallId : undefined
+                }
+                fallbackToolTimestampMap={
+                  needsToolData ? toolTimestampMapByCallId : undefined
+                }
+                onPlanAction={onPlanAction ? handlePlanAction : undefined}
+                onFilePathLinkClick={onFilePathLinkClick}
+                onEditMessage={handleEditMessage}
+                turnActionRole={
+                  onTurnAction ? getMessageTurnRole(message, turnPrompts) : null
+                }
+                turnActionBusy={
+                  !turnActionsRunning
+                    ? "idle"
+                    : messageTurnId(message) === inProgressTurnId
+                      ? "turn"
+                      : "thread"
+                }
+                onTurnAction={onTurnAction ? handleTurnAction : undefined}
+                pendingUserInputRequests={
+                  usesUserInputState ? answerableUserInputRequests : undefined
+                }
+                selectedUserInputAnswers={
+                  usesUserInputState ? selectedUserInputAnswers : undefined
+                }
+                submittingUserInputRequestIds={
+                  usesUserInputState ? submittingUserInputRequestIds : undefined
+                }
+                onSelectUserInputOption={
+                  usesUserInputState ? handleSelectUserInputOption : undefined
+                }
+                onChangeUserInputOtherText={
+                  usesUserInputState
+                    ? handleChangeUserInputOtherText
+                    : undefined
+                }
+                onSubmitUserInputAnswers={
+                  usesUserInputState ? handleSubmitUserInputAnswers : undefined
+                }
+                resolvedUserInputAnswersByItemId={
+                  needsToolData ? resolvedUserInputAnswersByItemId : undefined
+                }
+                suppressedRequestUserInputResultIds={
+                  needsToolData
+                    ? suppressedRequestUserInputResultIds
+                    : undefined
+                }
+              />
+            </div>
+            {presentation?.after}
+            {taskCompletion && (
+              <TaskAnswerActions
+                key={`${sessionId}:${taskCompletion.sequence ?? taskCompletion.uuid ?? taskCompletion.turnId}`}
+                sessionId={sessionId}
+                completion={taskCompletion}
+                onFilePathLinkClick={onFilePathLinkClick}
+              />
+            )}
+            {turnEnd && renderTurnEnd ? renderTurnEnd(turnEnd) : null}
+            {timestampText && (
+              <div
+                className={`mt-1 flex ${timestampAlignment} text-[10px] font-mono leading-none text-zinc-500/90`}
+              >
+                {timestampText}
+              </div>
+            )}
+          </div>
+        );
+      };
       const shouldAutoForceBlockModeForEntries = useCallback(
         (entries: readonly PagedMessageEntry[]) => {
           if (entries.length === 0 || pendingApprovalByItemId.size === 0) {
@@ -3180,27 +3152,13 @@ const SessionView = memo(
       }, [autoScroll, firstVisiblePage]);
 
       useEffect(() => {
-        const history = extractUserInputHistory(messages, isCodexSession);
-        const confirmedUserMessageCount = getComposerUserMessages(
+        const reportHistory = onMessageHistoryChangeRef.current;
+        if (!reportHistory) return;
+        const { history, confirmedUserMessageCount } = extractUserInputHistory(
           messages,
           isCodexSession,
-        ).length;
-        const nextHistoryKey = JSON.stringify(history);
-        if (nextHistoryKey === lastReportedHistoryKeyRef.current) {
-          onMessageHistoryChangeRef.current?.(
-            sessionId,
-            history,
-            confirmedUserMessageCount,
-          );
-          return;
-        }
-
-        lastReportedHistoryKeyRef.current = nextHistoryKey;
-        onMessageHistoryChangeRef.current?.(
-          sessionId,
-          history,
-          confirmedUserMessageCount,
         );
+        reportHistory(sessionId, history, confirmedUserMessageCount);
       }, [isCodexSession, messages, sessionId]);
 
       useEffect(() => {
@@ -3699,12 +3657,21 @@ const SessionView = memo(
           scrollToBottom();
         } else if (readingAnchorRef.current) {
           const previousScrollTop = container.scrollTop;
+          // A history update can commit after a scroll but before the browser
+          // dispatches its event. Don't undo that scroll with a stale anchor.
+          // A smaller scroll range can still clamp the old offset on resize.
+          const expected = Math.min(
+            readingScrollTopRef.current,
+            container.scrollHeight - container.clientHeight,
+          );
+          if (Math.abs(previousScrollTop - expected) > 1) return;
           restoreConversationScrollAnchor(container, readingAnchorRef.current);
           if (container.scrollTop !== previousScrollTop) {
             programmaticScrollTopRef.current = container.scrollTop;
           }
         }
         readingAnchorRef.current = captureConversationScrollAnchor(container);
+        readingScrollTopRef.current = container.scrollTop;
       }, [messageJumpTarget, scrollToBottom]);
 
       // React updates and asynchronous block resizes both preserve the same
@@ -3713,14 +3680,34 @@ const SessionView = memo(
       useLayoutEffect(() => {
         const container = containerRef.current;
         if (!container) return;
-        const observer = new ResizeObserver(stabilizeScrollPosition);
+        const checkTail = () => {
+          if (initialTailPage === null) return;
+          const tail = pagesRef.current?.lastElementChild;
+          if (
+            !startAtTail ||
+            (tail && tail.clientHeight < 2 * container.clientHeight)
+          ) {
+            setInitialTailPage(null);
+          }
+        };
+        checkTail();
+        const observer = new ResizeObserver(() => {
+          checkTail();
+          stabilizeScrollPosition();
+        });
         observer.observe(container);
         if (contentRef.current) observer.observe(contentRef.current);
         for (const page of pagesRef.current?.children ?? []) {
           observer.observe(page);
         }
         return () => observer.disconnect();
-      }, [loading, virtualPages, stabilizeScrollPosition]);
+      }, [
+        loading,
+        virtualPages,
+        stabilizeScrollPosition,
+        initialTailPage,
+        startAtTail,
+      ]);
 
       useLayoutEffect(() => {
         const container = containerRef.current;
@@ -4046,14 +4033,16 @@ const SessionView = memo(
                         const isCollapsed = autoForceBlockMode
                           ? false
                           : isCollapsedByPreference;
-                        const collapsedEntries = chunk.entries.map((entry) => ({
-                          entry,
-                          line: getCollapsedViewportLine(entry.message, {
-                            projectPath,
-                            toolMapByCallId,
-                            toolInputMapByCallId,
-                          }),
-                        }));
+                        const collapsedEntries = isCollapsed
+                          ? chunk.entries.map((entry) => ({
+                              entry,
+                              line: getCollapsedViewportLine(entry.message, {
+                                projectPath,
+                                toolMapByCallId,
+                                toolInputMapByCallId,
+                              }),
+                            }))
+                          : [];
                         const collapsedLines = collapsedEntries.filter(
                           (
                             item,

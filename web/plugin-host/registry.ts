@@ -63,6 +63,7 @@ import {
 } from "./loader";
 import {
   callPluginService,
+  untilAborted,
   type PluginServiceCallInput,
   type PluginServiceTransport,
 } from "./services";
@@ -162,10 +163,8 @@ export interface PluginClientRegistryOptions {
 
 interface PluginInstance {
   id: string;
-  rev: string;
   snapshot: PluginSnapshot;
-  status: PluginClientStatus;
-  error: string | null;
+  client: PluginClientState;
   handle: ClientContextHandle;
   disposed: boolean;
 }
@@ -247,6 +246,7 @@ export class PluginClientRegistry {
   private refreshQueued = false;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  private readonly lifetime = new AbortController();
 
   constructor(options: PluginClientRegistryOptions) {
     this.homeId = options.homeId;
@@ -337,6 +337,7 @@ export class PluginClientRegistry {
 
   /** Refetch the snapshot and reconcile; concurrent calls coalesce. */
   refresh(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     if (this.refreshing) {
       this.refreshQueued = true;
       return this.refreshing;
@@ -345,14 +346,18 @@ export class PluginClientRegistry {
       try {
         do {
           this.refreshQueued = false;
-          const snapshot = await this.api.list();
+          const snapshot = await untilAborted(
+            this.api.list(),
+            this.lifetime.signal,
+          );
           if (this.disposed) return;
           await this.reconcile(snapshot, this.builtins);
         } while (this.refreshQueued && !this.disposed);
         this.loadError.set(null);
         if (!this.disposed) this.snapshotLoaded.set(true);
       } catch (error) {
-        if (!this.disposed) this.loadError.set(errorMessage(error));
+        if (this.disposed) return;
+        this.loadError.set(errorMessage(error));
         throw error;
       } finally {
         this.refreshing = null;
@@ -380,6 +385,8 @@ export class PluginClientRegistry {
             this.pending = null;
             await this.process(next.snapshot, next.builtins);
           }
+        } catch (error) {
+          if (!this.disposed) throw error;
         } finally {
           this.running = null;
         }
@@ -530,6 +537,9 @@ export class PluginClientRegistry {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    // Stop waiting for imports and apply() before draining the disposers.
+    // An apply can itself be waiting for a service cancelled by ctx.signal.
+    this.lifetime.abort();
     this.assistant.set(null);
     this.pending = null;
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
@@ -574,11 +584,23 @@ export class PluginClientRegistry {
 
     for (const instance of [...this.instances.values()].reverse()) {
       const next = wanted.get(instance.id);
-      if (next && next.rev === instance.rev) {
+      if (next && next.rev === instance.client.rev) {
         instance.snapshot = next.snapshot;
+        const { name, source } = next.snapshot.info;
+        const serves = servedHomes(next.snapshot);
+        const current = instance.client;
+        if (
+          name !== current.name ||
+          source !== current.source ||
+          serves.length !== current.serves.length ||
+          serves.some((kind, index) => kind !== current.serves[index])
+        ) {
+          instance.client = { ...current, name, source, serves };
+        }
         continue;
       }
       await this.disposeInstance(instance);
+      if (this.disposed) return;
     }
 
     const added: PluginInstance[] = [];
@@ -586,10 +608,16 @@ export class PluginClientRegistry {
       if (this.instances.has(plugin.info.id)) continue;
       const instance: PluginInstance = {
         id: plugin.info.id,
-        rev,
         snapshot: plugin,
-        status: "loading",
-        error: null,
+        client: {
+          id: plugin.info.id,
+          name: plugin.info.name,
+          source: plugin.info.source,
+          rev,
+          status: "loading",
+          error: null,
+          serves: servedHomes(plugin),
+        },
         handle: createClientContext({
           host: this.contextHost(),
           plugin: { ...plugin.info },
@@ -603,14 +631,20 @@ export class PluginClientRegistry {
     this.publish();
     if (added.length === 0) return;
 
-    const modules = await Promise.all(
-      added.map((instance) =>
-        this.loader.loadClient(instance.snapshot, builtins).then(
-          (module) => ({ module, error: null }),
-          (error: unknown) => ({ module: null, error }),
+    // A module download can be shared with the next visit to this home.
+    // Stop waiting in this registry without cancelling the shared request.
+    const modules = await untilAborted(
+      Promise.all(
+        added.map((instance) =>
+          this.loader.loadClient(instance.snapshot, builtins).then(
+            (module) => ({ module, error: null }),
+            (error: unknown) => ({ module: null, error }),
+          ),
         ),
       ),
+      this.lifetime.signal,
     );
+    if (this.disposed) return;
     // Start every apply in snapshot order (their synchronous registrations
     // keep that order), then wait for all of them.
     await Promise.all(
@@ -635,8 +669,8 @@ export class PluginClientRegistry {
     if (!plugin?.hasClient) return false;
     const instance = this.instances.get(by);
     return !(
-      instance?.status === "error" &&
-      instance.rev === pluginClientRevision(plugin)
+      instance?.client.status === "error" &&
+      instance.client.rev === pluginClientRevision(plugin)
     );
   }
 
@@ -648,7 +682,7 @@ export class PluginClientRegistry {
       const result = module.apply(instance.handle.ctx);
       if (result && typeof (result as Promise<void>).then === "function")
         await withTimeout(
-          result as Promise<void>,
+          untilAborted(result as Promise<void>, this.lifetime.signal),
           this.applyTimeoutMs,
           `apply() did not finish within ${
             this.applyTimeoutMs >= 1000
@@ -656,9 +690,8 @@ export class PluginClientRegistry {
               : `${this.applyTimeoutMs} ms`
           }.`,
         );
-      if (instance.disposed) return;
-      instance.status = "active";
-      instance.error = null;
+      if (instance.disposed || this.disposed) return;
+      instance.client = { ...instance.client, status: "active", error: null };
       this.publish();
     } catch (error) {
       await this.fail(instance, error);
@@ -667,10 +700,13 @@ export class PluginClientRegistry {
 
   /** Mark one plugin errored and drop what it registered. */
   private async fail(instance: PluginInstance, error: unknown): Promise<void> {
-    if (instance.disposed) return;
+    if (instance.disposed || this.disposed) return;
     console.error(`Plugin ${instance.id} client failed:`, error);
-    instance.status = "error";
-    instance.error = errorMessage(error);
+    instance.client = {
+      ...instance.client,
+      status: "error",
+      error: errorMessage(error),
+    };
     await instance.handle.dispose();
     this.publish();
     // The plugins it stood in for take their places back.
@@ -693,27 +729,16 @@ export class PluginClientRegistry {
   }
 
   private publish(): void {
-    const next = [...this.instances.values()].map(
-      (instance): PluginClientState => ({
-        id: instance.id,
-        name: instance.snapshot.info.name,
-        source: instance.snapshot.info.source,
-        rev: instance.rev,
-        status: instance.status,
-        error: instance.error,
-        serves: servedHomes(instance.snapshot),
-      }),
+    // Every plugin publishes separately while applying and unloading. Share
+    // unchanged client rows between snapshots, including their home lists.
+    const next = Array.from(
+      this.instances.values(),
+      (instance) => instance.client,
     );
     const current = this.plugins.getSnapshot();
     if (
       current.length === next.length &&
-      current.every((item, index) =>
-        (Object.keys(item) as Array<keyof PluginClientState>).every((key) =>
-          key === "serves"
-            ? item.serves.join() === next[index].serves.join()
-            : Object.is(item[key], next[index][key]),
-        ),
-      )
+      current.every((item, index) => item === next[index])
     )
       return;
     this.plugins.set(next);

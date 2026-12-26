@@ -107,13 +107,21 @@ function getUtcOffsetLabel(date: Date): string {
   return `UTC${sign}${padTimestampSegment(hours)}:${padTimestampSegment(minutes)}`;
 }
 
-function getLocalTimeZoneAbbreviation(date: Date): string {
+export function localTimeZoneFormatter(): Intl.DateTimeFormat | null {
   try {
-    const formatter = new Intl.DateTimeFormat(undefined, {
-      timeZoneName: "short",
-    });
+    return new Intl.DateTimeFormat(undefined, { timeZoneName: "short" });
+  } catch {
+    return null;
+  }
+}
+
+function getLocalTimeZoneAbbreviation(
+  date: Date,
+  formatter = localTimeZoneFormatter(),
+): string {
+  try {
     const abbreviation = formatter
-      .formatToParts(date)
+      ?.formatToParts(date)
       .find((part) => part.type === "timeZoneName")
       ?.value.trim();
     if (abbreviation && abbreviation.length > 0) {
@@ -128,6 +136,7 @@ function getLocalTimeZoneAbbreviation(date: Date): string {
 
 export function formatLocalTimestamp(
   timestamp: string | number | null | undefined,
+  formatter?: Intl.DateTimeFormat | null,
 ): string | null {
   if (!timestamp) {
     return null;
@@ -138,7 +147,7 @@ export function formatLocalTimestamp(
     return null;
   }
 
-  return `${parsed.getFullYear()}-${padTimestampSegment(parsed.getMonth() + 1)}-${padTimestampSegment(parsed.getDate())} ${padTimestampSegment(parsed.getHours())}:${padTimestampSegment(parsed.getMinutes())}:${padTimestampSegment(parsed.getSeconds())} ${getLocalTimeZoneAbbreviation(parsed)}`;
+  return `${parsed.getFullYear()}-${padTimestampSegment(parsed.getMonth() + 1)}-${padTimestampSegment(parsed.getDate())} ${padTimestampSegment(parsed.getHours())}:${padTimestampSegment(parsed.getMinutes())}:${padTimestampSegment(parsed.getSeconds())} ${getLocalTimeZoneAbbreviation(parsed, formatter)}`;
 }
 
 export function formatDurationMs(durationMs: number): string {
@@ -327,6 +336,12 @@ const SANITIZE_PATTERNS = [
 ];
 
 export function sanitizeText(text: string): string {
+  // Messages without tags can only contain an IDE prefix or CLI caveat.
+  // Avoid repeatedly scanning long, already clean output for every tag.
+  if (!text.includes("<")) {
+    const plain = stripIdeContextPrefix(text).trim();
+    if (!plain.startsWith("Caveat:")) return plain;
+  }
   // Show async question answers the way the Codex TUI does.
   // Like Codex CLI, hide `/ide` context and show only the user's request.
   let result =

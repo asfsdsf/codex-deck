@@ -96,14 +96,7 @@ async function highlightCodeHtml(
             lang: language,
             theme,
           });
-          const inner = extractCodeInnerHtml(html);
-          if (highlightedCodeCache.get(cacheKey) === entry) {
-            const actualWeight = cacheKey.length + inner.length;
-            cachedHighlightChars += actualWeight - entry.weight;
-            entry.weight = actualWeight;
-            evictOldestHighlights();
-          }
-          return inner;
+          return extractCodeInnerHtml(html);
         } catch {
           return escapeHtml(code);
         }
@@ -112,6 +105,15 @@ async function highlightCodeHtml(
     highlightedCodeCache.set(cacheKey, entry);
     cachedHighlightChars += entry.weight;
     evictOldestHighlights();
+    // Account for the actual output (including escaped fallback HTML) only
+    // while this request still owns the cache entry.
+    void entry.promise.then((inner) => {
+      if (highlightedCodeCache.get(cacheKey) !== entry) return;
+      const actualWeight = cacheKey.length + inner.length;
+      cachedHighlightChars += actualWeight - entry.weight;
+      entry.weight = actualWeight;
+      evictOldestHighlights();
+    });
     cached = entry;
   }
 

@@ -91,6 +91,31 @@ test("a remote media item loads once while shown and is freed a while after", as
   }
 });
 
+test("remote media arriving after eviction releases its own URL and leaves a new viewer intact", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const revoked: string[] = [];
+  t.mock.method(URL, "revokeObjectURL", (url: string) => revoked.push(url));
+  let finish!: (value: string) => void;
+  const first = acquireRemoteMedia(
+    "slow",
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  first.release();
+  t.mock.timers.tick(60_000);
+  const current = acquireRemoteMedia("slow", async () => dataUrl);
+  const currentUrl = await current.url;
+  finish(dataUrl);
+  const oldUrl = await first.url;
+  assert.notEqual(currentUrl, oldUrl);
+  assert.deepEqual(revoked, [oldUrl]);
+  current.release();
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(revoked, [oldUrl, currentUrl]);
+});
+
 test("a failed remote media load is tried again by the next viewer", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {

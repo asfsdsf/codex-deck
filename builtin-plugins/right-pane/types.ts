@@ -1,6 +1,5 @@
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type {
-  SessionDiffResponse,
   SessionFileContentResponse,
   SessionHooksResponse,
   SessionFileTreeNodesResponse,
@@ -29,7 +28,6 @@ export interface RightPaneProps {
   width: number;
   loading: boolean;
   error: string | null;
-  diffData: SessionDiffResponse | null;
   fileTreeNodesData: SessionFileTreeNodesResponse | null;
   fileTreeLoadingMore: boolean;
   fileContent: SessionFileContentResponse | null;
@@ -62,7 +60,6 @@ export interface RightPaneProps {
   onSplitFractionChange?: (value: number) => void;
   onSecondaryModeChange?: (mode: RightPaneMode | null) => void;
   onSelectFilePath: (path: string) => void;
-  onOpenFileTreeDirectory: (dirPath: string) => void;
   onLoadMoreFileTreeNodes: () => void;
   onRefreshFiles: () => void;
   onChangeFileContentPage: (page: number) => void;

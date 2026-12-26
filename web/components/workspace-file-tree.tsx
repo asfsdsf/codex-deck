@@ -11,6 +11,10 @@ import {
 import { FileTypeIcon } from "./deepseek/FileTypeIcon";
 
 type TreeNode = SessionFileTreeNodesResponse["nodes"][number];
+const compareNames = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+}).compare;
 export type FileSort = "name" | "type";
 export interface FileTreeCache {
   scopeKey: string;
@@ -60,18 +64,19 @@ export default function WorkspaceFileTree({
   );
   const [pending, setPending] = useState<Set<string>>(() => new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const generation = useRef(0);
+  const directoryReads = useRef<AbortController | null>(null);
+  function cancelDirectoryReads() {
+    directoryReads.current?.abort();
+    directoryReads.current = null;
+  }
   useEffect(() => {
-    generation.current++;
     if (cache.current?.scopeKey !== scopeKey) {
       setExpanded(new Set([""]));
       setDirectories({});
     }
     setErrors({});
     setPending(new Set());
-    return () => {
-      generation.current++;
-    };
+    return cancelDirectoryReads;
   }, [scopeKey, data?.projectPath]);
   useEffect(() => {
     cache.current = { scopeKey, expanded: [...expanded], directories };
@@ -80,7 +85,7 @@ export default function WorkspaceFileTree({
   useEffect(() => {
     if (!data || previousData.current === data) return;
     previousData.current = data;
-    generation.current++;
+    cancelDirectoryReads();
     setPending(new Set());
     for (const path of expanded)
       if (path) void loadDirectory(path, false, true);
@@ -88,21 +93,22 @@ export default function WorkspaceFileTree({
 
   async function loadDirectory(path: string, append = false, force = false) {
     if (pending.has(path) && !force) return;
-    const epoch = generation.current;
+    const { signal } = (directoryReads.current ??= new AbortController());
     setPending((state) => new Set(state).add(path));
     try {
       const cursor = append ? (directories[path]?.nextCursor ?? 0) : 0;
       const result = threadId
-        ? await getSessionFileTreeNodes(threadId, path, cursor, 600)
+        ? await getSessionFileTreeNodes(threadId, path, cursor, 600, signal)
         : workflowKey
           ? await getWorkflowProjectFileTreeNodes(
               workflowKey,
               path,
               cursor,
               600,
+              signal,
             )
           : null;
-      if (!result || epoch !== generation.current) return;
+      if (!result || signal.aborted) return;
       if (result.unavailableReason) throw new Error(result.unavailableReason);
       setDirectories((state) => ({
         ...state,
@@ -115,10 +121,10 @@ export default function WorkspaceFileTree({
       }));
       setErrors((state) => ({ ...state, [path]: "" }));
     } catch (error) {
-      if (epoch === generation.current)
+      if (!signal.aborted)
         setErrors((state) => ({ ...state, [path]: String(error) }));
     } finally {
-      if (epoch === generation.current)
+      if (!signal.aborted)
         setPending((state) => {
           const next = new Set(state);
           next.delete(path);
@@ -151,10 +157,7 @@ export default function WorkspaceFileTree({
           const order = ext(a).localeCompare(ext(b));
           if (order) return order;
         }
-        return a.name.localeCompare(b.name, undefined, {
-          numeric: true,
-          sensitivity: "base",
-        });
+        return compareNames(a.name, b.name);
       });
   }
   function rows(nodes: TreeNode[], depth: number) {

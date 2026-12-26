@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type {
@@ -94,6 +95,7 @@ test("a failed job rejects with its plugin error code", async () => {
 });
 
 test("transient poll failures are retried, persistent ones reject", async () => {
+  const { signal } = new AbortController();
   const flaky = fakeTransport(
     async () => ({ done: false, jobId: "j1" }),
     [new Error("network"), new Error("network"), { done: true, result: 1 }],
@@ -103,9 +105,11 @@ test("transient poll failures are retried, persistent ones reject", async () => 
       service: "s",
       method: "m",
       retryMs: 1,
+      signal,
     }),
     1,
   );
+  assert.equal(getEventListeners(signal, "abort").length, 0);
   const broken = fakeTransport(
     async () => ({ done: false, jobId: "j2" }),
     [new Error("gone"), new Error("gone"), new Error("gone")],
@@ -115,9 +119,11 @@ test("transient poll failures are retried, persistent ones reject", async () => 
       service: "s",
       method: "m",
       retryMs: 1,
+      signal,
     }),
     /gone/,
   );
+  assert.equal(getEventListeners(signal, "abort").length, 0);
 });
 
 test("aborting a call cancels its job, also when the job id arrives late", async () => {

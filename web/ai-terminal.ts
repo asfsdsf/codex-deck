@@ -356,6 +356,7 @@ function parseAiTerminalDirective(
 export function parseAiTerminalMessage(
   text: string,
 ): AiTerminalRenderedMessage | null {
+  if (!text.includes("<")) return null;
   const normalized = text.replace(/\r\n/g, "\n").trim();
   if (!normalized) {
     return null;
@@ -600,8 +601,9 @@ export function deriveAiTerminalStepStatesByMessageKey<T>(
       return;
     }
 
-    const parsedPlan = parseAiTerminalMessage(text);
-    if (message.type === "assistant" && parsedPlan?.directive.kind === "plan") {
+    const parsedPlan =
+      message.type === "assistant" ? parseAiTerminalMessage(text) : null;
+    if (parsedPlan?.directive.kind === "plan") {
       const messageKey = input.getMessageKey(item, index, planIndex)?.trim();
       planIndex += 1;
       if (!messageKey) {
@@ -615,6 +617,7 @@ export function deriveAiTerminalStepStatesByMessageKey<T>(
       return;
     }
 
+    if (!plans.length) return;
     const persistedState = parseAiTerminalPersistedStepState(text);
     if (!persistedState) {
       return;
@@ -772,16 +775,13 @@ export function extractConversationMessageText(
     return "";
   }
 
-  return content
-    .flatMap((block) => {
-      if (block?.type === "text" && typeof block.text === "string") {
-        return [block.text.trim()];
-      }
-      return [];
-    })
-    .filter((text) => text.length > 0)
-    .join("\n")
-    .trim();
+  let result = "";
+  for (const block of content) {
+    if (block?.type !== "text" || typeof block.text !== "string") continue;
+    const text = block.text.trim();
+    if (text) result = result ? result + "\n" + text : text;
+  }
+  return result;
 }
 
 export function getAiTerminalMessageKey(

@@ -338,19 +338,12 @@ export function sortSessionsForList<T extends SessionListModelItem>(
   sessions: readonly T[],
   sortBy: SessionListSortBy,
 ): T[] {
-  return sessions
-    .map((session) => ({ session, time: getSessionSortTime(session, sortBy) }))
-    .sort(
-      (a, b) =>
-        b.time - a.time ||
-        compareListOrder(a.session.listOrder, b.session.listOrder) ||
-        (a.session.id < b.session.id
-          ? -1
-          : a.session.id > b.session.id
-            ? 1
-            : 0),
-    )
-    .map(({ session }) => session);
+  return [...sessions].sort(
+    (a, b) =>
+      getSessionSortTime(b, sortBy) - getSessionSortTime(a, sortBy) ||
+      compareListOrder(a.listOrder, b.listOrder) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
 }
 
 export type SessionListGroupKind = "pinned" | "project" | "date" | "all";
@@ -526,7 +519,9 @@ export function buildSessionListGroups<T extends SessionListModelItem>(
         getSessionSortTime(session, sortBy),
         now,
       );
-      buckets.set(bucket, [...(buckets.get(bucket) ?? []), session]);
+      const list = buckets.get(bucket);
+      if (list) list.push(session);
+      else buckets.set(bucket, [session]);
     }
     for (const bucket of Object.keys(
       SESSION_DATE_BUCKET_LABELS,
@@ -588,6 +583,11 @@ export type SessionRowState =
   | { kind: "draft" }
   | { kind: "idle" };
 
+// Reuse the simple states across filters, group counts and memoized rows.
+const IDLE = Object.freeze({ kind: "idle" });
+const RUNNING = Object.freeze({ kind: "running" });
+const UNREAD = Object.freeze({ kind: "unread" });
+
 /** Waiting outranks running, which outranks an unread finished turn. */
 export function getSessionRowState(
   status: SessionStatus | undefined,
@@ -613,9 +613,9 @@ export function getSessionRowState(
           : `Waiting for ${pending.questions} answers`,
     };
   }
-  if (status === "running") return { kind: "running" };
-  if (status === "unreviewed") return { kind: "unread" };
-  return { kind: "idle" };
+  if (status === "running") return RUNNING;
+  if (status === "unreviewed") return UNREAD;
+  return IDLE;
 }
 
 export function matchesSessionListShow(
