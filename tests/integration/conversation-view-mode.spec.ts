@@ -2,7 +2,7 @@ import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
-import { responseItemRawLine } from "../unit/test-utils";
+import { eventMsgLine, responseItemRawLine } from "../unit/test-utils";
 
 for (const viewport of [
   { width: 390, height: 844 },
@@ -73,6 +73,74 @@ for (const viewport of [
     });
   }
 }
+
+test("canvas double-clicks open view mode without selecting text, while drags select normally", async ({
+  page,
+  app,
+}) => {
+  await app.appendSessionMessage(
+    "alpha",
+    "assistant",
+    "Check **deployment** steps before **release**.",
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  const word = page.getByText("deployment", { exact: true });
+  const lastWord = page.getByText("release", { exact: true });
+  const activeMode = page.locator("[data-conversation-view-mode]");
+  const selection = () =>
+    page.evaluate(() => window.getSelection()?.toString());
+
+  // Double-clicking beyond the text can select the last word on the line.
+  await lastWord.scrollIntoViewIfNeeded();
+  const blank = await lastWord.evaluate((element) => {
+    const { right, top, height } = element.getBoundingClientRect();
+    return { x: right + 24, y: top + height / 2 };
+  });
+  await page.mouse.dblclick(blank.x, blank.y);
+  await expect(activeMode).toHaveCount(1);
+  expect(await selection()).toBe("");
+  await page.keyboard.press("Escape");
+  await expect(activeMode).toHaveCount(0);
+
+  await word.dblclick();
+  await expect(activeMode).toHaveCount(1);
+  expect(await selection()).toBe("");
+  await page.keyboard.press("Escape");
+  await expect(activeMode).toHaveCount(0);
+
+  await word.dragTo(lastWord);
+  expect(await selection()).toContain("steps before");
+  await expect(activeMode).toHaveCount(0);
+});
+
+test("double-clicking a word still selects it in the composer and inline editor", async ({
+  page,
+  app,
+}) => {
+  const prompt = "Review the launch checklist";
+  // A matching user_message event makes the fixture's prompt editable.
+  await appendFile(
+    join(app.rootDir, "sessions", `${app.sessions.alpha}.jsonl`),
+    eventMsgLine({ type: "user_message", message: prompt }) + "\n",
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession(prompt);
+  await page.getByRole("button", { name: "Edit history message" }).click();
+  const editor = page.getByRole("textbox", { name: "Edit history message" });
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  await composer.fill(prompt);
+  for (const field of [editor, composer]) {
+    await field.dblclick({ position: { x: 30, y: 16 } });
+    const selected = await field.evaluate((input: HTMLTextAreaElement) =>
+      input.value.slice(input.selectionStart, input.selectionEnd),
+    );
+    expect(selected.trim()).toBe("Review");
+    await expect(page.locator("[data-conversation-view-mode]")).toHaveCount(0);
+  }
+});
 
 test("translation buttons and message links keep their actions in both modes", async ({
   page,
