@@ -9,6 +9,10 @@ import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import {
+  isAbsoluteFilePath,
+  resolveMessageFileLinkTargetFromHref,
+} from "../path-utils";
 import { DeckRenderer } from "../plugin-host/renderer";
 import { CopyButton } from "./tool-renderers";
 
@@ -222,9 +226,17 @@ function renderCodeContent(language: string, codeContent: string): ReactNode {
 const RELATIVE_FILE_LINE_LINK =
   /^(?:\.{0,2}\/)?[\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z0-9]+:\d+(?::\d+)?$/;
 
-/** Keep relative file links with a line; everything else as by default. */
-export function markdownUrlTransform(url: string): string {
-  return RELATIVE_FILE_LINE_LINK.test(url) ? url : defaultUrlTransform(url);
+/** Keep local file destinations for clicks only. Images still use the default transform. */
+export function markdownUrlTransform(url: string, key = "href"): string {
+  if (key === "href") {
+    if (RELATIVE_FILE_LINE_LINK.test(url)) return url;
+    // A Windows drive or file: URL looks like an unsupported protocol.
+    if (/^(?:file:\/\/|[a-z]:)/i.test(url)) {
+      const target = resolveMessageFileLinkTargetFromHref(url);
+      if (target && isAbsoluteFilePath(target.path)) return url;
+    }
+  }
+  return defaultUrlTransform(url);
 }
 
 const FilePathLinkContext =

@@ -199,6 +199,9 @@ test("resolveWorkspaceHref resolves links against the file's folder", () => {
   assert.equal(resolveWorkspaceHref("index.html", "https://example.com"), null);
   assert.equal(resolveWorkspaceHref("index.html", "#top"), null);
   assert.equal(resolveWorkspaceHref("index.html", "%E0%A4%A"), null);
+  assert.equal(resolveWorkspaceHref("/tmp/demo.html", "next.html"), null);
+  assert.equal(resolveWorkspaceHref("C:/other/demo.html", "image.png"), null);
+  assert.equal(resolveWorkspaceHref("index.html", "D%3A/other.txt"), null);
 });
 
 test("readWholeText joins every page and gives up on large or broken files", async () => {

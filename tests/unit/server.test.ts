@@ -15,6 +15,7 @@ import {
 } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { homedir, tmpdir } from "node:os";
 import { zstdCompressSync } from "node:zlib";
 import {
@@ -32,7 +33,10 @@ import {
 import { getTerminalBinding } from "../../api/terminal-bindings";
 import { INTERNAL_REMOTE_PROXY_ACCESS_HEADER } from "../../api/remote/internal-proxy";
 import { createServer } from "../../api/server";
-import { loadStorage } from "../../api/storage";
+import {
+  loadStorage,
+  type SessionFileContentResponse,
+} from "../../api/storage";
 import { syncTrackedTerminalSessionArtifacts } from "../../api/terminal-session-sync";
 import { buildTerminalRestartNoticeTag } from "../../web/terminal-session-notices";
 import {
@@ -2991,6 +2995,8 @@ test("server file-tree and file-content endpoints return project files safely", 
     await createTempCodexDir("server-file-tree");
   const server = createServer({ port: 13004, codexDir: rootDir, open: false });
   const projectDir = join(rootDir, "repo");
+  const linked = join(rootDir, "outside #1.txt").replaceAll("\\", "/");
+  const other = join(rootDir, "other.txt").replaceAll("\\", "/");
   const workflowKey = "workflow-file-tree";
   const workflowPath = join(projectDir, ".codex-deck", `${workflowKey}.json`);
   const workflowRegistryPath = join(
@@ -3007,6 +3013,8 @@ test("server file-tree and file-content endpoints return project files safely", 
     await mkdir(join(rootDir, "codex-deck", "workflows"), { recursive: true });
     await writeFile(join(projectDir, "src", "app.ts"), "export const n = 1;\n");
     await writeFile(join(projectDir, "README.md"), "# hello\n");
+    await writeFile(linked, "page one\n".repeat(1000) + "page two\n");
+    await writeFile(other, "unlinked");
     await writeFile(
       join(projectDir, "src", "large.ts"),
       "const a = 1;\n".repeat(30000),
@@ -3047,7 +3055,7 @@ test("server file-tree and file-content endpoints return project files safely", 
           settings: {
             codexHome: rootDir,
           },
-          scheduler: {},
+          scheduler: { lastReason: `[Result](${pathToFileURL(linked).href})` },
           tasks: [],
           history: [],
         },
@@ -3072,6 +3080,10 @@ test("server file-tree and file-content endpoints return project files safely", 
     await writeSessionFile(sessionsDir, `${SESSION_ID}.jsonl`, [
       sessionMetaLine(SESSION_ID, projectDir, Date.now()),
       responseItemMessageLine("user", "tree please"),
+      responseItemMessageLine(
+        "assistant",
+        `[Result][ref]\n\n[ref]: ${pathToFileURL(linked).href}#L1001\n\n![image](${other}) and \`${other}\``,
+      ),
     ]);
 
     await loadStorage();
@@ -3191,6 +3203,35 @@ test("server file-tree and file-content endpoints return project files safely", 
       `/api/sessions/${SESSION_ID}/file-content?path=${encodeURIComponent("../secret.txt")}`,
     );
     assert.equal(traversal.status, 400);
+
+    for (const scope of [
+      `sessions/${SESSION_ID}`,
+      `workflow-project/${workflowKey}`,
+    ]) {
+      const read = (params: Record<string, string>) =>
+        requestJson(
+          server,
+          `/api/${scope}/file-content?${new URLSearchParams(params)}`,
+        );
+      const preview = await read({ linkedPath: linked, page: "2" });
+      assert.equal(preview.status, 200);
+      const body = preview.body as SessionFileContentResponse;
+      assert.equal(body.path, linked);
+      assert.equal(body.projectPath, projectDir);
+      assert.equal(body.page, 2);
+      assert.equal(body.content, "page two\n");
+      assert.equal((await read({ path: linked })).status, 400);
+      assert.equal((await read({ linkedPath: other })).status, 403);
+      assert.equal((await read({ linkedPath: "../other.txt" })).status, 400);
+      assert.equal(
+        (await read({ linkedPath: linked, path: "README.md" })).status,
+        400,
+      );
+      assert.equal(
+        (await read({ linkedPath: join(projectDir, ".git", "config") })).status,
+        403,
+      );
+    }
 
     const pagedContent = await requestJson(
       server,

@@ -1,4 +1,5 @@
 import type { SessionFileContentResponse } from "@codex-deck/api";
+import { isAbsoluteFilePath } from "../../web/path-utils";
 
 /** Files with more pages are not read whole for a file viewer. */
 export const VIEWER_MAX_PAGES = 64;
@@ -12,6 +13,8 @@ export function resolveWorkspaceHref(
   basePath: string | null,
   href: string,
 ): string | null {
+  // A message can open a single file outside the workspace, never its neighbours.
+  if (basePath && isAbsoluteFilePath(basePath)) return null;
   if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href)) return null;
   let path: string;
   try {
@@ -29,7 +32,8 @@ export function resolveWorkspaceHref(
       parts.pop();
     } else parts.push(part);
   }
-  return parts.join("/") || null;
+  const result = parts.join("/");
+  return result && !isAbsoluteFilePath(result) ? result : null;
 }
 
 /**
