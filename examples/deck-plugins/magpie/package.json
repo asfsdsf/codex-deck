@@ -1,0 +1,7 @@
+{
+  "name": "codex-deck-plugin-magpie",
+  "version": "1.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Per-home Magpie model selection for Codex Deck."
+}

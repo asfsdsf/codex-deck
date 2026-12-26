@@ -1,0 +1,10 @@
+{
+  "id": "magpie",
+  "uuid": "3e12d2d2-bf3c-4b73-8c37-3fa4d5f0b8d2",
+  "name": "Magpie",
+  "version": "1.0.1",
+  "description": "Pick models from your local Magpie gateway. Set or restore a Codex home default, start a new session, or switch an agent session to a model the agent offers.",
+  "homes": ["codex", "agent"],
+  "server": "server.mjs",
+  "client": "client.mjs"
+}
