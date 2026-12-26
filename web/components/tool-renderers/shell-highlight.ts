@@ -80,36 +80,35 @@ async function highlightCodeHtml(
     highlightedCodeCache.delete(cacheKey);
     highlightedCodeCache.set(cacheKey, cached);
   } else {
-    const entry: { promise: Promise<string>; weight: number } = {
+    const entry = {
       // Shiki HTML expands tokens roughly 5x over raw input; updated on settle.
       weight: cacheKey.length + code.length * 5,
-      promise: Promise.resolve(""),
-    };
-    entry.promise = (async () => {
-      try {
-        if (!highlighterPromise) {
-          highlighterPromise = getSingletonHighlighter({
-            themes: [SHIKI_THEME_DARK, SHIKI_THEME_LIGHT],
-            langs: [...SHIKI_LANGS],
+      promise: (async () => {
+        try {
+          if (!highlighterPromise) {
+            highlighterPromise = getSingletonHighlighter({
+              themes: [SHIKI_THEME_DARK, SHIKI_THEME_LIGHT],
+              langs: [...SHIKI_LANGS],
+            });
+          }
+          const instance = await highlighterPromise;
+          const html = instance.codeToHtml(code, {
+            lang: language,
+            theme,
           });
+          const inner = extractCodeInnerHtml(html);
+          if (highlightedCodeCache.get(cacheKey) === entry) {
+            const actualWeight = cacheKey.length + inner.length;
+            cachedHighlightChars += actualWeight - entry.weight;
+            entry.weight = actualWeight;
+            evictOldestHighlights();
+          }
+          return inner;
+        } catch {
+          return escapeHtml(code);
         }
-        const instance = await highlighterPromise;
-        const html = instance.codeToHtml(code, {
-          lang: language,
-          theme,
-        });
-        const inner = extractCodeInnerHtml(html);
-        if (highlightedCodeCache.get(cacheKey) === entry) {
-          const actualWeight = cacheKey.length + inner.length;
-          cachedHighlightChars += actualWeight - entry.weight;
-          entry.weight = actualWeight;
-          evictOldestHighlights();
-        }
-        return inner;
-      } catch {
-        return escapeHtml(code);
-      }
-    })();
+      })(),
+    };
     highlightedCodeCache.set(cacheKey, entry);
     cachedHighlightChars += entry.weight;
     evictOldestHighlights();

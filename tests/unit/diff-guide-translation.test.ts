@@ -95,17 +95,6 @@ test("translation bridge reuses message translations and leaves empty grouped fi
   bridge.dispose();
 });
 
-test("translation cache evicts old entries when their combined text gets large", () => {
-  const sourceA = `source-a-${"a".repeat(1_100_000)}`;
-  const sourceB = `source-b-${"b".repeat(1_100_000)}`;
-  const translated = "t".repeat(1_100_000);
-  setCachedTranslation(sourceA, "en", "zh", translated);
-  setCachedTranslation(sourceB, "en", "zh", translated);
-
-  assert.equal(getCachedTranslation(sourceA, "en", "zh"), undefined);
-  assert.equal(getCachedTranslation(sourceB, "en", "zh"), translated);
-});
-
 test("translation bridge rejects other frames, stale tokens, invalid envelopes and oversized text", async () => {
   let calls = 0;
   const bridge = fixture(async () => {

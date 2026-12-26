@@ -502,7 +502,6 @@ export default function FilesView(props: RightPaneToolProps) {
   }
   const draft = selectedFilePath ? fileDrafts[selectedFilePath] : undefined;
   const canEditFile =
-    !props.selectedFilePathIsExternal &&
     fileContent?.path === selectedFilePath &&
     !fileContent?.isBinary &&
     fileContent?.totalPages === 1 &&
@@ -547,26 +546,11 @@ export default function FilesView(props: RightPaneToolProps) {
   const readFilePage = useCallback(
     (path: string, page: number) =>
       props.threadId
-        ? getSessionFileContent(
-            props.threadId,
-            path,
-            page,
-            props.selectedFilePathIsExternal && path === selectedFilePath,
-          )
+        ? getSessionFileContent(props.threadId, path, page)
         : props.workflowKey
-          ? getWorkflowProjectFileContent(
-              props.workflowKey,
-              path,
-              page,
-              props.selectedFilePathIsExternal && path === selectedFilePath,
-            )
+          ? getWorkflowProjectFileContent(props.workflowKey, path, page)
           : Promise.resolve(null),
-    [
-      props.selectedFilePathIsExternal,
-      props.threadId,
-      props.workflowKey,
-      selectedFilePath,
-    ],
+    [props.threadId, props.workflowKey],
   );
   // viewerRevision renews the readers, so a viewer reloads what it read.
   const readLinkedText = useCallback(
@@ -691,9 +675,7 @@ export default function FilesView(props: RightPaneToolProps) {
               onChange={(event) => setFilePathInput(event.target.value)}
               aria-label={
                 selectedFilePath
-                  ? props.selectedFilePathIsExternal
-                    ? selectedFilePath
-                    : `${fileTreeNodesData?.projectPath ?? props.workspacePath ?? ""}/${selectedFilePath}`
+                  ? `${fileTreeNodesData?.projectPath ?? props.workspacePath ?? ""}/${selectedFilePath}`
                   : "File path"
               }
               title={selectedFilePath ?? "File path"}

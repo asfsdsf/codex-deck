@@ -37,7 +37,6 @@ export interface RightPaneProps {
   fileContentError: string | null;
   fileContentPage: number;
   selectedFilePath: string | null;
-  selectedFilePathIsExternal?: boolean;
   targetLineNumber: number | null;
   terminalRuns: SessionTerminalRunSummary[];
   terminalRunsLoading: boolean;

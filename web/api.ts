@@ -368,24 +368,15 @@ const READONLY_CLI_CACHE_TTL_MS = 30_000;
 const THREAD_STATE_CACHE_TTL_MS = 250;
 const SESSION_ROLE_CACHE_TTL_MS = 250;
 const WORKFLOW_SESSION_LOOKUP_CACHE_TTL_MS = 250;
-const MAX_TIMED_CACHE_ENTRIES = 256;
 
 interface TimedCacheEntry<T> {
   value: T;
   expiresAt: number;
-  expiryTimer: ReturnType<typeof setTimeout>;
 }
 
 function createKeyedTimedLoader<T>(ttlMs: number) {
   const cache = new Map<string, TimedCacheEntry<T>>();
   const inFlight = new Map<string, Promise<T>>();
-
-  const deleteCached = (key: string): void => {
-    const entry = cache.get(key);
-    if (!entry) return;
-    clearTimeout(entry.expiryTimer);
-    cache.delete(key);
-  };
 
   return {
     async getOrLoad(key: string, load: () => Promise<T>): Promise<T> {
@@ -393,7 +384,6 @@ function createKeyedTimedLoader<T>(ttlMs: number) {
       if (cached && cached.expiresAt > Date.now()) {
         return cached.value;
       }
-      if (cached) deleteCached(key);
 
       const existing = inFlight.get(key);
       if (existing) {
@@ -402,20 +392,10 @@ function createKeyedTimedLoader<T>(ttlMs: number) {
 
       const promise = load()
         .then((value) => {
-          deleteCached(key);
-          const entry: TimedCacheEntry<T> = {
+          cache.set(key, {
             value,
             expiresAt: Date.now() + ttlMs,
-            expiryTimer: setTimeout(() => {
-              if (cache.get(key) === entry) cache.delete(key);
-            }, ttlMs),
-          };
-          cache.set(key, entry);
-          while (cache.size > MAX_TIMED_CACHE_ENTRIES) {
-            const oldest = cache.keys().next().value;
-            if (oldest === undefined) break;
-            deleteCached(oldest);
-          }
+          });
           return value;
         })
         .finally(() => {
@@ -427,14 +407,14 @@ function createKeyedTimedLoader<T>(ttlMs: number) {
     },
 
     clearKey(key: string): void {
-      deleteCached(key);
+      cache.delete(key);
       inFlight.delete(key);
     },
 
     clearMatching(matcher: (key: string) => boolean): void {
       for (const key of cache.keys()) {
         if (matcher(key)) {
-          deleteCached(key);
+          cache.delete(key);
         }
       }
       for (const key of inFlight.keys()) {
@@ -2304,12 +2284,8 @@ export async function getSessionFileContent(
   sessionId: string,
   path: string,
   page: number = 1,
-  allowAbsolute = false,
 ): Promise<SessionFileContentResponse> {
   const params = new URLSearchParams({ path, page: String(page) });
-  if (allowAbsolute) {
-    params.set("absolute", "true");
-  }
   return requestJson<SessionFileContentResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/file-content?${params.toString()}`,
   );
@@ -2380,12 +2356,8 @@ export async function getWorkflowProjectFileContent(
   workflowKey: string,
   path: string,
   page: number = 1,
-  allowAbsolute = false,
 ): Promise<SessionFileContentResponse> {
   const params = new URLSearchParams({ path, page: String(page) });
-  if (allowAbsolute) {
-    params.set("absolute", "true");
-  }
   return requestJson<SessionFileContentResponse>(
     `/api/workflow-project/${encodeURIComponent(workflowKey)}/file-content?${params.toString()}`,
   );

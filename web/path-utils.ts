@@ -104,65 +104,6 @@ export interface ResolvedProjectFileLinkTarget {
   column: number | null;
 }
 
-export function isAbsolutePath(inputPath: string): boolean {
-  const normalized = inputPath.replace(/\\/g, "/");
-  return normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
-}
-
-export function resolveAbsoluteFileLinkTargetFromHref(
-  href: string,
-): ResolvedProjectFileLinkTarget | null {
-  const trimmedHref = href.trim();
-  if (!trimmedHref) {
-    return null;
-  }
-
-  if (
-    /^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|tel:)/i.test(trimmedHref) &&
-    !trimmedHref.toLowerCase().startsWith("file://")
-  ) {
-    return null;
-  }
-
-  let decodedHref = trimmedHref;
-  try {
-    decodedHref = decodeURIComponent(trimmedHref);
-  } catch {
-    // Keep original href if percent-decoding fails.
-  }
-
-  let candidatePath = decodedHref;
-  if (trimmedHref.toLowerCase().startsWith("file://")) {
-    try {
-      const parsed = new URL(trimmedHref);
-      let pathname = parsed.pathname || "";
-      try {
-        pathname = decodeURIComponent(pathname);
-      } catch {
-        // Keep the encoded pathname if percent-decoding fails.
-      }
-      candidatePath = `${pathname}${parsed.hash}`;
-      if (/^\/[A-Za-z]:\//.test(candidatePath)) {
-        candidatePath = candidatePath.slice(1);
-      }
-    } catch {
-      return null;
-    }
-  }
-
-  const parsedReference = parseFileReference(candidatePath.trim());
-  const normalizedPath = parsedReference.path.trim().replace(/\\/g, "/");
-  if (!isAbsolutePath(normalizedPath)) {
-    return null;
-  }
-
-  return {
-    path: normalizedPath,
-    line: parsedReference.line,
-    column: parsedReference.column,
-  };
-}
-
 export function resolveProjectFileLinkTargetFromHref(
   href: string,
   projectPath: string,
