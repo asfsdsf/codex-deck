@@ -46,18 +46,20 @@ const child = spawn(binary, ["mcp"], {
 });
 const output = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 let sequence = 0;
-async function request(name, args = {}) {
+async function rpc(method, params) {
   const message = {
     jsonrpc: "2.0",
     id: ++sequence,
-    method: "tools/call",
-    params: { name, arguments: args },
+    method,
+    params,
   };
   child.stdin.write(JSON.stringify(message) + "\n");
   const reply = JSON.parse((await output.next()).value);
   assert.equal(reply.id, sequence);
   return reply.result;
 }
+const request = (name, args = {}) =>
+  rpc("tools/call", { name, arguments: args });
 const run = (code, timeoutMs = 5000) =>
   request("cua_run_code", {
     code,
@@ -65,6 +67,17 @@ const run = (code, timeoutMs = 5000) =>
     description: "Check the test fixture",
   });
 try {
+  const { instructions } = await rpc("initialize", {
+    protocolVersion: "2025-06-18",
+  });
+  assert.match(instructions, /native macOS apps/);
+  assert.match(instructions, /Codex Deck Browser.*signed-in/);
+  assert.match(instructions, /isolated browser/);
+  assert.match(instructions, /fall back to Computer Use.*get consent/);
+  assert.match(instructions, /cua_get_api_reference before.*cua_run_code/);
+  assert.match(instructions, /background.*accessibility tree/);
+  assert.match(instructions, /Never repeat an uncertain submission/);
+  assert.match(instructions, /Esc.*ask how to proceed/);
   assert.match(
     (await request("cua_get_api_reference")).content[0].text,
     /getAccessibilityTree/,

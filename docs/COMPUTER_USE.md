@@ -16,6 +16,30 @@ that ship in this repository:
 Two built-in plugins set them up, each with a page under **Settings**
 (`/computer-use`, `/browser-use`).
 
+## How the agent chooses a tool
+
+Each MCP server sends guidance when the agent connects. The agent follows
+your choice of tool, browser or profile and asks before switching if that
+choice is unavailable. Otherwise these are the defaults.
+
+| Task                                                                                   | Preferred tool                                                                    |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Look up a public fact                                                                  | Web search or a direct fetch                                                      |
+| Work without a UI                                                                      | A dedicated connector, API, CLI or file tool                                      |
+| Test a site or automate many pages                                                     | An isolated browser such as Playwright, unless the task needs your tab or profile |
+| Read the current page, use an existing login or interact with a site in Chrome or Edge | Codex Deck Browser. The side panel supplies the tab ID for its page.              |
+| Operate a Mac app, handle a system dialog or work across apps                          | Codex Deck Computer Use, starting in the background                               |
+
+For example, the agent uses Browser to click a website's upload button and
+Computer Use for the macOS file picker. If a page action needs Computer Use
+because browser tools are unavailable or lack that action, the agent explains
+the switch and asks for consent for bulk work, test accounts or changes to
+accounts or stored data. It checks an uncertain result before retrying and
+stops if you deny an action or stop control.
+
+These are instructions for the model. The two servers work independently
+and do not forward calls to each other.
+
 ## How it fits together
 
 ```text

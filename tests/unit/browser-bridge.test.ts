@@ -221,7 +221,15 @@ test("the MCP server relays tool calls through the bridge", async (t) => {
     protocolVersion: "2025-06-18",
   });
   assert.equal(init.result.serverInfo.name, "codex-deck-browser");
-  assert.match(init.result.instructions, /browser_snapshot/);
+  const { instructions } = init.result;
+  assert.match(instructions, /Chrome or Edge.*signed-in/);
+  assert.match(instructions, /isolated browser/);
+  assert.match(instructions, /Computer Use.*native macOS/);
+  assert.match(instructions, /fall back to Computer Use.*get consent/);
+  assert.match(instructions, /side panel.*tab_id/);
+  assert.match(instructions, /browser_snapshot.*ref=eN.*verify/);
+  assert.match(instructions, /Never repeat an uncertain submission/);
+  assert.match(instructions, /Stop.*ask how to proceed/);
   const tools = await request(2, "tools/list", {});
   assert.ok(tools.result.tools.length >= 15);
   const call = await request(3, "tools/call", {
