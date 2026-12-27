@@ -168,7 +168,10 @@ describe("remote-crypto", () => {
       realmId,
     });
 
-    expect(registrationFinish.exportKey).toMatch(/[-_]/);
+    // A random key may contain only alphanumerics. Exercise both URL-safe
+    // substitutions and missing padding with fixed bytes every time.
+    expect(decodeBase64("-_8")).toEqual(Uint8Array.of(251, 255));
+    expect(registrationFinish.exportKey).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(decodeBase64(registrationFinish.exportKey)).toHaveLength(64);
   });
 

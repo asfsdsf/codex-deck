@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import crossSpawn from "cross-spawn";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -85,11 +85,11 @@ export function run(
       reject(new Error("Canceled"));
       return;
     }
-    const child = spawn(command, args, {
+    const child = crossSpawn.spawn(command, args, {
       cwd: options.cwd,
       env: { ...process.env, ...options.env },
       stdio: ["ignore", "pipe", "pipe"],
-      shell: process.platform === "win32",
+      windowsHide: true,
     });
     let output = "";
     let pending = "";
@@ -126,8 +126,6 @@ export function run(
   });
 }
 
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-
 /** `npm install` (or `npm ci` in a clone of ours) and `npm run build`. */
 async function build(
   dir: string,
@@ -138,14 +136,14 @@ async function build(
   const hasLock = existsSync(join(dir, "package-lock.json"));
   options.phase("building", "Installing SpriteCubby's dependencies…");
   options.log(`$ npm ${clean && hasLock ? "ci" : "install"}`);
-  await run(npm, [clean && hasLock ? "ci" : "install", ...quiet], {
+  await run("npm", [clean && hasLock ? "ci" : "install", ...quiet], {
     cwd: dir,
     log: options.log,
     signal: options.signal,
   });
   options.phase("building", "Building SpriteCubby…");
   options.log("$ npm run build");
-  await run(npm, ["run", "build"], {
+  await run("npm", ["run", "build"], {
     cwd: dir,
     log: options.log,
     signal: options.signal,

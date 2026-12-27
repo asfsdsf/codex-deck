@@ -3,13 +3,11 @@ import { isDeepStrictEqual } from "node:util";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import {
-  copyFile,
   mkdir,
   mkdtemp,
   readFile,
   realpath,
   rm,
-  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -42,6 +40,7 @@ import { buildTerminalRestartNoticeTag } from "../../web/terminal-session-notice
 import {
   createTempCodexDir,
   eventMsgLine,
+  pythonExecutable,
   responseItemMessageLine,
   responseItemRawLine,
   sessionMetaLine,
@@ -68,37 +67,10 @@ function hasCommand(command: string, args: string[] = ["--version"]): boolean {
 }
 
 function hasWorkflowCommandTooling(): boolean {
-  const hasPython =
-    hasCommand("python3") ||
-    hasCommand("python") ||
-    hasCommand("py", ["-3", "--version"]);
-  if (!hasPython) {
-    return false;
-  }
-  if (process.platform === "win32" && !hasCommand("bash", ["--version"])) {
-    return false;
-  }
-  return existsSync(
-    join(
-      process.cwd(),
-      ".claude",
-      "skills",
-      "codex-deck-flow",
-      "scripts",
-      "run.sh",
-    ),
+  return (
+    hasCommand(pythonExecutable) &&
+    existsSync(join(process.cwd(), "skills/codex-deck-flow/scripts/run.py"))
   );
-}
-
-async function symlinkOrCopy(sourcePath: string, targetPath: string) {
-  try {
-    await symlink(sourcePath, targetPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EPERM") {
-      throw error;
-    }
-    await copyFile(sourcePath, targetPath);
-  }
 }
 
 async function assertSamePath(actualPath: string, expectedPath: string) {
@@ -252,7 +224,7 @@ test("server routes return sessions/projects/conversation/context and fix dangli
       true,
     );
     assert.ok(
-      ["rg", "ag", "ack", "grep"].includes(
+      ["rg", "ag", "ack", "grep", "built-in search"].includes(
         (deepSearch.body as { command?: string }).command ?? "",
       ),
     );
@@ -770,11 +742,11 @@ test("sessions stream carries sessions, terminals, and workflows snapshots", asy
     const response = await server.app.request("/api/sessions/stream");
     assert.equal(response.status, 200);
 
-    const events = await readSseEvents(response, [
-      "sessions",
-      "terminals",
-      "workflows",
-    ]);
+    const events = await readSseEvents(
+      response,
+      ["sessions", "terminals", "workflows"],
+      3000,
+    );
     const eventMap = new Map(events.map((event) => [event.event, event.data]));
 
     assert.ok(eventMap.has("sessions"));
@@ -2130,30 +2102,6 @@ test("workflow list refreshes stale registry bound session from canonical workfl
 
     process.env.CODEX_HOME = rootDir;
     process.chdir(projectDir);
-    await mkdir(
-      join(projectDir, ".claude", "skills", "codex-deck-flow", "scripts"),
-      {
-        recursive: true,
-      },
-    );
-    await symlinkOrCopy(
-      join(
-        previousCwd,
-        ".claude",
-        "skills",
-        "codex-deck-flow",
-        "scripts",
-        "run.sh",
-      ),
-      join(
-        projectDir,
-        ".claude",
-        "skills",
-        "codex-deck-flow",
-        "scripts",
-        "run.sh",
-      ),
-    );
 
     await loadStorage();
 
@@ -2765,30 +2713,6 @@ test("workflow session index keeps the first workflow for a shared session", asy
 
     process.env.CODEX_HOME = rootDir;
     process.chdir(projectDir);
-    await mkdir(
-      join(projectDir, ".claude", "skills", "codex-deck-flow", "scripts"),
-      {
-        recursive: true,
-      },
-    );
-    await symlinkOrCopy(
-      join(
-        previousCwd,
-        ".claude",
-        "skills",
-        "codex-deck-flow",
-        "scripts",
-        "run.sh",
-      ),
-      join(
-        projectDir,
-        ".claude",
-        "skills",
-        "codex-deck-flow",
-        "scripts",
-        "run.sh",
-      ),
-    );
 
     await loadStorage();
 
@@ -5511,6 +5435,10 @@ test("codex thread creation and message endpoints validate payloads", async () =
     );
     assert.equal(invalidOutputSchema.status, 400);
 
+    // Unknown tier names are checked against the app-server model catalog.
+    setCodexAppServerClientForTests({
+      listModels: async () => [],
+    } as unknown as CodexAppServerClientFacade);
     const invalidServiceTier = await requestJson(
       server,
       "/api/codex/threads/thread/messages",
@@ -5539,6 +5467,7 @@ test("codex thread creation and message endpoints validate payloads", async () =
     );
     assert.equal(invalidCollaboration.status, 400);
   } finally {
+    setCodexAppServerClientForTests(null);
     await server.stop();
     await rm(tempDir, { recursive: true, force: true });
     await cleanup();
@@ -6032,6 +5961,7 @@ test("workspace Git routes page the commit graph, read patches and run history a
     runGit(repoDir, ["config", "user.name", "Test User"]);
     runGit(repoDir, ["config", "commit.gpgsign", "false"]);
     runGit(repoDir, ["config", "tag.gpgsign", "false"]);
+    runGit(repoDir, ["config", "core.autocrlf", "false"]);
     await writeFile(join(repoDir, "a.txt"), "one\n", "utf-8");
     runGit(repoDir, ["add", "a.txt"]);
     runGit(repoDir, ["commit", "-m", "first commit"]);

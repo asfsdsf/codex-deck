@@ -23,10 +23,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type {
-  SessionContentSearchCommand,
-  SessionContentSearchResponse,
-} from "@codex-deck/api";
+import type { SessionContentSearchResponse } from "@codex-deck/api";
 import {
   SESSION_GROUP_INITIAL_LIMIT,
   SESSION_LIST_KINDS,
@@ -268,7 +265,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   const [deepSearchResult, setDeepSearchResult] = useState<{
     query: string;
     sessionIds: Set<string>;
-    command: SessionContentSearchCommand;
+    command: SessionContentSearchResponse["command"];
   } | null>(null);
   const [deepSearchLoading, setDeepSearchLoading] = useState(false);
   const [deepSearchError, setDeepSearchError] = useState<string | null>(null);

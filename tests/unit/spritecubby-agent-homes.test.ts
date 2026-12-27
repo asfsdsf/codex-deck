@@ -15,7 +15,7 @@ function folders() {
   mkdirSync(other);
   mkdirSync(claude);
   const dshLink = join(root, "dsh-link");
-  symlinkSync(dsh, dshLink);
+  symlinkSync(dsh, dshLink, "junction");
   return {
     dsh,
     other,

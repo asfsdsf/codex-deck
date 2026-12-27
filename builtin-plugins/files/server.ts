@@ -3,7 +3,11 @@ import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { PluginError } from "../../api/plugins/errors";
 import type { PluginDefinition, ServiceObject } from "../../api/plugins/types";
-import { isPathWithinDirectory, splitPathSegments } from "../../api/path-utils";
+import {
+  isGitMetadataName,
+  isPathWithinDirectory,
+  splitPathSegments,
+} from "../../api/path-utils";
 import { registerWorkspaceFileRoutes } from "../../api/server/workspace-file-routes";
 import {
   optionalCount,
@@ -73,7 +77,7 @@ async function confine(
       "invalid-input",
       "Paths are relative to the session's project directory.",
     );
-  if (splitPathSegments(requested).includes(".git"))
+  if (splitPathSegments(requested).some(isGitMetadataName))
     throw new PluginError("not-permitted", "Git metadata cannot be read.");
   let root: string;
   try {
@@ -93,7 +97,7 @@ async function confine(
   }
   if (!isPathWithinDirectory(real, root)) throw outside();
   const path = relativePath(root, real);
-  if (splitPathSegments(path).includes(".git"))
+  if (splitPathSegments(path).some(isGitMetadataName))
     throw new PluginError("not-permitted", "Git metadata cannot be read.");
   return { root, real, path };
 }
@@ -126,7 +130,7 @@ function filesService(deps: PaneServerDeps): FilesService {
       if (!(await stat(real)).isDirectory())
         throw new PluginError("invalid-input", "The path is not a directory.");
       const names = (await readdir(real))
-        .filter((name) => name !== ".git")
+        .filter((name) => !isGitMetadataName(name))
         .sort((left, right) => left.localeCompare(right));
       const entries: WorkspaceEntry[] = [];
       for (const name of names.slice(0, FILES_LIST_LIMIT)) {

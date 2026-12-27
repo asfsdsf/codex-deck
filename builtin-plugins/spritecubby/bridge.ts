@@ -1,4 +1,5 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
+import { isAbsolute } from "node:path";
 import type { Context, Hono } from "hono";
 import { CodexAppServerRpcError } from "../../api/codex-app-server";
 import { CodexInputError } from "../../api/codex-input-error";
@@ -372,7 +373,7 @@ export function registerBridgeRoutes(
         unknown
       >;
       const cwd = optionalString(body.cwd);
-      if (!cwd || !cwd.startsWith("/")) throw new Error("cwd is required");
+      if (!cwd || !isAbsolute(cwd)) throw new Error("cwd is required");
       deps.subscribe?.();
       const id = await deps.createThread({
         cwd,

@@ -6,13 +6,15 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, win32 } from "node:path";
+import { pathKey } from "../../api/path-utils";
 import { PluginError } from "../../api/plugins/errors";
 import { connectionOf, Job, type ComputerUseHelper } from "./helper";
 import { packageRoot } from "./package-root";
 import {
   BROWSERS,
   nodeHostSystem,
+  type Browser,
   type CodexMcpConfigAccess,
   type HostSystem,
 } from "./system";
@@ -47,7 +49,9 @@ export function stableNodePath(
     ...searchPath
       .split(delimiter)
       .filter(Boolean)
-      .map((directory) => join(directory, "node")),
+      .map((directory) =>
+        join(directory, process.platform === "win32" ? "node.exe" : "node"),
+      ),
     "/opt/homebrew/bin/node",
     "/usr/local/bin/node",
   ];
@@ -112,6 +116,7 @@ export class BrowserControl {
   spawnBridge = (script: string) => {
     const child = spawn(process.execPath, [script], {
       detached: true,
+      windowsHide: true,
       stdio: "ignore",
       env: process.env,
     });
@@ -201,7 +206,7 @@ export class BrowserControl {
     };
     const home =
       this.system.env.CODEX_HOME || join(this.system.homedir(), ".codex");
-    return resolve(path) === resolve(home);
+    return pathKey(resolve(path)) === pathKey(resolve(home));
   }
 
   private extensionVersion(): string | null {
@@ -216,6 +221,39 @@ export class BrowserControl {
     }
   }
 
+  private async windowsBrowserPath(browser: Browser): Promise<string | null> {
+    const { env } = this.system;
+    const executable =
+      browser === "edge"
+        ? "Microsoft/Edge/Application/msedge.exe"
+        : "Google/Chrome/Application/chrome.exe";
+    const roots = new Set([
+      env.ProgramFiles,
+      env["ProgramFiles(x86)"],
+      env.ProgramW6432,
+      env.LOCALAPPDATA,
+    ]);
+    for (const root of roots) {
+      if (!root) continue;
+      const path = win32.join(root, executable);
+      if (await this.system.exists(path)) return path;
+    }
+    return null;
+  }
+
+  private async browserInstalled(browser: Browser): Promise<boolean> {
+    if (this.system.platform === "win32")
+      return Boolean(await this.windowsBrowserPath(browser));
+    if (this.system.platform !== "darwin") return true;
+    const name = BROWSERS[browser].app + ".app";
+    return (
+      (await this.system.exists("/Applications/" + name)) ||
+      (await this.system.exists(
+        join(this.system.homedir(), "Applications", name),
+      ))
+    );
+  }
+
   async status(
     codex: CodexMcpConfigAccess | null,
     configPath: string,
@@ -227,17 +265,11 @@ export class BrowserControl {
       this.system.exists(join(this.extensionDir, "manifest.json")),
       this.system.exists(join(this.root, "node_modules", "vite")),
       Promise.all(
-        (["chrome", "edge"] as const).map(async (id) => {
-          const app = BROWSERS[id];
-          const installed =
-            this.system.platform === "darwin"
-              ? (await this.system.exists(`/Applications/${app.app}.app`)) ||
-                (await this.system.exists(
-                  join(this.system.homedir(), "Applications", `${app.app}.app`),
-                ))
-              : true;
-          return { id, name: app.name, installed };
-        }),
+        (["chrome", "edge"] as const).map(async (id) => ({
+          id,
+          name: BROWSERS[id].name,
+          installed: await this.browserInstalled(id),
+        })),
       ),
     ]);
     let servers: Record<string, Record<string, unknown>> | null = null;
@@ -249,6 +281,7 @@ export class BrowserControl {
     }
     return {
       host,
+      platform: this.system.platform,
       deckUrl,
       extension: {
         built,
@@ -336,25 +369,28 @@ export class BrowserControl {
     );
   }
 
-  async openExtensionsPage(browser: "chrome" | "edge"): Promise<ActionResult> {
-    if (this.system.platform !== "darwin")
-      throw new PluginError(
-        "conflict",
-        `Open ${browser === "edge" ? "edge" : "chrome"}://extensions in the browser.`,
-      );
+  async openExtensionsPage(browser: Browser): Promise<ActionResult> {
     const app = BROWSERS[browser];
-    const page =
-      browser === "edge" ? "edge://extensions" : "chrome://extensions";
-    const result = await this.system.run(
-      "/usr/bin/open",
-      ["-a", app.app, page],
-      { timeoutMs: 5000 },
-    );
-    if (result.code !== 0)
-      throw new PluginError(
-        "upstream",
-        result.stderr.trim() || `Could not open ${app.name}.`,
+    const page = `${browser}://extensions`;
+    if (this.system.platform === "win32") {
+      const path = await this.windowsBrowserPath(browser);
+      if (!path)
+        throw new PluginError("conflict", `Open ${page} in ${app.name}.`);
+      await this.system.openApplication(path, [page]);
+    } else if (this.system.platform === "darwin") {
+      const result = await this.system.run(
+        "/usr/bin/open",
+        ["-a", app.app, page],
+        { timeoutMs: 5000 },
       );
+      if (result.code !== 0)
+        throw new PluginError(
+          "upstream",
+          result.stderr.trim() || `Could not open ${app.name}.`,
+        );
+    } else {
+      throw new PluginError("conflict", `Open ${page} in the browser.`);
+    }
     return {
       message: `Opened ${page} in ${app.name}. Turn on Developer mode, then load the folder.`,
     };
@@ -363,6 +399,13 @@ export class BrowserControl {
   async revealExtension(): Promise<ActionResult> {
     if (!(await this.system.exists(join(this.extensionDir, "manifest.json"))))
       throw new PluginError("not-found", "Build the extension first.");
+    if (this.system.platform === "win32" && this.system.env.SystemRoot) {
+      await this.system.openApplication(
+        win32.join(this.system.env.SystemRoot, "explorer.exe"),
+        [this.extensionDir],
+      );
+      return { message: "Opened the extension folder in File Explorer." };
+    }
     if (this.system.platform === "darwin") {
       await this.system.run(
         "/usr/bin/open",

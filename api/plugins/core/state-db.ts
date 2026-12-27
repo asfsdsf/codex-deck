@@ -8,34 +8,13 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
-type SqliteModule = typeof import("node:sqlite");
+import { loadSqlite } from "../../sqlite";
+export { loadSqlite } from "../../sqlite";
 
 const STATE_DB = /^state_(\d+)\.sqlite$/i;
 const LEGACY_STATE_DB = "state.sqlite";
 /** Readers never wait long: Codex keeps the DB in WAL mode. */
 const BUSY_TIMEOUT_MS = 250;
-
-let sqlite: Promise<SqliteModule | null> | undefined;
-
-/**
- * `node:sqlite`, or null on Node versions without it. It only exists under
- * its `node:` name, which bundlers strip from literal imports, so it is
- * loaded through `process.getBuiltinModule` or a computed specifier.
- */
-export function loadSqlite(): Promise<SqliteModule | null> {
-  sqlite ??= (async () => {
-    try {
-      const builtin = process.getBuiltinModule?.("node:sqlite");
-      if (builtin?.DatabaseSync) return builtin;
-    } catch {
-      /* Older Node: try the import below. */
-    }
-    const specifier = ["node", "sqlite"].join(":");
-    const module = (await import(specifier)) as SqliteModule;
-    return module?.DatabaseSync ? module : null;
-  })().catch(() => null);
-  return sqlite;
-}
 
 /** A top-level `key = "value"` (or single-quoted) string from TOML text. */
 export function topLevelTomlString(toml: string, key: string): string | null {
@@ -71,7 +50,8 @@ export async function configVersion(home: string): Promise<number> {
 function resolveHomePath(value: string, home: string): string {
   const trimmed = value.trim();
   if (trimmed === "~") return homedir();
-  if (trimmed.startsWith("~/")) return join(homedir(), trimmed.slice(2));
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\"))
+    return join(homedir(), trimmed.slice(2));
   return isAbsolute(trimmed) ? trimmed : resolve(home, trimmed);
 }
 

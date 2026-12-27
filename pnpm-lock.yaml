@@ -35,9 +35,15 @@ importers:
       commander:
         specifier: ^13.1.0
         version: 13.1.0
+      cross-spawn:
+        specifier: ^7.0.6
+        version: 7.0.6
       diff:
         specifier: ^8.0.2
         version: 8.0.4
+      execa:
+        specifier: ^8.0.1
+        version: 8.0.1
       fzstd:
         specifier: ^0.1.1
         version: 0.1.1
@@ -111,6 +117,9 @@ importers:
       '@tailwindcss/vite':
         specifier: ^4.0.7
         version: 4.2.2(vite@6.4.2(@types/node@22.19.17)(jiti@2.6.1)(lightningcss@1.32.0)(tsx@4.21.0)(yaml@2.8.3))
+      '@types/cross-spawn':
+        specifier: ^6.0.6
+        version: 6.0.6
       '@types/node':
         specifier: ^22.10.5
         version: 22.19.17
@@ -1896,6 +1905,9 @@ packages:
 
   '@types/cors@2.8.19':
     resolution: {integrity: sha512-mFNylyeyqN93lfe/9CSxOGREz8cpzAhH+E93xJ4xWQf62V8sQ/24reV2nyzUWM6H6Xji+GGHpkbLe7pVoUEskg==}
+
+  '@types/cross-spawn@6.0.6':
+    resolution: {integrity: sha512-fXRhhUkG4H3TQk5dBhQ7m/JDdSNHKwR2BBia62lhwEIq9xGiQKLxd6LymNhn47SjXhsUEPmxi+PKw2OkW4LLjA==}
 
   '@types/debug@4.1.13':
     resolution: {integrity: sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw==}
@@ -5977,6 +5989,10 @@ snapshots:
       '@types/node': 22.19.17
 
   '@types/cors@2.8.19':
+    dependencies:
+      '@types/node': 22.19.17
+
+  '@types/cross-spawn@6.0.6':
     dependencies:
       '@types/node': 22.19.17
 

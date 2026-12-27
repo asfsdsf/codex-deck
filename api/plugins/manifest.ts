@@ -147,6 +147,7 @@ export function isAbsoluteSourcePath(path: string): boolean {
     path.startsWith("/") ||
     path === "~" ||
     path.startsWith("~/") ||
+    path.startsWith("~\\") ||
     /^[A-Za-z]:[\\/]/.test(path) ||
     path.startsWith("\\\\")
   );

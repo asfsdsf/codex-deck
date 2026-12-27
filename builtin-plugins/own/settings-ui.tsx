@@ -303,9 +303,9 @@ export function LoadingState({
 export function HostNote({ status }: { status: { host: string } }) {
   return (
     <p className="text-xs leading-5 text-zinc-500">
-      Buttons act on{" "}
-      <span className="font-medium text-zinc-300">{status.host}</span>, the Mac
-      that runs Codex Deck; windows and System Settings open there.
+      Buttons open windows on{" "}
+      <span className="font-medium text-zinc-300">{status.host}</span>, the
+      computer running Codex Deck.
     </p>
   );
 }

@@ -65,16 +65,12 @@ test("one click translates every paragraph in the answer and copies the whole tr
     .first()
     .getByRole("button", { name: "Copy entire answer", exact: true })
     .click();
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(firstAnswer);
+  await expect.poll(() => ui.clipboardText()).toBe(firstAnswer);
   await actions
     .last()
     .getByRole("button", { name: "Copy entire answer", exact: true })
     .click();
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(answer);
+  await expect.poll(() => ui.clipboardText()).toBe(answer);
   try {
     await actions
       .last()
@@ -99,9 +95,7 @@ test("one click translates every paragraph in the answer and copies the whole tr
     await expect(translated).not.toContainText("Check the next task");
     await expect(translated).not.toContainText("Every test passed.");
     await copyTranslation.click();
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe(`完整：${answer}`);
+    await expect.poll(() => ui.clipboardText()).toBe(`完整：${answer}`);
     await actions
       .last()
       .getByRole("button", { name: "Hide answer translation", exact: true })
@@ -347,9 +341,7 @@ test("long multi-paragraph answers translate through the real API and copy compl
   await page
     .getByRole("button", { name: "Copy entire translation", exact: true })
     .click();
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(answer);
+  await expect.poll(() => ui.clipboardText()).toBe(answer);
 });
 
 test("the greeting translates every answer paragraph and copies both Chinese paragraphs", async ({
@@ -399,9 +391,7 @@ test("the greeting translates every answer paragraph and copies both Chinese par
   await page
     .getByRole("button", { name: "Copy entire translation", exact: true })
     .click();
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(chinese);
+  await expect.poll(() => ui.clipboardText()).toBe(chinese);
   await actions
     .getByRole("button", { name: "Hide answer translation", exact: true })
     .click();
@@ -488,9 +478,7 @@ test("copy and translation include every explanatory and final paragraph but exc
   await actions
     .getByRole("button", { name: "Copy entire answer", exact: true })
     .click();
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(answer);
+  await expect.poll(() => ui.clipboardText()).toBe(answer);
   await actions
     .getByRole("button", {
       name: "Translate entire answer to Chinese",
@@ -512,9 +500,7 @@ test("copy and translation include every explanatory and final paragraph but exc
   });
   await expect(copyTranslation).toHaveText("Copy translation");
   await copyTranslation.click();
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe(chinese);
+  await expect.poll(() => ui.clipboardText()).toBe(chinese);
   await expect(translated).not.toContainText("Script completed");
   await expect(translated).not.toContainText("Returned image");
   await expect(translated).not.toContainText("Promise.allSettled");

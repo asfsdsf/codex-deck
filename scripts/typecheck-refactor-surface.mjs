@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 // Every file under these directories is part of the surface.
 const surfaceDirectories = ["api/plugins/", "builtin-plugins/"];
@@ -45,8 +46,7 @@ const surfaceFiles = [
 ];
 
 const command = [
-  "exec",
-  "tsc",
+  fileURLToPath(import.meta.resolve("typescript/bin/tsc")),
   "--noEmit",
   "--pretty",
   "false",
@@ -54,10 +54,13 @@ const command = [
   "tsconfig.test.json",
 ];
 
-const result = spawnSync("pnpm", command, {
+const result = spawnSync(process.execPath, command, {
   cwd: process.cwd(),
   encoding: "utf8",
+  maxBuffer: 16 * 1024 * 1024,
 });
+if (result.error) throw result.error;
+if (result.signal) throw new Error("TypeScript exited with " + result.signal);
 
 const stdout = result.stdout ?? "";
 const stderr = result.stderr ?? "";
@@ -65,6 +68,7 @@ const combined = `${stdout}${stderr}`;
 
 const relevantLines = combined
   .split(/\r?\n/)
+  .map((line) => line.replaceAll("\\", "/"))
   .filter(
     (line) =>
       (surfaceDirectories.some((directory) => line.startsWith(directory)) &&

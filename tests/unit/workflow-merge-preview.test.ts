@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { pythonExecutable } from "./test-utils";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -67,7 +68,7 @@ test("workflow merge --preview reports branches without switching HEAD", async (
   const workflowPath = join(workflowDir, "preview-flow.json");
   const runScript = join(
     process.cwd(),
-    "skills/codex-deck-flow/scripts/run.sh",
+    "skills/codex-deck-flow/scripts/run.py",
   );
 
   try {
@@ -99,8 +100,8 @@ test("workflow merge --preview reports branches without switching HEAD", async (
     ).stdout.trim();
 
     const { stdout } = await execFileAsync(
-      runScript,
-      ["merge", "--workflow", workflowPath, "--preview"],
+      pythonExecutable,
+      [runScript, "merge", "--workflow", workflowPath, "--preview"],
       { cwd: projectDir },
     );
 

@@ -68,12 +68,11 @@ export class TerminalSnapshotCapture {
       return;
     }
     this.hasContent = true;
-    this.pendingWrites = this.pendingWrites.then(
-      () =>
-        new Promise<void>((resolve) => {
-          this.terminal.write(data, () => resolve());
-        }),
-    );
+    // xterm queues writes in order. Let it batch them and wait only for the
+    // last callback. A separate timer per chunk can lag minutes on Windows.
+    this.pendingWrites = new Promise<void>((resolve) => {
+      this.terminal.write(data, resolve);
+    });
   }
 
   public resize(cols: number, rows: number): void {

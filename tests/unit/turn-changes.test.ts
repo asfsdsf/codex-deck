@@ -16,6 +16,7 @@ import { createTestHarness } from "../../api/plugins/testing";
 import { coreBuiltin } from "../../builtin-plugins/core/server";
 import {
   applyHunks,
+  displayPathOf,
   parseApplyPatch,
   TurnChangesIndex,
 } from "../../builtin-plugins/turn-changes/extract";
@@ -390,6 +391,17 @@ test("the server reads rollouts incrementally and restarts after a reset", async
   await assert.rejects(
     call("turns", { threadId: "missing" }),
     /No such thread/,
+  );
+});
+
+test("turn changes use the project-relative path for Windows rollouts", () => {
+  assert.equal(
+    displayPathOf("C:\\User Space\\项目\\src\\Demo.ts", "c:/user space/项目"),
+    "src/Demo.ts",
+  );
+  assert.equal(
+    displayPathOf("D:/another/src/Demo.ts", "C:/project"),
+    "D:/another/src/Demo.ts",
   );
 });
 

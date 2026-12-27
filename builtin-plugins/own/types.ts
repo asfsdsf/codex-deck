@@ -81,6 +81,7 @@ export interface ComputerUseStatus {
 
 export interface BrowserControlStatus {
   host: string;
+  platform: string;
   deckUrl: string | null;
   extension: {
     built: boolean;

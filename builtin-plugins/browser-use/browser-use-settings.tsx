@@ -37,6 +37,7 @@ function ExtensionSection({
   actions: Actions;
 }) {
   const { extension, bridge, build } = status;
+  const canOpen = status.platform === "win32" || status.platform === "darwin";
   const connected = bridge.extensionConnected;
   const building = build.running;
   const failed = !building && build.finishedAt !== null && build.exitCode !== 0;
@@ -69,7 +70,7 @@ function ExtensionSection({
           )
         }
       >
-        {extension.built ? (
+        {extension.built && canOpen ? (
           <ActionButton
             icon={FolderOpen}
             busy={actions.busy === "reveal"}
@@ -110,28 +111,32 @@ function ExtensionSection({
                   Open the extensions page
                 </span>
                 <span className="flex flex-wrap gap-2">
-                  {status.browsers.map((browser) => (
-                    <ActionButton
-                      key={browser.id}
-                      icon={Globe}
-                      busy={actions.busy === `page:${browser.id}`}
-                      disabled={!browser.installed || actions.busy !== null}
-                      title={
-                        browser.installed
-                          ? undefined
-                          : `${browser.name} is not installed`
-                      }
-                      onClick={() =>
-                        void actions.run(
-                          `page:${browser.id}`,
-                          "openExtensionsPage",
-                          { browser: browser.id },
-                        )
-                      }
-                    >
-                      {browser.name}
-                    </ActionButton>
-                  ))}
+                  {status.browsers.map((browser) =>
+                    canOpen && browser.installed ? (
+                      <ActionButton
+                        key={browser.id}
+                        icon={Globe}
+                        busy={actions.busy === `page:${browser.id}`}
+                        disabled={actions.busy !== null}
+                        onClick={() =>
+                          void actions.run(
+                            `page:${browser.id}`,
+                            "openExtensionsPage",
+                            { browser: browser.id },
+                          )
+                        }
+                      >
+                        {browser.name}
+                      </ActionButton>
+                    ) : (
+                      <span key={browser.id} className="self-center">
+                        In {browser.name}, enter{" "}
+                        <code className="select-all font-mono">
+                          {browser.id}://extensions
+                        </code>
+                      </span>
+                    ),
+                  )}
                 </span>
               </span>
             </li>
@@ -140,7 +145,7 @@ function ExtensionSection({
                 2
               </span>
               <span className="text-zinc-200">
-                Turn on Developer mode (top right of the page).
+                Turn on Developer mode on the extensions page.
               </span>
             </li>
             <li className="flex gap-3">
@@ -152,32 +157,38 @@ function ExtensionSection({
                   Click Load unpacked and choose the folder, or drag the folder
                   onto the page.
                 </span>
-                <span className="flex flex-wrap gap-2">
-                  <ActionButton
-                    icon={FolderOpen}
-                    busy={actions.busy === "reveal2"}
-                    disabled={actions.busy !== null}
-                    onClick={() =>
-                      void actions.run("reveal2", "revealExtension")
-                    }
-                  >
-                    Show folder
-                  </ActionButton>
-                  <ActionButton
-                    icon={MousePointerClick}
-                    busy={actions.busy === "guide"}
-                    disabled={actions.busy !== null}
-                    onClick={() => void actions.run("guide", "openSetupGuide")}
-                  >
-                    Drag-and-drop guide
-                  </ActionButton>
-                </span>
+                {canOpen ? (
+                  <span className="flex flex-wrap gap-2">
+                    <ActionButton
+                      icon={FolderOpen}
+                      busy={actions.busy === "reveal2"}
+                      disabled={actions.busy !== null}
+                      onClick={() =>
+                        void actions.run("reveal2", "revealExtension")
+                      }
+                    >
+                      Show folder
+                    </ActionButton>
+                    {status.platform === "darwin" ? (
+                      <ActionButton
+                        icon={MousePointerClick}
+                        busy={actions.busy === "guide"}
+                        disabled={actions.busy !== null}
+                        onClick={() =>
+                          void actions.run("guide", "openSetupGuide")
+                        }
+                      >
+                        Drag-and-drop guide
+                      </ActionButton>
+                    ) : null}
+                  </span>
+                ) : null}
               </span>
             </li>
           </ol>
           <p className="text-xs leading-5 text-zinc-500">
-            The extension connects only to this Mac's bridge; its id is pinned,
-            so websites cannot talk to the bridge.
+            The extension connects to the bridge on {status.host}. The bridge
+            checks the extension ID before accepting a connection.
           </p>
         </div>
       ) : null}

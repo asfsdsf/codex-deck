@@ -1,6 +1,7 @@
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { writeFileAtomic } from "./atomic-file";
+import { mkdir, rm } from "node:fs/promises";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { getCodexDir } from "./storage";
 import type { TerminalSummary } from "./storage";
@@ -84,15 +85,6 @@ function normalizePersistedTerminalStateRecord(
   };
 }
 
-async function writeTextFileAtomic(path: string, text: string): Promise<void> {
-  const tempPath = join(
-    dirname(path),
-    `.${basename(path)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`,
-  );
-  await writeFile(tempPath, text, "utf-8");
-  await rename(tempPath, path);
-}
-
 const terminalStateOperationQueues = new Map<string, Promise<void>>();
 
 function queueTerminalStateOperation(
@@ -122,7 +114,7 @@ export async function persistTerminalState(
 
   await queueTerminalStateOperation(terminalId, async () => {
     await mkdir(getTerminalStateDir(codexHome), { recursive: true });
-    await writeTextFileAtomic(
+    await writeFileAtomic(
       getTerminalStatePath(terminalId, codexHome),
       JSON.stringify(
         {

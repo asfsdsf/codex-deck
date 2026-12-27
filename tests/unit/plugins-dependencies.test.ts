@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { Hono } from "hono";
 import {
@@ -647,11 +647,11 @@ test("relative dependency paths resolve against folders and repositories", () =>
       { kind: "path", path: "../b" },
       { kind: "path", path: "/plugins/a" },
     ),
-    { kind: "path", path: "/plugins/b" },
+    { kind: "path", path: resolve("/plugins/b") },
   );
   assert.deepEqual(
     resolvePackageSource({ kind: "path", path: "~/x" }, null, "/home/me"),
-    { kind: "path", path: "/home/me/x" },
+    { kind: "path", path: resolve("/home/me/x") },
   );
   assert.deepEqual(
     resolvePackageSource(

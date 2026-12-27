@@ -16,7 +16,7 @@ Package manager is **pnpm**. Node.js 20+ required. This is a pnpm workspace: roo
 
 - `pnpm dev` — run frontend (port 12000) + backend (port 12001) concurrently with watch mode
 - `pnpm dev:web` — Vite dev server only (proxies `/api/*` to :12001)
-- `pnpm dev:server` — backend only via `tsx watch api/index.ts --dev`
+- `pnpm dev:server` — backend only via `node --watch --import tsx api/index.ts --dev`
 - `pnpm build` — production build (builds `wire` first, then server via tsup + web via Vite)
 - `pnpm test` / `pnpm test:unit` — run the root unit test suite under `tests/unit/`
 - `pnpm start` — run built CLI from `dist/index.js`

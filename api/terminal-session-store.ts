@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { writeFileAtomic } from "./atomic-file";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -147,12 +148,6 @@ async function ensureTerminalSessionDirs(
   const blocksDir = getTerminalSessionBlocksDir(terminalId, codexHome);
   await mkdir(blocksDir, { recursive: true });
   return { sessionDir, blocksDir };
-}
-
-async function writeTextFileAtomic(path: string, text: string): Promise<void> {
-  const tempPath = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
-  await writeFile(tempPath, text, "utf-8");
-  await rename(tempPath, path);
 }
 
 function generateBlockId(): string {
@@ -529,7 +524,7 @@ async function writeManifest(
   codexHome?: string | null,
 ): Promise<void> {
   await ensureTerminalSessionDirs(terminalId, codexHome);
-  await writeTextFileAtomic(
+  await writeFileAtomic(
     getTerminalSessionManifestPath(terminalId, codexHome),
     writeManifestText(manifest),
   );
@@ -792,7 +787,7 @@ export async function persistTerminalSessionFrozenBlock(
       normalized.terminalId,
       codexHome,
     );
-    await writeTextFileAtomic(
+    await writeFileAtomic(
       join(sessionDir, snapshotPath),
       normalized.snapshot.data,
     );

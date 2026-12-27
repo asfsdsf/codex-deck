@@ -14,6 +14,18 @@ direct workflow routes.
 
 This document records the current button-to-command mapping for the Workflow pane in the codex-deck web UI.
 
+## Windows workflow commands
+
+On Windows the Workflow pane invokes the bundled `skills/codex-deck-flow/scripts/run.py` with Python 3 in UTF-8 mode. Install Git for Windows and Python 3.10+ on the machine running Deck. Set `PYTHON_BIN` to the full path of the interpreter if needed. The buttons and command arguments below are the same on every platform.
+
+For example, from the source checkout, check the workflow daemon without starting it in PowerShell.
+
+```powershell
+python -X utf8 .\skills\codex-deck-flow\scripts\run.py daemon-status
+```
+
+The workflow daemon is separate from the Unix service installer. On Windows it runs in the background and uses the same workflow registry and explicit start, stop and merge actions. On Unix, Deck uses the project's installed `run.sh` when available and falls back to the packaged Python entry point.
+
 ## Notes
 
 - Hover over the Workflow sidebar or the board header to reveal **Ask AI**. The board assistant uses the selected workflow's project directory. Choose a Codex home, agent home or chat provider in the title bar. The server remembers the selection for this button. The first message starts a separate conversation. **Open session** opens that conversation, and **Unbind** keeps its history. This assistant does not start a workflow or send a turn to a task.

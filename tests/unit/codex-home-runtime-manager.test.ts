@@ -384,7 +384,12 @@ test("stop SIGKILLs a runtime that ignores SIGTERM", async (t) => {
   pid = await fetchRuntimePid(manager);
   const startedAt = Date.now();
   await manager.stop();
-  assert.ok(Date.now() - startedAt >= 150, "SIGTERM grace period was skipped");
+  // Windows terminates the process immediately on SIGTERM.
+  if (process.platform !== "win32")
+    assert.ok(
+      Date.now() - startedAt >= 150,
+      "SIGTERM grace period was skipped",
+    );
   assert.equal(isProcessAlive(pid), false);
 });
 

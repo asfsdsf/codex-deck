@@ -1,15 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { execa } from "execa";
+import { writeFileAtomic } from "./atomic-file";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import {
-  access,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { access, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type {
@@ -152,35 +146,28 @@ async function defaultRunCommand(
   args: string[],
   options: DaemonUpdateCommandOptions,
 ): Promise<DaemonUpdateCommandResult> {
-  return await new Promise((resolve, reject) => {
-    const child = execFile(
-      command,
-      args,
-      {
-        cwd: options.cwd,
-        env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
-        timeout: options.timeoutMs,
-        maxBuffer: 10 * 1024 * 1024,
-        encoding: "utf-8",
-      },
-      (error, stdout, stderr) => {
-        if (error) {
-          const detail = (stderr || stdout).trim();
-          reject(
-            new Error(
-              detail
-                ? `${command} failed: ${detail}`
-                : `${command} failed: ${error.message}`,
-            ),
-          );
-          return;
-        }
-        resolve({ stdout, stderr });
-      },
-    );
-    child.stdout?.on("data", (output: string) => options.onOutput?.(output));
-    child.stderr?.on("data", (output: string) => options.onOutput?.(output));
+  // npm and pnpm on Windows are usually .cmd shims. Keep the arguments
+  // separate so a path containing spaces or shell punctuation stays one path.
+  const child = execa(command, args, {
+    cwd: options.cwd,
+    env: { NO_COLOR: "1", FORCE_COLOR: "0" },
+    timeout: options.timeoutMs,
+    maxBuffer: 10 * 1024 * 1024,
+    stripFinalNewline: false,
+    reject: false,
   });
+  child.stdout
+    ?.setEncoding("utf8")
+    .on("data", (output: string) => options.onOutput?.(output));
+  child.stderr
+    ?.setEncoding("utf8")
+    .on("data", (output: string) => options.onOutput?.(output));
+  const result = await child;
+  if (result instanceof Error) {
+    const detail = (result.stderr || result.stdout).trim();
+    throw new Error(command + " failed: " + (detail || result.message));
+  }
+  return { stdout: result.stdout, stderr: result.stderr };
 }
 
 function parseNpmVersionOutput(output: string): string {
@@ -224,7 +211,7 @@ function resolveUserPath(value: string): string {
   if (trimmed === "~") {
     return homedir();
   }
-  if (trimmed.startsWith("~/")) {
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
     return resolve(homedir(), trimmed.slice(2));
   }
   return resolve(trimmed);
@@ -432,9 +419,7 @@ export class DaemonUpdater {
 
   private async writeAtomic(path: string, content: string): Promise<void> {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    const temporaryPath = `${path}.${randomUUID()}.tmp`;
-    await writeFile(temporaryPath, content, { encoding: "utf-8", mode: 0o600 });
-    await rename(temporaryPath, path);
+    await writeFileAtomic(path, content, 0o600);
   }
 
   private async writeSettings(settings: DaemonUpdateSettings): Promise<void> {

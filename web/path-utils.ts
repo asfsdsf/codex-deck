@@ -105,7 +105,17 @@ export interface ResolvedProjectFileLinkTarget {
 }
 
 export function isAbsoluteFilePath(path: string): boolean {
-  return /^(?:[A-Za-z]:)?[\\/](?![\\/])/.test(path);
+  return /^(?:[A-Za-z]:)?[\\/](?![\\/])/.test(path) || path.startsWith("\\\\");
+}
+
+// Codex on Windows may report an extended-length path, while Git reports
+// the same checkout with drive letters and forward slashes.
+function displayPath(input: string): string {
+  return input
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "")
+    .replace(/\\/g, "/")
+    .replace(/(^|\/)(?:\.\/)+/g, "$1");
 }
 
 /** Keep absolute paths outside the current workspace intact, even for other known projects. */
@@ -113,18 +123,18 @@ export function toWorkspaceFilePath(
   input: string,
   projectPath?: string | null,
 ): string {
-  const path = input
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/\/{2,}/g, "/")
-    .replace(/(^|\/)(?:\.\/)+/g, "$1");
-  if (!isAbsoluteFilePath(path) || !projectPath?.trim()) return path;
-  const project = projectPath.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  const windows = /^[a-z]:/i.test(project);
+  const normalized = displayPath(input);
+  const unc = normalized.startsWith("//");
+  const path = unc ? normalized : normalized.replace(/\/{2,}/g, "/");
+  if (!unc && !isAbsoluteFilePath(path)) return path;
+  if (!projectPath?.trim()) return unc ? input : path;
+  const project = displayPath(projectPath).replace(/\/+$/, "");
+  const windows = /^[a-z]:/i.test(project) || project.startsWith("//");
   const root = windows ? project.toLowerCase() : project;
   const target = windows ? path.toLowerCase() : path;
   if (target === root) return "";
-  return target.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+  if (target.startsWith(root + "/")) return path.slice(root.length + 1);
+  return unc ? input : path;
 }
 
 /** Only paths inside the active project become editable, project-relative files. */
@@ -152,7 +162,11 @@ export function resolveMessageFileLinkTargetFromHref(
   } catch {
     // A file name can contain a literal percent sign.
   }
-  path = path.trim().replace(/\\/g, "/");
+  path = path.trim();
+  // A native UNC reference is only a file link within the active share.
+  // Never turn a protocol-relative URL or a link to another host into a read.
+  if (path.startsWith("\\\\")) path = toWorkspaceFilePath(path, projectPath);
+  path = path.replace(/\\/g, "/");
   if (
     !path ||
     path.startsWith("//") ||

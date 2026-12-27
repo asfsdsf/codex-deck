@@ -35,7 +35,7 @@ def main():
             json.dump(snapshot, target, ensure_ascii=False, indent=2)
             target.write("\n")
         print(json.dumps({"path": str(args.output.resolve()), "comparison": snapshot["comparison"],
-                          "files": list(files)}, ensure_ascii=False))
+                          "files": list(files)}, ensure_ascii=True))
     except (ValueError, KeyError, TypeError, OSError) as error:
         parser.exit(1, f"Diff capture failed: {error}\n")
 

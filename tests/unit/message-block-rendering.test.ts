@@ -494,7 +494,13 @@ test("MessageBlock renders thread goal messages as an expanded goal callout", ()
   assert.match(html, /Goal Active/);
   assert.match(html, /Improve benchmark coverage/);
   assert.match(html, /1m/);
-  assert.match(html, /1,250 \/ 10K tokens/);
+  const budget = new Intl.NumberFormat(undefined, {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(10000);
+  assert.ok(
+    html.includes((1250).toLocaleString() + " / " + budget + " tokens"),
+  );
   assert.match(html, /<p class="[^"]*">Improve benchmark coverage<\/p>/);
   assert.doesNotMatch(html, /▶|▼/);
   assert.doesNotMatch(html, /<button/);

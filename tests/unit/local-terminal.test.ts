@@ -186,7 +186,7 @@ test("bound terminals rehydrate after manager restart as stopped rows", async ()
     assert.equal(terminals.length, 1);
     assert.equal(terminals[0]?.terminalId, created.terminalId);
     assert.equal(terminals[0]?.running, false);
-    assert.equal(terminals[0]?.cwd, "/repo/app");
+    assert.equal(terminals[0]?.cwd, resolve("/repo/app"));
     assert.equal(terminals[0]?.shell, "fake-zsh");
     assert.equal(terminals[0]?.firstCommand, "npm run dev");
     assert.equal(processFactory.handles.length, 1);
@@ -257,7 +257,7 @@ test("resolveTerminalCwd expands ~ and resolves relative paths", () => {
     resolveTerminalCwd("~/projects/app"),
     join(homedir(), "projects/app"),
   );
-  assert.equal(resolveTerminalCwd("  /repo/app  "), "/repo/app");
+  assert.equal(resolveTerminalCwd("  /repo/app  "), resolve("/repo/app"));
   assert.equal(resolveTerminalCwd("relative/dir"), resolve("relative/dir"));
   assert.equal(resolveTerminalCwd(""), resolve(process.cwd()));
   assert.equal(resolveTerminalCwd(undefined), resolve(process.cwd()));

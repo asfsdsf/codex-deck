@@ -423,7 +423,10 @@ describe("DeepSeek harness addition", () => {
       const home = join(root, "find-home");
       writeLog(home, "/elsewhere/project", "moved", [turnEvents().slice(0, 4)]);
       assert.match(
-        findSessionFile(home, "moved", join(root, "project")).path ?? "",
+        findSessionFile(home, "moved", join(root, "project")).path?.replaceAll(
+          "\\",
+          "/",
+        ) ?? "",
         /--elsewhere-project--\/moved\/session\.v4\.jsonl\.zstd$/,
       );
       const old = join(home, "sessions", "--old--", "aged");
@@ -624,10 +627,15 @@ describe("DeepSeek harness addition", () => {
       const project = join(root, "agent-project");
       for (const dir of [bin, home, project])
         mkdirSync(dir, { recursive: true });
-      const script = join(bin, "dsh");
+      const script = join(
+        bin,
+        process.platform === "win32" ? "dsh.cmd" : "dsh",
+      );
       writeFileSync(
         script,
-        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(MOCK_AGENT)} "$@"\n`,
+        process.platform === "win32"
+          ? '@"' + process.execPath + '" "' + MOCK_AGENT + '" %*\r\n'
+          : `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(MOCK_AGENT)} "$@"\n`,
       );
       chmodSync(script, 0o755);
       const path = process.env.PATH;

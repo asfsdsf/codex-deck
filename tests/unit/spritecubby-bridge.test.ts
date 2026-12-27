@@ -408,7 +408,7 @@ function homeFolders() {
   const work = join(root, "work");
   mkdirSync(main);
   mkdirSync(work);
-  symlinkSync(work, join(root, "work-link"));
+  symlinkSync(work, join(root, "work-link"), "junction");
   return {
     root,
     main,

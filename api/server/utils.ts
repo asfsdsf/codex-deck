@@ -110,7 +110,7 @@ export function normalizeCwdPath(value: string): string {
   if (normalized === "~") {
     return homedir();
   }
-  if (normalized.startsWith("~/")) {
+  if (normalized.startsWith("~/") || normalized.startsWith("~\\")) {
     return join(homedir(), normalized.slice(2));
   }
   return normalized;

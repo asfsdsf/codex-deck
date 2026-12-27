@@ -2,6 +2,7 @@ import { isChatImage } from "./llm-messages";
 import { randomUUID } from "node:crypto";
 import {
   link,
+  lstat,
   mkdir,
   readFile,
   readdir,
@@ -25,6 +26,7 @@ import { normalizeProviderModels } from "./codex-app-server";
 import type { CodexDeckProxyConfig } from "./config";
 import { proxiedFetch, type ProxyRoute } from "./proxy-fetch";
 import { normalizeProxyUrl, PROXY_MODES, PROXY_URL_HINT } from "./proxy-url";
+import { renameReplacing } from "./atomic-file";
 import { withDirectoryLock } from "./plugins/fs-lock";
 
 type StoredProvider = LlmProviderInput & { revision?: string };
@@ -263,7 +265,18 @@ async function moveTree(source: string, target: string): Promise<void> {
     return;
   } catch (error) {
     if (hasCode(error, "ENOENT")) return;
-    if (!hasCode(error, "EEXIST") && !hasCode(error, "ENOTEMPTY")) throw error;
+    // Windows reports EPERM when the destination directory already exists.
+    // Only resume a merge for a real directory, never a junction or file.
+    if (
+      !hasCode(error, "EEXIST") &&
+      !hasCode(error, "ENOTEMPTY") &&
+      !(
+        process.platform === "win32" &&
+        hasCode(error, "EPERM") &&
+        (await lstat(target).catch(() => null))?.isDirectory()
+      )
+    )
+      throw error;
   }
   for (const entry of await entries(source)) {
     const from = join(source, entry.name);
@@ -298,7 +311,7 @@ async function writeJson(
     });
     // Publishing a complete file with link() claims a turn across daemon processes.
     if (exclusive) await link(temporary, path);
-    else await rename(temporary, path);
+    else await renameReplacing(temporary, path);
   } finally {
     await rm(temporary, { force: true });
   }

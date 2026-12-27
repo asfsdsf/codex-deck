@@ -13,17 +13,18 @@ def create(directory, omit_source=False):
     git(repo, "init", "--quiet", "--initial-branch=main")
     git(repo, "config", "user.email", "fixture@example.test")
     git(repo, "config", "user.name", "Fixture")
+    git(repo, "config", "core.autocrlf", "false")
     lines = ["from helper import Token\n"] + [f"value_{i} = {i}\n" for i in range(2, 141)]
-    (repo / "main.py").write_text("".join(lines))
-    (repo / "helper.py").write_text("class Base:\n    pass\n\nclass Token(Base):\n    pass\n")
-    (repo / "removed.txt").write_text("Old response\n")
-    (repo / "old-name.txt").write_text("Renamed contents\n")
+    (repo / "main.py").write_bytes("".join(lines).encode("utf-8"))
+    (repo / "helper.py").write_bytes("class Base:\n    pass\n\nclass Token(Base):\n    pass\n".encode("utf-8"))
+    (repo / "removed.txt").write_bytes("Old response\n".encode("utf-8"))
+    (repo / "old-name.txt").write_bytes("Renamed contents\n".encode("utf-8"))
     git(repo, "add", ".")
     git(repo, "commit", "--quiet", "-m", "Initial fixture")
     lines[9] = "limit = 10\n"
     lines[65] = "result = Token()\n"
-    (repo / "main.py").write_text("".join(lines))
-    (repo / "response.txt").write_text("The response now carries a token.\n")
+    (repo / "main.py").write_bytes("".join(lines).encode("utf-8"))
+    (repo / "response.txt").write_bytes("The response now carries a token.\n".encode("utf-8"))
     (repo / "removed.txt").unlink()
     (repo / "old-name.txt").rename(repo / "new-name.txt")
     snapshot = capture(repo, omit_source=omit_source)
@@ -49,10 +50,10 @@ def create(directory, omit_source=False):
         "Base": dict(path="helper.py", name="Base", start=1, end=2, description="Shared behavior for response types.")}
     manifest["pythonSymbols"] = {"main.py": {"Token": "Token"}, "helper.py": {"Base": "Base"}}
     snapshot["files"] = files_of(snapshot)
-    (directory / "snapshot.json").write_text(json.dumps(snapshot, indent=2))
-    (directory / "guide.json").write_text(json.dumps(manifest, indent=2))
+    (directory / "snapshot.json").write_bytes(json.dumps(snapshot, indent=2).encode("utf-8"))
+    (directory / "guide.json").write_bytes(json.dumps(manifest, indent=2).encode("utf-8"))
     data = build(repo, manifest, snapshot)
-    (directory / "diff-tour.html").write_text(render((SKILL / "assets/guide.html").read_text(), data))
+    (directory / "diff-tour.html").write_bytes(render((SKILL / "assets/guide.html").read_text(encoding="utf-8"), data).encode("utf-8"))
     return directory / "diff-tour.html"
 
 

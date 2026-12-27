@@ -309,7 +309,8 @@ function getWebDistPath(): string {
   if (existsSync(prodPath)) {
     return prodPath;
   }
-  return join(__dirname, "..", "dist", "web");
+  // Source runs under api/server. Production bundles run under dist.
+  return join(__dirname, "..", "..", "dist", "web");
 }
 
 /**
@@ -2306,11 +2307,12 @@ export function createServer(options: ServerOptions) {
     );
   };
 
+  const devWebPort = Number(process.env.CODEX_DECK_DEV_WEB_PORT || 12000);
   if (dev) {
     app.use(
       "*",
       cors({
-        origin: ["http://localhost:12000"],
+        origin: ["http://localhost:" + devWebPort],
         allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
         allowHeaders: ["Content-Type"],
       }),
@@ -6843,7 +6845,7 @@ export function createServer(options: ServerOptions) {
       const listeningPort =
         address && typeof address === "object" ? address.port : port;
       boundPort = listeningPort;
-      const openUrl = `http://localhost:${dev ? 12000 : listeningPort}/`;
+      const openUrl = `http://localhost:${dev ? devWebPort : listeningPort}/`;
 
       if (
         remoteServerUrl &&

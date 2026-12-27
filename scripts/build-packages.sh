@@ -12,6 +12,7 @@ Supported targets:
   - macos-arm64
   - macos-x64
   - windows-x64
+  - windows-arm64
 
 Notes:
   - linux-x64 requires either a Linux host or Docker when run from macOS/Windows.
@@ -34,7 +35,7 @@ cd "$ROOT"
 
 OUT_DIR="$ROOT/build"
 NODE_VERSION=""
-TARGETS_CSV="linux-x64,macos-arm64,macos-x64,windows-x64"
+TARGETS_CSV="linux-x64,macos-arm64,macos-x64,windows-x64,windows-arm64"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -83,7 +84,7 @@ for raw_target in "${RAW_TARGETS[@]}"; do
   target="$(echo "$raw_target" | tr -d '[:space:]')"
   [[ -n "$target" ]] || continue
   case "$target" in
-    linux-x64|macos-arm64|macos-x64|windows-x64)
+    linux-x64|macos-arm64|macos-x64|windows-x64|windows-arm64)
       TARGETS+=("$target")
       ;;
     *)
@@ -94,6 +95,9 @@ done
 
 [[ "${#TARGETS[@]}" -gt 0 ]] || fail "No targets selected"
 
+[[ -n "$OUT_DIR" ]] || fail "--out-dir must not be empty"
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd -- "$OUT_DIR" && pwd)"
 WORK_DIR="$OUT_DIR/.work"
 DOWNLOADS_DIR="$OUT_DIR/.downloads"
 HOST_TEMPLATE="$WORK_DIR/app-template-host"
@@ -101,14 +105,16 @@ LINUX_TEMPLATE="$WORK_DIR/app-template-linux-x64"
 
 rm -rf "$WORK_DIR" "$DOWNLOADS_DIR"
 mkdir -p "$OUT_DIR" "$WORK_DIR" "$DOWNLOADS_DIR"
-find "$OUT_DIR" -maxdepth 1 -type f \( -name 'codex-deck-v*.tar.gz' -o -name 'codex-deck-v*.zip' \) -delete
 
 pnpm build >/dev/null
+# Use the published file list for runtime assets, plugins and workflow scripts.
+app_archive="$(npm pack --ignore-scripts --silent --pack-destination "$WORK_DIR")"
 
 create_app_template() {
   local template_dir="$1"
   rm -rf "$template_dir"
   mkdir -p "$template_dir/vendor/zuoyehaoduoa-wire"
+  tar -xzf "$WORK_DIR/$app_archive" -C "$template_dir" --strip-components=1
 
   node - "$template_dir/package.json" <<'NODE'
 const fs = require("fs");
@@ -151,6 +157,7 @@ const output = {
   type: input.type,
   bin: input.bin,
   main: input.main,
+  exports: input.exports,
   engines: input.engines,
   license: input.license,
   dependencies: exactDependencies,
@@ -172,9 +179,6 @@ Useful options:
 - --no-open
 EOF
 
-  cp -R dist "$template_dir/dist"
-  cp LICENSE "$template_dir/LICENSE"
-  cp README.md "$template_dir/README.md"
   cp -R wire/dist "$template_dir/vendor/zuoyehaoduoa-wire/dist"
   cp wire/package.json "$template_dir/vendor/zuoyehaoduoa-wire/package.json"
   cp wire/README.md "$template_dir/vendor/zuoyehaoduoa-wire/README.md"
@@ -246,11 +250,10 @@ EOF
 
 write_windows_launcher() {
   local bundle_root="$1"
-  cat <<'EOF' > "$bundle_root/codex-deck.cmd"
-@echo off
-set SCRIPT_DIR=%~dp0
-"%SCRIPT_DIR%runtime\node.exe" "%SCRIPT_DIR%app\dist\index.js" %*
-EOF
+  printf '%s\r\n' '@echo off' 'setlocal DisableDelayedExpansion' \
+    'set "PATH=%~dp0runtime;%PATH%"' \
+    '"%~dp0runtime\node.exe" "%~dp0app\dist\index.js" %*' \
+    'exit /b %errorlevel%' > "$bundle_root/codex-deck.cmd"
 }
 
 make_unix_bundle() {
@@ -273,23 +276,36 @@ make_unix_bundle() {
 }
 
 make_windows_bundle() {
-  local template_dir="$1"
-  local bundle_name="codex-deck-v$VERSION-windows-x64"
-  local target_dir="$WORK_DIR/windows-x64"
+  local arch="$1"
+  local bundle_name="codex-deck-v$VERSION-windows-$arch"
+  local target_dir="$WORK_DIR/windows-$arch"
   local bundle_root="$target_dir/$bundle_name"
-  local archive_name="node-v$NODE_VERSION-win-x64.zip"
+  local archive_name="node-v$NODE_VERSION-win-$arch.zip"
   local archive_url="https://nodejs.org/dist/v$NODE_VERSION/$archive_name"
 
   rm -rf "$target_dir"
   mkdir -p "$target_dir" "$bundle_root"
-  cp -R "$template_dir" "$bundle_root/app"
-  curl -L --fail -o "$DOWNLOADS_DIR/$archive_name" "$archive_url"
+  create_app_template "$bundle_root/app"
+  (
+    cd "$bundle_root/app"
+    # Use Windows prebuilds even when packaging on Unix. Avoid host build
+    # scripts and .bin symlinks that Explorer cannot extract.
+    npm install --omit=dev --no-audit --no-fund --package-lock=false \
+      --os=win32 --cpu="$arch" --ignore-scripts --no-bin-links --install-links >/dev/null
+    local prebuilds="node_modules/node-pty/prebuilds"
+    [[ -f "$prebuilds/win32-$arch/conpty.node" && -f "$prebuilds/win32-$arch/conpty/conpty.dll" ]] || fail "Missing Windows $arch ConPTY prebuild"
+    find "$prebuilds" -mindepth 1 -maxdepth 1 ! -name "win32-$arch" -exec rm -rf {} +
+    find "$prebuilds" -type f -name '*.pdb' -delete
+    rm -rf vendor
+  )
+  curl --retry 3 -L --fail -o "$DOWNLOADS_DIR/$archive_name" "$archive_url"
   unzip -q "$DOWNLOADS_DIR/$archive_name" -d "$target_dir"
-  mv "$target_dir/node-v$NODE_VERSION-win-x64" "$bundle_root/runtime"
+  mv "$target_dir/node-v$NODE_VERSION-win-$arch" "$bundle_root/runtime"
   write_windows_launcher "$bundle_root"
   (
     cd "$target_dir"
-    zip -qry "$OUT_DIR/$bundle_name.zip" "$bundle_name"
+    zip -qr "$bundle_name.zip" "$bundle_name"
+    mv "$bundle_name.zip" "$OUT_DIR/"
   )
 }
 
@@ -327,6 +343,7 @@ for target in "${TARGETS[@]}"; do
     linux-x64)
       needs_linux_template=1
       ;;
+    windows-*) ;;
     *)
       needs_host_template=1
       ;;
@@ -367,8 +384,8 @@ for target in "${TARGETS[@]}"; do
         "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-darwin-x64.tar.gz" \
         -xzf
       ;;
-    windows-x64)
-      make_windows_bundle "$HOST_TEMPLATE"
+    windows-*)
+      make_windows_bundle "${target#windows-}"
       ;;
   esac
 done

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { Hono } from "hono";
 import {
@@ -185,7 +186,7 @@ test("guardian events convert nested actions to core snake_case", () => {
     approval_id: "a",
     process_id: "p",
     stdin: "y",
-    cwd: "file:///repo",
+    cwd: pathToFileURL("/repo").href,
   });
 });
 

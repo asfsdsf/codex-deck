@@ -685,6 +685,11 @@ export class PackageLoader {
 
     const watcher = watch(this.pluginsDir, {
       ignoreInitial: true,
+      // The loader excludes links, including junctions back to the package.
+      followSymlinks: false,
+      // Windows invalidates fs.watch handles with EPERM when a package is
+      // replaced or removed. Match the session watcher's polling default.
+      usePolling: process.platform === "win32",
       // Never what keeps the process alive: a directory chokidar is still
       // adding when it closes can leave its fs.watch behind.
       persistent: false,

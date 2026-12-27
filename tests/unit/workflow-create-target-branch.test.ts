@@ -1,3 +1,4 @@
+import { pythonExecutable } from "./test-utils";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
@@ -32,7 +33,7 @@ async function createWorkflow(
   extraArgs: string[] = [],
 ): Promise<{ workflowPath: string; targetBranch: string }> {
   const workflowPath = join(projectDir, ".codex-deck", `${workflowId}.json`);
-  await execFileAsync("python3", [
+  await execFileAsync(pythonExecutable, [
     workflowScript,
     "create",
     "--title",

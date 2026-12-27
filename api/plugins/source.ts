@@ -5,6 +5,7 @@
  * files and install it through `POST /install` like a folder they chose.
  */
 import { spawn } from "node:child_process";
+import crossSpawn from "cross-spawn";
 import {
   lstat,
   mkdir,
@@ -158,7 +159,8 @@ export function parsePackageOrigin(value: unknown): PluginPackageOrigin | null {
 
 function expandHome(path: string, home: string): string {
   if (path === "~") return home;
-  if (path.startsWith("~/")) return join(home, path.slice(2));
+  if (path.startsWith("~/") || path.startsWith("~\\"))
+    return join(home, path.slice(2));
   return path;
 }
 
@@ -303,6 +305,7 @@ function runGit(
       ],
       {
         cwd: options.cwd,
+        windowsHide: true,
         env,
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -391,7 +394,8 @@ function runCommand(
   },
 ): Promise<string> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(command, args, {
+    const child = crossSpawn.spawn(command, args, {
+      windowsHide: true,
       cwd: options.cwd,
       env: options.env ?? process.env,
       stdio: ["ignore", "pipe", "pipe"],

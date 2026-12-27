@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   getPathBaseName as getApiPathBaseName,
   isPathWithinDirectory,
+  pathKey,
   splitPathSegments as splitApiPathSegments,
 } from "../../api/path-utils";
 import {
@@ -70,6 +71,26 @@ test("isPathWithinDirectory detects nested and outside paths", () => {
   assert.equal(isPathWithinDirectory(nestedSessionFile, sessionsDir), true);
   assert.equal(isPathWithinDirectory(outsideFile, sessionsDir), false);
   assert.equal(isPathWithinDirectory(sessionsDir, sessionsDir), true);
+  if (process.platform === "win32") {
+    assert.equal(pathKey("C:/Work/Repo/"), pathKey("\\\\?\\c:\\work\\repo"));
+    assert.equal(
+      isPathWithinDirectory(
+        "\\\\?\\UNC\\server\\Docs\\repo\\a",
+        "\\\\Server\\docs\\Repo",
+      ),
+      true,
+    );
+    assert.equal(
+      isPathWithinDirectory("D:/Work/Repo/file", "C:/Work/Repo"),
+      false,
+    );
+    assert.equal(
+      isPathWithinDirectory("\\\\Server\\Other\\file", "\\\\Server\\docs"),
+      false,
+    );
+  } else {
+    assert.notEqual(pathKey("/Work/Repo"), pathKey("/work/repo"));
+  }
 });
 
 test("stripFileReferenceSuffix removes markdown file line suffixes", () => {
@@ -163,6 +184,22 @@ test("message links retain an absolute target unless it belongs to the active pr
     ["D:\\other\\Test.ts:12:5", "C:/repo", "D:/other/Test.ts"],
     ["D:%5Cother%5CTest.ts:12:5", "C:/repo", "D:/other/Test.ts"],
     ["notes.md:12:5", "/repo", "notes.md"],
+    [
+      "\\\\?\\C:\\Work Space\\目录\\Test.ts:12:5",
+      "c:/work space",
+      "目录/Test.ts",
+    ],
+    ["C:/repo/src/Test.ts:12:5", "\\\\?\\c:\\REPO", "src/Test.ts"],
+    [
+      "\\\\Host\\Shared\\repo\\Test.ts:12:5",
+      "\\\\host\\shared\\Repo",
+      "Test.ts",
+    ],
+    [
+      "\\\\?\\UNC\\host\\shared\\repo\\Test.ts:12:5",
+      "\\\\host\\shared\\repo",
+      "Test.ts",
+    ],
   ]) {
     assert.deepEqual(
       resolveMessageFileLinkTargetFromHref(href, project),
@@ -180,6 +217,7 @@ test("message file links exclude URL schemes, network hosts, and traversal", () 
   for (const href of [
     "https://example.com/src.ts:12",
     "//example.com/src.ts",
+    "\\\\example.com\\shared\\src.ts",
     "file://example.com/src.ts",
     "mailto:test@example.com",
     "tel:1234",

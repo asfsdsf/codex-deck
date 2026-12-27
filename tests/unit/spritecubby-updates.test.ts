@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -148,7 +148,7 @@ test("a folder that is not a Git checkout has nothing to compare", async (t) => 
 test("a clone fetches the branch's tip into its own ref and leaves origin alone", async (t) => {
   const root = tempDir(t);
   const work = join(root, "work");
-  execFileSync("mkdir", ["-p", work]);
+  mkdirSync(work);
   const repo = repository(work);
   const first = repo.commit("1.0.0", "release one");
   git(work, "tag", "-a", "v1", "-m", "v1");
@@ -169,7 +169,7 @@ test("a clone fetches the branch's tip into its own ref and leaves origin alone"
 
   // Clone it the way the runner does, checked out at the first commit.
   const clone = cloneDir(pluginDataDir, url);
-  execFileSync("mkdir", ["-p", join(pluginDataDir, "sources")]);
+  mkdirSync(join(pluginDataDir, "sources"), { recursive: true });
   git(root, "clone", "-q", "--no-checkout", url, clone);
   git(clone, "checkout", "-q", "--detach", first);
 

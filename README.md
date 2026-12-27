@@ -137,9 +137,9 @@ Terminal:
 
 ## Requirements
 
-- macOS, Linux, or WSL (Windows Subsystem for Linux)
-- Node.js 20+
-- Codex CLI installed and initialized at least once
+- Windows 11 (ARM64 or x64), macOS, Linux, or WSL
+- Node.js 20+ for source and npm installs. Use Node.js 24 on Windows for built-in SQLite support.
+- Codex CLI installed and initialized for interactive sessions
 
 Interactive mode uses `codex` under the hood. If `codex` is not on your `PATH`, set:
 
@@ -147,13 +147,55 @@ Interactive mode uses `codex` under the hood. If `codex` is not on your `PATH`, 
 export CODEX_CLI_PATH="/absolute/path/to/codex"
 ```
 
-When a Codex app-server daemon is already running for the selected Codex home,
+On macOS and Linux, when a Codex app-server daemon is already running for the selected Codex home,
 Deck connects to its local control socket. This lets Deck continue conversations
 that are open in the desktop app without opening a second thread writer. Closing
 Deck disconnects its client and leaves the shared daemon running. If no daemon
 is available, Deck starts its own `codex app-server` as before.
 
 ## Installation (Local mode)
+
+### Windows 11
+
+**Portable build.** Extract the matching `windows-arm64` or `windows-x64` ZIP to a local folder, then run `.\codex-deck.cmd` from PowerShell. The archive includes Node.js and the native terminal. Keep the window open while using Deck at `http://localhost:12001`. Press Ctrl+C to stop it. Use ARM64 in Parallels on Apple silicon. An npm-installed Codex CLI should match the Node architecture in the bundle.
+
+**From source.** In a Windows checkout, run these commands in PowerShell with Node.js 24 installed.
+
+```powershell
+npm.cmd install -g pnpm@10.32.1
+pnpm.cmd install --frozen-lockfile
+pnpm.cmd build
+node.exe .\dist\index.js
+```
+
+For development use `pnpm.cmd dev`. To verify a build run `pnpm.cmd test` and `pnpm.cmd exec playwright test tests/integration/windows.spec.ts` with Edge installed. Use separate checkouts for Windows and macOS so each OS has its own `node_modules`. In Parallels you can still open files in a mapped project from Deck. Check the drive letter in Explorer after restarting the VM.
+
+**CLI and history.** You can browse local history without signing in. For interactive sessions, install Codex CLI on Windows and sign in once. The ChatGPT desktop app is optional. With Node.js 24 installed, run these PowerShell commands.
+
+```powershell
+npm.cmd install -g @openai/codex
+codex.cmd --version
+codex.cmd login
+```
+
+Deck finds `codex.exe` and npm's `codex.cmd` on `PATH`. To select a specific installation or home, set these in the PowerShell window before starting Deck.
+
+```powershell
+$env:CODEX_CLI_PATH = "$env:APPDATA\npm\codex.cmd"
+$env:CODEX_HOME = "$env:USERPROFILE\.codex"
+```
+
+For another home in `%USERPROFILE%\.codex\codex-deck\config.toml`, use single quotes to preserve backslashes.
+
+```toml
+[codex_homes.work]
+path = 'D:\Projects\Codex Work\.codex'
+```
+
+- Search works without external tools. Install `rg.exe` on `PATH` to speed up searches of large histories. Older Node versions without `node:sqlite` need `sqlite3.exe` for SQLite-backed history operations.
+- Install Git for Windows for Git and worktree features. Workflows and diff guides also use Python 3.10+ (`PYTHON_BIN` can specify the executable). Command translation uses `sh.exe` from Git for Windows. Provider translation works without it.
+- Use Settings → Browser use to load the bundled extension in Edge or Chrome.
+- Windows starts its own `codex app-server`. Shared Unix control sockets, `/ide` socket integration, and the launchd/systemd installer are Unix-only. Native Computer use and system translation require macOS.
 
 ### Option 1: Install globally from npm
 
@@ -525,8 +567,9 @@ pnpm build
 ```
 
 The [Dependency checks](.github/workflows/dependencies.yml) workflow verifies a
-frozen install, the native terminal module, and the local app build on Linux and
-macOS for every pull request and push. Maintainers should require both checks in
+frozen install, the native terminal module, and the local app build on Linux,
+macOS and Windows. The Windows job also runs the unit suite and exercises the
+terminal in Edge. Maintainers should require these checks in
 the target branch's protection rules before merging. If a frozen install reports
 an outdated lockfile, the dependency change needs a matching lockfile update.
 
@@ -546,6 +589,8 @@ This builds portable archives in `./build/` for:
 - `macos-arm64`
 - `macos-x64`
 - `linux-x64`
+- `windows-arm64`
+- `windows-x64`
 
 On non-Linux hosts, `linux-x64` packaging requires Docker because `node-pty` must be installed on Linux.
 
@@ -553,7 +598,11 @@ Limit targets with:
 
 ```bash
 ./scripts/build-packages.sh --targets macos-arm64,macos-x64
+./scripts/build-packages.sh --node-version 24.24.0 --targets windows-arm64,windows-x64
 ```
+
+Run the packaging script in Bash on macOS or Linux. The Windows targets use
+prebuilt native modules for the selected CPU and can be built without Docker.
 
 ## Acknowledgements
 

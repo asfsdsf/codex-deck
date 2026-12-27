@@ -1,13 +1,30 @@
 import { homedir } from "node:os";
-import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
+import {
+  isAbsolute,
+  normalize,
+  relative,
+  resolve,
+  sep,
+  toNamespacedPath,
+} from "node:path";
 
-function normalizeForComparison(inputPath: string): string {
+/** Git uses forward slashes, while Codex and Node can return native paths. */
+export function pathKey(inputPath: string): string {
   const normalized = normalize(resolve(inputPath));
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+  return process.platform === "win32"
+    ? toNamespacedPath(normalized).toLowerCase()
+    : normalized;
 }
 
 export function splitPathSegments(inputPath: string): string[] {
   return inputPath.split(/[\\/]+/).filter(Boolean);
+}
+
+/** Win32 paths ignore case and trailing dots and spaces in directory names. */
+export function isGitMetadataName(name: string): boolean {
+  return process.platform === "win32"
+    ? /^\.git[ .]*$/i.test(name)
+    : name === ".git";
 }
 
 export function getPathBaseName(inputPath: string): string {
@@ -19,8 +36,8 @@ export function isPathWithinDirectory(
   filePath: string,
   directoryPath: string,
 ): boolean {
-  const normalizedFilePath = normalizeForComparison(filePath);
-  const normalizedDirectoryPath = normalizeForComparison(directoryPath);
+  const normalizedFilePath = pathKey(filePath);
+  const normalizedDirectoryPath = pathKey(directoryPath);
   const rel = relative(normalizedDirectoryPath, normalizedFilePath);
 
   if (!rel) {

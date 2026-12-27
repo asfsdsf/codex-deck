@@ -47,6 +47,7 @@ test("the bridge only serves the extension and token holders, and routes request
   const home = mkdtempSync(join(tmpdir(), "codex-deck-bridge-home-"));
   process.env.CODEX_DECK_BROWSER_STATE_DIR = state;
   process.env.HOME = home;
+  if (process.platform === "win32") process.env.USERPROFILE = home;
   const { createBridge } = await import("../../browser-control/bridge.mjs");
   const { readOrCreateToken } =
     await import("../../browser-control/protocol.mjs");
@@ -171,6 +172,7 @@ test("the MCP server relays tool calls through the bridge", async (t) => {
     CODEX_DECK_BROWSER_STATE_DIR: state,
     CODEX_DECK_BROWSER_PORT: String(port),
     HOME: state,
+    USERPROFILE: state,
   };
   const root = join(import.meta.dirname, "..", "..", "browser-control");
   const bridge = spawn(process.execPath, [join(root, "bridge.mjs")], { env });

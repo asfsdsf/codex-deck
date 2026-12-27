@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 function collectTestFiles(directory) {
   const entries = readdirSync(directory, { withFileTypes: true });
@@ -64,12 +65,11 @@ const testEnv = Object.fromEntries(
   ),
 );
 
-const runnerCommand = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+// Avoid cmd.exe's command-line limit and keep paths with spaces as one argument.
 const result = spawnSync(
-  runnerCommand,
+  process.execPath,
   [
-    "exec",
-    "tsx",
+    fileURLToPath(import.meta.resolve("tsx/cli")),
     "--tsconfig",
     "tsconfig.test.json",
     "--test",
@@ -78,7 +78,7 @@ const result = spawnSync(
     "--test-reporter-destination=stdout",
     "--test-reporter=./scripts/unit-test-timings.mjs",
     "--test-reporter-destination=stderr",
-    ...testFiles,
+    ...testFiles.map((file) => relative(process.cwd(), file)),
   ],
   {
     stdio: "inherit",
@@ -87,7 +87,6 @@ const result = spawnSync(
       CODEX_DECK_BROWSER_STATE_DIR: browserStateDir,
       CODEX_DECK_UNIT_TIMES: timesFile,
     },
-    shell: process.platform === "win32",
   },
 );
 

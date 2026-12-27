@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { writeFileAtomic } from "./atomic-file";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -114,16 +114,7 @@ export class ThreadContextStore {
   private async write(record: ThreadContextRecord): Promise<void> {
     const path = this.path(record.threadId);
     await mkdir(this.directory(), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, `${JSON.stringify(record)}\n`, {
-        mode: 0o600,
-      });
-      await rename(temporary, path);
-    } catch (error) {
-      await rm(temporary, { force: true }).catch(() => {});
-      throw error;
-    }
+    await writeFileAtomic(path, JSON.stringify(record) + "\n", 0o600);
   }
 
   /** Add or replace blocks by key; they are attached to the next turn. */

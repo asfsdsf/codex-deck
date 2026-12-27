@@ -327,6 +327,13 @@ class WorkflowDaemon:
     def _terminate_process_group(self, pid: int) -> bool:
         if pid <= 0:
             return False
+        if os.name == "nt":
+            # The runner may have started both a .cmd wrapper and a native CLI.
+            result = subprocess.run(
+                ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
+                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            return result.returncode == 0
         try:
             pgid = os.getpgid(pid)
         except OSError:
@@ -854,7 +861,7 @@ def spawn_daemon(project_root: pathlib.Path | None) -> int:
             "--daemon-id",
             daemon_id,
         ]
-        subprocess.Popen(cmd, cwd=str(serve_project_root), start_new_session=True)
+        subprocess.Popen(cmd, cwd=str(serve_project_root), **workflow_mod.background_options())
     print("started")
     return 0
 

@@ -7,6 +7,7 @@ import argparse
 import codecs
 import json
 import os
+import shutil
 import queue
 import subprocess
 import sys
@@ -373,7 +374,7 @@ class CodexAppServerClient:
         try:
             process = subprocess.Popen(
                 [
-                    self._executable_path,
+                    (shutil.which(self._executable_path) or self._executable_path) if os.name == "nt" else self._executable_path,
                     "--sandbox",
                     DEFAULT_CODEX_SANDBOX_MODE,
                     "app-server",

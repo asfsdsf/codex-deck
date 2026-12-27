@@ -208,6 +208,7 @@ export function applyCodexDeckConfigFormChanges(
 
 function parseTomlString(rawValue: string): string | undefined {
   const trimmed = rawValue.trim();
+  if (trimmed.startsWith("'")) return /^'([^']*)'/.exec(trimmed)?.[1];
   if (!trimmed.startsWith('"')) {
     return undefined;
   }

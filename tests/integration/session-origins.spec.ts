@@ -93,6 +93,9 @@ for (const kind of ["review", "side"] as const) {
       await context.route(
         `**/api/codex/threads/${app.sessions.alpha}/${kind}`,
         async (route) => {
+          // Both tabs list side chats. Only a POST creates a new session.
+          if (route.request().method() === "GET")
+            return route.fulfill({ json: { threads: [] } });
           await app.createSession({
             sessionId: childId,
             projectKey: "alpha",

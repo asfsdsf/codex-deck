@@ -1,12 +1,21 @@
+import { pythonExecutable } from "./test-utils";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
-import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Hono } from "hono";
 import { DiffGuideStore } from "../../api/diff-guide-store";
+import { checkDiffGuideTools } from "../../api/diff-guide";
 import {
   readDiffGuideSource,
   reconstructDiffGuideSource,
@@ -27,7 +36,7 @@ async function fixture(
 ) {
   const root = await mkdtemp(join(tmpdir(), "deck-source-"));
   try {
-    await run("python3", [
+    await run(pythonExecutable, [
       join(process.cwd(), "skills/codex-deck-diff/tests/create_fixture.py"),
       "--output",
       root,
@@ -55,6 +64,7 @@ const source = (
 
 test("Git source reconstructs captured code, renames, deletions and unchanged definitions after working-tree edits", async () => {
   await fixture(async ({ repo, snapshot }) => {
+    assert.equal(await checkDiffGuideTools(repo), await realpath(repo));
     assert.equal(snapshot.sourceMode, "project");
     assert.equal(snapshot.blobs, undefined);
     await writeFile(join(repo, "main.py"), "later edits\n");
@@ -106,7 +116,7 @@ test("source validates fingerprints, paths, repository identity and missing pinn
     const other = join(root, "other");
     await run("git", ["init", "--quiet", other]);
     await assert.rejects(source(other, snapshot, "main.py"), /does not match/);
-    await run("python3", [
+    await run(pythonExecutable, [
       "-c",
       "import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); from git_snapshot import digest; p=Path(sys.argv[2]); s=json.loads(p.read_text()); s['comparison']['base']='0'*40; s['comparison']['fingerprint']=digest(s); p.write_text(json.dumps(s))",
       join(process.cwd(), "skills/codex-deck-diff/scripts"),
@@ -129,7 +139,7 @@ test("Unicode source, BOM, final newline, empty baselines and response byte boun
     await writeFile(join(repo, "\u007f.txt"), "ASCII escape\n");
     await writeFile(join(repo, "large-line.txt"), "a".repeat(1024 * 1024 + 1));
     const path = join(root, "new-snapshot.json");
-    await run("python3", [
+    await run(pythonExecutable, [
       join(process.cwd(), "skills/codex-deck-diff/scripts/capture_diff.py"),
       "--repo",
       repo,
@@ -158,7 +168,7 @@ test("Unicode source, BOM, final newline, empty baselines and response byte boun
     const empty = join(root, "empty");
     await run("git", ["init", "--quiet", empty]);
     await writeFile(join(empty, "new.txt"), "before first commit");
-    await run("python3", [
+    await run(pythonExecutable, [
       join(process.cwd(), "skills/codex-deck-diff/scripts/capture_diff.py"),
       "--repo",
       empty,

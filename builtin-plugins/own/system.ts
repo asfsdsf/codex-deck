@@ -32,6 +32,8 @@ export interface HostSystem {
   hostname(): string;
   homedir(): string;
   env: NodeJS.ProcessEnv;
+  /** Opens a desktop app. It can outlive Deck and has no job timeout. */
+  openApplication(command: string, args: readonly string[]): Promise<void>;
   /** Runs to completion. Rejects only when the command cannot start. */
   run(
     command: string,
@@ -54,12 +56,27 @@ export function nodeHostSystem(): HostSystem {
     hostname,
     homedir,
     env: process.env,
+    openApplication(command, args) {
+      return new Promise((resolve, reject) => {
+        const child = spawn(command, args, { detached: true, stdio: "ignore" });
+        child.once("error", reject);
+        child.once("spawn", () => {
+          child.unref();
+          resolve();
+        });
+      });
+    },
     run(command, args, { timeoutMs }) {
       return new Promise((resolve, reject) => {
         execFile(
           command,
           [...args],
-          { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" },
+          {
+            windowsHide: true,
+            timeout: timeoutMs,
+            maxBuffer: 4 * 1024 * 1024,
+            encoding: "utf8",
+          },
           (error, stdout, stderr) => {
             const code = (error as NodeJS.ErrnoException | null)?.code;
             if (typeof code === "string") return reject(error);
@@ -79,6 +96,7 @@ export function nodeHostSystem(): HostSystem {
     },
     launch(command, args, { timeoutMs, onOutput }) {
       const child = spawn(command, [...args], {
+        windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
       let output = "";

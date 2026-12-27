@@ -9,7 +9,7 @@
  *      catalog (provenance "model", never ones a plugin replaced);
  *   3. `codex debug models`, when the catalog entry has no template variables.
  */
-import { execFile } from "node:child_process";
+import { execa } from "execa";
 import { readdir, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { readRolloutPrefix } from "../../rollout-files";
@@ -32,33 +32,34 @@ const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const BASE_KIND = "model.base_instructions";
 const MODEL = /^[A-Za-z0-9._:/@+-]{1,200}$/;
 
-/** `execFile`; stderr's last lines become the error message. */
-export const runProcess: CoreProcessRunner = ({
+/** On failure stderr's last lines become the error message. */
+export const runProcess: CoreProcessRunner = async ({
   command,
   args,
   cwd,
   env,
   signal,
-}) =>
-  new Promise((resolve, reject) => {
-    execFile(
-      command,
-      args,
-      { cwd, env, signal, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true },
-      (error, stdout, stderr) => {
-        if (!error) return resolve({ stdout: String(stdout) });
-        const detail = String(stderr || error.message)
-          .trim()
-          .split("\n")
-          .slice(-2)
-          .join(" ")
-          .slice(0, 300);
-        const failure = new Error(detail || error.message);
-        failure.name = error.name;
-        reject(failure);
-      },
-    );
+}) => {
+  const result = await execa(command, args, {
+    cwd,
+    env,
+    signal,
+    extendEnv: false,
+    maxBuffer: MAX_OUTPUT_BYTES,
+    stripFinalNewline: false,
+    reject: false,
   });
+  if (!(result instanceof Error)) return { stdout: result.stdout };
+  const detail = (result.stderr || result.message)
+    .trim()
+    .split("\n")
+    .slice(-2)
+    .join(" ")
+    .slice(0, 300);
+  const failure = new Error(detail);
+  failure.name = result.isCanceled ? "AbortError" : result.name;
+  throw failure;
+};
 
 /** The system prompt item Codex records in history for newer models. */
 export function baseInstructionsFromPromptInput(value: unknown): string | null {

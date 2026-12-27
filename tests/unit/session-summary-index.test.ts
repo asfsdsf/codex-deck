@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { execFileSync, spawnSync } from "node:child_process";
+import { hasSqlite, sqliteFixture } from "./sqlite-fixture";
 import {
   mkdir,
   mkdtemp,
@@ -12,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, toNamespacedPath } from "node:path";
 import { readSessionSummaryIndex } from "../../api/session-summary-index";
 import {
   readRolloutPrefix,
@@ -34,7 +34,6 @@ import {
   zstdFrame,
 } from "./test-utils";
 
-const hasSqlite = spawnSync("sqlite3", ["-version"]).status === 0;
 const id = (i: number) =>
   `aaaaaaaa-aaaa-aaaa-aaaa-${String(i).padStart(12, "0")}`;
 const sqlString = (value: string) => "'" + value.replace(/'/g, "''") + "'";
@@ -62,10 +61,10 @@ test(
             "\n",
         );
       }
-      execFileSync("sqlite3", [
+      sqliteFixture(
         db,
         `CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT); INSERT INTO threads VALUES (${sqlString(thread)}, ${sqlString(currentPath)}, '/repo');`,
-      ]);
+      );
       initStorage(rootDir);
       await loadStorage();
       const assertSelected = async () => {
@@ -83,20 +82,20 @@ test(
       // Compression of an older immutable source must not switch the active thread.
       await syncSessionFileIndex(thread, oldPath);
       await assertSelected();
-      execFileSync("sqlite3", [
+      sqliteFixture(
         db,
         `ALTER TABLE threads ADD COLUMN history_mode TEXT; UPDATE threads SET history_mode = 'paginated', rollout_path = ${sqlString(join(sessionsDir, "missing.jsonl"))};`,
-      ]);
+      );
       await loadStorage();
       assert.deepEqual(
         (await getConversationMessageWindow(thread)).messages,
         [],
       );
       // Native archive moves the current file; older immutable files may remain.
-      execFileSync("sqlite3", [
+      sqliteFixture(
         db,
         `ALTER TABLE threads ADD COLUMN archived INTEGER; UPDATE threads SET archived = 1, rollout_path = ${sqlString(join(rootDir, "archived_sessions", "current.jsonl"))};`,
-      ]);
+      );
       await loadStorage();
       assert.deepEqual(await getSessions(), []);
     } finally {
@@ -107,7 +106,7 @@ test(
 
 test(
   "a Codex home reached through a symlink still matches the state DB's rollout paths",
-  { skip: !hasSqlite || process.platform === "win32" },
+  { skip: !hasSqlite },
   async () => {
     const { rootDir, sessionsDir, cleanup } =
       await createTempCodexDir("symlinked-home");
@@ -127,7 +126,7 @@ test(
     const rollout = (home: string, sessionId: string) =>
       join(home, "sessions", rolloutName(sessionId));
     try {
-      await symlink(realHome, linkedHome, "dir");
+      await symlink(realHome, linkedHome, "junction");
       await mkdir(join(sessionsDir, "2026", "11", "28"), { recursive: true });
       for (const [sessionId, text] of [
         [thread, "Prompt through a symlinked home"],
@@ -150,15 +149,22 @@ test(
         [realHome, linkedHome],
       ]) {
         const label = `codex-deck ${deckHome}, state DB ${dbHome}`;
+        const dbRollout = (sessionId: string) => {
+          const path = rollout(dbHome, sessionId);
+          // Codex can report the extended Windows path with different casing.
+          return process.platform === "win32"
+            ? toNamespacedPath(path).toUpperCase()
+            : path;
+        };
         await rm(db, { force: true });
-        execFileSync("sqlite3", [
+        sqliteFixture(
           db,
           [
             "CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT, archived INTEGER, archived_at INTEGER, history_mode TEXT);",
-            `INSERT INTO threads VALUES (${sqlString(thread)}, ${sqlString(rollout(dbHome, thread))}, '/repo', 0, NULL, 'paginated');`,
-            `INSERT INTO threads VALUES (${sqlString(archived)}, ${sqlString(rollout(dbHome, archived))}, '/repo', 1, 1700000000, 'paginated');`,
+            `INSERT INTO threads VALUES (${sqlString(thread)}, ${sqlString(dbRollout(thread))}, '/repo', 0, NULL, 'paginated');`,
+            `INSERT INTO threads VALUES (${sqlString(archived)}, ${sqlString(dbRollout(archived))}, '/repo', 1, 1700000000, 'paginated');`,
           ].join("\n"),
-        ]);
+        );
         initStorage(deckHome);
         await loadStorage();
         const assertIndexed = async () => {
@@ -303,7 +309,7 @@ test(
       statements.push(
         `INSERT INTO threads VALUES ('missing-rollout', '/missing/rollout.jsonl', '/not-listed', 1700000000, 1700000000000, 'Stale missing rollout', 0);`,
       );
-      execFileSync("sqlite3", [db, statements.join("\n")]);
+      sqliteFixture(db, statements.join("\n"));
       initStorage(rootDir);
       await loadStorage();
       const sessions = await getSessions();
@@ -349,17 +355,21 @@ test(
     );
     const db = join(rootDir, "state.sqlite");
     try {
-      execFileSync("sqlite3", [
+      sqliteFixture(
         db,
         "CREATE TABLE threads (id TEXT, rollout_path TEXT, cwd TEXT, created_at INTEGER, updated_at INTEGER, title TEXT); INSERT INTO threads VALUES ('old','/old.jsonl','/repo',1700000000,1700000001,'Old prompt');",
-      ]);
+      );
       const summaries = await readSessionSummaryIndex(db);
       assert.equal(summaries.get("/old.jsonl")?.recencyAt, 1700000001000);
       assert.equal(summaries.get("/old.jsonl")?.display, "Old prompt");
       const original = process.env.PATH;
       try {
         process.env.PATH = rootDir;
-        assert.equal((await readSessionSummaryIndex(db)).size, 0);
+        // Windows uses Node SQLite even when PATH contains no sqlite3.exe.
+        assert.equal(
+          (await readSessionSummaryIndex(db)).size,
+          process.platform === "win32" ? 1 : 0,
+        );
       } finally {
         process.env.PATH = original;
       }

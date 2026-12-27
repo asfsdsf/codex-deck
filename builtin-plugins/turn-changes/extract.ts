@@ -14,6 +14,7 @@
  * hunk, since the content before the turn is not recorded.
  */
 import { structuredPatch } from "diff";
+import { toWorkspaceFilePath } from "../../web/path-utils";
 import type {
   TurnChangesDiff,
   TurnChangesSummary,
@@ -401,9 +402,7 @@ function shortPrompt(text: string): string | null {
 /** `path` relative to `cwd` when it lies inside it. */
 export function displayPathOf(path: string, cwd: string | null): string {
   if (!cwd) return path;
-  const base = cwd.replace(/\/+$/, "");
-  if (base && path.startsWith(`${base}/`)) return path.slice(base.length + 1);
-  return path;
+  return toWorkspaceFilePath(path, cwd) || path;
 }
 
 function prefixed(lines: string[], sign: string): string {
