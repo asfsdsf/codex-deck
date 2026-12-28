@@ -7,6 +7,7 @@ import {
   abbreviateHomePath,
   applyPendingRequestChange,
   buildSessionListGroups,
+  countGroupSessions,
   countPendingRequests,
   formatCompactRelativeTime,
   getDefaultSessionListViewOptions,
@@ -16,6 +17,7 @@ import {
   getSessionPinsStorageKey,
   getSessionRowState,
   matchesSessionListShow,
+  matchesSessionProjectFilter,
   readCollapsedSessionGroups,
   readPinnedSessionIds,
   readSessionListViewOptions,
@@ -446,4 +448,144 @@ test("sessions without times keep their source's order, groups too", () => {
       ["alpha", ["b"]],
     ],
   );
+});
+
+test("linked git worktrees nest as child sub-groups under their main repository in project mode", () => {
+  const worktreeSession = (
+    id: string,
+    project: string,
+    worktreeParent: string,
+    activity: number,
+    created = activity,
+  ): SessionListModelItem => ({
+    ...session(id, project, activity, created),
+    worktreeParent,
+  });
+
+  const groups = buildSessionListGroups(
+    [
+      session("main-old", "/w/codex-deck", 100, 10),
+      worktreeSession("wt-new", "/w/codex-deck-wt", "/w/codex-deck", 500, 50),
+      worktreeSession(
+        "wt-managed",
+        "/home/me/.codex/worktrees/aadd/codex-deck",
+        "/w/codex-deck",
+        250,
+        40,
+      ),
+      session("other", "/w/other", 300, 30),
+    ],
+    { groupBy: "project", sortBy: "activity" },
+  );
+
+  // Main repo floats above `other` because its worktree has activity 500.
+  assert.deepEqual(
+    groups.map((group) => [group.label, group.project, group.time]),
+    [
+      ["codex-deck", "/w/codex-deck", 500],
+      ["other", "/w/other", 300],
+    ],
+  );
+  assert.deepEqual(
+    groups[0].sessions.map((s) => s.id),
+    ["main-old"],
+  );
+  assert.equal(countGroupSessions(groups[0]), 3);
+  assert.deepEqual(
+    groups[0].children?.map((child) => [
+      child.label,
+      child.project,
+      child.parentProject,
+      child.time,
+      child.sessions.map((s) => s.id),
+    ]),
+    [
+      ["codex-deck-wt", "/w/codex-deck-wt", "/w/codex-deck", 500, ["wt-new"]],
+      [
+        "aadd/codex-deck",
+        "/home/me/.codex/worktrees/aadd/codex-deck",
+        "/w/codex-deck",
+        250,
+        ["wt-managed"],
+      ],
+    ],
+  );
+});
+
+test("a main repository with only worktree sessions synthesizes its parent project group", () => {
+  const groups = buildSessionListGroups(
+    [
+      {
+        ...session("wt1", "/w/app-feat", 200),
+        worktreeParent: "/w/app",
+      },
+      {
+        ...session("wt2", "/w/app-fix", 100),
+        worktreeParent: "/w/app",
+      },
+    ],
+    { groupBy: "project", sortBy: "activity" },
+  );
+
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].label, "app");
+  assert.equal(groups[0].project, "/w/app");
+  assert.equal(groups[0].time, 200);
+  assert.deepEqual(groups[0].sessions, []);
+  assert.equal(countGroupSessions(groups[0]), 2);
+  assert.deepEqual(
+    groups[0].children?.map((child) => child.label),
+    ["app-feat", "app-fix"],
+  );
+});
+
+test("worktree grouping stays flat in date and none modes and respects pins", () => {
+  const now = new Date(2026, 10, 27, 15, 0).getTime();
+  const rows: SessionListModelItem[] = [
+    session("m1", "/w/app", now - 10_000),
+    {
+      ...session("w1", "/w/app-wt", now - 5_000),
+      worktreeParent: "/w/app",
+    },
+  ];
+
+  const byDate = buildSessionListGroups(rows, {
+    groupBy: "date",
+    sortBy: "activity",
+    now,
+  });
+  assert.equal(byDate.length, 1);
+  assert.equal(byDate[0].children, undefined);
+  assert.deepEqual(
+    byDate[0].sessions.map((s) => s.id),
+    ["w1", "m1"],
+  );
+
+  const pinned = buildSessionListGroups(rows, {
+    groupBy: "project",
+    sortBy: "activity",
+    pinnedIds: new Set(["w1"]),
+  });
+  assert.equal(pinned[0].kind, "pinned");
+  assert.deepEqual(
+    pinned[0].sessions.map((s) => s.id),
+    ["w1"],
+  );
+  // Once the only worktree session is pinned, no empty child group remains.
+  assert.equal(pinned[1].label, "app");
+  assert.equal(pinned[1].children, undefined);
+});
+
+test("matchesSessionProjectFilter includes a main repository's linked worktrees", () => {
+  const main = { project: "/w/app" };
+  const wt = { project: "/w/app-wt", worktreeParent: "/w/app" };
+  const other = { project: "/w/other" };
+
+  assert.equal(matchesSessionProjectFilter(main, "/w/app"), true);
+  assert.equal(matchesSessionProjectFilter(wt, "/w/app"), true);
+  assert.equal(matchesSessionProjectFilter(other, "/w/app"), false);
+
+  assert.equal(matchesSessionProjectFilter(main, "/w/app-wt"), false);
+  assert.equal(matchesSessionProjectFilter(wt, "/w/app-wt"), true);
+  assert.equal(matchesSessionProjectFilter(other, null), true);
 });

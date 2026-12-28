@@ -147,5 +147,18 @@ test("opening a row keeps a project filter that shows it and clears one that hid
   assert.equal(projectFilterShowing(null, "/a"), null);
   assert.equal(projectFilterShowing("/a", "/a"), "/a");
   assert.equal(projectFilterShowing("/a", "/b"), null);
+  assert.equal(projectFilterShowing("/a", "/b", "/a"), "/a");
   assert.equal(projectFilterShowing("/a", null), "/a");
+});
+
+test("terminal and workflow rows preserve linked git worktree parents", () => {
+  const wtTerminal = buildTerminalListItem(
+    terminal({ project: "/work/repo-wt", worktreeParent: "/work/repo" }),
+  );
+  assert.equal(wtTerminal.worktreeParent, "/work/repo");
+
+  const wtWorkflow = buildWorkflowListItem(
+    workflow({ projectRoot: "/work/repo-wt", worktreeParent: "/work/repo" }),
+  );
+  assert.equal(wtWorkflow.worktreeParent, "/work/repo");
 });

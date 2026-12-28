@@ -4,6 +4,7 @@ import {
   getCodexAppServerClient,
   isCodexReasoningEffort,
 } from "../codex-app-server";
+import { resolveGitWorktreeParents } from "../git-worktree-parent";
 import {
   getLocalTerminalManager,
   type LocalTerminalManager,
@@ -398,13 +399,20 @@ async function withTerminalBindings(
   if (terminals.length === 0) {
     return [];
   }
-  const bindings = await getTerminalBindingsByTerminalIds(
-    terminals.map((terminal) => terminal.terminalId),
-  );
-  return terminals.map((terminal) => ({
-    ...terminal,
-    boundSessionId: bindings[terminal.terminalId] ?? null,
-  }));
+  const [bindings, worktreeParents] = await Promise.all([
+    getTerminalBindingsByTerminalIds(
+      terminals.map((terminal) => terminal.terminalId),
+    ),
+    resolveGitWorktreeParents(terminals.map((terminal) => terminal.project)),
+  ]);
+  return terminals.map((terminal) => {
+    const worktreeParent = worktreeParents.get(terminal.project.trim());
+    return {
+      ...terminal,
+      boundSessionId: bindings[terminal.terminalId] ?? null,
+      ...(worktreeParent ? { worktreeParent } : {}),
+    };
+  });
 }
 
 function buildCompletedTerminalChatActionResponse(input: {

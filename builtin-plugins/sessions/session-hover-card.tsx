@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Folder, Pin } from "lucide-react";
+import { Folder, GitFork, Pin } from "lucide-react";
 import {
   abbreviateHomePath,
   formatAbsoluteSessionTime,
@@ -93,6 +93,9 @@ export function SessionHoverCard({
   if (!fits) return null;
   const stateLabel = getRowStateLabel(state);
   const details = [
+    session.worktreeParent
+      ? `Worktree of ${abbreviateHomePath(session.worktreeParent)}`
+      : null,
     session.sessionType ? SESSION_TYPE_LABELS[session.sessionType] : null,
     session.workflowRoleLabel
       ? `Workflow role: ${session.workflowRoleLabel}`
@@ -115,11 +118,19 @@ export function SessionHoverCard({
       </p>
       {session.project ? (
         <p className="mt-1 flex min-w-0 items-start gap-1.5 font-mono text-[11px] break-all text-zinc-400">
-          <Folder
-            className="mt-[3px] h-3 w-3 shrink-0"
-            strokeWidth={1.75}
-            aria-hidden="true"
-          />
+          {session.worktreeParent ? (
+            <GitFork
+              className="mt-[3px] h-3 w-3 shrink-0"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          ) : (
+            <Folder
+              className="mt-[3px] h-3 w-3 shrink-0"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          )}
           {abbreviateHomePath(session.project)}
         </p>
       ) : null}

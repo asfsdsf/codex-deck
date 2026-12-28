@@ -56,6 +56,7 @@ import { usePinnedListIds } from "../../web/hooks/use-pinned-list-ids";
 import type { WorkspacePlugins } from "../../web/components/workspace-plugins";
 import { playSessionSettleChime } from "../../web/session-settle-chime";
 import {
+  matchesSessionProjectFilter,
   sortSessionsForList,
   type SessionPendingRequests,
 } from "../../web/session-list-model";
@@ -170,6 +171,9 @@ function listItem(
     display: session.title || "Untitled session",
     project: session.cwd,
     projectName: projectName(session.cwd),
+    ...(session.worktreeParent
+      ? { worktreeParent: session.worktreeParent }
+      : {}),
     timestamp: Number.isFinite(time) ? time : 0,
     ...(Number.isFinite(time) ? { lastUserMessageAt: time } : {}),
     readReceipt: unread ? "unread" : "read",
@@ -369,7 +373,9 @@ export function AgentWorkspace({
   const shownItems = useMemo(
     () =>
       projectFilter
-        ? items.filter((item) => item.project === projectFilter)
+        ? items.filter((item) =>
+            matchesSessionProjectFilter(item, projectFilter),
+          )
         : items,
     [items, projectFilter],
   );
@@ -433,7 +439,13 @@ export function AgentWorkspace({
       );
   };
   const projects = useMemo(
-    () => [...new Set(sessions.map((item) => item.cwd).filter(Boolean))],
+    () => [
+      ...new Set(
+        sessions
+          .flatMap((item) => [item.cwd, item.worktreeParent])
+          .filter((value): value is string => Boolean(value)),
+      ),
+    ],
     [sessions],
   );
   const placeholder = newCwd || projects[0] || "Project path";

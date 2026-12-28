@@ -1,4 +1,8 @@
 export type * from "../codex-organization";
+import {
+  clearGitWorktreeParentCache,
+  resolveGitWorktreeParents,
+} from "../git-worktree-parent";
 import type { SessionCheckout } from "../codex-worktree-git";
 export type { SessionCheckout, SessionBranches } from "../codex-worktree-git";
 export type {
@@ -161,6 +165,8 @@ export interface Session {
   timestamp: number;
   project: string;
   projectName: string;
+  /** Main repository directory when `project` is inside a linked Git worktree. */
+  worktreeParent?: string;
   origin?: SessionOrigin;
 }
 
@@ -253,6 +259,8 @@ export interface CreateCodexThreadResponse {
   threadId: string;
   /** Actual working directory after preparing the requested checkout. */
   cwd?: string;
+  /** Main repository directory when `cwd` is inside a linked Git worktree. */
+  worktreeParent?: string;
 }
 
 export interface SendCodexMessageRequest {
@@ -1314,6 +1322,8 @@ export interface TerminalSummary {
   timestamp: number;
   project: string;
   projectName: string;
+  /** Main repository directory when `project` is inside a linked Git worktree. */
+  worktreeParent?: string;
   cwd: string;
   shell: string;
   running: boolean;
@@ -1727,6 +1737,8 @@ export interface WorkflowSummary {
   status: WorkflowStatus;
   projectRoot: string;
   projectName: string;
+  /** Main repository directory when `projectRoot` is inside a linked Git worktree. */
+  worktreeParent?: string;
   targetBranch: string | null;
   updatedAt: string | null;
   createdAt: string | null;
@@ -2280,6 +2292,7 @@ const sessionStreamTokenUsageUpdates = new Map<
 
 export function initStorage(dir?: string): void {
   invalidateSessionsCache();
+  clearGitWorktreeParentCache();
   deletedSessionIds.clear();
   sessionMetaFileCache.clear();
   missingSessionHistoryTimestamps.clear();
@@ -6110,13 +6123,23 @@ function listSessions(): Promise<Session[]> {
         }
       }),
     );
-    const result = sessions
+    const sorted = sessions
       .filter((session) => session !== null)
       .sort(
         (a, b) =>
           (b.lastUserMessageAt ?? b.timestamp) -
           (a.lastUserMessageAt ?? a.timestamp),
       );
+    const worktreeParents = await resolveGitWorktreeParents(
+      sorted.map((session) => session.project),
+    );
+    const result =
+      worktreeParents.size > 0
+        ? sorted.map((session) => {
+            const worktreeParent = worktreeParents.get(session.project.trim());
+            return worktreeParent ? { ...session, worktreeParent } : session;
+          })
+        : sorted;
     // A watcher event during an async read must invalidate this snapshot too.
     if (version === sessionsVersion) sessionsCache = result;
     return result;

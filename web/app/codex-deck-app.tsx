@@ -483,6 +483,7 @@ import {
   applyPendingRequestChange,
   countPendingRequests,
   getSessionActivityTime,
+  matchesSessionProjectFilter,
   withoutBrowserContext,
   type PendingRequestIdsByThread,
 } from "../session-list-model";
@@ -1272,7 +1273,11 @@ export default function CodexDeckApp() {
   const projects = useMemo(
     () =>
       [
-        ...new Set(sessions.map((session) => session.project).filter(Boolean)),
+        ...new Set(
+          sessions
+            .flatMap((session) => [session.project, session.worktreeParent])
+            .filter((value): value is string => Boolean(value)),
+        ),
       ].sort(),
     [sessions],
   );
@@ -3171,7 +3176,16 @@ export default function CodexDeckApp() {
 
   const workflowProjects = useMemo(
     () =>
-      [...new Set(workflows.map((workflow) => workflow.projectRoot))].sort(),
+      [
+        ...new Set(
+          workflows
+            .flatMap((workflow) => [
+              workflow.projectRoot,
+              workflow.worktreeParent,
+            ])
+            .filter((value): value is string => Boolean(value)),
+        ),
+      ].sort(),
     [workflows],
   );
 
@@ -3179,8 +3193,14 @@ export default function CodexDeckApp() {
     if (!selectedWorkflowProject) {
       return workflows;
     }
-    return workflows.filter(
-      (workflow) => workflow.projectRoot === selectedWorkflowProject,
+    return workflows.filter((workflow) =>
+      matchesSessionProjectFilter(
+        {
+          project: workflow.projectRoot,
+          worktreeParent: workflow.worktreeParent,
+        },
+        selectedWorkflowProject,
+      ),
     );
   }, [selectedWorkflowProject, workflows]);
 
@@ -5258,7 +5278,9 @@ export default function CodexDeckApp() {
     if (!selectedProject) {
       return sessionsWithThreadNames;
     }
-    return sessionsWithThreadNames.filter((s) => s.project === selectedProject);
+    return sessionsWithThreadNames.filter((s) =>
+      matchesSessionProjectFilter(s, selectedProject),
+    );
   }, [sessionsWithThreadNames, selectedProject]);
 
   useEffect(() => {
@@ -5276,7 +5298,14 @@ export default function CodexDeckApp() {
   }, [centerView, filteredSessions, selectedSession, sessionDraft]);
 
   const terminalProjects = useMemo(
-    () => [...new Set(terminals.map((terminal) => terminal.project))].sort(),
+    () =>
+      [
+        ...new Set(
+          terminals
+            .flatMap((terminal) => [terminal.project, terminal.worktreeParent])
+            .filter((value): value is string => Boolean(value)),
+        ),
+      ].sort(),
     [terminals],
   );
 
@@ -5284,8 +5313,8 @@ export default function CodexDeckApp() {
     if (!selectedTerminalProject) {
       return terminals;
     }
-    return terminals.filter(
-      (terminal) => terminal.project === selectedTerminalProject,
+    return terminals.filter((terminal) =>
+      matchesSessionProjectFilter(terminal, selectedTerminalProject),
     );
   }, [terminals, selectedTerminalProject]);
 
@@ -6005,6 +6034,9 @@ export default function CodexDeckApp() {
           timestamp: createdAt,
           project: actualCwd,
           projectName: getPathBaseName(actualCwd),
+          ...(created.worktreeParent
+            ? { worktreeParent: created.worktreeParent }
+            : {}),
         };
         setSessions((current) =>
           current.some((item) => item.id === session.id)
@@ -6033,7 +6065,7 @@ export default function CodexDeckApp() {
             };
           if (options?.draftKey || options?.checkout?.mode === "worktree") {
             setSelectedProject((current) =>
-              current === actualCwd ? current : null,
+              projectFilterShowing(current, actualCwd, created.worktreeParent),
             );
           }
           setSelectedSession(created.threadId);
