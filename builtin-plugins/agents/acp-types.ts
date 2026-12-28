@@ -174,7 +174,11 @@ export interface AcpInitializeResponse {
   protocolVersion: number;
   agentCapabilities?: {
     loadSession?: boolean;
-    promptCapabilities?: { image?: boolean; embeddedContext?: boolean };
+    promptCapabilities?: {
+      image?: boolean;
+      audio?: boolean;
+      embeddedContext?: boolean;
+    };
     sessionCapabilities?: {
       list?: object | null;
       resume?: object | null;

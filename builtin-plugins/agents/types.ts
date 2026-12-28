@@ -149,6 +149,7 @@ export interface AgentConnectionInfo {
   canResume: boolean;
   canClose: boolean;
   images: boolean;
+  audio?: boolean;
   authMethods: { id: string; name: string; description: string | null }[];
 }
 
@@ -317,6 +318,7 @@ export interface AgentSessionView {
   configOptions: AgentConfigOption[];
   commands: AgentCommand[];
   images: boolean;
+  audio?: boolean;
   /** Why earlier messages are missing, when the agent could not replay them. */
   historyNote: string | null;
   /** Steers on their way into the turn, then messages waiting for it. */
@@ -347,6 +349,7 @@ export type AgentComposerState = Pick<
   | "autoApprove"
   | "usage"
   | "images"
+  | "audio"
   | "commands"
   | "queue"
   | "permissions"
@@ -354,10 +357,65 @@ export type AgentComposerState = Pick<
 
 /** Server-only methods of the service (Codex Deck's home catalog). */
 export interface AgentsServerService {
+  listSessions(input: {
+    agentId: string;
+    cwd?: string | null;
+    cursor?: string | null;
+  }): Promise<AgentSessionList>;
   newSession(input: {
     agentId: string;
     cwd: string;
   }): Promise<AgentSessionResult>;
+  openSession(input: {
+    agentId: string;
+    sessionId: string;
+    cwd: string;
+  }): Promise<AgentSessionResult>;
+  closeSession(input: { key: string }): Promise<{ ok: true }>;
+  watch(
+    input: {
+      key: string;
+      epoch?: string | null;
+      revision?: number;
+      version?: number;
+      waitMs?: number;
+    },
+    call?: { signal?: AbortSignal },
+  ): Promise<AgentWatchResult>;
+  history(input: { key: string; before?: number }): AgentHistoryResult;
+  prompt(input: {
+    key: string;
+    text?: string;
+    images?: { data: string; mimeType: string }[];
+    audio?: { data: string; mimeType: string }[];
+    idleOnly?: boolean;
+  }): Promise<{ ok: true; queued: string | null }>;
+  steer(input: {
+    key: string;
+    text?: string;
+    images?: { data: string; mimeType: string }[];
+    audio?: { data: string; mimeType: string }[];
+  }): Promise<{ ok: true; queued: string | null; steered: string | null }>;
+  cancel(input: { key: string }): { ok: true };
+  respondPermission(input: {
+    key: string;
+    requestId: string;
+    optionId: string;
+  }): { ok: true };
+  setMode(input: { key: string; modeId: string }): Promise<AgentSessionView>;
+  setModel(input: { key: string; modelId: string }): Promise<AgentSessionView>;
+  setConfigOption(input: {
+    key: string;
+    configId: string;
+    value: string | boolean;
+  }): Promise<AgentSessionView>;
+  setAutoApprove(input: { key: string; on: boolean }): AgentSessionView;
+  cancelQueued(input: { key: string; id: string }): { ok: true };
+  editQueued(input: { key: string; id: string; text: string }): { ok: true };
+  moveQueued(input: { key: string; id: string; direction: "up" | "down" }): {
+    ok: true;
+  };
+  sendQueuedNow(input: { key: string; id: string }): { ok: true };
   assistantHistory(
     key: string,
     cwd: string,

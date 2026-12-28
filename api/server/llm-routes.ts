@@ -115,6 +115,14 @@ export function registerLlmRoutes(
     await store.send(c.req.param("provider"), c.req.param("id"), body);
     return c.json({ accepted: true }, 202);
   });
+  routes.delete("/:provider/conversations/:id", async (c) => {
+    return c.json(
+      await store.deleteConversation(
+        c.req.param("provider"),
+        c.req.param("id"),
+      ),
+    );
+  });
   routes.get("/:provider/stream", (c) => {
     const providerId = c.req.param("provider");
     return changes(

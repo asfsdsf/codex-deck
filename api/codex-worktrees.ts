@@ -466,7 +466,12 @@ export interface WorktreeFlowDeps {
   ) => Promise<CodexThreadSummary>;
   createThread: (
     cwd: string,
-    settings?: Pick<CreateCodexThreadRequest, "model" | "effort">,
+    settings?: Pick<CreateCodexThreadRequest, "model" | "effort"> & {
+      approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
+      sandbox?: "read-only" | "workspace-write" | "danger-full-access";
+      baseInstructions?: string;
+      developerInstructions?: string;
+    },
   ) => Promise<CodexThreadSummary>;
   archiveThread?: (threadId: string) => Promise<void>;
   hasBackgroundTerminals?: (threadId: string) => Promise<boolean>;
@@ -647,11 +652,26 @@ export class WorktreeService {
     checkout,
     model,
     effort,
+    approvalPolicy,
+    sandbox,
+    baseInstructions,
+    developerInstructions,
   }: CreateCodexThreadRequest & {
     checkout: SessionCheckout;
+    approvalPolicy?: "untrusted" | "on-failure" | "on-request" | "never";
+    sandbox?: "read-only" | "workspace-write" | "danger-full-access";
+    baseInstructions?: string;
+    developerInstructions?: string;
   }): Promise<CreateCodexThreadResponse> {
     const start = (dir: string) =>
-      this.deps.createThread(dir, { model, effort });
+      this.deps.createThread(dir, {
+        model,
+        effort,
+        ...(approvalPolicy ? { approvalPolicy } : {}),
+        ...(sandbox ? { sandbox } : {}),
+        ...(baseInstructions ? { baseInstructions } : {}),
+        ...(developerInstructions ? { developerInstructions } : {}),
+      });
     if (checkout.mode === "local") {
       const root = await repositoryRoot(cwd);
       if (switchingBranches.has(root))

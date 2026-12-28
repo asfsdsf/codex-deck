@@ -613,6 +613,17 @@ export interface SystemPromptService {
   ): Promise<SystemPromptBase>;
 }
 
+export interface SessionApiService {
+  /** Local HTTP origin of Codex Deck server (e.g. `http://127.0.0.1:12001`), or null if unbound. */
+  origin(): string | null;
+  /**
+   * Dispatch a request to Codex Deck's `/api/v1/*` Session API through the
+   * owning Codex Deck server (including multi-home forwarding to secondary
+   * Codex homes), ensuring every session process is owned by Codex Deck.
+   */
+  request(path: string, init?: RequestInit): Promise<Response>;
+}
+
 /** App-server methods that start, steer, compact or interrupt turns. */
 export type CodexFacadeBlocked =
   | "sendMessage"
@@ -786,6 +797,8 @@ export interface CoreDeps<H extends CoreCodexHome = CoreCodexHome> {
   codexFacade(): Partial<CodexAppServerClientFacade>;
   /** Sessions of every kind of home, for the `bridge` service. */
   bridge?: CoreBridgeDeps;
+  /** Server-authoritative `/api/v1/*` Session API dispatcher. */
+  sessionApi?: SessionApiService;
 }
 
 declare module "../types" {
@@ -794,6 +807,7 @@ declare module "../types" {
     sessions: SessionsService;
     bridge: BridgeService;
     codexSessions: CodexSessionsService;
+    sessionApi: SessionApiService;
     chat: ChatService;
     codex: CodexFacadeService;
     systemPrompt: SystemPromptService;

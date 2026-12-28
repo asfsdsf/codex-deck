@@ -127,6 +127,7 @@ export interface AgentTurnEnd {
 }
 
 type AcpImage = { data: string; mimeType: string };
+type AcpAudio = { data: string; mimeType: string };
 
 /**
  * The proxy variables an agent home starts with, over Codex Deck's own
@@ -378,12 +379,18 @@ class LiveSession {
     id: string;
     text: string;
     images: AcpImage[];
+    audio?: AcpAudio[];
     held?: boolean;
     /** Already in the conversation (a steer refused after it showed). */
     shown?: boolean;
   }[] = [];
   /** Steers sent to the agent mid-turn and not yet in the conversation. */
-  steering: { id: string; text: string; images: AcpImage[] }[] = [];
+  steering: {
+    id: string;
+    text: string;
+    images: AcpImage[];
+    audio?: AcpAudio[];
+  }[] = [];
   /** The agent's last `usage_update`: context tokens used of its size. */
   usage: { used: number; size: number } | null = null;
   models: AcpModelState | null = null;
@@ -607,7 +614,7 @@ class LiveSession {
     this.changed();
   }
 
-  composer(images: boolean): AgentComposerState {
+  composer(images: boolean, audio = false): AgentComposerState {
     return {
       key: this.key,
       agentId: this.process.launch.agentId,
@@ -631,6 +638,7 @@ class LiveSession {
         hint: command.input?.hint ?? null,
       })),
       images,
+      audio,
       usage: this.usage,
       permissions: [...this.permissions.values()].map((item) => item.request),
       queue: [
@@ -652,14 +660,14 @@ class LiveSession {
    * a negative `after` starts over with the newest messages, as a Codex
    * session opens (earlier ones come from `history`).
    */
-  view(after: number, images: boolean): AgentSessionView {
+  view(after: number, images: boolean, audio = false): AgentSessionView {
     const reset = after < 0;
     const window = reset ? this.transcript.latestWindow() : null;
     const changes = reset ? null : this.transcript.changesSince(after);
     const revision = changes?.revision ?? this.transcript.revision;
     const hasMore = changes !== null && revision < this.transcript.revision;
     return {
-      ...this.composer(images),
+      ...this.composer(images, audio),
       sessionId: this.sessionId,
       cwd: this.cwd,
       title: this.title,
@@ -729,6 +737,9 @@ class AgentProcess {
   get images(): boolean {
     return this.info?.agentCapabilities?.promptCapabilities?.image === true;
   }
+  get audio(): boolean {
+    return this.info?.agentCapabilities?.promptCapabilities?.audio === true;
+  }
 
   connectionInfo(): AgentConnectionInfo {
     return {
@@ -741,6 +752,7 @@ class AgentProcess {
       canResume: this.canResume,
       canClose: this.canClose,
       images: this.images,
+      audio: this.audio,
       authMethods: (this.info?.authMethods ?? []).map((method) => ({
         id: method.id,
         name: method.name,
@@ -1569,7 +1581,7 @@ export class AgentsRuntime {
     session.applySetup(response);
     session.status = "idle";
     session.changed();
-    return session.view(-1, agent.images);
+    return session.view(-1, agent.images, agent.audio);
   }
 
   async openSession(
@@ -1586,7 +1598,7 @@ export class AgentsRuntime {
       existing.status !== "error"
     ) {
       existing.lastUsed = Date.now();
-      return existing.view(-1, existing.process.images);
+      return existing.view(-1, existing.process.images, existing.process.audio);
     }
     if (existing) this.forget(existing);
     let opening = this.opening.get(key);
@@ -1597,7 +1609,7 @@ export class AgentsRuntime {
       this.opening.set(key, opening);
     }
     const session = await opening;
-    return session.view(-1, session.process.images);
+    return session.view(-1, session.process.images, session.process.audio);
   }
 
   /**
@@ -1936,7 +1948,7 @@ export class AgentsRuntime {
     const current = this.sessions.get(key) ?? session;
     const after =
       current === session && sameEpoch ? (options.revision ?? -1) : -1;
-    return current.view(after, current.process.images);
+    return current.view(after, current.process.images, current.process.audio);
   }
 
   /**
@@ -1962,6 +1974,7 @@ export class AgentsRuntime {
     input: {
       text: string;
       images?: AcpImage[];
+      audio?: AcpAudio[];
       preset?: string;
       idleOnly?: boolean;
     },
@@ -1970,13 +1983,16 @@ export class AgentsRuntime {
     const text = input.text ?? "";
     if (input.idleOnly && input.images?.length && !session.process.images)
       throw invalid("This agent cannot receive images.");
+    if (input.audio?.length && !session.process.audio)
+      throw invalid("This agent cannot receive audio.");
     const images = session.process.images ? (input.images ?? []) : [];
-    if (!text.trim() && images.length === 0)
+    const audio = session.process.audio ? (input.audio ?? []) : [];
+    if (!text.trim() && images.length === 0 && audio.length === 0)
       throw invalid("Write a message first.");
     if (session.status === "running") {
       if (input.idleOnly)
         throw new PluginError("busy", "The agent is already replying.");
-      const item = { id: randomUUID(), text, images };
+      const item = { id: randomUUID(), text, images, audio };
       session.queue.push(item);
       session.changed();
       return { queued: item.id };
@@ -1986,7 +2002,7 @@ export class AgentsRuntime {
         "conflict",
         "This session is not ready. Open it again.",
       );
-    this.startTurn(session, text, images, false, input.preset);
+    this.startTurn(session, text, images, false, input.preset, audio);
     return { queued: null };
   }
 
@@ -1999,7 +2015,7 @@ export class AgentsRuntime {
    */
   async steer(
     key: string,
-    input: { text: string; images?: AcpImage[] },
+    input: { text: string; images?: AcpImage[]; audio?: AcpAudio[] },
   ): Promise<{ queued: string | null; steered: string | null }> {
     const session = this.session(key);
     if (session.status !== "running") {
@@ -2007,10 +2023,13 @@ export class AgentsRuntime {
       return { ...result, steered: null };
     }
     const text = input.text ?? "";
+    if (input.audio?.length && !session.process.audio)
+      throw invalid("This agent cannot receive audio.");
     const images = session.process.images ? (input.images ?? []) : [];
-    if (!text.trim() && images.length === 0)
+    const audio = session.process.audio ? (input.audio ?? []) : [];
+    if (!text.trim() && images.length === 0 && audio.length === 0)
       throw invalid("Write a message first.");
-    const item = { id: randomUUID(), text, images };
+    const item = { id: randomUUID(), text, images, audio };
     session.steering.push(item);
     session.changed();
     this.sendPrompt(session, item, true);
@@ -2023,10 +2042,11 @@ export class AgentsRuntime {
     images: AcpImage[],
     shown = false,
     preset?: string,
+    audio: AcpAudio[] = [],
   ) {
     this.sendPrompt(
       session,
-      { id: randomUUID(), text, images },
+      { id: randomUUID(), text, images, audio },
       false,
       shown,
       preset,
@@ -2041,12 +2061,12 @@ export class AgentsRuntime {
    */
   private sendPrompt(
     session: LiveSession,
-    item: { id: string; text: string; images: AcpImage[] },
+    item: { id: string; text: string; images: AcpImage[]; audio?: AcpAudio[] },
     steer: boolean,
     shown = false,
     preset?: string,
   ) {
-    const { text, images } = item;
+    const { text, images, audio = [] } = item;
     session.outstanding += 1;
     session.status = "running";
     session.error = null;
@@ -2056,11 +2076,11 @@ export class AgentsRuntime {
       const index = session.steering.indexOf(item);
       if (index < 0) return false;
       session.steering.splice(index, 1);
-      session.transcript.addUserPrompt(text, images);
+      session.transcript.addUserPrompt(text, images, audio);
       session.changed();
       return true;
     };
-    if (!steer && !shown) session.transcript.addUserPrompt(text, images);
+    if (!steer && !shown) session.transcript.addUserPrompt(text, images, audio);
     session.changed();
     const acceptTimer = steer ? setTimeout(accept, STEER_ACCEPT_MS) : null;
     acceptTimer?.unref?.();
@@ -2073,6 +2093,11 @@ export class AgentsRuntime {
         type: "image",
         data: image.data,
         mimeType: image.mimeType,
+      })),
+      ...audio.map((clip) => ({
+        type: "audio",
+        data: clip.data,
+        mimeType: clip.mimeType,
       })),
     ];
     const agent = session.process;
@@ -2118,7 +2143,11 @@ export class AgentsRuntime {
         if (session.outstanding > 0) {
           // This prompt ended while a steer runs: the agent went on with it.
           for (const next of session.steering.splice(0))
-            session.transcript.addUserPrompt(next.text, next.images);
+            session.transcript.addUserPrompt(
+              next.text,
+              next.images,
+              next.audio,
+            );
           session.changed();
           return;
         }
@@ -2134,7 +2163,15 @@ export class AgentsRuntime {
         }
         const next =
           session.status === "idle" ? session.queue.shift() : undefined;
-        if (next) this.startTurn(session, next.text, next.images, next.shown);
+        if (next)
+          this.startTurn(
+            session,
+            next.text,
+            next.images,
+            next.shown,
+            undefined,
+            next.audio,
+          );
       });
   }
 
@@ -2206,7 +2243,14 @@ export class AgentsRuntime {
     if (session.status === "running") this.cancel(key);
     else if (session.status === "idle") {
       session.queue.shift();
-      this.startTurn(session, item!.text, item!.images, item!.shown);
+      this.startTurn(
+        session,
+        item!.text,
+        item!.images,
+        item!.shown,
+        undefined,
+        item!.audio,
+      );
     }
   }
 
@@ -2231,7 +2275,7 @@ export class AgentsRuntime {
     );
     session.setCurrentMode(modeId);
     session.changed();
-    return session.view(-1, session.process.images);
+    return session.view(-1, session.process.images, session.process.audio);
   }
 
   async setModel(key: string, modelId: string): Promise<AgentSessionView> {
@@ -2244,7 +2288,7 @@ export class AgentsRuntime {
     if (session.models)
       session.models = { ...session.models, currentModelId: modelId };
     session.changed();
-    return session.view(-1, session.process.images);
+    return session.view(-1, session.process.images, session.process.audio);
   }
 
   async setConfigOption(
@@ -2278,7 +2322,7 @@ export class AgentsRuntime {
     if (mode?.id === configId && typeof mode.currentValue === "string")
       session.setCurrentMode(mode.currentValue);
     session.changed();
-    return session.view(-1, session.process.images);
+    return session.view(-1, session.process.images, session.process.audio);
   }
 
   /**
@@ -2296,7 +2340,7 @@ export class AgentsRuntime {
         pending.resolve({ outcome: "selected", optionId });
       }
     session.changed();
-    return session.view(-1, session.process.images);
+    return session.view(-1, session.process.images, session.process.audio);
   }
 
   /** Stop showing a session here; the agent keeps it in its own store. */
@@ -2345,7 +2389,7 @@ export class AgentsRuntime {
       );
     return {
       messages: this.sessionMessages(key)!,
-      composer: session.composer(session.process.images),
+      composer: session.composer(session.process.images, session.process.audio),
       running: session.status === "running",
       waiting: session.permissions.size > 0,
     };
