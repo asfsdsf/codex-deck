@@ -51,6 +51,32 @@ export interface PluginMountProps<P> {
   onError?(error: unknown): void;
 }
 
+export function shallowEqualProps(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (
+    typeof a !== "object" ||
+    a === null ||
+    typeof b !== "object" ||
+    b === null
+  ) {
+    return false;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (
+      !Object.prototype.hasOwnProperty.call(right, key) ||
+      !Object.is(left[key], right[key])
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function isMountable<P>(piece: UiPiece<P>): piece is Mountable<P> {
   return (
     typeof piece === "object" &&
@@ -213,10 +239,29 @@ function MountBody<P>({
     setDirtyState(Boolean(value));
     outerRef.current?.(Boolean(value));
   }, []);
-  const merged = useMemo(
-    () => ({ ...props, setDirty }) as unknown as P,
-    [props, setDirty],
-  );
+  const outerClose = (props as { close?: unknown }).close;
+  const hasClose = typeof outerClose === "function";
+  const closeRef = useRef(outerClose);
+  closeRef.current = outerClose;
+  const stableClose = useCallback((...args: unknown[]) => {
+    return (closeRef.current as ((...a: unknown[]) => unknown) | undefined)?.(
+      ...args,
+    );
+  }, []);
+  const prevMergedRef = useRef<P | null>(null);
+  const merged = useMemo(() => {
+    const next = (hasClose
+      ? { ...props, close: stableClose, setDirty }
+      : { ...props, setDirty }) as unknown as P;
+    if (
+      prevMergedRef.current !== null &&
+      shallowEqualProps(prevMergedRef.current, next)
+    ) {
+      return prevMergedRef.current;
+    }
+    prevMergedRef.current = next;
+    return next;
+  }, [props, hasClose, stableClose, setDirty]);
 
   const render = (target: HTMLElement | null) =>
     isMountable(piece) ? (
@@ -295,7 +340,7 @@ function MountableHost<P>({
 
   useLayoutEffect(() => {
     const handle = handleRef.current;
-    if (!handle || mountedPropsRef.current === props) return;
+    if (!handle || shallowEqualProps(mountedPropsRef.current, props)) return;
     mountedPropsRef.current = props;
     try {
       handle.update?.(props);

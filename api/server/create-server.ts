@@ -5114,7 +5114,7 @@ export function createServer(options: ServerOptions) {
               }));
           if (fileId && batchFileId && batchFileId !== fileId) {
             offset = 0;
-            fileId = batchFileId;
+            fileId = null;
             await stream.writeSSE({
               event: "reset",
               data: JSON.stringify({ sessionId }),

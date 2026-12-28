@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useCallback, useMemo, useRef, type ReactNode } from "react";
 import type { DeckContext } from "../../plugin-sdk";
 import type { PluginPaneEntry } from "../plugin-host/contributions";
 import { PluginMount } from "../plugin-host/mount";
@@ -25,6 +25,14 @@ export default function PluginMainPane({
   onClose: () => void;
   controls: ReactNode;
 }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const close = useCallback(() => onCloseRef.current(), []);
+  const mountProps = useMemo(
+    () => ({ context, active: shown, close }),
+    [context, shown, close],
+  );
+
   if (!entry.main) return null;
   return (
     <section
@@ -52,7 +60,7 @@ export default function PluginMainPane({
       </div>
       <PluginMount
         piece={entry.main}
-        props={{ context, active: shown, close: onClose }}
+        props={mountProps}
         isolation={entry.isolation}
         pluginId={entry.pluginId}
         className="min-h-0 flex-1 overflow-hidden"

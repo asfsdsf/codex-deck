@@ -530,3 +530,184 @@ test("windows are sized by what is sent, so media by address fits more messages"
     await cleanup();
   }
 });
+
+test("cache eviction preserves fileId for unchanged and appended files while still detecting truncation and replacement", async () => {
+  const { rootDir, cleanup } = await createTempCodexDir("eviction-stable-id");
+  const target = join(rootDir, "target.jsonl");
+  const decoys = Array.from({ length: 18 }, (_, i) =>
+    join(rootDir, `decoy-${i}.jsonl`),
+  );
+  const evictTarget = async () => {
+    for (const decoy of decoys) {
+      await readConversationMessageWindow(decoy);
+    }
+  };
+  try {
+    await writeFile(
+      target,
+      line(responseItemMessageLine("assistant", "initial reply")),
+    );
+    for (const [i, decoy] of decoys.entries()) {
+      await writeFile(
+        decoy,
+        line(responseItemMessageLine("assistant", `decoy ${i}`)),
+      );
+    }
+
+    const initial = await readConversationMessageWindow(target);
+    assert.ok(initial.fileId);
+
+    // Evict target from the 16-file in-memory index cache.
+    await evictTarget();
+
+    // Unchanged file: idle update poll keeps the same fileId without resetting.
+    const idleUpdate = await readConversationMessageUpdates(
+      target,
+      initial.nextOffset,
+    );
+    assert.equal(idleUpdate.fileId, initial.fileId);
+    assert.equal(idleUpdate.messages.length, 0);
+    assert.equal(idleUpdate.nextOffset, initial.nextOffset);
+    assert.equal(idleUpdate.totalMessages, 1);
+
+    // Evict again and verify window reads keep the same fileId too.
+    await evictTarget();
+    const afterEvictWindow = await readConversationMessageWindow(target);
+    assert.equal(afterEvictWindow.fileId, initial.fileId);
+
+    // Evict again, append a new message, and verify incremental updates keep fileId.
+    await evictTarget();
+    await appendFile(
+      target,
+      line(responseItemMessageLine("assistant", "appended after eviction")),
+    );
+    const appendedUpdate = await readConversationMessageUpdates(
+      target,
+      initial.nextOffset,
+    );
+    assert.equal(appendedUpdate.fileId, initial.fileId);
+    assert.equal(appendedUpdate.messages.length, 1);
+    assert.equal(appendedUpdate.messages[0].messageNumber, 2);
+    assert.equal(appendedUpdate.totalMessages, 2);
+
+    // Truncation AFTER eviction must still produce a new fileId.
+    await evictTarget();
+    await writeFile(target, "");
+    const truncated = await readConversationMessageUpdates(
+      target,
+      appendedUpdate.nextOffset,
+    );
+    assert.notEqual(truncated.fileId, initial.fileId);
+    assert.equal(truncated.totalMessages, 0);
+
+    // Replacement AFTER eviction must also produce a new fileId.
+    await appendFile(
+      target,
+      line(responseItemMessageLine("assistant", "before replace")),
+    );
+    const beforeReplace = await readConversationMessageWindow(target);
+    await evictTarget();
+    await writeFile(
+      `${target}.new`,
+      line(responseItemMessageLine("assistant", "after replace")),
+    );
+    await rename(`${target}.new`, target);
+    const replaced = await readConversationMessageUpdates(
+      target,
+      beforeReplace.nextOffset,
+    );
+    assert.notEqual(replaced.fileId, beforeReplace.fileId);
+  } finally {
+    clearConversationIndexes(target);
+    for (const decoy of decoys) clearConversationIndexes(decoy);
+    await cleanup();
+  }
+});
+
+test("cache eviction after live-streamed turn keeps fileId for caught-up readers and resets stale offsets", async () => {
+  const { rootDir, cleanup } = await createTempCodexDir("eviction-after-live");
+  const target = join(rootDir, "target.jsonl");
+  const decoys = Array.from({ length: 18 }, (_, i) =>
+    join(rootDir, `decoy-${i}.jsonl`),
+  );
+  try {
+    await writeFile(
+      target,
+      line(eventMsgLine({ type: "task_started", turn_id: "turn-1" })),
+    );
+    for (const [i, decoy] of decoys.entries()) {
+      await writeFile(
+        decoy,
+        line(responseItemMessageLine("assistant", `decoy ${i}`)),
+      );
+    }
+
+    const initial = await readConversationMessageWindow(target);
+    await applyConversationLiveEvent(target, {
+      type: "assistant_delta",
+      threadId: "thread-1",
+      turnId: "turn-1",
+      itemId: "item-1",
+      delta: "streamed ",
+    });
+    const midTurn = await readConversationMessageUpdates(
+      target,
+      initial.nextOffset,
+    );
+    await applyConversationLiveEvent(target, {
+      type: "assistant_delta",
+      threadId: "thread-1",
+      turnId: "turn-1",
+      itemId: "item-1",
+      delta: "answer",
+    });
+    await applyConversationLiveEvent(target, {
+      type: "item_completed",
+      threadId: "thread-1",
+      turnId: "turn-1",
+      itemId: "item-1",
+      item: { type: "agentMessage", text: "streamed answer" },
+    });
+    await appendFile(
+      target,
+      line(responseItemMessageLine("assistant", "streamed answer")),
+    );
+    const caughtUp = await readConversationMessageUpdates(
+      target,
+      midTurn.nextOffset,
+    );
+    assert.equal(caughtUp.fileId, initial.fileId);
+
+    // Evict target now that streaming is complete.
+    for (const decoy of decoys) {
+      await readConversationMessageWindow(decoy);
+    }
+
+    // Append turn 2 after eviction.
+    await appendFile(
+      target,
+      line(responseItemMessageLine("assistant", "turn 2 answer")),
+    );
+
+    // A caught-up reader receives turn 2 seamlessly with the same fileId.
+    const nextForCaughtUp = await readConversationMessageUpdates(
+      target,
+      caughtUp.nextOffset,
+    );
+    assert.equal(nextForCaughtUp.fileId, initial.fileId);
+    assert.equal(nextForCaughtUp.messages.length, 1);
+    assert.equal(nextForCaughtUp.messages[0].messageNumber, 2);
+    assert.ok(nextForCaughtUp.nextOffset > caughtUp.nextOffset);
+
+    // A stale reader stuck at a mid-turn offset before eviction gets a reset signal.
+    const staleResult = await readConversationMessageUpdates(
+      target,
+      midTurn.nextOffset,
+    );
+    assert.notEqual(staleResult.fileId, initial.fileId);
+  } finally {
+    clearConversationIndexes(target);
+    for (const decoy of decoys) clearConversationIndexes(decoy);
+    await cleanup();
+  }
+});

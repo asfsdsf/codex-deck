@@ -395,6 +395,8 @@ interface SessionViewProps {
   ) => void;
   /** Content after the last message of each ended turn (the `session.turn-end` slot). */
   renderTurnEnd?: (turn: TurnEndAnchor) => ReactNode;
+  /** Pause live streaming and polling while covered by another main-area view. */
+  paused?: boolean;
 }
 
 function areUserInputRequestsEqual(
@@ -700,6 +702,7 @@ const SessionView = memo(
         onTurnAction,
         renderTurnEnd,
         presentMessage,
+        paused = false,
       } = props;
 
       const [streamMessages, setMessages] = useState<ConversationMessage[]>([]);
@@ -812,6 +815,9 @@ const SessionView = memo(
         [pendingApprovalRequests],
       );
       const isPageVisible = usePageVisibility();
+      const isStreamActive = isPageVisible && !paused;
+      const isStreamActiveRef = useRef(isStreamActive);
+      isStreamActiveRef.current = isStreamActive;
       const containerRef = useRef<HTMLDivElement>(null);
       const subscribedHoverSettings = useConversationHoverSettings(
         !props.suppliedHoverSettings,
@@ -1003,8 +1009,9 @@ const SessionView = memo(
         }
 
         if (
-          typeof document !== "undefined" &&
-          document.visibilityState !== "visible"
+          !isStreamActiveRef.current ||
+          (typeof document !== "undefined" &&
+            document.visibilityState !== "visible")
         ) {
           return;
         }
@@ -1193,7 +1200,7 @@ const SessionView = memo(
           return;
         }
 
-        if (!isPageVisible) {
+        if (!isStreamActive) {
           if (streamCleanupRef.current) {
             streamCleanupRef.current();
             streamCleanupRef.current = null;
@@ -1205,15 +1212,15 @@ const SessionView = memo(
           return;
         }
         connect();
-      }, [connect, isPageVisible]);
+      }, [connect, isStreamActive]);
 
       useEffect(() => {
-        if (!isCodexSession || !isPageVisible) {
+        if (!isCodexSession || !isStreamActive) {
           return;
         }
 
         const reconnectIfNeeded = () => {
-          if (!mountedRef.current) {
+          if (!mountedRef.current || !isStreamActiveRef.current) {
             return;
           }
           if (
@@ -1246,7 +1253,7 @@ const SessionView = memo(
             window.removeEventListener("online", reconnectIfNeeded);
           }
         };
-      }, [connect, isPageVisible, isCodexSession]);
+      }, [connect, isStreamActive, isCodexSession]);
 
       const pollPendingUserInputRequests = useCallback(async () => {
         if (userInputPollInFlightRef.current) {
@@ -1306,7 +1313,7 @@ const SessionView = memo(
           if (
             userInputPollRerunRequestedRef.current &&
             mountedRef.current &&
-            isPageVisible
+            isStreamActive
           ) {
             userInputPollRerunRequestedRef.current = false;
             void pollPendingUserInputRequests();
@@ -1314,7 +1321,7 @@ const SessionView = memo(
             userInputPollRerunRequestedRef.current = false;
           }
         }
-      }, [isPageVisible, sessionId, embeddedHomeId]);
+      }, [isStreamActive, sessionId, embeddedHomeId]);
 
       useEffect(() => {
         refreshUserInputRequestsRef.current = () => {
@@ -1391,7 +1398,7 @@ const SessionView = memo(
           if (
             approvalPollRerunRequestedRef.current &&
             mountedRef.current &&
-            isPageVisible
+            isStreamActive
           ) {
             approvalPollRerunRequestedRef.current = false;
             void pollPendingApprovalRequests();
@@ -1399,14 +1406,14 @@ const SessionView = memo(
             approvalPollRerunRequestedRef.current = false;
           }
         }
-      }, [isPageVisible, sessionId, embeddedHomeId]);
+      }, [isStreamActive, sessionId, embeddedHomeId]);
 
       refreshApprovalRequestsRef.current = () => {
         void pollPendingApprovalRequests();
       };
 
       useEffect(() => {
-        if (!isCodexSession || !isPageVisible) {
+        if (!isCodexSession || !isStreamActive) {
           return;
         }
 
@@ -1415,10 +1422,10 @@ const SessionView = memo(
           void pollPendingUserInputRequests();
         }, USER_INPUT_POLL_INTERVAL_MS);
         return () => clearInterval(interval);
-      }, [pollPendingUserInputRequests, isPageVisible, isCodexSession]);
+      }, [pollPendingUserInputRequests, isStreamActive, isCodexSession]);
 
       useEffect(() => {
-        if (!isCodexSession || !isPageVisible) {
+        if (!isCodexSession || !isStreamActive) {
           return;
         }
 
@@ -1427,7 +1434,7 @@ const SessionView = memo(
           void pollPendingApprovalRequests();
         }, APPROVAL_POLL_INTERVAL_MS);
         return () => clearInterval(interval);
-      }, [pollPendingApprovalRequests, isPageVisible, isCodexSession]);
+      }, [pollPendingApprovalRequests, isStreamActive, isCodexSession]);
 
       const submitUserInputResponse = useCallback(
         async (

@@ -34,17 +34,151 @@ interface ConversationIndex {
   inheritedBytes: number;
   inheritedMessages: number;
   inheritedFiles: InheritedHistoryFile[];
+  liveDiverged: boolean;
+  minSafeOffset: number;
+}
+
+interface RememberedFileState {
+  identity: string;
+  fileId: string;
+  offset: number;
+  size: number;
+  mtimeMs: number;
+  anchor: Buffer;
+  inheritedFiles: InheritedHistoryFile[];
+  version: number;
+  visibleCount: number;
+  messageCount: number;
+  liveDiverged: boolean;
+  minSafeOffset: number;
 }
 
 // Bound retained histories, and coalesce simultaneous readers of the same file.
 const indexes = new Map<string, ConversationIndex>();
+// Lightweight metadata kept across cache evictions so unchanged or appended
+// files keep their fileId and idle SSE reconciles do not re-parse evicted logs.
+const rememberedFiles = new Map<string, RememberedFileState>();
 const reads = new Map<string, Promise<ConversationIndex>>();
 const MAX_CACHED_FILES = 16;
 const MAX_CACHED_BYTES = 64 * 1024 * 1024;
+const MAX_REMEMBERED_FILES = 512;
 
 export function clearConversationIndexes(filePath?: string): void {
-  if (filePath) indexes.delete(filePath);
-  else indexes.clear();
+  if (filePath) {
+    indexes.delete(filePath);
+    rememberedFiles.delete(filePath);
+  } else {
+    indexes.clear();
+    rememberedFiles.clear();
+  }
+}
+
+function rememberFileState(filePath: string, index: ConversationIndex): void {
+  rememberedFiles.delete(filePath);
+  rememberedFiles.set(filePath, {
+    identity: index.identity,
+    fileId: index.fileId,
+    offset: index.offset,
+    size: index.size,
+    mtimeMs: index.mtimeMs,
+    anchor: index.anchor,
+    inheritedFiles: index.inheritedFiles,
+    version: index.parser.version,
+    visibleCount: index.parser.visibleCount,
+    messageCount: index.parser.messages.length,
+    liveDiverged: index.liveDiverged,
+    minSafeOffset: index.minSafeOffset,
+  });
+  while (rememberedFiles.size > MAX_REMEMBERED_FILES) {
+    const oldest = rememberedFiles.keys().next().value;
+    if (oldest === undefined) break;
+    rememberedFiles.delete(oldest);
+  }
+}
+
+type RolloutHandle = Awaited<ReturnType<typeof openRollout>>;
+type RolloutStats = Awaited<ReturnType<RolloutHandle["stat"]>>;
+
+async function isPrefixUnchanged(
+  handle: RolloutHandle,
+  stats: RolloutStats,
+  state: Pick<
+    ConversationIndex,
+    "identity" | "offset" | "size" | "mtimeMs" | "anchor" | "inheritedFiles"
+  >,
+): Promise<boolean> {
+  if (await inheritedHistoryChanged(state.inheritedFiles)) return false;
+  const identity = `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
+  if (
+    state.identity !== identity ||
+    stats.size < state.size ||
+    (stats.size === state.size && stats.mtimeMs !== state.mtimeMs)
+  ) {
+    return false;
+  }
+  if (state.anchor.length) {
+    const anchor = Buffer.alloc(state.anchor.length);
+    const result = await handle.read(
+      anchor,
+      0,
+      anchor.length,
+      state.offset - anchor.length,
+    );
+    if (result.bytesRead !== anchor.length || !anchor.equals(state.anchor))
+      return false;
+  }
+  return true;
+}
+
+async function isRememberedFileUnchanged(
+  filePath: string,
+  remembered: RememberedFileState,
+): Promise<boolean> {
+  let handle: RolloutHandle;
+  try {
+    handle = await openRollout(filePath, "r");
+  } catch {
+    return false;
+  }
+  try {
+    const stats = await handle.stat();
+    if (stats.size !== remembered.size || stats.mtimeMs !== remembered.mtimeMs)
+      return false;
+    return await isPrefixUnchanged(handle, stats, remembered);
+  } catch {
+    return false;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function parseRange(
+  handle: RolloutHandle,
+  index: ConversationIndex,
+  limit: number,
+): Promise<void> {
+  // Parse only appended bytes, with bounded reads and complete UTF-8 records.
+  let position = index.offset;
+  let remainder = Buffer.alloc(0);
+  while (position < limit) {
+    const buffer = Buffer.allocUnsafe(Math.min(1024 * 1024, limit - position));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+    if (!bytesRead) break;
+    position += bytesRead;
+    const data = remainder.length
+      ? Buffer.concat([remainder, buffer.subarray(0, bytesRead)])
+      : buffer.subarray(0, bytesRead);
+    const newline = data.lastIndexOf(10);
+    const end = position >= limit ? data.length : newline + 1;
+    const parsed = parseConversationTextChunk(
+      data.subarray(0, end).toString("utf8"),
+      index.inheritedBytes + index.offset,
+      undefined,
+      index.parser,
+    );
+    index.offset += parsed.consumedBytes;
+    remainder = data.subarray(parsed.consumedBytes);
+  }
 }
 
 async function readIndex(
@@ -71,28 +205,14 @@ async function refreshIndex(
     const stats = await handle.stat();
     const identity = `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
     let index = indexes.get(filePath);
-    if (index && (await inheritedHistoryChanged(index.inheritedFiles)))
+    if (index && !(await isPrefixUnchanged(handle, stats, index)))
       index = undefined;
-    if (
-      index &&
-      (index.identity !== identity ||
-        stats.size < index.size ||
-        (stats.size === index.size && stats.mtimeMs !== index.mtimeMs))
-    ) {
-      index = undefined;
-    }
-    if (index && index.anchor.length) {
-      const anchor = Buffer.alloc(index.anchor.length);
-      const result = await handle.read(
-        anchor,
-        0,
-        anchor.length,
-        index.offset - anchor.length,
-      );
-      if (result.bytesRead !== anchor.length || !anchor.equals(index.anchor))
-        index = undefined;
-    }
     if (!index) {
+      const candidate = rememberedFiles.get(filePath);
+      const remembered =
+        candidate && (await isPrefixUnchanged(handle, stats, candidate))
+          ? candidate
+          : undefined;
       const parser = new ConversationParserState();
       const inherited = await readInheritedHistory(
         filePath,
@@ -110,37 +230,36 @@ async function refreshIndex(
         inheritedBytes: inherited.bytes,
         inheritedMessages: parser.messages.length,
         inheritedFiles: inherited.files,
+        liveDiverged: false,
+        minSafeOffset: 0,
       };
+      if (remembered) {
+        if (remembered.offset > 0) {
+          await parseRange(handle, index, remembered.offset);
+        }
+        const continuous =
+          index.offset === remembered.offset &&
+          index.parser.messages.length === remembered.messageCount &&
+          index.parser.visibleCount === remembered.visibleCount &&
+          (remembered.liveDiverged
+            ? index.parser.version <= remembered.version
+            : index.parser.version === remembered.version);
+        if (continuous) {
+          index.fileId = remembered.fileId;
+          if (remembered.liveDiverged) {
+            index.parser.version = remembered.version;
+            index.liveDiverged = true;
+            index.minSafeOffset = Math.max(
+              remembered.minSafeOffset,
+              remembered.version,
+            );
+          } else {
+            index.minSafeOffset = remembered.minSafeOffset;
+          }
+        }
+      }
     }
-    // Parse only appended bytes, with bounded reads and complete UTF-8 records.
-    let position = index.offset;
-    let remainder = Buffer.alloc(0);
-    while (position < stats.size) {
-      const buffer = Buffer.allocUnsafe(
-        Math.min(1024 * 1024, stats.size - position),
-      );
-      const { bytesRead } = await handle.read(
-        buffer,
-        0,
-        buffer.length,
-        position,
-      );
-      if (!bytesRead) break;
-      position += bytesRead;
-      const data = remainder.length
-        ? Buffer.concat([remainder, buffer.subarray(0, bytesRead)])
-        : buffer.subarray(0, bytesRead);
-      const newline = data.lastIndexOf(10);
-      const end = position >= stats.size ? data.length : newline + 1;
-      const parsed = parseConversationTextChunk(
-        data.subarray(0, end).toString("utf8"),
-        index.inheritedBytes + index.offset,
-        undefined,
-        index.parser,
-      );
-      index.offset += parsed.consumedBytes;
-      remainder = data.subarray(parsed.consumedBytes);
-    }
+    await parseRange(handle, index, stats.size);
     index.size = stats.size;
     index.mtimeMs = stats.mtimeMs;
     index.anchor = Buffer.alloc(Math.min(256, index.offset));
@@ -151,6 +270,7 @@ async function refreshIndex(
         index.anchor.length,
         index.offset - index.anchor.length,
       );
+    rememberFileState(filePath, index);
     indexes.delete(filePath);
     indexes.set(filePath, index);
     let cachedBytes = [...indexes.values()].reduce(
@@ -349,7 +469,38 @@ export async function readConversationMessageUpdates(
   resolveSessionFile?: SessionFileResolver,
   mediaSessionId?: string,
 ): Promise<StreamResult> {
+  if (!indexes.has(filePath) && !reads.has(filePath)) {
+    const remembered = rememberedFiles.get(filePath);
+    if (remembered && fromOffset >= remembered.version) {
+      const unchanged = await isRememberedFileUnchanged(filePath, remembered);
+      if (
+        unchanged &&
+        !indexes.has(filePath) &&
+        !reads.has(filePath) &&
+        rememberedFiles.get(filePath) === remembered
+      ) {
+        rememberedFiles.delete(filePath);
+        rememberedFiles.set(filePath, remembered);
+        return {
+          messages: [],
+          nextOffset: remembered.version,
+          done: true,
+          fileId: remembered.fileId,
+          totalMessages: remembered.visibleCount,
+        };
+      }
+    }
+  }
   const index = await readIndex(filePath, resolveSessionFile);
+  if (fromOffset > 0 && fromOffset < index.minSafeOffset) {
+    return {
+      messages: [],
+      nextOffset: 0,
+      done: true,
+      fileId: `${index.fileId}:stale`,
+      totalMessages: index.parser.visibleCount,
+    };
+  }
   const present = presenter(index, mediaSessionId);
   const candidates = index.parser.messages.filter(
     (message) => message.revision! > fromOffset,
@@ -384,6 +535,7 @@ export async function applyConversationLiveEvent(
 ): Promise<void> {
   const index = await readIndex(filePath, resolveSessionFile);
   const state = index.parser;
+  const versionBefore = state.version;
   switch (event.type) {
     case "assistant_delta":
     case "plan_delta":
@@ -438,6 +590,10 @@ export async function applyConversationLiveEvent(
         state.completeStreamTurn(event.turnId);
       break;
   }
+  if (state.version !== versionBefore) {
+    index.liveDiverged = true;
+  }
+  rememberFileState(filePath, index);
 }
 
 /**

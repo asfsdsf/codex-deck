@@ -14081,6 +14081,7 @@ export default function CodexDeckApp() {
                     turnActionsRunning={isGeneratingForSelectedSession}
                     onTurnAction={handleTurnAction}
                     renderTurnEnd={renderTurnEnd}
+                    paused={Boolean(pluginMainEntry)}
                   />
                 )}
                 {/* The conversation shows the turn working; this corner

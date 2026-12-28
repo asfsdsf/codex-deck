@@ -1,4 +1,4 @@
-import type { PointerEvent } from "react";
+import { useCallback, useMemo, useRef, type PointerEvent } from "react";
 import { PanelLeftClose, PanelLeftOpen, PanelRightClose } from "lucide-react";
 import type { DeckContext } from "../../plugin-sdk";
 import type { PluginLayoutEntry } from "../plugin-host/contributions";
@@ -34,6 +34,13 @@ export default function PackagePane({
   onCreate: () => void;
   onResize: (event: PointerEvent<HTMLDivElement>) => void;
 }) {
+  const onToggleRef = useRef(onToggle);
+  onToggleRef.current = onToggle;
+  const close = useCallback(() => onToggleRef.current(), []);
+  const mountProps = useMemo(
+    () => ({ context, side, active: true, close }),
+    [context, side, close],
+  );
   if (side === "right" && collapsed) return null;
   const Icon =
     side === "right"
@@ -87,7 +94,7 @@ export default function PackagePane({
           <PluginMount
             key={layout.key}
             piece={layout.component}
-            props={{ context, side, active: true, close: onToggle }}
+            props={mountProps}
             isolation={layout.isolation}
             pluginId={layout.pluginId}
             className="min-h-0 flex-1 overflow-auto"
