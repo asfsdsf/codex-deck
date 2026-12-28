@@ -738,6 +738,18 @@ approval requires a user. To continue a failed **source** turn, keep using
 before the decision. A reply from `ai` grants no authority over that session.
 Use `chat.complete` for a one-off structured result without session history.
 
+#### `sessionApi`
+
+Dispatches requests to Codex Deck's unified server-authoritative Session API
+(`/api/v1/homes`, `/api/v1/sessions/*`) across Codex homes (forwarding secondary
+Codex homes to their own runtime via `homeId`), ACP Agent homes (`agent:<id>`),
+and Chat provider homes (`llm:<id>`). Every session created or driven through
+`sessionApi` (or directly over HTTP at `<origin>/api/v1/sessions`) is owned by
+the Codex Deck server process, never spawned as an isolated child process.
+
+- `sessionApi.origin()` — local HTTP origin of Codex Deck (e.g. `http://127.0.0.1:12001`), or `null` if unbound.
+- `sessionApi.request(path, init?)` — invokes any `/api/v1/*` route on Codex Deck server and returns a standard `Response`.
+
 #### `codexSessions`
 
 Persistent Codex threads owned by the calling plugin, in any configured Codex

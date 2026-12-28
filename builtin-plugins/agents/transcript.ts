@@ -353,6 +353,28 @@ export class AcpTranscript {
     return { type: "image", image_url: dataUrl };
   }
 
+  private audioBlock(
+    sequence: number,
+    block: { data: string; mimeType: string },
+  ): ContentBlock {
+    const dataUrl = `data:${block.mimeType};base64,${block.data}`;
+    if (isExternalMediaDataUrl(dataUrl)) {
+      const hash = createHash("sha256")
+        .update(dataUrl)
+        .digest("hex")
+        .slice(0, 32);
+      this.mediaItems.set(`${sequence}:${hash}`, {
+        mimeType: block.mimeType,
+        bytes: Buffer.from(block.data, "base64"),
+      });
+      return {
+        type: "audio",
+        audio_url: conversationMediaRef(this.sessionId, hash, sequence),
+      };
+    }
+    return { type: "audio", audio_url: dataUrl };
+  }
+
   private messageSize(message: ConversationMessage): number {
     const index = (message.sequence ?? 0) - 1;
     return index >= 0 && this.sizes[index] !== undefined
@@ -514,12 +536,14 @@ export class AcpTranscript {
   addUserPrompt(
     text: string,
     images: { data: string; mimeType: string; filePath?: string }[] = [],
+    audio: { data: string; mimeType: string }[] = [],
   ): void {
     this.closeText();
     const sequence = this.messages.length + 1;
     const content: ContentBlock[] = [];
     if (text) content.push({ type: "text", text });
     for (const image of images) content.push(this.imageBlock(sequence, image));
+    for (const clip of audio) content.push(this.audioBlock(sequence, clip));
     this.put(null, {
       type: "user",
       timestamp: this.now(),

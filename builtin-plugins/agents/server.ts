@@ -102,6 +102,22 @@ function images(params: Params): { data: string; mimeType: string }[] {
   });
 }
 
+function audioClips(params: Params): { data: string; mimeType: string }[] {
+  const value = params?.audio;
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value))
+    throw new PluginError("invalid-input", "audio must be a list.");
+  return value.map((clip) => {
+    const item = clip as { data?: unknown; mimeType?: unknown };
+    if (typeof item?.data !== "string" || typeof item.mimeType !== "string")
+      throw new PluginError(
+        "invalid-input",
+        "Each audio item needs data and a type.",
+      );
+    return { data: item.data, mimeType: item.mimeType };
+  });
+}
+
 /**
  * The agent homes, one folder each under `agentsDir` (the main home's
  * `codex-deck/agents`); the list moves there from the plugin's storage
@@ -386,6 +402,8 @@ export function agentsServer(
           const result = await runtime.prompt(key(params), {
             text: typeof value === "string" ? value : "",
             images: images(params),
+            audio: audioClips(params),
+            ...(params?.idleOnly === true ? { idleOnly: true } : {}),
           });
           return { ok: true, ...result };
         },
@@ -399,6 +417,7 @@ export function agentsServer(
           const result = await runtime.steer(key(params), {
             text: typeof value === "string" ? value : "",
             images: images(params),
+            audio: audioClips(params),
           });
           return { ok: true, ...result };
         },

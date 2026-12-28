@@ -398,8 +398,45 @@ export class LlmConversations {
   private readonly activeReplies = new Set<{
     providerId: string;
     id: string;
+    controller: AbortController;
   }>();
   private readonly activityListeners = new Set<() => void>();
+
+  /** Whether this process currently has a reply in flight for a conversation. */
+  isActive(providerId: string, id: string): boolean {
+    for (const entry of this.activeReplies) {
+      if (entry.providerId === providerId && entry.id === id) return true;
+    }
+    return false;
+  }
+
+  /** Abort an in-flight reply for a conversation, if one is running. */
+  interrupt(providerId: string, id: string): boolean {
+    let interrupted = false;
+    for (const entry of this.activeReplies) {
+      if (entry.providerId === providerId && entry.id === id) {
+        entry.controller.abort(new Error("Interrupted"));
+        interrupted = true;
+      }
+    }
+    return interrupted;
+  }
+
+  /** Delete a conversation and all of its stored turns. */
+  async deleteConversation(
+    providerId: string,
+    id: string,
+  ): Promise<{ deleted: boolean }> {
+    await this.provider(providerId);
+    const dir = this.directory(providerId, id);
+    const files = await this.turnFiles(dir);
+    if (!files.length)
+      throw new HTTPException(404, { message: "Conversation not found" });
+    this.interrupt(providerId, id);
+    await rm(dir, { recursive: true, force: true });
+    for (const listener of this.activityListeners) listener();
+    return { deleted: true };
+  }
 
   /** Providers only hold a conversation while a reply is in flight. */
   homeActivity(): Record<string, HomeActivity> {
@@ -915,10 +952,17 @@ export class LlmConversations {
       throw conflict;
     }
     // Return the receipt before waiting on inference, including for short-lived relay RPCs.
-    const active = { providerId, id };
+    const controller = new AbortController();
+    const active = { providerId, id, controller };
     this.activeReplies.add(active);
     for (const listener of this.activityListeners) listener();
-    void this.complete({ ...provider, model: turn.model }, history, turn, path)
+    void this.complete(
+      { ...provider, model: turn.model },
+      history,
+      turn,
+      path,
+      controller.signal,
+    )
       .then((result) => {
         const event: LlmTurnEnded = {
           providerId,
@@ -952,6 +996,7 @@ export class LlmConversations {
     history: LlmTurn[],
     turn: LlmTurn,
     path: string,
+    abortSignal?: AbortSignal,
   ) {
     const messages = history.flatMap<ChatMessage>((previous) =>
       previous.assistant
@@ -968,11 +1013,14 @@ export class LlmConversations {
       messages.unshift({ role: "system", content: instructions });
     messages.push(chatUserMessage(turn));
     let result: Pick<LlmTurn, "assistant" | "error">;
+    const signal = abortSignal
+      ? AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), abortSignal])
+      : AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     try {
       const reply = await requestChatCompletion(provider, messages, {
         route: this.route(provider),
         effort: turn.reasoningEffort,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal,
         onThinking: async (partial) => {
           turn.thinking = partial;
           await this.writeReply(path, turn);
@@ -988,8 +1036,9 @@ export class LlmConversations {
       }
     } catch {
       result = {
-        error:
-          "Could not read a reply from the provider. Check its API URL, proxy setting and connection.",
+        error: abortSignal?.aborted
+          ? "Interrupted."
+          : "Could not read a reply from the provider. Check its API URL, proxy setting and connection.",
       };
     }
     await this.writeReply(path, { ...turn, ...result });

@@ -12,7 +12,7 @@
  * example `interface PluginEventMap { "my-plugin/changed": { id: string } }`.
  *
  * `PluginServiceMap` already lists the host's `lease`, the core services
- * (`ai`, `bridge`, `sessions`, `codexSessions`, `chat`, `systemPrompt`, `codex`) and the pane
+ * (`ai`, `bridge`, `sessions`, `codexSessions`, `sessionApi`, `chat`, `systemPrompt`, `codex`) and the pane
  * services (`files`, `git`, `terminal`, `workflow`, `hooks`) and
  * `codex-deck.turn-changes`, so `ctx.use`, `ctx.get` and `ctx.services.call`
  * are typed for them.
@@ -85,6 +85,7 @@ export type {
   GuardedSubmission,
   GuardedSubmitInput,
   RequestRef,
+  SessionApiService,
   SessionItem,
   SessionItemsOptions,
   SessionItemsPage,

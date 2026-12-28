@@ -59,6 +59,7 @@ import type { CodexHomeDescriptor } from "../storage";
 import { builtinServerDefinitions } from "../../builtin-plugins/server";
 import { codexProxyEnvironment } from "../codex-proxy";
 import { registerThreadHistoryRoutes } from "./thread-history-routes";
+import { registerSessionApiRoutes } from "./session-api-routes";
 import { sideConversationItems } from "../session-origins";
 import { getAnswerRestriction } from "../conversation-item-metadata";
 import { Hono, type Context } from "hono";
@@ -2269,9 +2270,29 @@ export function createServer(options: ServerOptions) {
   configureCodexAppServerClient({ codexHome: getCodexDir(), proxy: readProxy });
   initWatcher(getCodexDir());
 
+  const readMainRunnerLockOrigin = (): string | undefined => {
+    try {
+      const parsed = JSON.parse(
+        readFileSync(join(mainCodexHome, "codex-deck", "runner.lock"), "utf8"),
+      ) as { port?: unknown };
+      if (
+        typeof parsed?.port === "number" &&
+        Number.isInteger(parsed.port) &&
+        parsed.port > 0 &&
+        parsed.port <= 65535
+      ) {
+        return `http://127.0.0.1:${parsed.port}`;
+      }
+    } catch {
+      // Lock file missing or unreadable.
+    }
+    return undefined;
+  };
   let boundPort = port;
   const getLocalOrigin = () =>
-    boundPort > 0 ? `http://127.0.0.1:${boundPort}` : undefined;
+    boundPort > 0
+      ? `http://127.0.0.1:${boundPort}`
+      : readMainRunnerLockOrigin();
   const allCodexHomes: ResolvedCodexHome[] = [
     {
       id: MAIN_CODEX_HOME_ID,
@@ -2739,6 +2760,60 @@ export function createServer(options: ServerOptions) {
       enabledFor: (pluginId, kind) => pluginHost.enabledFor(pluginId, kind),
       ...mainBridge,
     },
+    sessionApi: {
+      origin: () => getLocalOrigin() ?? null,
+      request: async (path, init) => {
+        if (typeof path !== "string" || !path.startsWith("/api/v1/")) {
+          throw new PluginError(
+            "invalid-input",
+            "sessionApi.request path must start with /api/v1/.",
+          );
+        }
+        const origin = getLocalOrigin() ?? "http://127.0.0.1";
+        const url = new URL(path, origin);
+        if (options.conversationHoverCodexHome) {
+          let reqHome =
+            url.searchParams.get("homeId")?.trim() ||
+            url.searchParams.get("codexHome")?.trim() ||
+            "";
+          if (!reqHome && typeof init?.body === "string") {
+            try {
+              const parsed = JSON.parse(init.body) as { homeId?: unknown };
+              if (typeof parsed?.homeId === "string" && parsed.homeId.trim()) {
+                reqHome = parsed.homeId.trim();
+              }
+            } catch {
+              // Non-JSON body
+            }
+          }
+          let targetsMainOnlySession = false;
+          const sessionPathMatch = /^\/api\/v1\/sessions\/([^/]+)/.exec(
+            url.pathname,
+          );
+          if (sessionPathMatch) {
+            try {
+              const decodedId = decodeURIComponent(sessionPathMatch[1] ?? "");
+              if (decodedId.includes("/") || decodedId.startsWith("llm:")) {
+                targetsMainOnlySession = true;
+              }
+            } catch {
+              // Malformed percent-encoding; let route handler reject it.
+            }
+          }
+          if (
+            url.pathname === "/api/v1/homes" ||
+            targetsMainOnlySession ||
+            (reqHome && reqHome !== pluginHost.home.id)
+          ) {
+            const mainOrigin = readMainRunnerLockOrigin();
+            if (mainOrigin) {
+              return fetch(new URL(path, mainOrigin), init);
+            }
+          }
+        }
+        return Promise.resolve(app.fetch(new Request(url, init)));
+      },
+    },
   };
   const pluginHost: PluginHost = new PluginHost({
     home: pluginHomeInfo(
@@ -2825,6 +2900,76 @@ export function createServer(options: ServerOptions) {
     ) {
       await next();
       return;
+    }
+    // Unified Session API (`/api/v1/*`): handle `/api/v1/homes`, Agent homes
+    // (`agent:*`), Chat provider homes (`llm:*`), and main Codex home on the
+    // main process, and forward secondary Codex homes via `homeRuntimeManager`
+    // whether specified via `?homeId=`, `?codexHome=`, or JSON body `homeId`.
+    if (c.req.path === "/api/v1/homes") {
+      await next();
+      return;
+    }
+    if (c.req.path.startsWith("/api/v1/")) {
+      if (!homeRuntimeManager) {
+        await next();
+        return;
+      }
+      let targetHomeId =
+        c.req.query("homeId")?.trim() || c.req.query("codexHome")?.trim() || "";
+      if (
+        !targetHomeId &&
+        ["POST", "PATCH", "PUT", "DELETE"].includes(c.req.method) &&
+        c.req.header("content-type")?.toLowerCase().includes("application/json")
+      ) {
+        const cloned = await c.req.raw
+          .clone()
+          .json()
+          .catch(() => null);
+        if (
+          cloned &&
+          typeof cloned === "object" &&
+          !Array.isArray(cloned) &&
+          typeof (cloned as { homeId?: unknown }).homeId === "string"
+        ) {
+          targetHomeId = (cloned as { homeId: string }).homeId.trim();
+        }
+      }
+      if (
+        !targetHomeId ||
+        targetHomeId === MAIN_CODEX_HOME_ID ||
+        targetHomeId.startsWith("agent:") ||
+        targetHomeId.startsWith("llm:")
+      ) {
+        await next();
+        return;
+      }
+      const secondaryCodexHome = allCodexHomes.find(
+        (candidate) => !candidate.isMain && candidate.id === targetHomeId,
+      );
+      if (secondaryCodexHome) {
+        if (!secondaryCodexHome.available) {
+          return c.json(
+            {
+              error:
+                secondaryCodexHome.unavailableReason ||
+                "Codex home is unavailable",
+              code: "service-unavailable",
+            },
+            409,
+          );
+        }
+        return homeRuntimeManager.fetch(targetHomeId, c.req.raw);
+      }
+      // Bare agent id (e.g. `agy`) is resolved on the main process.
+      const configuredAgents = await agentOrigins();
+      if (configuredAgents.some((a) => a.agentId === targetHomeId)) {
+        await next();
+        return;
+      }
+      return c.json(
+        { error: `Unknown home: ${targetHomeId}`, code: "not-found" },
+        404,
+      );
     }
     return forwardCodexHomeRequest(c, next);
   });
@@ -6057,6 +6202,36 @@ export function createServer(options: ServerOptions) {
     wake: (id) => {
       for (const listener of conversationWakeListeners) listener(id);
     },
+  });
+  registerSessionApiRoutes(app, {
+    currentHomeId: () => pluginHost.home.id,
+    mainHomeId: MAIN_CODEX_HOME_ID,
+    listHomes: async () => [
+      ...pluginCodexHomes().map((home) => ({
+        ...toCodexHomeDescriptor(home),
+        path: home.path,
+      })),
+      ...(await llm.providers()),
+      ...(await agentOrigins()),
+    ],
+    agents: agentsService,
+    llm,
+    pluginHost,
+    firstMessage: pluginFirstMessage,
+    ingest: pluginIngest,
+    subscribeAppServer: ensureAppServerEventSourceSubscribed,
+    onAppServerEvent: (listener) => {
+      ensureAppServerEventSourceSubscribed();
+      appServerEventListeners.add(listener);
+      return () => {
+        appServerEventListeners.delete(listener);
+      };
+    },
+    wakeConversation: (id) => {
+      for (const listener of conversationWakeListeners) listener(id);
+    },
+    emitSessionsRemoved,
+    internalFetch: (request) => Promise.resolve(app.fetch(request)),
   });
 
   app.post("/api/codex/threads/:id/messages", async (c) => {

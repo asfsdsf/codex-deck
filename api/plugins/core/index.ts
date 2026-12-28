@@ -22,6 +22,7 @@ export const CORE_SERVICES = [
   "bridge",
   "ai",
   "codexSessions",
+  "sessionApi",
   "chat",
   "codex",
   "systemPrompt",
@@ -71,6 +72,20 @@ export function createCorePlugin<H extends CoreCodexHome>(
         "codexSessions",
         (caller) => asService(codexSessions.forCaller(caller)),
         { expose: CORE_EXPOSED.codexSessions },
+      );
+      ctx.provide(
+        "sessionApi",
+        asService(
+          core.sessionApi ?? {
+            origin: () => null,
+            request: async () => {
+              throw new PluginError(
+                "service-unavailable",
+                "Session API is unavailable on this host.",
+              );
+            },
+          },
+        ),
       );
       ctx.provide("chat", asService(createChatService(ctx, core)), {
         expose: CORE_EXPOSED.chat,

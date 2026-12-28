@@ -2092,7 +2092,17 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
     const origin = resolveDocOrigin(c);
     const query = codexHomeQueryOf(c);
     const body = [
-      "Read-only and interactive endpoints for inspecting sessions and workspaces on this instance:",
+      "Unified server-authoritative Session API (`/api/v1/*`, works across Codex homes, ACP Agent homes `agent:<id>`, and Chat provider homes `llm:<id>` — every session process is owned by Codex Deck server):",
+      [
+        `- **Homes**: \`GET ${buildDocUrl(origin, "/api/v1/homes", query)}\``,
+        `- **Session lifecycle**: \`GET\` / \`POST ${buildDocUrl(origin, "/api/v1/sessions", query)}\`, \`GET\` / \`PATCH\` / \`DELETE ${buildDocUrl(origin, "/api/v1/sessions/<id>", query)}\`, \`POST /open\`, \`POST /stop\`, \`POST /interrupt\`, \`POST /wait\`, \`GET /events\``,
+        `- **Messages (text, images, audio/voice; modes \`default\`/\`steer\`/\`queue\`/\`stop_and_send\`/\`start\`)**: \`GET\` / \`POST ${buildDocUrl(origin, "/api/v1/sessions/<id>/messages", query)}\`, \`PATCH /messages/<editId>\``,
+        `- **Queue**: \`GET\` / \`POST /api/v1/sessions/<id>/queue\`, \`PATCH\` / \`DELETE /queue/<itemId>\`, \`POST /queue/reorder\`, \`POST /queue/<itemId>/move\`, \`POST /queue/<itemId>/start\``,
+        `- **Questions, approvals & elicitations**: \`GET /api/v1/sessions/<id>/interactions\`, \`POST /questions/<requestId>/respond\`, \`POST /approvals/<requestId>/respond\`, \`POST /elicitations/<requestId>/respond\`, \`POST /interactions/<requestId>/respond\`, \`POST /auto-review/<reviewId>/approve\``,
+        `- **Slash commands**: \`GET\` / \`POST ${buildDocUrl(origin, "/api/v1/sessions/<id>/commands", query)}\` (also \`parseSlashCommand: true\` on \`POST /messages\`)`,
+        `- **Config, permissions, history, voice & workspace**: \`GET\` / \`PATCH /config\`, \`GET\` / \`POST /permissions\`, \`POST /fork\`, \`POST /revert\`, \`GET\` / \`POST /side\`, \`POST /compact\`, \`POST /archive\`, \`POST /review\`, \`POST /implement-plan\`, \`POST /working-directory\`, \`GET\` / \`POST\` / \`DELETE /goal\`, \`/attachments\`, \`/worktrees\`, \`GET /voice\`, \`POST /voice/{start,heartbeat,stop,settings}\`, \`GET /subagents\`, \`GET /context\`, \`/diff\`, \`/files\`, \`/terminals\`, \`/skills\`, \`/hooks\``,
+      ].join("\n"),
+      "Legacy / browser-specific endpoints:",
       [
         `- **Sessions**: \`GET ${buildDocUrl(origin, "/api/sessions", query)}\`, \`GET ${buildDocUrl(origin, "/api/projects", query)}\``,
         `- **Conversation messages**: \`GET ${buildDocUrl(origin, "/api/conversation/<sessionId>/messages", query)}\` (or \`/window\`, \`/updates\`)`,
@@ -2114,6 +2124,13 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
           description: PARENT_DESCRIPTIONS.conversation,
         },
         body,
+        children: [
+          {
+            path: "/doc/api/sessions",
+            description:
+              "Complete `/api/v1/sessions` reference covering lifecycle, multimodal send modes, queue, questions/approvals, slash commands, voice, and multi-home routing.",
+          },
+        ],
       }),
     );
   };
@@ -2430,6 +2447,17 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
         `- \`GET\` / \`POST ${buildDocUrl(origin, "/api/codex-deck/config/homes/<homeId>", query)}\` — per-home \`config.toml\`.`,
         `- \`GET ${buildDocUrl(origin, "/api/system/context", query)}\` — host OS, shell, and local origin.`,
       ].join("\n"),
+      "## Unified Session Control API (`/api/v1/*`)",
+      [
+        "All session operations (Codex homes, ACP Agent homes `agent:<id>`, and Chat provider homes `llm:<id>`) go through Codex Deck server so every session process is owned by Codex Deck. Pass `?homeId=<id>` (or `homeId` in the JSON body) to target any home:",
+        `- \`GET ${buildDocUrl(origin, "/api/v1/homes", query)}\` — list all Codex, Agent, and Chat homes.`,
+        `- \`GET\` / \`POST ${buildDocUrl(origin, "/api/v1/sessions", query)}\` — list or create a session.`,
+        `- \`GET\` / \`PATCH\` / \`DELETE ${buildDocUrl(origin, "/api/v1/sessions/<id>", query)}\` — read state, rename/configure, or delete/close a session.`,
+        `- \`POST ${buildDocUrl(origin, "/api/v1/sessions/<id>/messages", query)}\` — send text, images, and audio/voice with \`mode\`: \`default\` (steer if running), \`steer\`, \`queue\`, \`stop_and_send\`, or \`start\`, plus optional \`wait: true\` and \`parseSlashCommand: true\`.`,
+        `- \`POST ${buildDocUrl(origin, "/api/v1/sessions/<id>/questions/<requestId>/respond", query)}\` / \`/approvals/<requestId>/respond\` / \`/interactions/<requestId>/respond\` — submit answers to questions, approvals, elicitations, or agent permissions.`,
+        `- \`GET\` / \`POST ${buildDocUrl(origin, "/api/v1/sessions/<id>/commands", query)}\` — list or execute slash commands (\`/compact\`, \`/rename\`, \`/fork\`, \`/side\`, \`/archive\`, \`/review\`, \`/goal\`, \`/plan\`, \`/cd\`, \`/permissions\`, agent commands, etc.).`,
+        `- Full reference: ${buildDocUrl(origin, "/doc/api/sessions", query)}`,
+      ].join("\n"),
       "## Sessions, Conversations, Workspaces & Tools",
       [
         `- \`GET ${buildDocUrl(origin, "/api/sessions", query)}\`, \`GET ${buildDocUrl(origin, "/api/projects", query)}\``,
@@ -2447,12 +2475,91 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
         query,
         parent: { path: "/doc", description: PARENT_DESCRIPTIONS.root },
         body,
+        children: [
+          {
+            path: "/doc/api/sessions",
+            description:
+              "Complete `/api/v1/sessions` reference covering lifecycle, multimodal send modes, queue, questions/approvals, slash commands, voice, and multi-home routing.",
+          },
+        ],
+      }),
+    );
+  };
+
+  const handleSessionApiDoc = (c: Context) => {
+    const origin = resolveDocOrigin(c);
+    const query = codexHomeQueryOf(c);
+    const body = [
+      "The unified `/api/v1/*` Session API exposes every session capability available in the Codex Deck web UI. Every call executes on the owning Codex Deck server process (secondary Codex homes are automatically forwarded to their own runtime via `homeId` / `codexHome`), so session processes are always owned by Codex Deck — never orphaned as child processes of another session.",
+      "## Addressing Homes & Sessions",
+      [
+        "- Discover homes with `GET /api/v1/homes` (`kind`: `codex`, `agent`, `llm`).",
+        '- Select a home via `?homeId=<id>` (or `?codexHome=<id>`) or JSON body `"homeId": "<id>"`.',
+        "- URL-encode agent session keys containing `/` (e.g. `agy%2Fsess-1`), or pass bare `sess-1` alongside `?homeId=agent:agy`.",
+      ].join("\n"),
+      "## Lifecycle & Control",
+      [
+        "- `GET /api/v1/sessions` (`?homeId=&cwd=&query=&limit=&cursor=`) — list sessions.",
+        "- `POST /api/v1/sessions` — create session (`homeId`, `cwd`, `model`, `effort`, `mode`, `permission`: `read-only` | `workspace-write` | `danger-full-access`, `approvalPolicy`, `permissionProfile`, `autoApprove`, `configOptions`, `checkout`, `baseInstructions`, `developerInstructions`, `name`).",
+        "- `GET /api/v1/sessions/:id` — full normalized status, active turn, pending interactions, queue, composer capabilities, latest assistant text, tokens.",
+        "- `PATCH /api/v1/sessions/:id` — rename or update session config/permissions.",
+        "- `DELETE /api/v1/sessions/:id` — delete Codex/Chat session or close Agent session.",
+        "- `POST /api/v1/sessions/:id/open` (alias `/start`) & `POST /api/v1/sessions/:id/stop` (alias `/close`) — hold/open or unload/stop the session process in Codex Deck.",
+        "- `POST /api/v1/sessions/:id/interrupt` — interrupt the active running turn.",
+        "- `POST` / `GET /api/v1/sessions/:id/wait` (`timeoutMs`, `turnId`, `stopOnInteraction`) — long-poll until the active turn settles.",
+        "- `GET /api/v1/sessions/:id/events` — SSE stream of live session events.",
+      ].join("\n"),
+      "## Messages, Input Modes, Images & Voice/Audio",
+      [
+        "- `GET /api/v1/sessions/:id/messages` (`?limit=&before=`) — read messages.",
+        "- `POST /api/v1/sessions/:id/messages` — send a message:",
+        '  - **Multimodal input**: `text`, structured `input: [{ type: "text" | "image" | "audio", ... }]`, plus `images: [...]` and `audio: [...]` (alias `voice: [...]`). Media items accept `data:<mime>;base64,...`, `https://...`, `{ data, mimeType }`, or `{ path: "/abs/path" }`.',
+        "  - **Delivery modes (`mode`)**:",
+        "    - `default` (input-box Enter): starts when idle, steers when running (auto-queues on non-steerable review/compact turns).",
+        "    - `steer`: steer into the active turn (`expectedTurnId` optional).",
+        "    - `queue` (input-box Tab): enqueue behind the active turn.",
+        "    - `stop_and_send` (aliases `stop-and-send`, `interrupt_and_send`): interrupt active turn, wait for settle, then start a new turn.",
+        "    - `start`: strict idle-only start (`409` if busy).",
+        "  - **Options**: `model`, `effort`, `serviceTier`, `collaborationMode`, `permission`, `approvalPolicy`, `outputSchema`, `ideContext`, `allowCompactFirst`, `runFirstMessageHooks`, `parseSlashCommand`, `wait`, `timeoutMs`, `stopOnInteraction`.",
+        "- `PATCH /api/v1/sessions/:id/messages/:editId` — edit a conversation message.",
+      ].join("\n"),
+      "## Queue, Interactions & Slash Commands",
+      [
+        "- Queue: `GET` / `POST /queue`, `PATCH` / `DELETE /queue/:itemId`, `POST /queue/reorder`, `POST /queue/:itemId/move`, `POST /queue/:itemId/start`.",
+        "- Pending interactions: `GET /api/v1/sessions/pending-interactions`, `GET /api/v1/sessions/:id/interactions`.",
+        '- Respond: `POST /questions/:requestId/respond` (`{ answers: { [id]: "value" | ["a"] | { answers: ["a"] } } }`), `POST /approvals/:requestId/respond`, `POST /elicitations/:requestId/respond`, `POST /interactions/:requestId/respond`, `POST /auto-review/:reviewId/approve`.',
+        '- Slash commands: `GET /api/v1/sessions/:id/commands`, `POST /api/v1/sessions/:id/commands` (`{ command: "/compact" }` or `{ input: "/rename New name" }`).',
+      ].join("\n"),
+      "## Branching, Config, Voice & Workspace",
+      [
+        "- `GET` / `PATCH /config`, `GET` / `POST /permissions`",
+        "- `POST /fork`, `POST /revert`, `GET` / `POST /side`, `POST /compact`, `POST /archive`, `POST /review`, `POST /implement-plan`, `POST /working-directory`, `POST /fix-dangling` (manual-only)",
+        "- `GET` / `POST` / `DELETE /goal`, `/attachments`, `/worktrees`",
+        "- `GET /voice`, `POST /voice/start`, `POST /voice/heartbeat`, `POST /voice/stop`, `POST /voice/settings`",
+        "- `GET /subagents`, `POST /subagents/action`, `GET /context`, `GET /diff`, `GET /files`, `GET /terminals`, `POST /terminals/clean`, `GET /skills`, `POST /skills/config`, `GET /hooks`",
+      ].join("\n"),
+    ].join("\n\n");
+
+    return markdownResponse(
+      c,
+      renderDocPage({
+        title: "Unified Session Control API (/api/v1/sessions)",
+        origin,
+        query,
+        parent: {
+          path: "/doc/api",
+          description:
+            "HTTP API quick reference for sessions, conversations, plugins, config, homes, terminals, workflows, files, and git.",
+        },
+        body,
       }),
     );
   };
 
   app.get("/doc/api", handleApiIndex);
   app.get("/doc/api/", handleApiIndex);
+  app.get("/doc/api/sessions", handleSessionApiDoc);
+  app.get("/doc/api/sessions/", handleSessionApiDoc);
 
   /* ------------------------------------------------------------------ */
   /* GET /doc/guides and /doc/guides/:slug                              */

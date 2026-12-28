@@ -321,6 +321,7 @@ test("the core built-in is required and provides every core service", async (t) 
       ["chat", ["providers"]],
       ["codex", []],
       ["codexSessions", ["homes"]],
+      ["sessionApi", []],
       ["sessions", ["items", "lastTurnEnd", "state", "tree", "turns"]],
       ["systemPrompt", ["base"]],
     ],
