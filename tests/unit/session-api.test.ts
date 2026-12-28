@@ -1463,3 +1463,222 @@ test("unified /api/v1 session API supports chat provider sessions and /doc/api/s
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("agent /wait and /events track revision and block without spinning when transcript has messages", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-deck-session-api-watch-"));
+  initStorage(dir);
+  const { mkdir } = await import("node:fs/promises");
+  const workDir = join(dir, "workspace");
+  await mkdir(workDir, { recursive: true });
+
+  const agents = createFakeAgentsService();
+  const created = await agents.service.newSession({
+    agentId: "agy",
+    cwd: workDir,
+  });
+  assert.ok(!("needsSignIn" in created));
+  const session = agents.sessions.get(created.key)!;
+  session.status = "running";
+  session.messages.push({
+    type: "user",
+    timestamp: new Date().toISOString(),
+    message: {
+      role: "user",
+      content: [{ type: "text", text: "Existing turn" }],
+    },
+  });
+  session.version = 5;
+
+  const waiters = new Set<() => void>();
+  const wake = () => {
+    const list = [...waiters];
+    waiters.clear();
+    for (const fn of list) fn();
+  };
+  const watchCalls: Array<{
+    epoch?: string | null;
+    revision?: number;
+    version?: number;
+    waitMs?: number;
+  }> = [];
+
+  // Reproduce the exact AgentsRuntime.watch contract: if sameEpoch and revision < transcript.revision,
+  // waitMs is forced to 0 and returns synchronously (which used to deadlock the event loop).
+  const strictAgents: AgentsServerService = {
+    ...agents.service,
+    async watch(params, call) {
+      watchCalls.push({
+        epoch: params.epoch,
+        revision: params.revision,
+        version: params.version,
+        waitMs: params.waitMs,
+      });
+      const transcriptRevision = session.messages.length;
+      const sameEpoch = params.epoch === "ep-1";
+      const version = sameEpoch ? (params.version ?? -1) : -1;
+      const revision = sameEpoch ? (params.revision ?? -1) : -1;
+      const behind = sameEpoch && revision < transcriptRevision;
+      const waitMs = behind ? 0 : Math.max(0, params.waitMs ?? 0);
+      if (
+        !(session.version > version) &&
+        waitMs > 0 &&
+        !call?.signal?.aborted
+      ) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            waiters.delete(done);
+            call?.signal?.removeEventListener("abort", done);
+            resolve();
+          };
+          const timer = setTimeout(done, waitMs);
+          waiters.add(done);
+          call?.signal?.addEventListener("abort", done, { once: true });
+        });
+      }
+      return {
+        key: session.key,
+        agentId: session.agentId,
+        sessionId: session.sessionId,
+        cwd: session.cwd,
+        title: "Agent Session",
+        status: session.status,
+        error: null,
+        epoch: "ep-1",
+        revision: session.messages.length,
+        version: session.version,
+        messages: session.messages,
+        reset: revision < 0,
+        historyStart: 0,
+        totalMessages: session.messages.length,
+        permissions: session.permissions,
+        autoApprove: session.autoApprove,
+        modes: { current: session.mode, available: [] },
+        models: { current: session.model, available: [] },
+        configOptions: [],
+        commands: [],
+        images: true,
+        audio: true,
+        historyNote: null,
+        queue: session.queue,
+        usage: { used: 420, size: 100_000 },
+      };
+    },
+  };
+
+  const codex = createFakeCodexClient();
+  const llm = new LlmConversations(dir);
+  const host = new PluginHost({
+    home: { id: "main", label: "Main", path: dir, isMain: true },
+    deckDir: join(dir, "codex-deck"),
+    runnerLock: false,
+  });
+  const firstMessage = new FirstMessageJobs(host);
+  const ingest = createPluginIngest(host);
+  const app = new Hono();
+  registerSessionApiRoutes(app, {
+    currentHomeId: () => "main",
+    mainHomeId: "main",
+    listHomes: async () => [
+      {
+        id: "main",
+        kind: "codex",
+        label: "Main",
+        isMain: true,
+        available: true,
+        unavailableReason: null,
+        path: dir,
+      },
+      ...(await strictAgents.origins()),
+    ],
+    agents: () => strictAgents,
+    llm,
+    pluginHost: host,
+    firstMessage,
+    ingest,
+    subscribeAppServer: () => {},
+    onAppServerEvent: () => () => {},
+    wakeConversation: () => {},
+    emitSessionsRemoved: () => {},
+    internalFetch: (request) => Promise.resolve(app.fetch(request)),
+    getClient: () => codex.client,
+  });
+
+  try {
+    const encodedKey = encodeURIComponent(session.key);
+
+    // 1. /wait must pass revision on subsequent watch calls and yield to timers.
+    const waitPromise = app.request(
+      `http://localhost/api/v1/sessions/${encodedKey}/wait`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ timeoutMs: 2000, baseMessageCount: 1 }),
+      },
+    );
+    setTimeout(() => {
+      session.messages.push({
+        type: "assistant",
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Agent finished!" }],
+        },
+      });
+      session.status = "idle";
+      session.version += 1;
+      wake();
+    }, 60);
+
+    const waitRes = await waitPromise;
+    assert.equal(waitRes.status, 200);
+    const waitBody = (await waitRes.json()) as {
+      done: boolean;
+      status: string;
+      assistantText: string;
+    };
+    assert.equal(waitBody.done, true);
+    assert.equal(waitBody.status, "completed");
+    assert.equal(waitBody.assistantText, "Agent finished!");
+    assert.equal(watchCalls.length, 2);
+    assert.equal(watchCalls[1]!.revision, 1);
+    assert.equal(watchCalls[1]!.version, 5);
+    assert.ok((watchCalls[1]!.waitMs ?? 0) > 0);
+
+    // 2. /events SSE must also pass revision and block without spinning.
+    watchCalls.length = 0;
+    session.status = "running";
+    session.version += 1;
+    const abortController = new AbortController();
+    const eventsRes = await app.request(
+      `http://localhost/api/v1/sessions/${encodedKey}/events`,
+      { signal: abortController.signal },
+    );
+    assert.equal(eventsRes.status, 200);
+    const reader = eventsRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseText = "";
+
+    setTimeout(() => {
+      session.status = "idle";
+      session.version += 1;
+      wake();
+    }, 50);
+    setTimeout(() => abortController.abort(), 120);
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseText += decoder.decode(value, { stream: true });
+    }
+    assert.match(sseText, /event: ready/);
+    assert.match(sseText, /event: session/);
+    assert.ok(
+      watchCalls.length <= 4,
+      `expected bounded watch calls, got ${watchCalls.length}`,
+    );
+    assert.equal(watchCalls[1]!.revision, session.messages.length);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

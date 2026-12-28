@@ -759,6 +759,7 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
     if (target.kind === "agent") {
       const agents = requireAgents();
       let lastVersion = -1;
+      let lastRevision = -1;
       let lastEpoch: string | null = null;
       while (!options.signal?.aborted) {
         const remaining = deadline - Date.now();
@@ -767,6 +768,7 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
           {
             key: target.sessionId,
             epoch: lastEpoch,
+            revision: lastRevision,
             version: lastVersion,
             waitMs: lastVersion >= 0 ? waitMs : 0,
           },
@@ -789,6 +791,7 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
         }
         const view = watched as AgentSessionView;
         lastVersion = view.version;
+        lastRevision = view.revision;
         lastEpoch = view.epoch;
 
         const hasPerms = view.permissions.length > 0;
@@ -3493,27 +3496,34 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
           homeKind: "agent",
         });
         let version = -1;
+        let revision = -1;
         let epoch: string | null = null;
         try {
-          while (!closed) {
+          while (!closed && !c.req.raw.signal.aborted) {
             const watched = await agents.watch(
               {
                 key: target.sessionId,
                 epoch,
+                revision,
                 version,
                 waitMs: version >= 0 ? 15_000 : 0,
               },
               { signal: c.req.raw.signal },
             );
-            if (closed) break;
+            if (closed || c.req.raw.signal.aborted) break;
             if ("missing" in watched && watched.missing) {
               sendEvent("closed", watched);
               break;
             }
             const view = watched as AgentSessionView;
-            if (view.version !== version || view.epoch !== epoch) {
-              version = view.version;
-              epoch = view.epoch;
+            const changed =
+              view.version !== version ||
+              view.epoch !== epoch ||
+              view.revision !== revision;
+            version = view.version;
+            revision = view.revision;
+            epoch = view.epoch;
+            if (changed) {
               sendEvent("session", {
                 status: view.status,
                 version: view.version,

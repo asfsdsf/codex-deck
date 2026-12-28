@@ -1361,6 +1361,20 @@ describe("Agents runtime with a mock ACP agent", () => {
     assert.ok(update.messages.length > 0 && update.messages.length < 250);
     assert.ok(update.revision < opened.revision);
     assert.equal(update.hasMore, true);
+
+    // Omitting revision (or passing -1) waits on version instead of spinning
+    // against transcript.revision.
+    const waitStart = Date.now();
+    const waited = await second.watch(opened.key, {
+      epoch: opened.epoch,
+      version: opened.version,
+      waitMs: 120,
+    });
+    assert.ok(
+      Date.now() - waitStart >= 80,
+      `expected watch without revision to wait, returned in ${Date.now() - waitStart}ms`,
+    );
+    assert.equal(waited.reset, true);
   });
 
   test("an agent that can only resume says why history is missing", async () => {

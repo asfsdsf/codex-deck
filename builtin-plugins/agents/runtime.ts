@@ -1936,18 +1936,32 @@ export class AgentsRuntime {
     const session = this.session(key);
     const sameEpoch = options.epoch === session.epoch;
     const version = sameEpoch ? (options.version ?? -1) : -1;
+    const hasRevision =
+      typeof options.revision === "number" && options.revision >= 0;
     // A browser still behind on messages (its last update was cut to size)
-    // gets the rest at once.
+    // gets the rest at once. Callers omitting revision (-1) wait on version
+    // instead of spinning against the transcript revision.
     const behind =
-      sameEpoch && (options.revision ?? -1) < session.transcript.revision;
-    await session.waitForChange(
-      version,
-      behind ? 0 : Math.min(Math.max(options.waitMs ?? 0, 0), MAX_WAIT_MS),
-      signal,
+      sameEpoch &&
+      hasRevision &&
+      options.revision! < session.transcript.revision;
+    const clampedWaitMs = Math.min(
+      Math.max(options.waitMs ?? 0, 0),
+      MAX_WAIT_MS,
     );
+    const effectiveWaitMs = behind ? 0 : clampedWaitMs;
+    const immediate =
+      session.version > version ||
+      effectiveWaitMs <= 0 ||
+      Boolean(signal?.aborted);
+    await session.waitForChange(version, effectiveWaitMs, signal);
+    if (immediate && clampedWaitMs > 0 && !signal?.aborted) {
+      // Yield to libuv so rapid in-process catch-up loops never starve I/O or timers.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     const current = this.sessions.get(key) ?? session;
     const after =
-      current === session && sameEpoch ? (options.revision ?? -1) : -1;
+      current === session && sameEpoch && hasRevision ? options.revision! : -1;
     return current.view(after, current.process.images, current.process.audio);
   }
 
