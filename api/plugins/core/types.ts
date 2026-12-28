@@ -51,6 +51,17 @@ export interface CoreSessionSnapshot {
   }>;
 }
 
+/** Live ACP sessions in the main process. A send starts a turn synchronously
+ * or refuses it before dispatch, and must never queue or reopen a session. */
+export interface CoreAgentSessions {
+  readPluginSession(key: string): CoreSessionSnapshot;
+  submitPluginMessage(
+    key: string,
+    text: string,
+    expectedTurnId: string,
+  ): { turnId: string };
+}
+
 export interface SessionTurn {
   id: string;
   status: CoreTurnStatus | null;
@@ -740,6 +751,8 @@ export interface CoreCliDeps {
  * (never during construction).
  */
 export interface CoreDeps<H extends CoreCodexHome = CoreCodexHome> {
+  /** Only the main home runs agent sessions. */
+  agentSessions?: CoreAgentSessions;
   /** Session creation and native messages for the unified assistant. */
   ai?: CoreAiDeps;
   /** Read a user session of this home (app-server `readPluginSession`). */

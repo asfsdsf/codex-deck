@@ -22,6 +22,7 @@ import { resolveGitWorktreeParents } from "../../api/git-worktree-parent";
 import { emptyHomeActivity } from "../../api/home-activity";
 import { codexProxyEnvironment } from "../../api/codex-proxy";
 import { PluginError } from "../../api/plugins/errors";
+import type { CoreSessionSnapshot } from "../../api/plugins/core/types";
 import type {
   ConversationMessage,
   HomeActivity,
@@ -110,6 +111,13 @@ export interface AgentsRuntimeOptions {
   openTimeoutMs?: number;
   /** A session's turn ended (its last outstanding prompt answered). */
   onTurnEnded?: (event: AgentTurnEnd) => void;
+  /** Invalidate pending automation when a user takes over a session. */
+  onManualAction?: (key: string, kind: string) => void;
+  /** Activity that invalidates a session snapshot without a manual action. */
+  onActivity?: (
+    key: string,
+    kind: "turn-started" | "permission-requested",
+  ) => void;
   /** An open session changed (debounced) or closed (immediate). */
   onSessionChanged?: (event: AgentSessionChangedEvent) => void;
   /** An agent home's open-session list changed. */
@@ -364,6 +372,10 @@ class LiveSession {
   status: AgentSessionStatus = "loading";
   /** How the running turn's last answered prompt ended. */
   outcome: AgentTurnEnd["status"] = "completed";
+  /** ACP history has neither stable turn IDs nor authoritative failures.
+   * Record only turns started here, with their actual prompt outcomes. */
+  readonly liveTurns: CoreSessionSnapshot["turns"] = [];
+  cancelRequested = false;
   error: string | null = null;
   title: string | null = null;
   updatedAt: string | null = null;
@@ -1426,6 +1438,41 @@ export class AgentsRuntime {
       : undefined;
   }
 
+  /** Reading a toggle must not start an agent, reopen a session or reset
+   * its idle timer. Replayed error cards are never evidence for a retry. */
+  readPluginSession(key: string): CoreSessionSnapshot {
+    const session = this.sessions.get(key);
+    const running = session?.status === "running";
+    return {
+      threadId: key,
+      cwd: session?.cwd ?? null,
+      interactive: running || session?.status === "idle",
+      activeTurnId: running ? (session.liveTurns.at(-1)?.id ?? null) : null,
+      pendingInteraction: Boolean(session?.permissions.size),
+      queuedMessages: Boolean(
+        session?.queue.length || session?.steering.length,
+      ),
+      turns: session?.liveTurns.map((turn) => ({ ...turn })) ?? [],
+    };
+  }
+
+  /** The final check and dispatch run together. A normal prompt would
+   * queue behind a newer turn, which a guarded submission must never do. */
+  submitPluginMessage(key: string, text: string, expectedTurnId: string) {
+    const session = this.session(key);
+    if (
+      session.status !== "idle" ||
+      session.permissions.size ||
+      session.queue.length ||
+      session.steering.length
+    )
+      throw new PluginError("busy", "The agent session is not idle.");
+    const last = session.liveTurns.at(-1);
+    if (last?.status !== "failed" || last.id !== expectedTurnId)
+      throw new PluginError("conflict", "The failed agent turn changed.");
+    return { turnId: this.startTurn(session, text, []) };
+  }
+
   /**
    * The project folder of an open or listed session, so Codex Deck's Files
    * and Git panes can show it; undefined for a key it does not know.
@@ -2007,6 +2054,7 @@ export class AgentsRuntime {
       if (input.idleOnly)
         throw new PluginError("busy", "The agent is already replying.");
       const item = { id: randomUUID(), text, images, audio };
+      this.options.onManualAction?.(key, "queue");
       session.queue.push(item);
       session.changed();
       return { queued: item.id };
@@ -2016,6 +2064,7 @@ export class AgentsRuntime {
         "conflict",
         "This session is not ready. Open it again.",
       );
+    this.options.onManualAction?.(key, "messages");
     this.startTurn(session, text, images, false, input.preset, audio);
     return { queued: null };
   }
@@ -2044,6 +2093,7 @@ export class AgentsRuntime {
     if (!text.trim() && images.length === 0 && audio.length === 0)
       throw invalid("Write a message first.");
     const item = { id: randomUUID(), text, images, audio };
+    this.options.onManualAction?.(key, "steer");
     session.steering.push(item);
     session.changed();
     this.sendPrompt(session, item, true);
@@ -2058,13 +2108,18 @@ export class AgentsRuntime {
     preset?: string,
     audio: AcpAudio[] = [],
   ) {
-    this.sendPrompt(
-      session,
-      { id: randomUUID(), text, images, audio },
-      false,
-      shown,
-      preset,
-    );
+    const id = randomUUID();
+    this.options.onActivity?.(session.key, "turn-started");
+    session.cancelRequested = false;
+    session.liveTurns.push({
+      id,
+      userText: text,
+      status: "inProgress",
+      error: null,
+      completedAt: null,
+    });
+    this.sendPrompt(session, { id, text, images, audio }, false, shown, preset);
+    return id;
   }
 
   /**
@@ -2130,6 +2185,15 @@ export class AgentsRuntime {
               : reason === "refusal"
                 ? "failed"
                 : "completed";
+          const turn = session.liveTurns.at(-1);
+          if (turn)
+            turn.error =
+              reason === "refusal"
+                ? {
+                    message: "The agent refused to continue this turn.",
+                    additionalDetails: null,
+                  }
+                : null;
           session.transcript.endTurn(reason);
         },
         (error: unknown) => {
@@ -2147,8 +2211,11 @@ export class AgentsRuntime {
             return;
           }
           session.outcome = "failed";
+          const message = describeError(error);
+          const turn = session.liveTurns.at(-1);
+          if (turn) turn.error = { message, additionalDetails: null };
           session.transcript.endTurn(null);
-          session.transcript.addNotice("Error", describeError(error));
+          session.transcript.addNotice("Error", message);
         },
       )
       .finally(() => {
@@ -2190,14 +2257,21 @@ export class AgentsRuntime {
   }
 
   private turnEnded(session: LiveSession): void {
-    const status = session.outcome;
+    const status = session.cancelRequested ? "interrupted" : session.outcome;
+    const at = Date.now();
+    const turn = session.liveTurns.at(-1);
+    if (turn) {
+      turn.status = status;
+      turn.completedAt = at;
+      if (status !== "failed") turn.error = null;
+    }
     session.outcome = "completed";
     try {
       this.options.onTurnEnded?.({
         key: session.key,
         agentId: session.process.launch.agentId,
         status,
-        at: Date.now(),
+        at,
       });
     } catch (error) {
       this.options.log?.(
@@ -2210,6 +2284,8 @@ export class AgentsRuntime {
   cancel(key: string): void {
     const session = this.session(key);
     if (session.status !== "running") return;
+    session.cancelRequested = true;
+    this.options.onManualAction?.(key, "interrupt");
     session.process.notify("session/cancel", { sessionId: session.sessionId });
     session.cancelPermissions();
   }
@@ -2225,6 +2301,7 @@ export class AgentsRuntime {
   /** Drop a queued message. */
   cancelQueued(key: string, id: string): void {
     const { session, index } = this.queued(key, id);
+    this.options.onManualAction?.(key, "queue-cancel");
     session.queue.splice(index, 1);
     session.changed();
   }
@@ -2233,6 +2310,7 @@ export class AgentsRuntime {
     const { session, index } = this.queued(key, id);
     if (!text.trim() && session.queue[index]!.images.length === 0)
       throw invalid("Write a message first.");
+    this.options.onManualAction?.(key, "queue-edit");
     session.queue[index] = { ...session.queue[index]!, text };
     session.changed();
   }
@@ -2241,6 +2319,7 @@ export class AgentsRuntime {
     const { session, index } = this.queued(key, id);
     const target = direction === "up" ? index - 1 : index + 1;
     if (target < 0 || target >= session.queue.length) return;
+    this.options.onManualAction?.(key, "queue-move");
     const [item] = session.queue.splice(index, 1);
     session.queue.splice(target, 0, item!);
     session.changed();
@@ -2250,6 +2329,7 @@ export class AgentsRuntime {
   sendQueuedNow(key: string, id: string): void {
     // Already sent (the turn ended meanwhile): nothing left to do.
     if (!this.session(key).queue.some((item) => item.id === id)) return;
+    this.options.onManualAction?.(key, "queue-send");
     const { session, index } = this.queued(key, id);
     const [item] = session.queue.splice(index, 1);
     session.queue.unshift(item!);
@@ -2275,6 +2355,7 @@ export class AgentsRuntime {
       throw new PluginError("conflict", "This request was already answered.");
     if (!pending.optionIds.has(optionId))
       throw invalid("Choose one of the offered answers.");
+    this.options.onManualAction?.(key, "approval");
     session.permissions.delete(requestId);
     pending.resolve({ outcome: "selected", optionId });
     session.changed();
@@ -2282,6 +2363,7 @@ export class AgentsRuntime {
 
   async setMode(key: string, modeId: string): Promise<AgentSessionView> {
     const session = this.session(key);
+    this.options.onManualAction?.(key, "mode");
     await session.process.request(
       "session/set_mode",
       { sessionId: session.sessionId, modeId },
@@ -2294,6 +2376,7 @@ export class AgentsRuntime {
 
   async setModel(key: string, modelId: string): Promise<AgentSessionView> {
     const session = this.session(key);
+    this.options.onManualAction?.(key, "model");
     await session.process.request(
       "session/set_model",
       { sessionId: session.sessionId, modelId },
@@ -2311,6 +2394,7 @@ export class AgentsRuntime {
     value: string | boolean,
   ): Promise<AgentSessionView> {
     const session = this.session(key);
+    this.options.onManualAction?.(key, "config");
     const response = await session.process.request<{
       configOptions?: AcpConfigOption[];
     }>(
@@ -2345,6 +2429,7 @@ export class AgentsRuntime {
    */
   setAutoApprove(key: string, on: boolean): AgentSessionView {
     const session = this.session(key);
+    this.options.onManualAction?.(key, "permissions");
     session.autoApprove = on;
     if (on && !session.inPlanMode())
       for (const [requestId, pending] of [...session.permissions]) {
@@ -2361,6 +2446,7 @@ export class AgentsRuntime {
   async closeSession(key: string): Promise<void> {
     const session = this.sessions.get(key);
     if (!session) return;
+    this.options.onManualAction?.(key, "close");
     this.stoppedKeys.delete(key);
     this.stoppedKeys.add(key);
     while (this.stoppedKeys.size > MAX_LISTED_CWDS)
@@ -2519,6 +2605,7 @@ export class AgentsRuntime {
       })),
     };
     const outcome = await new Promise<AcpPermissionOutcome>((resolve) => {
+      this.options.onActivity?.(session.key, "permission-requested");
       session.permissions.set(requestId, {
         request: approval,
         optionIds: new Set(request.options.map((option) => option.optionId)),

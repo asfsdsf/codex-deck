@@ -186,6 +186,11 @@ async function runPrompt({ sessionId, prompt: blocks }) {
     content: { type: "text", text },
   });
   if (text.includes("fail")) {
+    if (text.includes("partial"))
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "A partial reply" },
+      });
     const error = new Error("The mock agent failed on purpose.");
     error.code = -32603;
     throw error;

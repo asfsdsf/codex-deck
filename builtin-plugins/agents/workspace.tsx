@@ -60,7 +60,11 @@ import {
   sortSessionsForList,
   type SessionPendingRequests,
 } from "../../web/session-list-model";
-import type { AgentSessionSummary, AgentSessionView } from "./types";
+import {
+  sessionKey,
+  type AgentSessionSummary,
+  type AgentSessionView,
+} from "./types";
 
 const LAST_CWD_KEY = "codex-deck.agents.last-cwd";
 const NOTICE_MS = 2500;
@@ -228,6 +232,7 @@ export function AgentWorkspace({
   onOpenSessionChange,
   onFilePathLinkClick,
   pluginCommands = [],
+  getRowExtensions,
   plugins,
   openRequest = null,
   onOpenRequestHandled,
@@ -287,6 +292,8 @@ export function AgentWorkspace({
   pluginCommands?: readonly (AgentSlashCommand & {
     run: (args: string) => Promise<boolean>;
   })[];
+  /** Plugin toggles and statuses use the full key, even for an unopened row. */
+  getRowExtensions?: ComponentProps<typeof SessionList>["getRowExtensions"];
   /** Plugin left panes and center views that serve agent homes. */
   plugins?: WorkspacePlugins | null;
   /**
@@ -299,6 +306,13 @@ export function AgentWorkspace({
   onOpenRequestHandled?: (id: number) => void;
 }) {
   const agentId = origin.agentId ?? "";
+  const rowExtensions = useMemo(
+    () =>
+      getRowExtensions
+        ? (id: string) => getRowExtensions(sessionKey(agentId, id))
+        : undefined,
+    [agentId, getRowExtensions],
+  );
   const store = useMemo(() => new AgentsStore(agentId), [agentId]);
   useEffect(() => {
     void store.start();
@@ -852,6 +866,7 @@ export function AgentWorkspace({
               onTogglePin={togglePin}
               pendingRequests={pendingRequests}
               statusOrigin={statusOrigin}
+              getRowExtensions={rowExtensions}
               projectOptions={projects}
               projectFilter={projectFilter}
               onProjectFilterChange={setProjectFilter}

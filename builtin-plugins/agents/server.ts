@@ -1,4 +1,5 @@
 import { PluginError } from "../../api/plugins/errors";
+import type { CoreAgentSessions } from "../../api/plugins/core/types";
 import type {
   Json,
   PluginContext,
@@ -151,6 +152,7 @@ export function agentsServer(
     version?: string;
     agentsDir?: string;
     mainProxy?: MainProxySource;
+    onManualAction?: (key: string, kind: string) => void;
   } = {},
 ): PluginDefinition {
   return {
@@ -162,6 +164,9 @@ export function agentsServer(
         settings: readSettings,
         mainProxy: () => options.mainProxy?.read(),
         clientVersion: options.version,
+        onManualAction: options.onManualAction,
+        onActivity: (threadId, kind) =>
+          ctx.emit(`${AGENTS_PLUGIN_ID}/${kind}`, { threadId }, { threadId }),
         log: (level, message) => ctx.logger[level](message),
         // Remember the sign-in method that worked; it applies on every start.
         onAuthenticated: async (agentId, methodId) => {
@@ -482,11 +487,18 @@ export function agentsServer(
           return { ok: true };
         },
       };
+      // Only the host supplies these to the guarded sessions service.
+      const pluginSessions: CoreAgentSessions = {
+        readPluginSession: (key) => runtime.readPluginSession(key),
+        submitPluginMessage: (key, text, expectedTurnId) =>
+          runtime.submitPluginMessage(key, text, expectedTurnId),
+      };
       // Bound to each caller, so an addition is known by its plugin.
       ctx.provide(
         AGENTS_PLUGIN_ID,
         (caller) => ({
           ...service,
+          ...(caller.pluginId === "codex-deck.host" ? pluginSessions : {}),
           /**
            * Server-only: register what a plugin adds for some agent types
            * (`AgentExtension`); the returned function or `options.signal`

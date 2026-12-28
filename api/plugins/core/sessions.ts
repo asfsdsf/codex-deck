@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { PluginError, toPluginError } from "../errors";
 import type { PluginCaller, PluginContext } from "../types";
+import { bridgeTarget } from "./bridge";
 import { RolloutReader } from "./rollouts";
 import { readTree } from "./tree";
 import type {
@@ -35,6 +36,7 @@ import {
   pluginCaller,
   record,
   sanitizeTurns,
+  type SendOutcome,
 } from "./util";
 
 /** Events after which a decision based on an older state must not act. */
@@ -47,6 +49,8 @@ const REVISION_EVENTS = [
   "thread/status-changed",
   "thread/interactions-changed",
   "thread/queue-changed",
+  "codex-deck.agents/turn-started",
+  "codex-deck.agents/permission-requested",
 ] as const;
 
 const TURN_END_EVENTS = {
@@ -216,7 +220,11 @@ export class CoreSessions {
             kind: typeof value.kind === "string" ? value.kind : "unknown",
             at: meta.at,
           });
-        if (name === "plugin/toggle-changed" && value.enabled === true)
+        if (
+          name === "plugin/toggle-changed" &&
+          value.enabled === true &&
+          !value.threadId.includes("/")
+        )
           await deps.watchSession?.(value.threadId);
       });
     for (const [name, status] of Object.entries(TURN_END_EVENTS))
@@ -250,26 +258,34 @@ export class CoreSessions {
   }
 
   forCaller(caller: PluginCaller): SessionsService {
+    const threadId = (thread: unknown, codexOnly = false) => {
+      const id = idFrom(thread, "threadId");
+      if (this.agentSessions(id, caller.pluginId) && codexOnly)
+        throw new PluginError(
+          "invalid-input",
+          "This operation requires a Codex thread.",
+        );
+      return id;
+    };
     return {
       list: async (options) => this.list(options),
-      state: async (thread) => this.state(idFrom(thread, "threadId")),
+      state: async (thread) => this.state(threadId(thread)),
       turns: async (thread, options) => {
         const input = (
           thread && typeof thread === "object" ? thread : (options ?? {})
         ) as TurnsOptions;
-        return this.turns(idFrom(thread, "threadId"), input);
+        return this.turns(threadId(thread), input);
       },
-      lastTurnEnd: async (thread) =>
-        this.lastTurnEnd(idFrom(thread, "threadId")),
+      lastTurnEnd: async (thread) => this.lastTurnEnd(threadId(thread)),
       items: async (thread, options) => {
         // Browsers send one object; their second argument is call metadata.
         const input = (
           thread && typeof thread === "object" ? thread : (options ?? {})
         ) as SessionItemsOptions;
-        return this.rollouts.items(idFrom(thread, "threadId"), input);
+        return this.rollouts.items(threadId(thread, true), input);
       },
       tree: async (thread) =>
-        readTree(this.ctx.home.path, idFrom(thread, "threadId"), () =>
+        readTree(this.ctx.home.path, threadId(thread, true), () =>
           this.deps.codexFacade(),
         ),
       submitGuarded: async (input) =>
@@ -284,6 +300,39 @@ export class CoreSessions {
   /* ---------------------------------------------------------------- */
   /* Reads                                                            */
   /* ---------------------------------------------------------------- */
+
+  /** Agent keys belong to the main home and must never reach Codex. */
+  private agentSessions(threadId: string, pluginId?: string | null) {
+    const { kind } = bridgeTarget(threadId);
+    if (kind === "codex") return;
+    if (kind !== "agent")
+      throw new PluginError(
+        "invalid-input",
+        "Chat sessions use the bridge service.",
+      );
+    if (
+      pluginId &&
+      this.deps.bridge?.enabledFor &&
+      !this.deps.bridge.enabledFor(pluginId, kind)
+    )
+      throw new PluginError(
+        "not-permitted",
+        "This plugin is not enabled for agent homes.",
+      );
+    if (!this.deps.agentSessions)
+      throw new PluginError(
+        "service-unavailable",
+        "Agent sessions run in the main home.",
+      );
+    return this.deps.agentSessions;
+  }
+
+  private readSession(threadId: string) {
+    const agent = this.agentSessions(threadId);
+    return agent
+      ? agent.readPluginSession(threadId)
+      : this.deps.readSession(threadId);
+  }
 
   async list(options: unknown = {}): Promise<SessionSummary[]> {
     const input =
@@ -325,7 +374,7 @@ export class CoreSessions {
   async state(threadId: string): Promise<SessionState> {
     for (let attempt = 0; attempt < 3; attempt++) {
       const revision = this.revisions.revision(threadId);
-      const raw = await this.deps.readSession(threadId);
+      const raw = await this.readSession(threadId);
       if (this.revisions.revision(threadId) !== revision) continue;
       const [manual, end] = await Promise.all([
         this.ctx.storage.get<StoredManualAction>(manualKey(threadId)),
@@ -434,7 +483,7 @@ export class CoreSessions {
     if (intent.phase === "abandoned") return intent;
     if (intent.phase === "accepted" && intent.turnId) return intent;
     const turns = sanitizeTurns(
-      (await this.deps.readSession(intent.threadId))?.turns,
+      (await this.readSession(intent.threadId))?.turns,
     );
     const index = turns.findIndex((turn) => turn.id === intent.expectedTurnId);
     const next = index >= 0 ? turns[index + 1] : undefined;
@@ -479,6 +528,12 @@ export class CoreSessions {
     const requestId = identifier(params.requestId, "requestId");
     const expectedTurnId = identifier(params.expectedTurnId, "expectedTurnId");
     const action = params.action ?? "message";
+    const agent = this.agentSessions(threadId, pluginId);
+    if (agent && action === "compact")
+      throw new PluginError(
+        "invalid-input",
+        "Agent sessions do not support guarded compaction.",
+      );
     if (action !== "message" && action !== "compact")
       throw new PluginError(
         "invalid-input",
@@ -591,6 +646,7 @@ export class CoreSessions {
 
       const validate = () => {
         canceledIfAborted(this.ctx.signal);
+        if (agent) this.agentSessions(threadId, pluginId);
         if (Date.now() >= expiresAt)
           throw new PluginError(
             "timeout",
@@ -628,16 +684,33 @@ export class CoreSessions {
         pluginId,
         requestId,
       });
-      const outcome = await attemptSend(validate, (check) =>
-        action === "compact"
-          ? this.deps.compactThread(threadId, check)
-          : this.deps.sendMessage(threadId, text!, check),
-      );
+      let outcome: SendOutcome<{ turnId: string | null }>;
+      if (agent) {
+        // ACP dispatch is synchronous here. A refusal means the runtime
+        // never started a prompt. Later ACP errors are new failed turns.
+        try {
+          validate();
+          const value = agent.submitPluginMessage(
+            threadId,
+            text!,
+            expectedTurnId,
+          );
+          outcome = { sent: true, value };
+        } catch (error) {
+          outcome = { sent: false, refused: true, error };
+        }
+      } else {
+        outcome = await attemptSend(validate, (check) =>
+          action === "compact"
+            ? this.deps.compactThread(threadId, check)
+            : this.deps.sendMessage(threadId, text!, check),
+        );
+      }
       if (outcome.sent) {
         intent.phase = "accepted";
         intent.turnId = outcome.value?.turnId ?? null;
       } else if (outcome.refused) {
-        // The final check refused before anything reached Codex.
+        // The final check refused before anything reached the session.
         await this.ctx.storage.delete(intentKey(pluginId, requestId));
         await this.ctx.storage.delete(failedTurnKey(threadId, expectedTurnId));
         throw toPluginError(outcome.error);

@@ -42,6 +42,7 @@ export interface BuiltinServerOptions {
   appVersion?: string;
   /** `<main home>/codex-deck/agents`: one folder per agent home. */
   agentsDir?: string;
+  agentManualAction?: (key: string, kind: string) => void;
   /** Main settings' proxy, for agent homes left on it. */
   mainProxy?: MainProxySource;
   /** Subscribe the server to app-server events before a route reads live state. */
@@ -135,6 +136,7 @@ export function builtinServerDefinitions(
     "codex-deck.agents": agentsServer({
       version: options.appVersion,
       agentsDir: options.agentsDir,
+      onManualAction: options.agentManualAction,
       mainProxy: options.mainProxy,
     }),
     "codex-deck.dsh-addition": dshAdditionServer(),
