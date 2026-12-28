@@ -29,6 +29,7 @@ import {
   resolve,
   sep,
 } from "node:path";
+import { clearGitWorktreeParentCache } from "./git-worktree-parent";
 import { isPathWithinDirectory } from "./path-utils";
 import { CodexWorkspaceError } from "./codex-working-directory";
 import type {
@@ -248,6 +249,7 @@ export class WorktreeManager {
         `requested base does not contain a safe working directory ${relativeCwd}`,
       );
     }
+    clearGitWorktreeParentCache();
     return { root, cwd, sourceRoot, sourceCwd, headSha, branch: null };
   }
 
@@ -438,6 +440,7 @@ export class WorktreeManager {
       );
     await workingTreeGit(checkout.sourceRoot, ["worktree", "remove", root]);
     await removeEmptyBucket(root);
+    clearGitWorktreeParentCache();
   }
 }
 

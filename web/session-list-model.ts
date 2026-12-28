@@ -290,6 +290,11 @@ export interface SessionListModelItem {
   /** Absolute project path; groups fall back to projectName without it. */
   project?: string;
   projectName: string;
+  /**
+   * Main repository directory when `project` is inside a linked Git worktree.
+   * In project group mode, this project is nested under `worktreeParent`.
+   */
+  worktreeParent?: string;
   createdAt?: number;
   lastUserMessageAt?: number;
   timestamp: number;
@@ -354,9 +359,36 @@ export interface SessionListGroup<T> {
   label: string;
   /** Absolute project path of a project group. */
   project?: string;
-  /** Newest sort time among the group's sessions, or 0 when it has none. */
+  /** Main repository path when this group is a nested Git worktree sub-group. */
+  parentProject?: string;
+  /** Newest sort time among the group's sessions (and nested children), or 0 when none. */
   time: number;
   sessions: T[];
+  /** Linked Git worktree sub-groups nested under a main repository project group. */
+  children?: SessionListGroup<T>[];
+}
+
+/** Total sessions in a group, including any nested Git worktree sub-groups. */
+export function countGroupSessions<T>(group: SessionListGroup<T>): number {
+  let total = group.sessions.length;
+  if (group.children) {
+    for (const child of group.children) {
+      total += countGroupSessions(child);
+    }
+  }
+  return total;
+}
+
+/** Whether a session matches `projectFilter` directly or via its main Git repository. */
+export function matchesSessionProjectFilter(
+  session: Pick<SessionListModelItem, "project" | "worktreeParent">,
+  projectFilter: string | null | undefined,
+): boolean {
+  if (!projectFilter) return true;
+  return (
+    session.project === projectFilter ||
+    session.worktreeParent === projectFilter
+  );
 }
 
 export const PINNED_SESSION_GROUP_KEY = "pinned";
@@ -481,32 +513,138 @@ export function buildSessionListGroups<T extends SessionListModelItem>(
 
   if (groupBy === "project") {
     const members = new Map<string, T[]>();
-    const names: Array<{ project: string; projectName: string }> = [];
+    const projectNames = new Map<string, string>();
+    const rawParentByProject = new Map<string, string>();
     for (const session of rest) {
       const project = session.project?.trim() || session.projectName || "";
       let list = members.get(project);
       if (!list) {
         list = [];
         members.set(project, list);
-        names.push({ project, projectName: session.projectName });
+        projectNames.set(project, session.projectName);
       }
       list.push(session);
+      const parent = session.worktreeParent?.trim();
+      if (parent && parent !== project && !rawParentByProject.has(project)) {
+        rawParentByProject.set(project, parent);
+      }
     }
-    const labels = getProjectGroupLabels(names);
-    const projectGroups = [...members].map(
-      ([project, list]): SessionListGroup<T> => ({
-        key: `project:${project}`,
-        kind: "project",
-        label: labels.get(project) || "No project",
-        ...(project ? { project } : {}),
-        time: groupTime(list),
-        sessions: list,
-      }),
+
+    const resolveRootParent = (project: string): string | null => {
+      let current = rawParentByProject.get(project);
+      if (!current) return null;
+      const visited = new Set<string>([project]);
+      while (current) {
+        if (visited.has(current)) return null;
+        visited.add(current);
+        const next = rawParentByProject.get(current);
+        if (!next) return current;
+        current = next;
+      }
+      return null;
+    };
+
+    const topProjects = new Set<string>();
+    const childrenByParent = new Map<string, string[]>();
+    for (const project of members.keys()) {
+      const parent = resolveRootParent(project);
+      if (parent) {
+        topProjects.add(parent);
+        const childList = childrenByParent.get(parent);
+        if (childList) childList.push(project);
+        else childrenByParent.set(parent, [project]);
+      } else {
+        topProjects.add(project);
+      }
+    }
+
+    const topLabels = getProjectGroupLabels(
+      [...topProjects].map((project) => ({
+        project,
+        projectName:
+          projectNames.get(project) ?? splitPath(project).at(-1) ?? project,
+      })),
+    );
+
+    const groupLeadOrder = (group: {
+      time: number;
+      sessions: readonly T[];
+      children?: readonly SessionListGroup<T>[];
+    }): number | undefined => {
+      let best: number | undefined;
+      const consider = (candidate: T | undefined) => {
+        if (!candidate || candidate.listOrder === undefined) return;
+        if (getSessionSortTime(candidate, sortBy) !== group.time) return;
+        if (best === undefined || candidate.listOrder < best) {
+          best = candidate.listOrder;
+        }
+      };
+      consider(group.sessions[0]);
+      if (group.children) {
+        for (const child of group.children) {
+          consider(child.sessions[0]);
+        }
+      }
+      return best;
+    };
+
+    const projectGroups = [...topProjects].map(
+      (project): SessionListGroup<T> => {
+        const directSessions = members.get(project) ?? [];
+        const childProjects = childrenByParent.get(project) ?? [];
+        let children: SessionListGroup<T>[] | undefined;
+        if (childProjects.length > 0) {
+          const parentBaseName =
+            projectNames.get(project) || splitPath(project).at(-1) || project;
+          const childLabels = getProjectGroupLabels([
+            { project, projectName: parentBaseName },
+            ...childProjects.map((childProject) => ({
+              project: childProject,
+              projectName: projectNames.get(childProject) ?? "",
+            })),
+          ]);
+          children = childProjects.map((childProject): SessionListGroup<T> => {
+            const childSessions = members.get(childProject) ?? [];
+            return {
+              key: `project:${childProject}`,
+              kind: "project",
+              label: childLabels.get(childProject) || "No project",
+              ...(childProject ? { project: childProject } : {}),
+              ...(project ? { parentProject: project } : {}),
+              time: groupTime(childSessions),
+              sessions: childSessions,
+            };
+          });
+          children.sort(
+            (a, b) =>
+              b.time - a.time ||
+              compareListOrder(
+                a.sessions[0]?.listOrder,
+                b.sessions[0]?.listOrder,
+              ) ||
+              a.label.localeCompare(b.label) ||
+              a.key.localeCompare(b.key),
+          );
+        }
+        const time = Math.max(
+          groupTime(directSessions),
+          ...(children ? children.map((child) => child.time) : []),
+        );
+        return {
+          key: `project:${project}`,
+          kind: "project",
+          label: topLabels.get(project) || "No project",
+          ...(project ? { project } : {}),
+          time,
+          sessions: directSessions,
+          ...(children ? { children } : {}),
+        };
+      },
     );
     projectGroups.sort(
       (a, b) =>
         b.time - a.time ||
-        compareListOrder(a.sessions[0]?.listOrder, b.sessions[0]?.listOrder) ||
+        compareListOrder(groupLeadOrder(a), groupLeadOrder(b)) ||
         a.label.localeCompare(b.label) ||
         a.key.localeCompare(b.key),
     );

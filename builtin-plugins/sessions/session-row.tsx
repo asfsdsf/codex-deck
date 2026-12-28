@@ -12,6 +12,7 @@ import {
   Ellipsis,
   FileDiff,
   Folder,
+  GitFork,
   MessagesSquare,
   Pin,
   Plus,
@@ -783,12 +784,15 @@ export function SessionGroupHeader({
     trigger: HTMLElement | null,
   ) => void;
 }) {
+  const isWorktree = Boolean(group.parentProject);
   const Icon =
     group.kind === "pinned"
       ? Pin
       : group.kind === "date"
         ? CalendarDays
-        : Folder;
+        : isWorktree
+          ? GitFork
+          : Folder;
   const project = group.project;
   const hasActions = Boolean(project && (onCreateSession || onOpenMenu));
   return (
@@ -807,9 +811,15 @@ export function SessionGroupHeader({
       <button
         type="button"
         aria-expanded={!collapsed}
-        aria-label={`${group.label}, ${count} ${count === 1 ? noun : `${noun}s`}`}
+        aria-label={`${group.label}${isWorktree ? " worktree" : ""}, ${count} ${count === 1 ? noun : `${noun}s`}`}
         onClick={() => onToggle(group.key)}
-        title={project ?? group.label}
+        title={
+          project
+            ? isWorktree
+              ? `${project} (Git worktree)`
+              : project
+            : group.label
+        }
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pr-2 pl-1 text-left text-[12px] font-medium text-zinc-400 transition-colors hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/50"
       >
         <ChevronRight

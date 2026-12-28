@@ -15,6 +15,9 @@ export function buildTerminalListItem(
     display: terminal.firstCommand?.trim() || terminal.display,
     project: terminal.project,
     projectName: terminal.projectName,
+    ...(terminal.worktreeParent
+      ? { worktreeParent: terminal.worktreeParent }
+      : {}),
     createdAt: terminal.timestamp,
     timestamp: terminal.timestamp,
     hoverDetails: [
@@ -75,6 +78,9 @@ export function buildWorkflowListItem(
     display,
     project: workflow.projectRoot,
     projectName: workflow.projectName,
+    ...(workflow.worktreeParent
+      ? { worktreeParent: workflow.worktreeParent }
+      : {}),
     timestamp: parseTime(workflow.updatedAt) ?? createdAt ?? 0,
     ...(createdAt ? { createdAt } : {}),
     rowState,
@@ -104,8 +110,11 @@ export function buildWorkflowListItem(
 export function projectFilterShowing(
   filter: string | null,
   project: string | null | undefined,
+  worktreeParent?: string | null,
 ): string | null {
-  return filter && project && filter !== project ? null : filter;
+  return filter && project && filter !== project && filter !== worktreeParent
+    ? null
+    : filter;
 }
 
 /** Distinct projects, the one used most recently first. */

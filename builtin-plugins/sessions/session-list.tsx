@@ -33,6 +33,7 @@ import {
   SESSION_LIST_KINDS,
   SESSION_GROUP_SHOW_MORE_STEP,
   buildSessionListGroups,
+  countGroupSessions,
   formatAbsoluteSessionTime,
   formatCompactRelativeTime,
   getDefaultSessionListViewOptions,
@@ -191,14 +192,22 @@ type ListEntry =
       group: SessionListGroup<SessionListItem>;
       collapsed: boolean;
       aggregate: GroupAggregate;
+      count: number;
+      depth: 0 | 1;
     }
-  | { type: "row"; key: string; session: SessionListItem }
+  | {
+      type: "row";
+      key: string;
+      session: SessionListItem;
+      depth: 0 | 1;
+    }
   | {
       type: "more";
       key: string;
       groupKey: string;
       remaining: number;
       canShowLess: boolean;
+      depth: 0 | 1;
     };
 
 type MenuState =
@@ -225,6 +234,7 @@ function matchesQuery(session: SessionListItem, query: string): boolean {
     session.display,
     session.projectName,
     session.project,
+    session.worktreeParent,
     session.id,
     session.organizationLabel,
     session.workflowRoleLabel,
@@ -493,7 +503,29 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     const list: ListEntry[] = [];
     const limitGroups =
       enableViewOptions && !searching && viewOptions.show === "all";
-    for (const group of groups) {
+
+    const collectAggregate = (
+      group: SessionListGroup<SessionListItem>,
+      aggregate: GroupAggregate,
+    ) => {
+      for (const session of group.sessions) {
+        const state = stateOf(session).kind;
+        if (state === "running") aggregate.running += 1;
+        else if (state === "waiting") aggregate.waiting += 1;
+        else if (state === "unread") aggregate.unread += 1;
+        else if (state === "failed") aggregate.failed += 1;
+      }
+      if (group.children) {
+        for (const child of group.children) {
+          collectAggregate(child, aggregate);
+        }
+      }
+    };
+
+    const appendGroup = (
+      group: SessionListGroup<SessionListItem>,
+      depth: 0 | 1,
+    ) => {
       const collapsed = Boolean(group.label) && collapsedGroups.has(group.key);
       if (group.label) {
         const aggregate: GroupAggregate = {
@@ -502,25 +534,22 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
           unread: 0,
           failed: 0,
         };
-        for (const session of group.sessions) {
-          const state = stateOf(session).kind;
-          if (state === "running") aggregate.running += 1;
-          else if (state === "waiting") aggregate.waiting += 1;
-          else if (state === "unread") aggregate.unread += 1;
-          else if (state === "failed") aggregate.failed += 1;
-        }
+        collectAggregate(group, aggregate);
         list.push({
           type: "header",
           key: `header:${group.key}`,
           group,
           collapsed,
           aggregate,
+          count: countGroupSessions(group),
+          depth,
         });
       }
-      if (collapsed) continue;
+      if (collapsed) return;
+
       let visibleCount = group.sessions.length;
       const limit = groupLimits[group.key] ?? SESSION_GROUP_INITIAL_LIMIT;
-      if (limitGroups && group.kind === "project") {
+      if (limitGroups && group.kind === "project" && group.sessions.length) {
         visibleCount = getGroupVisibleCount(
           group.sessions,
           limit,
@@ -535,10 +564,11 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
         visibleCount = Math.max(visibleCount, selectedIndex + 1);
       }
       for (const session of group.sessions.slice(0, visibleCount)) {
-        list.push({ type: "row", key: `row:${session.id}`, session });
+        list.push({ type: "row", key: `row:${session.id}`, session, depth });
       }
       const remaining = group.sessions.length - visibleCount;
-      const canShowLess = limit > SESSION_GROUP_INITIAL_LIMIT;
+      const canShowLess =
+        group.sessions.length > 0 && limit > SESSION_GROUP_INITIAL_LIMIT;
       if (
         limitGroups &&
         group.kind === "project" &&
@@ -550,8 +580,18 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
           groupKey: group.key,
           remaining,
           canShowLess,
+          depth,
         });
       }
+      if (group.children) {
+        for (const child of group.children) {
+          appendGroup(child, 1);
+        }
+      }
+    };
+
+    for (const group of groups) {
+      appendGroup(group, 0);
     }
     return list;
   }, [
@@ -571,7 +611,8 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     getScrollElement: () => parentRef.current,
     estimateSize: (index) => {
       const entry = entries[index];
-      if (entry?.type === "header") return index === 0 ? 28 : 36;
+      if (entry?.type === "header")
+        return entry.depth > 0 ? 30 : index === 0 ? 28 : 36;
       if (entry?.type === "more") return 28;
       return compact ? 34 : 58;
     },
@@ -786,7 +827,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
       const groupMenuCtx = {
         project,
         label: menu.group.label,
-        count: menu.group.sessions.length,
+        count: countGroupSessions(menu.group),
         noun: countLabel,
       };
       const pluginGroupItems = filterEntriesForHomeKind(
@@ -1204,58 +1245,54 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
             {virtualItems.map((virtualItem) => {
               const entry = entries[virtualItem.index];
               if (!entry) return null;
-              return (
-                <div
-                  key={entry.key}
-                  data-index={virtualItem.index}
-                  ref={virtualizer.measureElement}
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    width: "100%",
-                    transform: `translateY(${virtualItem.start}px)`,
-                  }}
-                  className={`px-2 ${entry.type === "row" ? "py-px" : entry.type === "header" && virtualItem.index > 0 ? "pt-2" : ""}`}
-                >
-                  {entry.type === "header" ? (
-                    <SessionGroupHeader
-                      group={entry.group}
-                      collapsed={entry.collapsed}
-                      count={entry.group.sessions.length}
-                      aggregate={entry.aggregate}
-                      noun={countLabel}
-                      timeLabel={formatCompactRelativeTime(
-                        entry.group.time,
-                        now,
-                      )}
-                      timeTitle={`${viewOptions.sortBy === "created" ? `Newest ${countLabel} created` : "Last activity"}: ${formatAbsoluteSessionTime(entry.group.time)}`}
-                      onToggle={toggleGroup}
-                      onCreateSession={onCreateSessionInProject}
-                      onOpenMenu={openGroupMenu}
-                    />
-                  ) : entry.type === "more" ? (
-                    <ShowMoreRow
-                      remaining={entry.remaining}
-                      canShowLess={entry.canShowLess}
-                      onShowMore={() =>
-                        setGroupLimits((current) => ({
-                          ...current,
-                          [entry.groupKey]:
-                            (current[entry.groupKey] ??
-                              SESSION_GROUP_INITIAL_LIMIT) +
-                            SESSION_GROUP_SHOW_MORE_STEP,
-                        }))
-                      }
-                      onShowLess={() =>
-                        setGroupLimits((current) => {
-                          const next = { ...current };
-                          delete next[entry.groupKey];
-                          return next;
-                        })
-                      }
-                    />
-                  ) : (
+              const isNested = entry.depth > 0;
+              const itemPadding =
+                entry.type === "row"
+                  ? "py-px"
+                  : entry.type === "header"
+                    ? isNested
+                      ? "pt-0.5"
+                      : virtualItem.index > 0
+                        ? "pt-2"
+                        : ""
+                    : "";
+              const content =
+                entry.type === "header" ? (
+                  <SessionGroupHeader
+                    group={entry.group}
+                    collapsed={entry.collapsed}
+                    count={entry.count}
+                    aggregate={entry.aggregate}
+                    noun={countLabel}
+                    timeLabel={formatCompactRelativeTime(entry.group.time, now)}
+                    timeTitle={`${viewOptions.sortBy === "created" ? `Newest ${countLabel} created` : "Last activity"}: ${formatAbsoluteSessionTime(entry.group.time)}`}
+                    onToggle={toggleGroup}
+                    onCreateSession={onCreateSessionInProject}
+                    onOpenMenu={openGroupMenu}
+                  />
+                ) : entry.type === "more" ? (
+                  <ShowMoreRow
+                    remaining={entry.remaining}
+                    canShowLess={entry.canShowLess}
+                    onShowMore={() =>
+                      setGroupLimits((current) => ({
+                        ...current,
+                        [entry.groupKey]:
+                          (current[entry.groupKey] ??
+                            SESSION_GROUP_INITIAL_LIMIT) +
+                          SESSION_GROUP_SHOW_MORE_STEP,
+                      }))
+                    }
+                    onShowLess={() =>
+                      setGroupLimits((current) => {
+                        const next = { ...current };
+                        delete next[entry.groupKey];
+                        return next;
+                      })
+                    }
+                  />
+                ) : (
+                  <>
                     <SessionRow
                       kind={kind}
                       session={entry.session}
@@ -1288,14 +1325,39 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
                       onHoverStart={handleHoverStart}
                       onHoverEnd={handleHoverEnd}
                     />
-                  )}
-                  {entry.type === "row" && deepQuery && onOpenSearchResult && (
-                    <SearchResultSlot
-                      sessionId={entry.session.id}
-                      query={deepQuery}
-                      includeAttached={includeAttached}
-                      open={onOpenSearchResult}
-                    />
+                    {deepQuery && onOpenSearchResult && (
+                      <SearchResultSlot
+                        sessionId={entry.session.id}
+                        query={deepQuery}
+                        includeAttached={includeAttached}
+                        open={onOpenSearchResult}
+                      />
+                    )}
+                  </>
+                );
+              return (
+                <div
+                  key={entry.key}
+                  data-index={virtualItem.index}
+                  ref={virtualizer.measureElement}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    transform: `translateY(${virtualItem.start}px)`,
+                  }}
+                  className={isNested ? "px-2" : `px-2 ${itemPadding}`}
+                >
+                  {isNested ? (
+                    <div
+                      data-worktree-nested
+                      className={`ml-2.5 border-l border-[var(--app-border-composer)] pl-1.5 ${itemPadding}`}
+                    >
+                      {content}
+                    </div>
+                  ) : (
+                    content
                   )}
                 </div>
               );

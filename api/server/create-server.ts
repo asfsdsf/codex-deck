@@ -6,6 +6,11 @@ import { registerThreadQueueRoutes } from "./thread-queue-routes";
 import { parseOutputSchemaInput } from "../codex-output-schema";
 import { registerWorkspaceRoutes } from "./workspace-routes";
 import { parseSessionCheckout } from "../codex-worktree-git";
+import {
+  clearGitWorktreeParentCache,
+  resolveGitWorktreeParent,
+  resolveGitWorktreeParents,
+} from "../git-worktree-parent";
 import { CodexWorkspaceError } from "../codex-working-directory";
 import { registerRealtimeVoiceRoutes } from "./realtime-voice-routes";
 import { registerBackgroundTerminalRoutes } from "./background-terminal-routes";
@@ -394,13 +399,20 @@ async function withTerminalBindings(
     return [];
   }
 
-  const bindings = await getTerminalBindingsByTerminalIds(
-    terminals.map((terminal) => terminal.terminalId),
-  );
-  return terminals.map((terminal) => ({
-    ...terminal,
-    boundSessionId: bindings[terminal.terminalId] ?? null,
-  }));
+  const [bindings, worktreeParents] = await Promise.all([
+    getTerminalBindingsByTerminalIds(
+      terminals.map((terminal) => terminal.terminalId),
+    ),
+    resolveGitWorktreeParents(terminals.map((terminal) => terminal.project)),
+  ]);
+  return terminals.map((terminal) => {
+    const worktreeParent = worktreeParents.get(terminal.project.trim());
+    return {
+      ...terminal,
+      boundSessionId: bindings[terminal.terminalId] ?? null,
+      ...(worktreeParent ? { worktreeParent } : {}),
+    };
+  });
 }
 
 function parseOptionalEffort(
@@ -5366,17 +5378,32 @@ export function createServer(options: ServerOptions) {
             503,
           );
         ensureAppServerEventSourceSubscribed();
-        return c.json(
-          await client.createWorkspaceThread({ cwd, model, effort, checkout }),
+        const created = await client.createWorkspaceThread({
+          cwd,
+          model,
+          effort,
+          checkout,
+        });
+        if (checkout.mode === "worktree") clearGitWorktreeParentCache();
+        const worktreeParent = await resolveGitWorktreeParent(
+          created.cwd || cwd,
         );
+        return c.json({
+          ...created,
+          ...(worktreeParent ? { worktreeParent } : {}),
+        });
       }
       const threadId = await getCodexAppServerClient().createThread({
         cwd,
         model,
         effort,
       });
+      const worktreeParent = await resolveGitWorktreeParent(cwd);
 
-      return c.json({ threadId });
+      return c.json({
+        threadId,
+        ...(worktreeParent ? { worktreeParent } : {}),
+      });
     } catch (error) {
       if (error instanceof CodexWorkspaceError)
         return c.json({ error: error.message }, error.status);

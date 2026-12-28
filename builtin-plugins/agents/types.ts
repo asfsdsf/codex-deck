@@ -157,6 +157,8 @@ export interface AgentSessionSummary {
   key: string;
   sessionId: string;
   cwd: string;
+  /** Main repository directory when `cwd` is inside a linked Git worktree. */
+  worktreeParent?: string;
   title: string | null;
   updatedAt: string | null;
   /** Open in this Codex Deck process. */

@@ -12,6 +12,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { deleteSession, getCodexDir } from "./storage";
+import { resolveGitWorktreeParents } from "./git-worktree-parent";
 import { isPathWithinDirectory } from "./path-utils";
 import type {
   CreateWorkflowRequest,
@@ -827,7 +828,7 @@ export async function listWorkflows(
     }
   }
 
-  return summaries
+  const sorted = summaries
     .filter((summary): summary is WorkflowSummary => Boolean(summary))
     .sort((a, b) => {
       const runningDelta =
@@ -839,6 +840,16 @@ export async function listWorkflows(
       const bUpdated = Date.parse(b.updatedAt || "") || 0;
       return bUpdated - aUpdated;
     });
+
+  const worktreeParents = await resolveGitWorktreeParents(
+    sorted.map((summary) => summary.projectRoot),
+  );
+  return worktreeParents.size > 0
+    ? sorted.map((summary) => {
+        const worktreeParent = worktreeParents.get(summary.projectRoot.trim());
+        return worktreeParent ? { ...summary, worktreeParent } : summary;
+      })
+    : sorted;
 }
 
 export async function getWorkflowBySessionId(

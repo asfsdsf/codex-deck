@@ -1,8 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
+import {
+  responseItemMessageLine,
+  sessionMetaLine,
+  writeSessionFile,
+} from "../unit/test-utils";
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync(
@@ -511,3 +516,129 @@ test("/worktree from a draft explicitly starts a clean checkout at HEAD", async 
   ]);
   await expect(composer).toHaveValue("");
 });
+
+for (const theme of ["dark", "light"] as const) {
+  test(`linked git worktrees render as nested sub-items under their main repo in ${theme} mode`, async ({
+    page,
+    app,
+  }, testInfo) => {
+    await page.addInitScript(
+      (value) => localStorage.setItem("codex-deck:theme:v1", value),
+      theme,
+    );
+    await prepareProject(app.projects.alpha);
+
+    const siblingWt = join(app.rootDir, "projects", "project-alpha-feature");
+    const managedWt = join(app.rootDir, "worktrees", "aadd", "project-alpha");
+    await mkdir(join(app.rootDir, "worktrees", "aadd"), { recursive: true });
+    git(
+      app.projects.alpha,
+      "worktree",
+      "add",
+      "-b",
+      "feat/nested-ui",
+      siblingWt,
+    );
+    git(app.projects.alpha, "worktree", "add", "--detach", managedWt);
+
+    const now = Date.now();
+    const siblingSessionId = "77777777-1111-4444-8888-111111111111";
+    const managedSessionId = "88888888-1111-4444-8888-111111111111";
+    await writeSessionFile(
+      join(app.rootDir, "sessions"),
+      `${siblingSessionId}.jsonl`,
+      [
+        sessionMetaLine(siblingSessionId, siblingWt, now + 2_000),
+        responseItemMessageLine("user", "Build worktree feature branch"),
+      ],
+    );
+    await writeSessionFile(
+      join(app.rootDir, "sessions"),
+      `${managedSessionId}.jsonl`,
+      [
+        sessionMetaLine(managedSessionId, managedWt, now + 1_000),
+        responseItemMessageLine("user", "Inspect detached managed worktree"),
+      ],
+    );
+
+    const ui = new CodexDeckPage(page);
+    await ui.goto(app.baseURL);
+
+    const list = page.locator(".session-list-surface");
+    await expect(list.getByText("Build worktree feature branch")).toBeVisible();
+    await expect(
+      list.getByText("Inspect detached managed worktree"),
+    ).toBeVisible();
+
+    const mainHeader = list.getByRole("button", {
+      name: /^project-alpha, 4 sessions$/,
+    });
+    const siblingHeader = list.getByRole("button", {
+      name: /^project-alpha-feature worktree, 1 session$/,
+    });
+    const managedHeader = list.getByRole("button", {
+      name: /^aadd\/project-alpha worktree, 1 session$/,
+    });
+    await expect(mainHeader).toBeVisible();
+    await expect(siblingHeader).toBeVisible();
+    await expect(managedHeader).toBeVisible();
+
+    // Worktree headers and their session rows are visually nested under the main repo.
+    const nested = list.locator("[data-worktree-nested]");
+    await expect(
+      nested.getByRole("button", {
+        name: /^project-alpha-feature worktree, 1 session$/,
+      }),
+    ).toBeVisible();
+    await expect(
+      nested.getByText("Build worktree feature branch"),
+    ).toBeVisible();
+    await expect(
+      nested.getByRole("button", {
+        name: /^aadd\/project-alpha worktree, 1 session$/,
+      }),
+    ).toBeVisible();
+
+    await page.screenshot({
+      path: testInfo.outputPath(`worktree-group-${theme}.png`),
+    });
+
+    // Collapsing one worktree hides only its own sessions.
+    await siblingHeader.click();
+    await expect(list.getByText("Build worktree feature branch")).toHaveCount(
+      0,
+    );
+    await expect(
+      list.getByText("Inspect detached managed worktree"),
+    ).toBeVisible();
+
+    // Collapsing the main repo hides both its direct sessions and nested worktrees.
+    await mainHeader.click();
+    await expect(siblingHeader).toHaveCount(0);
+    await expect(managedHeader).toHaveCount(0);
+    await expect(list.getByText("Review the launch checklist")).toHaveCount(0);
+
+    // Expanding restores the main repo and its worktrees.
+    await mainHeader.click();
+    await expect(siblingHeader).toBeVisible();
+    await expect(managedHeader).toBeVisible();
+    await expect(list.getByText("Review the launch checklist")).toBeVisible();
+
+    // Filtering to the main repository keeps its linked worktrees visible while hiding other projects.
+    await list
+      .getByRole("button", {
+        name: "Project actions project-alpha",
+        exact: true,
+      })
+      .click({ force: true });
+    await page
+      .getByRole("menuitem", { name: "Show only this project" })
+      .click();
+    await expect(mainHeader).toBeVisible();
+    await expect(siblingHeader).toBeVisible();
+    await expect(managedHeader).toBeVisible();
+    await expect(
+      list.getByRole("button", { name: /^project-beta,/ }),
+    ).toHaveCount(0);
+  });
+}

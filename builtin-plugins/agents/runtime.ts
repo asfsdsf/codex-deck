@@ -18,6 +18,7 @@ import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import type { CodexDeckProxyConfig } from "../../api/config";
+import { resolveGitWorktreeParents } from "../../api/git-worktree-parent";
 import { emptyHomeActivity } from "../../api/home-activity";
 import { codexProxyEnvironment } from "../../api/codex-proxy";
 import { PluginError } from "../../api/plugins/errors";
@@ -1290,14 +1291,15 @@ export class AgentsRuntime {
         watch.waiters.add(done);
         signal?.addEventListener("abort", done, { once: true });
       });
+    const sessions = [...this.sessions.values()]
+      .filter(
+        (session) =>
+          session.process.launch.agentId === agentId && isHeld(session),
+      )
+      .map((session) => this.summaryOf(session));
     return {
       revision: watch.revision,
-      sessions: [...this.sessions.values()]
-        .filter(
-          (session) =>
-            session.process.launch.agentId === agentId && isHeld(session),
-        )
-        .map((session) => this.summaryOf(session)),
+      sessions: await this.withWorktreeParents(sessions),
     };
   }
 
@@ -1432,7 +1434,7 @@ export class AgentsRuntime {
     if (!agent.canList)
       return {
         supported: false,
-        sessions: open.map(summary),
+        sessions: await this.withWorktreeParents(open.map(summary)),
         nextCursor: null,
       };
     const response = await agent.request<AcpListSessionsResponse>(
@@ -1486,9 +1488,23 @@ export class AgentsRuntime {
           .map(summary);
     return {
       supported: true,
-      sessions: [...extra, ...listed],
+      sessions: await this.withWorktreeParents([...extra, ...listed]),
       nextCursor: response?.nextCursor ?? null,
     };
+  }
+
+  private async withWorktreeParents(
+    sessions: AgentSessionSummary[],
+  ): Promise<AgentSessionSummary[]> {
+    if (sessions.length === 0) return sessions;
+    const worktreeParents = await resolveGitWorktreeParents(
+      sessions.map((item) => item.cwd),
+    );
+    if (worktreeParents.size === 0) return sessions;
+    return sessions.map((item) => {
+      const worktreeParent = worktreeParents.get(item.cwd.trim());
+      return worktreeParent ? { ...item, worktreeParent } : item;
+    });
   }
 
   private checkCwd(cwd: string): string {
