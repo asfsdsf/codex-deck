@@ -2339,10 +2339,14 @@ export async function getSessionFileContent(
   path: string,
   page: number = 1,
   signal?: AbortSignal,
+  homeId?: string,
 ): Promise<SessionFileContentResponse> {
   const params = fileContentQuery(path, page);
   return requestJson<SessionFileContentResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/file-content?${params.toString()}`,
+    pinCodexHomeToApiUrl(
+      `/api/sessions/${encodeURIComponent(sessionId)}/file-content?${params.toString()}`,
+      homeId,
+    ),
     { signal },
   );
 }

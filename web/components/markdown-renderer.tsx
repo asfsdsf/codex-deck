@@ -2,6 +2,8 @@ import {
   createContext,
   memo,
   useContext,
+  useEffect,
+  useState,
   type ComponentProps,
   type ReactNode,
 } from "react";
@@ -9,11 +11,14 @@ import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import { getSessionFileContent } from "../api";
 import {
   isAbsoluteFilePath,
   resolveMessageFileLinkTargetFromHref,
+  resolveMessageImagePath,
 } from "../path-utils";
 import { DeckRenderer } from "../plugin-host/renderer";
+import { useConversationHome } from "./conversation-canvas";
 import { CopyButton } from "./tool-renderers";
 
 interface MarkdownRendererProps {
@@ -229,17 +234,84 @@ function renderCodeContent(language: string, codeContent: string): ReactNode {
 const RELATIVE_FILE_LINE_LINK =
   /^(?:\.{0,2}\/)?[\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z0-9]+:\d+(?::\d+)?$/;
 
-/** Keep local file destinations for clicks only. Images still use the default transform. */
+/** Local destinations are handled by MarkdownLink and MarkdownImage. */
 export function markdownUrlTransform(url: string, key = "href"): string {
-  if (key === "href") {
-    if (RELATIVE_FILE_LINE_LINK.test(url)) return url;
-    // A Windows drive or file: URL looks like an unsupported protocol.
-    if (/^(?:file:\/\/|[a-z]:)/i.test(url)) {
+  if (key === "href" && RELATIVE_FILE_LINE_LINK.test(url)) return url;
+  // A Windows drive or file: URL looks like an unsupported protocol.
+  if (/^(?:file:\/\/|[a-z]:)/i.test(url)) {
+    if (key === "src" && resolveMessageImagePath(url)) return url;
+    if (key === "href") {
       const target = resolveMessageFileLinkTargetFromHref(url);
       if (target && isAbsoluteFilePath(target.path)) return url;
     }
   }
   return defaultUrlTransform(url);
+}
+
+export const MarkdownImageSession = createContext<string | undefined>(
+  undefined,
+);
+
+function MarkdownImage({ src, alt, title }: ComponentProps<"img">) {
+  const sessionId = useContext(MarkdownImageSession);
+  const homeId = useConversationHome();
+  const path = typeof src === "string" && resolveMessageImagePath(src);
+  if (sessionId && path) {
+    return (
+      <LocalMarkdownImage
+        key={JSON.stringify([homeId, sessionId, path])}
+        sessionId={sessionId}
+        homeId={homeId}
+        path={path}
+        alt={alt}
+        title={title}
+      />
+    );
+  }
+  // Markdown outside a conversation must never pass a file URL to the browser.
+  const url = typeof src === "string" && defaultUrlTransform(src);
+  return url ? <img src={url} alt={alt} title={title} /> : alt;
+}
+
+function LocalMarkdownImage({
+  sessionId,
+  homeId,
+  path,
+  alt,
+  title,
+}: {
+  sessionId: string;
+  homeId?: string;
+  path: string;
+  alt?: string;
+  title?: string;
+}) {
+  const [src, setSrc] = useState<string | null>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    getSessionFileContent(sessionId, path, 1, signal, homeId).then(
+      (file) => {
+        if (!signal.aborted)
+          setSrc(file.previewKind === "image" ? file.previewDataUrl : null);
+      },
+      () => {
+        if (!signal.aborted) setSrc(null);
+      },
+    );
+    return () => controller.abort();
+  }, [sessionId, path, homeId]);
+  if (src === undefined) return alt || "Loading image…";
+  if (!src) return alt || "Image unavailable";
+  return (
+    <img
+      src={src}
+      alt={alt}
+      title={title}
+      className="h-auto max-w-full"
+      onError={() => setSrc(null)}
+    />
+  );
 }
 
 const FilePathLinkContext =
@@ -397,6 +469,7 @@ const markdownComponents: Components = {
   },
   p: MarkdownParagraph,
   a: MarkdownLink,
+  img: MarkdownImage,
   strong: (props) => {
     const { children } = props;
     return <strong className="font-semibold text-zinc-50">{children}</strong>;

@@ -67,7 +67,11 @@ import {
   type AiTerminalStepState,
   type AiTerminalUserFeedback,
 } from "../ai-terminal";
-import { getFencedCodeBlock, MarkdownRenderer } from "./markdown-renderer";
+import {
+  getFencedCodeBlock,
+  MarkdownImageSession,
+  MarkdownRenderer,
+} from "./markdown-renderer";
 import { PatchTextRenderer, getPatchFileTypes } from "./patch-text-renderer";
 import {
   AskQuestionRenderer,
@@ -1929,29 +1933,33 @@ const MessageBlock = memo(function MessageBlock(props: MessageBlockProps) {
       </p>
     );
   }
-  if (messageRenderers.length === 0) {
-    return <VisibleMessageBlock {...props} />;
-  }
-  const text = getMessageCopyText(props.message.message?.content) ?? "";
+  const block =
+    messageRenderers.length === 0 ? (
+      <VisibleMessageBlock {...props} />
+    ) : (
+      <DeckRenderer
+        kind="message"
+        matchKey={props.message.type}
+        props={{
+          sessionId: props.sessionId,
+          message: props.message,
+          role: props.message.message?.role ?? props.message.type,
+          text: getMessageCopyText(props.message.message?.content) ?? "",
+        }}
+        renderDefault={(overrides) => (
+          <VisibleMessageBlock
+            {...props}
+            {...(overrides?.message
+              ? { message: overrides.message as ConversationMessage }
+              : {})}
+          />
+        )}
+      />
+    );
   return (
-    <DeckRenderer
-      kind="message"
-      matchKey={props.message.type}
-      props={{
-        sessionId: props.sessionId,
-        message: props.message,
-        role: props.message.message?.role ?? props.message.type,
-        text,
-      }}
-      renderDefault={(overrides) => (
-        <VisibleMessageBlock
-          {...props}
-          {...(overrides?.message
-            ? { message: overrides.message as ConversationMessage }
-            : {})}
-        />
-      )}
-    />
+    <MarkdownImageSession.Provider value={props.sessionId}>
+      {block}
+    </MarkdownImageSession.Provider>
   );
 });
 

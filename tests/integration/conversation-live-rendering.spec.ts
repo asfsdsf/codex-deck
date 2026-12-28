@@ -1,5 +1,76 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
+
+test("message Markdown renders absolute images from the session, including a live file URL", async ({
+  page,
+  app,
+}) => {
+  const inside = join(app.projects.alpha, "chart.png").replaceAll("\\", "/");
+  const outside = join(app.rootDir, "design #1.svg");
+  await writeFile(
+    inside,
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO2pWuoAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  );
+  await writeFile(
+    outside,
+    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><circle cx="10" cy="10" r="8"/></svg>',
+  );
+  await app.appendSessionMessage("alpha", "assistant", `![Chart](${inside})`);
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  const chart = page.getByRole("img", { name: "Chart", exact: true });
+  await expect(chart).toHaveJSProperty("naturalWidth", 1);
+
+  await app.appendSessionMessage(
+    "alpha",
+    "assistant",
+    `![Design][preview]\n\n[preview]: ${pathToFileURL(outside).href} "Full size"`,
+  );
+  const design = page.getByRole("img", { name: "Design", exact: true });
+  await expect(design).toHaveJSProperty("naturalWidth", 32);
+  await expect(design).toHaveAttribute("title", "Full size");
+  await expect(chart).toBeVisible();
+});
+
+test("mobile messages keep web images and show alt text for a missing local image", async ({
+  page,
+  app,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const missing = join(app.rootDir, "missing image.png").replaceAll("\\", "/");
+  const url = "https://example.com/photo.svg";
+  await page.route(url, (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="100"/>',
+    }),
+  );
+  await app.appendSessionMessage(
+    "alpha",
+    "user",
+    `![Missing chart](<${missing}>)\n\n![Photo](${url})`,
+  );
+  const response = page.waitForResponse(
+    (res) => new URL(res.url()).searchParams.get("linkedPath") === missing,
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await ui.collapseLeftPane();
+  expect((await response).status()).toBe(404);
+  await expect(page.getByText("Missing chart", { exact: true })).toBeVisible();
+  const photo = page.getByRole("img", { name: "Photo", exact: true });
+  await expect(photo).toHaveJSProperty("naturalWidth", 800);
+  await expect(photo).toHaveAttribute("src", url);
+});
 
 for (const viewport of [
   { width: 1440, height: 960 },

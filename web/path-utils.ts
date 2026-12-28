@@ -1,3 +1,5 @@
+import { getInlinePreviewDescriptor } from "../api/file-preview";
+
 export function splitPathSegments(inputPath: string): string[] {
   return inputPath.split(/[\\/]+/).filter(Boolean);
 }
@@ -167,6 +169,15 @@ export function resolveMessageFileLinkTargetFromHref(
 
   path = toWorkspaceFilePath(path, projectPath);
   return path ? { ...reference, path } : null;
+}
+
+/** Only explicit local image paths can use a conversation's file preview. */
+export function resolveMessageImagePath(src: string): string | null {
+  const target = resolveMessageFileLinkTargetFromHref(src);
+  if (!target || !isAbsoluteFilePath(target.path)) return null;
+  return getInlinePreviewDescriptor(target.path)?.kind === "image"
+    ? target.path
+    : null;
 }
 
 export function resolveProjectFileLinkTargetFromHref(

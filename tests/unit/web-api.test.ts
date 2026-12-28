@@ -2707,6 +2707,13 @@ test("copying answers and loading images or widgets follow the embedded conversa
     const app = { threadId: "thread", callId: "call" };
     await getConversation("thread", "work");
     await getGeneratedImage("thread", "img", "main");
+    await getSessionFileContent(
+      "thread",
+      "/tmp/a #1.png",
+      1,
+      undefined,
+      "work",
+    );
     await readCodexMcpAppResource(app, "work");
     await callCodexMcpAppTool(
       { ...app, tool: "details", arguments: {} },
@@ -2716,6 +2723,7 @@ test("copying answers and loading images or widgets follow the embedded conversa
     assert.deepEqual(paths, [
       "/api/conversation/thread?codexHome=work",
       "/api/sessions/thread/generated-image/img?codexHome=main",
+      "/api/sessions/thread/file-content?linkedPath=%2Ftmp%2Fa+%231.png&page=1&codexHome=work",
       "/api/codex/mcp-apps/resource?codexHome=work",
       "/api/codex/mcp-apps/tool-call?codexHome=work",
       "/api/conversation/other?codexHome=background",

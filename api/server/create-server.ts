@@ -212,6 +212,7 @@ import { open as openFile, readdir, realpath, stat } from "fs/promises";
 import open from "open";
 import { isPathWithinDirectory, splitPathSegments } from "../path-utils";
 import { isAbsoluteFilePath } from "../../web/path-utils";
+import { getInlinePreviewDescriptor } from "../file-preview";
 import { sessionLinksToFile, workflowLinksToFile } from "./message-file-links";
 import {
   CodexAppServerClient,
@@ -806,18 +807,6 @@ const FILE_CONTENT_INLINE_PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
 const FILE_SEARCH_DEFAULT_LIMIT = 40;
 const FILE_SEARCH_MAX_LIMIT = 100;
 
-const FILE_IMAGE_PREVIEW_MEDIA_TYPES = new Map<string, string>([
-  ["avif", "image/avif"],
-  ["bmp", "image/bmp"],
-  ["gif", "image/gif"],
-  ["ico", "image/x-icon"],
-  ["jpeg", "image/jpeg"],
-  ["jpg", "image/jpeg"],
-  ["png", "image/png"],
-  ["svg", "image/svg+xml"],
-  ["webp", "image/webp"],
-]);
-
 function parseSessionDiffMode(
   value: string | undefined,
 ): SessionDiffMode | null {
@@ -1087,38 +1076,6 @@ async function listProjectDirectoryNodes(
     nodes: page,
     nextCursor,
   };
-}
-
-function getFileExtension(path: string): string {
-  const fileName = path.split("/").pop()?.toLowerCase() ?? "";
-  const dotIndex = fileName.lastIndexOf(".");
-  if (dotIndex <= 0 || dotIndex === fileName.length - 1) {
-    return "";
-  }
-  return fileName.slice(dotIndex + 1);
-}
-
-function getInlinePreviewDescriptor(filePath: string): {
-  kind: "image" | "pdf";
-  mediaType: string;
-} | null {
-  const extension = getFileExtension(filePath);
-  const imageMediaType = FILE_IMAGE_PREVIEW_MEDIA_TYPES.get(extension);
-  if (imageMediaType) {
-    return {
-      kind: "image",
-      mediaType: imageMediaType,
-    };
-  }
-
-  if (extension === "pdf") {
-    return {
-      kind: "pdf",
-      mediaType: "application/pdf",
-    };
-  }
-
-  return null;
 }
 
 function toDataUrl(mediaType: string, content: Buffer): string {
@@ -4684,6 +4641,13 @@ export function createServer(options: ServerOptions) {
             );
           }
           filePath = await realpath(path);
+          // An image symlink must not turn an inline preview into a text or PDF read.
+          if (
+            getInlinePreviewDescriptor(path)?.kind === "image" &&
+            getInlinePreviewDescriptor(filePath)?.kind !== "image"
+          ) {
+            return c.json({ error: "Invalid image target." }, 403);
+          }
         } else {
           if (!projectPath) {
             return unavailable(

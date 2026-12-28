@@ -2997,6 +2997,9 @@ test("server file-tree and file-content endpoints return project files safely", 
   const projectDir = join(rootDir, "repo");
   const linked = join(rootDir, "outside #1.txt").replaceAll("\\", "/");
   const other = join(rootDir, "other.txt").replaceAll("\\", "/");
+  const image = join(projectDir, "diagram.png").replaceAll("\\", "/");
+  const alias = join(rootDir, "alias.png").replaceAll("\\", "/");
+  const unlinked = join(rootDir, "other.png").replaceAll("\\", "/");
   const workflowKey = "workflow-file-tree";
   const workflowPath = join(projectDir, ".codex-deck", `${workflowKey}.json`);
   const workflowRegistryPath = join(
@@ -3024,12 +3027,13 @@ test("server file-tree and file-content endpoints return project files safely", 
       `${"x".repeat(10001)}\n`,
     );
     await writeFile(
-      join(projectDir, "diagram.png"),
+      image,
       Buffer.from(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO2pWuoAAAAASUVORK5CYII=",
         "base64",
       ),
     );
+    if (process.platform !== "win32") await symlink(other, alias);
     await writeFile(
       join(projectDir, "guide.pdf"),
       Buffer.from(
@@ -3082,7 +3086,12 @@ test("server file-tree and file-content endpoints return project files safely", 
       responseItemMessageLine("user", "tree please"),
       responseItemMessageLine(
         "assistant",
-        `[Result][ref]\n\n[ref]: ${pathToFileURL(linked).href}#L1001\n\n![image](${other}) and \`${other}\``,
+        [
+          `[Result][ref]\n\n[ref]: ${pathToFileURL(linked).href}#L1001`,
+          `![Image](${pathToFileURL(image).href})`,
+          `![Not an image](${other}) and ![Alias](${alias})`,
+          `\`![Example](${unlinked})\`\n\n[unused]: ${unlinked}`,
+        ].join("\n\n"),
       ),
     ]);
 
@@ -3203,6 +3212,21 @@ test("server file-tree and file-content endpoints return project files safely", 
       `/api/sessions/${SESSION_ID}/file-content?path=${encodeURIComponent("../secret.txt")}`,
     );
     assert.equal(traversal.status, 400);
+
+    const readImage = (linkedPath: string) =>
+      requestJson(
+        server,
+        `/api/sessions/${SESSION_ID}/file-content?${new URLSearchParams({ linkedPath })}`,
+      );
+    const preview = await readImage(image);
+    assert.equal(preview.status, 200);
+    assert.equal(
+      (preview.body as SessionFileContentResponse).previewDataUrl,
+      (imageContent.body as SessionFileContentResponse).previewDataUrl,
+    );
+    assert.equal((await readImage(unlinked)).status, 403);
+    if (process.platform !== "win32")
+      assert.equal((await readImage(alias)).status, 403);
 
     for (const scope of [
       `sessions/${SESSION_ID}`,
