@@ -1084,7 +1084,11 @@ test("agent home reads the preset before the first user message and can jump to 
   await panel.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(panel.getByText("Edited draft", { exact: true })).toBeHidden();
   await stop.click();
-  await expect(stop).toBeHidden();
+  // The Stop button changes its label during cancellation. Wait for the
+  // idle composer before starting a new turn, or Enter would try to steer.
+  await expect(
+    panel.getByRole("button", { name: "Send", exact: true }),
+  ).toBeVisible();
   await input.fill("slow");
   await input.press("Enter");
   await expect(stop).toBeEnabled();
@@ -1395,10 +1399,13 @@ test("a second Codex home starts one native session with the preset and opens it
     await deny.click({ timeout: 8000 });
     await expect(deny).toBeHidden();
     expect(decision).toBe("decline");
-    await panel
+    // Removing the approval card scrolls the transcript back to the bottom.
+    // Focus the first message's action before activating it with the keyboard.
+    const pencil = panel
       .getByRole("button", { name: "Edit history message" })
-      .first()
-      .click({ timeout: 4000 });
+      .first();
+    await pencil.focus();
+    await pencil.press("Enter");
     const edit = panel.getByRole("textbox", { name: "Edit history message" });
     await expect(edit).toBeVisible();
     await edit.press("Escape");

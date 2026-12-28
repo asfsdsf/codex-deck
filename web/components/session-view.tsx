@@ -855,6 +855,7 @@ const SessionView = memo(
       const serverMessageCountRef = useRef<number | undefined>(undefined);
       const isScrollingProgrammaticallyRef = useRef(false);
       const readingAnchorRef = useRef<ConversationScrollAnchor | null>(null);
+      const anchorScrollTopRef = useRef(0);
       const programmaticScrollTopRef = useRef<number | null>(null);
       const streamCleanupRef = useRef<(() => void) | null>(null);
       const lastEventAtRef = useRef(0);
@@ -1894,6 +1895,7 @@ const SessionView = memo(
         }
 
         readingAnchorRef.current = captureConversationScrollAnchor(container);
+        anchorScrollTopRef.current = container.scrollTop;
         const programmaticScrollTop = programmaticScrollTopRef.current;
         programmaticScrollTopRef.current = null;
         // Navigation can clamp again while pages are measured. While following
@@ -2273,6 +2275,20 @@ const SessionView = memo(
       );
       const extractPageRange = useCallback<typeof defaultRangeExtractor>(
         (range) => {
+          // As the pages before a jump are measured, the estimated viewport
+          // can drift several pages away. Keep the destination and its two
+          // neighbors mounted until we can align the actual message.
+          if (messageJumpTarget !== null) {
+            const index = Math.min(
+              Math.floor((messageJumpTarget - 1) / MESSAGES_PER_PAGE),
+              range.count - 1,
+            );
+            return defaultRangeExtractor({
+              ...range,
+              startIndex: index,
+              endIndex: index,
+            });
+          }
           // Estimated offsets may still point at an earlier page while the
           // tail is being measured. Keep its blocks mounted during that gap.
           if (autoScroll && isLatestPage && range.endIndex < range.count - 1) {
@@ -2283,7 +2299,7 @@ const SessionView = memo(
           }
           return defaultRangeExtractor(range);
         },
-        [autoScroll, isLatestPage],
+        [autoScroll, isLatestPage, messageJumpTarget],
       );
       // Virtualize whole pages: every intersecting page plus one on either side.
       // Only numeric height measurements survive after a page is unmounted.
@@ -2793,7 +2809,12 @@ const SessionView = memo(
         for (const page of container.querySelectorAll<HTMLDivElement>(
           "[data-conversation-page]",
         )) {
-          pageVirtualizer.measureElement(page);
+          // measureElement defers reads during scrolling. The jump must use
+          // the committed heights before releasing the pinned range.
+          pageVirtualizer.resizeItem(
+            Number(page.dataset.index),
+            page.offsetHeight,
+          );
         }
         const renderedPage = virtualPages.find(
           (page) => page.index === pageIndex,
@@ -2828,6 +2849,15 @@ const SessionView = memo(
             : Math.max(0, Math.min(targetTop, maxScrollTop)),
         );
         programmaticScrollTopRef.current = container.scrollTop;
+        // Scroll events arrive after layout. Releasing the range while the
+        // virtualizer still sees the previous viewport can mount and measure
+        // unrelated pages above the target, displacing it again.
+        const range = pageVirtualizer.range;
+        if (
+          range &&
+          (pageIndex < range.startIndex || pageIndex > range.endIndex)
+        )
+          return;
         setMessageJumpTarget(null);
         requestAnimationFrame(() => {
           isScrollingProgrammaticallyRef.current = false;
@@ -3697,7 +3727,12 @@ const SessionView = memo(
         }
         if (autoScrollRef.current) {
           scrollToBottom();
-        } else if (readingAnchorRef.current) {
+        } else if (
+          readingAnchorRef.current &&
+          // A layout effect can run after the reader scrolls but before the
+          // scroll event. Never undo that move by restoring a stale anchor.
+          container.scrollTop === anchorScrollTopRef.current
+        ) {
           const previousScrollTop = container.scrollTop;
           restoreConversationScrollAnchor(container, readingAnchorRef.current);
           if (container.scrollTop !== previousScrollTop) {
@@ -3705,6 +3740,7 @@ const SessionView = memo(
           }
         }
         readingAnchorRef.current = captureConversationScrollAnchor(container);
+        anchorScrollTopRef.current = container.scrollTop;
       }, [messageJumpTarget, scrollToBottom]);
 
       // React updates and asynchronous block resizes both preserve the same

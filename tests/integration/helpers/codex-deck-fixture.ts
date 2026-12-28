@@ -293,6 +293,7 @@ async function createIntegrationApp(): Promise<RunningIntegrationApp> {
         "--dir",
         rootDir,
         "--no-open",
+        "--local-only",
       ],
       {
         cwd: process.cwd(),

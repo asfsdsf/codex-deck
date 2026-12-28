@@ -289,6 +289,7 @@ test.beforeAll(async () => {
         join(root, "dist", "index.js"),
         "--port",
         String(deckPort),
+        "--local-only",
         "--dir",
         home,
         "--no-open",
@@ -370,7 +371,11 @@ test("Codex fills a form from the side panel through the browser MCP", async () 
   );
   const panel = await opened;
   await panel.setViewportSize({ width: 400, height: 720 });
-  await expect(panel.getByText("Connected")).toBeVisible({ timeout: 20_000 });
+  // An extension popup can take its language from Edge before Playwright
+  // applies the context locale. Check the panel in either supported language.
+  await expect(panel.getByText(/^(Connected|已连接)$/)).toBeVisible({
+    timeout: 20_000,
+  });
   // The composer offers the page Codex will work on, with its icon kept small.
   await expect(panel.getByText("Join the club").first()).toBeVisible();
   const icon = panel.locator(".context-chip :is(img, .favicon-fallback)");
@@ -392,10 +397,12 @@ test("Codex fills a form from the side panel through the browser MCP", async () 
     "Welcome, Grace Hopper (pro)",
     { timeout: 30_000 },
   );
-  await expect(panel.getByRole("button", { name: "Stop" })).toBeHidden();
+  await expect(
+    panel.getByRole("button", { name: /^(Stop|停止)$/ }),
+  ).toBeHidden();
 
   // The finished steps fold away; each one says what Codex did on the page.
-  const steps = panel.getByRole("button", { name: "6 steps" });
+  const steps = panel.getByRole("button", { name: /6 (steps|个步骤)/ });
   await expect(steps).toHaveAttribute("aria-expanded", "false");
   await steps.click();
   for (const label of [

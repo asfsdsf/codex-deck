@@ -337,7 +337,9 @@ for (const kind of ["assistant", "tool"] as const) {
     await appendFile(
       join(app.rootDir, "sessions", `${app.sessions.alpha}.jsonl`),
       Array.from({ length: 639 }, (_, index) =>
-        kind === "assistant"
+        // A folded command run has a marker only on its first message. Split
+        // the run just before the final command so its marker stays visible.
+        kind === "assistant" || index === 637
           ? responseItemMessageLine(
               "assistant",
               `Backfill message ${index + 4}\n\n<!-- ${"x".repeat(6000)} -->`,
@@ -722,6 +724,9 @@ test("edits only the leading digits, preserves the offset, and clamps oversized 
   await ui.goto(app.baseURL);
   await ui.selectSession("Review the launch checklist");
   await expect(page.locator("[data-total-messages]")).toHaveText("8611");
+  // The server count arrives before the virtualizer measures the tail. The
+  // offset used by jumpToMessage must be the one visible when editing starts.
+  await expectNavigationAtBottom(page, 8611);
   await jumpToMessage(page, 6353);
   const input = page.getByRole("textbox", { name: "Page number" });
   const position = page.locator("[data-conversation-position]");

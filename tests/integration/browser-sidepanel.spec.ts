@@ -238,8 +238,16 @@ test("chats with Codex, shows steps and approvals, and renders the answer", asyn
   const panel = await context.newPage();
   await panel.setViewportSize({ width: 400, height: 760 });
   await panel.goto(`chrome-extension://${EXTENSION_ID}/sidepanel.html`);
-  await expect(panel.getByText("Connected")).toBeVisible({ timeout: 15_000 });
-  await expect(panel.getByText("What can I do on this page?")).toBeVisible();
+  // An extension popup can take its language from Edge before Playwright
+  // applies the context locale. Check the panel in either supported language.
+  await expect(panel.getByText(/^(Connected|已连接)$/)).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(
+    panel.getByText(
+      /^(What can I do on this page\?|我能在这个页面帮你做什么？)$/,
+    ),
+  ).toBeVisible();
   if (shots) await panel.screenshot({ path: join(shots, "panel-empty.png") });
 
   await panel
@@ -252,21 +260,24 @@ test("chats with Codex, shows steps and approvals, and renders the answer", asyn
   await expect(panel.getByText("Read the page", { exact: true })).toBeVisible({
     timeout: 10_000,
   });
-  await expect(panel.getByText("Codex wants to run a command")).toBeVisible({
+  await expect(
+    panel.getByText(/^Codex (wants to run a command|想要运行命令)$/),
+  ).toBeVisible({
     timeout: 10_000,
   });
-  await expect(panel.getByRole("button", { name: "Stop" })).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: /^(Stop|停止)$/ }),
+  ).toBeVisible();
   if (shots) await panel.screenshot({ path: join(shots, "panel-working.png") });
 
   await panel.getByRole("button", { name: "Allow once" }).click();
   await expect(panel.locator(".answer table")).toBeVisible({ timeout: 10_000 });
   // Finished steps fold into a summary; expanding shows what each one did.
-  await expect(panel.getByRole("button", { name: /2 steps/ })).toHaveAttribute(
-    "aria-expanded",
-    "false",
-  );
+  await expect(
+    panel.getByRole("button", { name: /2 (steps|个步骤)/ }),
+  ).toHaveAttribute("aria-expanded", "false");
   if (shots) await panel.screenshot({ path: join(shots, "panel-done.png") });
-  await panel.getByRole("button", { name: /2 steps/ }).click();
+  await panel.getByRole("button", { name: /2 (steps|个步骤)/ }).click();
   await expect(
     panel.getByText('Clicked button "Create account"'),
   ).toBeVisible();
@@ -274,7 +285,9 @@ test("chats with Codex, shows steps and approvals, and renders the answer", asyn
     "target",
     "_blank",
   );
-  await expect(panel.getByRole("button", { name: "Send" })).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: /^(Send|发送)$/ }),
+  ).toBeVisible();
   if (shots) await panel.screenshot({ path: join(shots, "panel-done.png") });
 
   expect(deck.sent).toHaveLength(1);

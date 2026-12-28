@@ -159,6 +159,8 @@ is available, Deck starts its own `codex app-server` as before.
 
 **Portable build.** Extract the matching `windows-arm64` or `windows-x64` ZIP to a local folder, then run `.\codex-deck.cmd` from PowerShell. The archive includes Node.js and the native terminal. Keep the window open while using Deck at `http://localhost:12001`. Press Ctrl+C to stop it. Use ARM64 in Parallels on Apple silicon. An npm-installed Codex CLI should match the Node architecture in the bundle.
 
+For a private VM, run `.\codex-deck.cmd --local-only` to keep the web app on the VM's loopback interface. Open it in a browser inside Windows. Omit the flag to allow access from other devices on your network.
+
 **From source.** In a Windows checkout, run these commands in PowerShell with Node.js 24 installed.
 
 ```powershell
@@ -320,6 +322,7 @@ Options:
   -d, --dir <path>     Codex directory path (default: $CODEX_HOME or ~/.codex)
   --dev                Enable CORS for development (frontend at localhost:12000)
   --no-open            Do not open browser automatically
+  --local-only         Listen on 127.0.0.1 only
   --safe-mode          Run only the built-in plugins, as shipped
   --dump-plugins       Print the plugins the home would run, as JSON, and exit
   -h, --help           Show help

@@ -75,6 +75,7 @@ program
   .description("A beautiful web UI for browsing Codex CLI conversation history")
   .version(getVersion())
   .option("-p, --port <number>", "Port to listen on", "12001")
+  .option("--local-only", "Listen on 127.0.0.1 only")
   .option("-d, --dir <path>", "Codex directory path", resolveDefaultCodexHome())
   .option("--dev", "Enable CORS for development")
   .option("--no-open", "Do not open browser automatically")
@@ -134,6 +135,7 @@ registerPluginCliCommands(program, {
 async function runServer(): Promise<void> {
   const rawOpts = program.opts<{
     port: string;
+    localOnly?: boolean;
     dir: string;
     dev: boolean;
     open: boolean;
@@ -276,7 +278,7 @@ async function runServer(): Promise<void> {
     conversationHoverCodexHome: isRuntimeChild
       ? process.env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV]?.trim() || undefined
       : undefined,
-    hostname: "0.0.0.0",
+    hostname: rawOpts.localOnly ? "127.0.0.1" : "0.0.0.0",
     runtimeEntryPath: isRuntimeChild ? undefined : __filename,
     warmAppServer: true,
     additionalCodexHomes,

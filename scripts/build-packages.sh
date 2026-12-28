@@ -176,6 +176,7 @@ Quick start:
 Useful options:
 - --port 12001
 - --dir ~/.codex
+- --local-only (listen only on 127.0.0.1)
 - --no-open
 EOF
 
