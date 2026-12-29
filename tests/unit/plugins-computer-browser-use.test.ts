@@ -346,6 +346,103 @@ test("the helper reports what is missing before it is installed", async () => {
   await rejectsWith(linux.install(), "conflict");
 });
 
+test("Windows Computer use registers the Node MCP entry and preserves other Node tools", async () => {
+  const path = join(ROOT, "native", "windows-computer-use", "entry.mjs");
+  const { system, outputs, runs } = fakeSystem({ files: [path] });
+  system.platform = "win32";
+  outputs["node " + path + " status"] = JSON.stringify({
+    running: true,
+    interactive: true,
+    enabled: true,
+    graphicsCapture: true,
+    appPermissions: [
+      {
+        id: "a".repeat(64),
+        name: "Fixture",
+        path: "C:\Fixture.exe",
+        updatedAt: "2026-12-29",
+      },
+    ],
+  });
+  outputs["node " + path + " disable"] = '{"enabled":false}';
+  outputs["node " + path + " check"] = '{"ok":true,"items":[]}';
+  const helper = new ComputerUseHelper(system, { root: ROOT });
+  const codex = fakeCodex();
+  codex.servers.other = { command: process.execPath, args: ["other.mjs"] };
+  const status = await helper.status(codex.service, "config.toml");
+  assert.equal(status.supported, true);
+  assert.equal(status.helper.installed, true);
+  assert.equal(status.platform, "win32");
+  assert.equal(status.switches?.computerUse, true);
+  assert.equal(status.codex.connected, false);
+  assert.equal(status.windows?.graphicsCapture, true);
+  assert.equal(status.windows?.appPermissions[0]?.name, "Fixture");
+  assert.equal((await helper.check()).ok, true);
+  await helper.setSwitch("computerUse", false);
+  await rejectsWith(helper.setSwitch("livePreviews", true), "conflict");
+  await rejectsWith(helper.setUpSigning(), "conflict");
+  await helper.connectCodex(codex.service, "config.toml");
+  assert.deepEqual(codex.servers["codex-deck-computer-use"], {
+    command: process.execPath,
+    args: [path, "mcp"],
+    startup_timeout_sec: 30,
+  });
+  await helper.disconnectCodex(codex.service, "config.toml");
+  assert.deepEqual(Object.keys(codex.servers), ["other"]);
+  assert.ok(runs.every((cmd) => cmd.startsWith("node " + path + " ")));
+});
+
+test("Windows permission management exposes revocation and validates the application id", async (t) => {
+  const path = join(ROOT, "native", "windows-computer-use", "entry.mjs");
+  const { system, outputs, runs } = fakeSystem({ files: [path] });
+  system.platform = "win32";
+  const id = "a".repeat(64);
+  outputs["node " + path + " revoke " + id] = '{"message":"Revoked"}';
+  outputs["node " + path + " revoke all"] = '{"message":"Revoked all"}';
+  const helper = new ComputerUseHelper(system, { root: ROOT });
+  const harness = await createTestHarness(
+    computerUseServer({ helper: () => helper }),
+    { id: COMPUTER_USE_PLUGIN_ID, builtin: true },
+  );
+  t.after(() => harness.dispose());
+  for (const invalid of [
+    null,
+    {},
+    { id: "all" },
+    { id: "x".repeat(64) },
+    { id: "; echo unsafe" },
+  ]) {
+    await rejectsWith(
+      harness.callExposed(
+        COMPUTER_USE_PLUGIN_ID,
+        "revokeAppPermission",
+        invalid,
+      ),
+      "invalid-input",
+    );
+  }
+  assert.equal(runs.length, 0);
+  assert.deepEqual(
+    await harness.callExposed(COMPUTER_USE_PLUGIN_ID, "revokeAppPermission", {
+      id,
+    }),
+    { message: "Revoked" },
+  );
+  assert.deepEqual(
+    await harness.callExposed(
+      COMPUTER_USE_PLUGIN_ID,
+      "revokeAllAppPermissions",
+    ),
+    { message: "Revoked all" },
+  );
+  assert.deepEqual(runs, [
+    "node " + path + " revoke " + id,
+    "node " + path + " revoke all",
+  ]);
+  system.platform = "darwin";
+  await rejectsWith(helper.revokeAppPermission(id), "conflict");
+});
+
 test("Browser use reports the extension and bridge and connects the browser MCP server", async (t) => {
   const state = mkdtempSync(join(tmpdir(), "codex-deck-browser-test-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));

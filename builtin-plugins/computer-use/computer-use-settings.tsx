@@ -409,7 +409,11 @@ function CheckSection({
   return (
     <Section
       title="Check"
-      description="Reads Finder's menu bar and lists windows, without clicking or typing anything."
+      description={
+        status.platform === "win32"
+          ? "Checks the interactive desktop and Windows UI Automation without opening apps or sending input."
+          : "Reads Finder's menu bar and lists windows, without clicking or typing anything."
+      }
     >
       <Row
         icon={HeartPulse}
@@ -451,6 +455,68 @@ function CheckSection({
   );
 }
 
+function WindowsPermissionsSection({
+  status,
+  actions,
+}: {
+  status: ComputerUseStatus;
+  actions: Actions;
+}) {
+  const permissions = status.windows?.appPermissions ?? [];
+  return (
+    <Section
+      title="Remembered app permissions"
+      description="Choose Allow once or Always allow in the Windows permission dialog. Remembered permissions apply to all Deck homes on this Windows account. Executable changes require approval again. Revoking access stops tasks using that permission."
+    >
+      {permissions.length === 0 ? (
+        <p className="py-3 text-xs leading-5 text-zinc-500">
+          No apps have remembered access. New app access requires approval on
+          the Windows desktop.
+        </p>
+      ) : (
+        permissions.map((permission) => (
+          <Row
+            key={permission.id}
+            icon={ShieldCheck}
+            title={permission.name}
+            status={<Pill tone="ok">Always allowed</Pill>}
+            description={<code className="font-mono">{permission.path}</code>}
+          >
+            <ActionButton
+              variant="danger"
+              busy={actions.busy === `revoke:${permission.id}`}
+              disabled={actions.busy !== null}
+              onClick={() =>
+                void actions.run(
+                  `revoke:${permission.id}`,
+                  "revokeAppPermission",
+                  { id: permission.id },
+                )
+              }
+            >
+              Revoke
+            </ActionButton>
+          </Row>
+        ))
+      )}
+      {permissions.length > 1 ? (
+        <div className="py-3">
+          <ActionButton
+            variant="danger"
+            busy={actions.busy === "revoke-all"}
+            disabled={actions.busy !== null}
+            onClick={() =>
+              void actions.run("revoke-all", "revokeAllAppPermissions")
+            }
+          >
+            Revoke all remembered permissions
+          </ActionButton>
+        </div>
+      ) : null}
+    </Section>
+  );
+}
+
 export default function ComputerUseSettings({
   active,
   call,
@@ -469,15 +535,76 @@ export default function ComputerUseSettings({
         }}
       />
     );
+  const windows = status.platform === "win32";
   const ready =
-    status.helper.installed && status.permissions.accessibility === true;
+    status.helper.installed &&
+    (windows
+      ? status.service.running && status.switches?.computerUse
+      : status.permissions.accessibility === true);
   return (
     <div className="min-w-0 space-y-4">
       <HostNote status={status} />
       <NoticeLine notice={actions.notice} />
-      <HelperSection status={status} actions={actions} />
-      <PermissionsSection status={status} actions={actions} />
-      <SwitchesSection status={status} actions={actions} />
+      {windows ? (
+        <Section
+          title="Windows desktop"
+          description="Choose Connect below to give new Codex sessions the computer-use tools. Windows asks before Codex can read, capture, launch or control an app unless you remembered permission. Only approve apps you trust."
+        >
+          <Row
+            icon={AppWindow}
+            title="Windows helper"
+            status={
+              <Pill tone={status.service.running ? "ok" : "warn"}>
+                {status.service.running ? "Ready" : "Unavailable"}
+              </Pill>
+            }
+            description={
+              status.service.error ??
+              (status.service.running
+                ? "Codex can discover and launch installed apps. Keyboard and mouse actions use your foreground window. Actions wait briefly while you are using the desktop and stop if your input interrupts them."
+                : "Sign in and unlock the Windows desktop to use computer apps.")
+            }
+          />
+          <Row
+            icon={MousePointerClick}
+            title="Computer apps"
+            description="Press Esc or click Stop on the Windows desktop to end a task and clear its session access. Remembered permissions remain until revoked below. Turning this off stops all sessions on this desktop."
+          >
+            <Toggle
+              label="Computer apps"
+              checked={status.switches?.computerUse ?? false}
+              disabled={!status.switches || actions.busy !== null}
+              onChange={(value) =>
+                void actions.run("switch", "setSwitch", {
+                  name: "computerUse",
+                  value,
+                })
+              }
+            />
+          </Row>
+          <Row
+            icon={Eye}
+            title="Modern window capture"
+            status={
+              <Pill tone={status.windows?.graphicsCapture ? "ok" : "warn"}>
+                {status.windows?.graphicsCapture
+                  ? "Windows Graphics Capture"
+                  : "Legacy capture"}
+              </Pill>
+            }
+            description="Captures the approved window, including hardware-rendered content. Windows displays a capture border. Protected content can remain unavailable."
+          />
+        </Section>
+      ) : (
+        <>
+          <HelperSection status={status} actions={actions} />
+          <PermissionsSection status={status} actions={actions} />
+          <SwitchesSection status={status} actions={actions} />
+        </>
+      )}
+      {windows ? (
+        <WindowsPermissionsSection status={status} actions={actions} />
+      ) : null}
       <McpConnectionSection
         connection={status.codex}
         actions={actions}
@@ -487,7 +614,9 @@ export default function ComputerUseSettings({
         blockedReason="Install the helper first"
         warning={
           !ready && status.codex.connected
-            ? "Connected, but the helper still needs Accessibility before Codex can act."
+            ? windows
+              ? "Unlock Windows and enable Computer apps before using the connected tools."
+              : "Connected, but the helper still needs Accessibility before Codex can act."
             : null
         }
       />

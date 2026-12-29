@@ -943,6 +943,8 @@ export interface CodexDeckUpdateOutputResponse {
 
 export interface CodexDeckUpdateStatusResponse {
   daemonManaged: boolean;
+  /** The portable Windows installation has no release ID until its first update. */
+  windowsTray?: { releaseId: string | null };
   restartSupported: boolean;
   unavailableReason: string | null;
   currentVersion: string;
@@ -970,6 +972,7 @@ export interface CodexDeckUpdateResponse {
   installedVersion: string;
   sourceRoot: string | null;
   restartScheduled: true;
+  windowsReleaseId?: string;
   daemonStartedAt: string;
   message: string;
 }

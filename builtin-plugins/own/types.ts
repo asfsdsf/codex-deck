@@ -49,6 +49,7 @@ export interface HelperSwitches {
 }
 
 export interface ComputerUseStatus {
+  platform: string;
   host: string;
   supported: boolean;
   unsupportedReason: string | null;
@@ -72,6 +73,15 @@ export interface ComputerUseStatus {
   permissions: {
     accessibility: boolean | null;
     screenRecording: boolean | null;
+  };
+  windows?: {
+    graphicsCapture: boolean;
+    appPermissions: Array<{
+      id: string;
+      name: string;
+      path: string;
+      updatedAt: string;
+    }>;
   };
   switches: HelperSwitches | null;
   codex: CodexConnection;
@@ -123,6 +133,8 @@ export const OWN_COMPUTER_USE_METHODS = [
   "disconnectCodex",
   "installCommandLineTools",
   "setUpSigning",
+  "revokeAppPermission",
+  "revokeAllAppPermissions",
 ] as const;
 
 export const OWN_BROWSER_METHODS = [

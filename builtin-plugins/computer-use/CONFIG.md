@@ -8,6 +8,10 @@
 - **Codex CLI `config.toml`**: Connecting Codex writes `[mcp_servers.codex-deck-computer-use]` into `<home>/config.toml`.
 - **`plugins.patch.jsonc`**: Controls plugin enablement, replacement, and UI visibility/order.
 
+## Windows 11
+
+The Windows helper is bundled or built on first use with .NET Framework 4.8. Only the `computerUse` switch applies. Turning it off stops all helper sessions for this Windows user. The disabled flag lives in `%LOCALAPPDATA%\Codex Deck\Computer Use`. Per-process approval requires a local Windows dialog and lasts for one MCP connection. The macOS signing, installation, panel and permission actions are unavailable on Windows.
+
 ## Supported Options
 
 ### Helper switches (`setSwitch`)
@@ -15,13 +19,15 @@ Toggled in **Settings → Computer use** or via `POST <origin>/api/plugins/servi
 
 | Switch (`name`) | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `computerUse` | `boolean` | `true` | Allow Codex to read the screen, click, and type in macOS apps. |
+| `computerUse` | `boolean` | `true` | Allow Codex to read the screen, click, and type in approved Windows and macOS apps. |
 | `browser` | `boolean` | `true` | Helper-side browser control switch shared with the helper panel. |
 | `showCursor` | `boolean` | `true` | Show Codex's animated pointer, click ripples, and "Esc to stop" banner. |
 | `livePreviews` | `boolean` | Helper-dependent | Show floating live window previews (requires Screen Recording). |
 
 ### Codex `config.toml` MCP entry (`[mcp_servers.codex-deck-computer-use]`)
-Written by `connectCodex` and removed by `disconnectCodex`:
+On Windows, `connectCodex` uses the current Node executable and `native/windows-computer-use/entry.mjs`, followed by `mcp` and the optional tray update directory. The entry point follows the active release. `disconnectCodex` removes only the named server.
+
+On macOS the entry uses the following values.
 - `command`: `~/Applications/Codex Deck Computer Use.app/Contents/MacOS/codex-deck-cu`
 - `args`: `["mcp"]`
 - `startup_timeout_sec`: `30`
@@ -64,6 +70,8 @@ Written by `connectCodex` and removed by `disconnectCodex`:
 | `openSystemSettings` | `{"kind": "accessibility" \| "screen-recording"}` | **Desktop action — requires explicit user confirmation.** Opens macOS System Settings to the requested Privacy pane. |
 | `setSwitch` | `{"name": "computerUse" \| "browser" \| "showCursor" \| "livePreviews", "value": boolean}` | **Mutating — requires explicit user confirmation.** Updates the helper switch. |
 | `connectCodex` | `{}` | **Mutating — requires explicit user confirmation.** Writes `[mcp_servers.codex-deck-computer-use]` into `<home>/config.toml`. |
+| `revokeAppPermission` | `{"id":"<64-character hex permission id>"}` | Revokes one remembered Windows app permission and stops affected active tasks. Only a local Windows dialog can grant access. |
+| `revokeAllAppPermissions` | `{}` | Revokes all remembered Windows app permissions. |
 | `disconnectCodex` | `{}` | **Mutating/destructive — requires explicit user confirmation.** Removes `[mcp_servers.codex-deck-computer-use]` from `<home>/config.toml`. |
 
 ### `curl` Examples
@@ -97,3 +105,7 @@ curl -sS -X POST "<origin>/api/plugins/services/codex-deck.computer-use/connectC
 - Verify setup via `POST <origin>/api/plugins/services/codex-deck.computer-use/check` (confirms helper readiness without clicking or typing), and check logs via `GET <origin>/api/plugins/codex-deck.computer-use/logs`.
 - Ask for explicit user confirmation before executing mutating or desktop-opening calls (`install`, `installCommandLineTools`, `setUpSigning`, `openPanel`, `openGuide`, `previewCursor`, `requestPermission`, `openSystemSettings`, `setSwitch`, `connectCodex`, `disconnectCodex`).
 - Never inspect or expose keychain private keys, never tamper with `plugin-registry.json`, never trigger Fix dangling automatically, and remember that changing `config.toml` MCP entries applies to new Codex sessions.
+
+## Windows permission management
+
+`status.windows` reports `graphicsCapture` and `appPermissions` with each saved decision's `id`, `name`, `path` and `updatedAt`. The Settings page polls this status while visible. The two revocation methods require an explicit user request, such as clicking Revoke. They cannot grant or remember access. Decisions are shared across Deck homes on the Windows account, and active helpers detect revocation through the on-disk revision.

@@ -1,5 +1,9 @@
 import { execa } from "execa";
 import { writeFileAtomic } from "./atomic-file";
+import {
+  copyWindowsBuildInputs,
+  type WindowsTrayUpdates,
+} from "./windows-tray-updates";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -53,6 +57,7 @@ export interface DaemonUpdaterOptions {
   pnpmExecutable?: string;
   runCommand?: RunDaemonUpdateCommand;
   scheduleRestart?: () => void;
+  windowsTray?: WindowsTrayUpdates;
   now?: () => Date;
 }
 
@@ -150,6 +155,7 @@ async function defaultRunCommand(
   // separate so a path containing spaces or shell punctuation stays one path.
   const child = execa(command, args, {
     cwd: options.cwd,
+    windowsHide: true,
     env: { NO_COLOR: "1", FORCE_COLOR: "0" },
     timeout: options.timeoutMs,
     maxBuffer: 10 * 1024 * 1024,
@@ -272,6 +278,8 @@ export class DaemonUpdater {
   private readonly managed: boolean;
   private readonly stateDir: string;
   private readonly commandPath: string;
+  private readonly windowsTray?: WindowsTrayUpdates;
+  private restartPending = false;
   private readonly defaultSourceRoot: string;
   private readonly npmExecutable: string;
   private readonly pnpmExecutable: string;
@@ -290,10 +298,13 @@ export class DaemonUpdater {
   constructor(options: DaemonUpdaterOptions) {
     this.currentVersion = normalizeVersion(options.currentVersion || "0.0.0");
     this.managed = options.managed;
-    this.stateDir = normalizeOptionalPath(options.stateDir);
+    this.windowsTray = options.windowsTray;
+    this.stateDir =
+      this.windowsTray?.stateDir ?? normalizeOptionalPath(options.stateDir);
     this.commandPath = normalizeOptionalPath(options.commandPath);
     this.defaultSourceRoot =
-      normalizeOptionalPath(options.startDirectory) || process.cwd();
+      normalizeOptionalPath(options.startDirectory) ||
+      (this.windowsTray ? "" : process.cwd());
     this.npmExecutable = options.npmExecutable?.trim() || "npm";
     this.pnpmExecutable = options.pnpmExecutable?.trim() || "pnpm";
     this.runCommand = options.runCommand ?? defaultRunCommand;
@@ -336,9 +347,12 @@ export class DaemonUpdater {
 
   private unavailableReason(): string | null {
     if (!this.managed) {
+      if (process.platform === "win32") {
+        return "Live updates are available only in the Windows tray app. Open Codex Deck.exe from the extracted Windows ZIP.";
+      }
       return "Live updates are available only when codex-deck is running through codex-deck-daemon.";
     }
-    if (!this.stateDir || !this.commandPath) {
+    if (!this.stateDir || (!this.commandPath && !this.windowsTray)) {
       return "The daemon update environment is incomplete. Reinstall the daemon from this codex-deck version.";
     }
     return null;
@@ -401,7 +415,8 @@ export class DaemonUpdater {
     }
     try {
       const content = await readFile(
-        join(this.stateDir, UPDATE_SETTINGS_FILE),
+        this.windowsTray?.settingsPath ??
+          join(this.stateDir, UPDATE_SETTINGS_FILE),
         "utf-8",
       );
       const parsed = JSON.parse(content) as Partial<DaemonUpdateSettings>;
@@ -445,6 +460,9 @@ export class DaemonUpdater {
     const unavailableReason = this.unavailableReason();
     return {
       daemonManaged: this.managed,
+      ...(this.windowsTray && {
+        windowsTray: { releaseId: this.windowsTray.releaseId },
+      }),
       restartSupported: unavailableReason === null,
       unavailableReason,
       currentVersion: this.currentVersion,
@@ -485,13 +503,14 @@ export class DaemonUpdater {
     if (unavailableReason) {
       throw new Error(unavailableReason);
     }
-    if (this.updateInProgress) {
+    if (this.updateInProgress || this.restartPending) {
       throw new Error("A daemon update is already in progress");
     }
   }
 
   private async updateFromNpm(
     settings: DaemonUpdateSettings,
+    windowsReleaseId?: string,
   ): Promise<{ installedVersion: string; sourceRoot: null }> {
     const checked = await this.checkNpm(true);
     const latestVersion = checked.npm.latestVersion;
@@ -502,11 +521,12 @@ export class DaemonUpdater {
     const releasesRoot = join(this.stateDir, "releases");
     await mkdir(releasesRoot, { recursive: true, mode: 0o700 });
     const safeVersion = latestVersion.replace(/[^0-9A-Za-z._-]/g, "-");
-    const releaseRoot = join(
-      releasesRoot,
-      `npm-${safeVersion}-${randomUUID()}`,
-    );
-    await mkdir(releaseRoot, { recursive: true, mode: 0o700 });
+    const releaseRoot =
+      this.windowsTray && windowsReleaseId
+        ? await this.windowsTray.prepare(windowsReleaseId)
+        : join(releasesRoot, `npm-${safeVersion}-${randomUUID()}`);
+    if (!this.windowsTray)
+      await mkdir(releaseRoot, { recursive: true, mode: 0o700 });
     try {
       await this.runUpdateCommand(
         this.npmExecutable,
@@ -531,12 +551,19 @@ export class DaemonUpdater {
           "The npm release did not contain the expected codex-deck package",
         );
       }
-      await this.writeSettings({ ...settings, method: "npm" });
-      try {
-        await this.activateProjectRoot(packageRoot);
-      } catch (error) {
-        await this.writeSettings(settings).catch(() => {});
-        throw error;
+      if (this.windowsTray && windowsReleaseId) {
+        await this.windowsTray.stage(windowsReleaseId, packageRoot, {
+          ...settings,
+          method: "npm",
+        });
+      } else {
+        await this.writeSettings({ ...settings, method: "npm" });
+        try {
+          await this.activateProjectRoot(packageRoot);
+        } catch (error) {
+          await this.writeSettings(settings).catch(() => {});
+          throw error;
+        }
       }
       return { installedVersion: latestVersion, sourceRoot: null };
     } catch (error) {
@@ -547,6 +574,7 @@ export class DaemonUpdater {
 
   private async updateFromSource(
     sourceRootInput: string | undefined,
+    windowsReleaseId?: string,
   ): Promise<{ installedVersion: string; sourceRoot: string }> {
     if (!sourceRootInput?.trim()) {
       throw new Error("sourceRoot is required for a source update");
@@ -583,25 +611,55 @@ export class DaemonUpdater {
     }
 
     this.appendOutput(`Source project: ${sourceRoot}\n`);
-    await this.runUpdateCommand(
-      this.pnpmExecutable,
-      ["--dir", sourceRoot, "install", "--frozen-lockfile"],
-      { cwd: sourceRoot, timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS },
-    );
-    await this.runUpdateCommand(
-      this.pnpmExecutable,
-      ["--dir", sourceRoot, "build"],
-      {
-        cwd: sourceRoot,
-        timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS,
-      },
-    );
-    const previousSettings = await this.readSettings();
-    await this.writeSettings({ method: "source", sourceRoot });
+    const buildRoot =
+      this.windowsTray && windowsReleaseId
+        ? await this.windowsTray.prepare(windowsReleaseId)
+        : sourceRoot;
     try {
-      await this.activateProjectRoot(sourceRoot);
+      if (this.windowsTray) {
+        this.appendOutput(
+          "Copying build inputs to a local Windows directory…\n",
+        );
+        await copyWindowsBuildInputs(sourceRoot, buildRoot);
+      }
+      const options = { cwd: buildRoot, timeoutMs: DEFAULT_COMMAND_TIMEOUT_MS };
+      const dir = this.windowsTray ? [] : ["--dir", buildRoot];
+      await this.runUpdateCommand(
+        this.pnpmExecutable,
+        // The local app builds wire, but never needs the remote server's
+        // database tooling or its postinstall downloads.
+        [
+          ...dir,
+          ...(this.windowsTray ? ["--filter", ".", "--filter", "./wire"] : []),
+          "install",
+          "--frozen-lockfile",
+        ],
+        options,
+      );
+      await this.runUpdateCommand(
+        this.pnpmExecutable,
+        [...dir, "build"],
+        options,
+      );
+      if (this.windowsTray && windowsReleaseId) {
+        await this.windowsTray.stage(windowsReleaseId, buildRoot, {
+          method: "source",
+          sourceRoot,
+        });
+      } else {
+        const previousSettings = await this.readSettings();
+        await this.writeSettings({ method: "source", sourceRoot });
+        try {
+          await this.activateProjectRoot(sourceRoot);
+        } catch (error) {
+          await this.writeSettings(previousSettings).catch(() => {});
+          throw error;
+        }
+      }
     } catch (error) {
-      await this.writeSettings(previousSettings).catch(() => {});
+      if (this.windowsTray && buildRoot !== sourceRoot) {
+        await rm(buildRoot, { recursive: true, force: true }).catch(() => {});
+      }
       throw error;
     }
     return {
@@ -625,11 +683,15 @@ export class DaemonUpdater {
     );
     try {
       const settings = await this.readSettings();
+      const windowsReleaseId = this.windowsTray
+        ? request.method + "-" + this.updateId.replaceAll("-", "")
+        : undefined;
       const result =
         request.method === "npm"
-          ? await this.updateFromNpm(settings)
-          : await this.updateFromSource(request.sourceRoot);
+          ? await this.updateFromNpm(settings, windowsReleaseId)
+          : await this.updateFromSource(request.sourceRoot, windowsReleaseId);
       this.scheduleRestart();
+      this.restartPending = Boolean(this.windowsTray);
       this.appendOutput("\nUpdate completed. Daemon restart scheduled.\n");
       return {
         ok: true,
@@ -637,6 +699,7 @@ export class DaemonUpdater {
         installedVersion: result.installedVersion,
         sourceRoot: result.sourceRoot,
         restartScheduled: true,
+        ...(windowsReleaseId && { windowsReleaseId }),
         daemonStartedAt: this.daemonStartedAt,
         message:
           request.method === "npm"

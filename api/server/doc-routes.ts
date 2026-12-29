@@ -150,7 +150,7 @@ const SHIPPED_GUIDES: readonly GuideSpec[] = [
     file: "COMPUTER_USE.md",
     title: "Computer Use Reference",
     description:
-      "Desktop window previews, ScreenCaptureKit helper, permissions, and MCP bridge.",
+      "Windows UI Automation, macOS accessibility, window capture, app permissions and the MCP bridge.",
   },
   {
     slug: "start-guide",
@@ -1871,7 +1871,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
             `- Models & defaults: \`GET ${buildDocUrl(origin, "/api/codex/models", query)}\`, \`GET ${buildDocUrl(origin, "/api/codex/defaults", query)}\`, \`GET ${buildDocUrl(origin, "/api/codex/collaboration-modes", query)}\``,
             `- Memories settings: \`GET\` / \`POST ${buildDocUrl(origin, "/api/codex/memories", query)}\``,
             `- Hooks & skills (session-scoped): \`GET ${buildDocUrl(origin, "/api/plugins/codex-deck.hooks/routes/sessions/<sessionId>/hooks", query)}\`, \`GET ${buildDocUrl(origin, "/api/sessions/<sessionId>/skills", query)}\``,
-            `- Daemon updates: \`GET ${buildDocUrl(origin, "/api/codex-deck/update", query)}\``,
+            `- Daemon and Windows tray updates: \`GET ${buildDocUrl(origin, "/api/codex-deck/update", query)}\``,
             `- System context: \`GET ${buildDocUrl(origin, "/api/system/context", query)}\``,
           ].join("\n"),
           "Do not request API keys, passwords, or private tokens from users, and never edit `~/.codex/config.toml` without explicit user confirmation.",

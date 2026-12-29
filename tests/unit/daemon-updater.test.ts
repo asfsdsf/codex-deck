@@ -167,7 +167,9 @@ test("refuses live updates outside a managed daemon", async () => {
   assert.equal(status.restartSupported, false);
   await assert.rejects(
     updater.update({ method: "source", sourceRoot: process.cwd() }),
-    /available only when codex-deck is running through codex-deck-daemon/,
+    process.platform === "win32"
+      ? /Open Codex Deck\.exe/
+      : /available only when codex-deck is running through codex-deck-daemon/,
   );
 });
 

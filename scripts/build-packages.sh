@@ -16,6 +16,7 @@ Supported targets:
 
 Notes:
   - linux-x64 requires either a Linux host or Docker when run from macOS/Windows.
+  - Windows targets require the .NET SDK to build the tray launcher.
   - Artifacts are portable archives (.tar.gz/.zip), not native OS installers.
 EOF
 }
@@ -85,6 +86,7 @@ for raw_target in "${RAW_TARGETS[@]}"; do
   [[ -n "$target" ]] || continue
   case "$target" in
     linux-x64|macos-arm64|macos-x64|windows-x64|windows-arm64)
+      if [[ "$target" == windows-* ]]; then require_cmd dotnet; fi
       TARGETS+=("$target")
       ;;
     *)
@@ -171,7 +173,8 @@ Portable Codex Deck bundle
 
 Quick start:
 - macOS/Linux: run ./codex-deck
-- Windows: run codex-deck.cmd
+- Windows: double-click Codex Deck.exe. Right-click the tray icon near the
+  clock to open, restart or quit. For command-line options use codex-deck.cmd.
 
 Useful options:
 - --port 12001
@@ -251,6 +254,7 @@ EOF
 
 write_windows_launcher() {
   local bundle_root="$1"
+  cp "$WORK_DIR/tray/Codex Deck.exe" "$bundle_root/"
   printf '%s\r\n' '@echo off' 'setlocal DisableDelayedExpansion' \
     'set "PATH=%~dp0runtime;%PATH%"' \
     '"%~dp0runtime\node.exe" "%~dp0app\dist\index.js" %*' \
@@ -302,6 +306,12 @@ make_windows_bundle() {
   curl --retry 3 -L --fail -o "$DOWNLOADS_DIR/$archive_name" "$archive_url"
   unzip -q "$DOWNLOADS_DIR/$archive_name" -d "$target_dir"
   mv "$target_dir/node-v$NODE_VERSION-win-$arch" "$bundle_root/runtime"
+  # Source updates must work from Explorer's PATH on a clean Windows desktop.
+  cp -R "$WORK_DIR/pnpm" "$bundle_root/runtime/pnpm"
+  printf '%s\r\n' '@echo off' 'setlocal DisableDelayedExpansion' \
+    '"%~dp0node.exe" "%~dp0pnpm\bin\pnpm.cjs" %*' \
+    'exit /b %errorlevel%' > "$bundle_root/runtime/pnpm.cmd"
+  cp "$WORK_DIR/cu/codex-deck-cu.exe" "$bundle_root/app/native/windows-computer-use/"
   write_windows_launcher "$bundle_root"
   (
     cd "$target_dir"
@@ -339,17 +349,28 @@ verify_local_bundle() {
 
 needs_host_template=0
 needs_linux_template=0
+needs_windows_launcher=0
 for target in "${TARGETS[@]}"; do
   case "$target" in
     linux-x64)
       needs_linux_template=1
       ;;
-    windows-*) ;;
+    windows-*) needs_windows_launcher=1 ;;
     *)
       needs_host_template=1
       ;;
   esac
 done
+
+if [[ "$needs_windows_launcher" == "1" ]]; then
+  # Both AnyCPU helpers work with both bundled Node runtimes.
+  pnpm_spec="$(node -p 'require("./package.json").packageManager')"
+  pnpm_archive="$(npm pack "$pnpm_spec" --ignore-scripts --silent --pack-destination "$WORK_DIR")"
+  mkdir -p "$WORK_DIR/pnpm"
+  tar -xzf "$WORK_DIR/$pnpm_archive" -C "$WORK_DIR/pnpm" --strip-components=1
+  dotnet build native/windows-computer-use/ComputerUse.csproj -c Release -o "$WORK_DIR/cu"
+  dotnet build native/windows-launcher/CodexDeck.csproj -c Release -o "$WORK_DIR/tray"
+fi
 
 if [[ "$needs_host_template" == "1" ]]; then
   prepare_host_template

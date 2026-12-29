@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PluginError } from "../../api/plugins/errors";
 import { packageRoot } from "./package-root";
 import {
@@ -132,17 +132,26 @@ export class ComputerUseHelper {
     options: { root?: string; now?: () => number } = {},
   ) {
     this.root = options.root ?? packageRoot();
-    this.appPath = join(
-      system.homedir(),
-      "Applications",
-      `${HELPER_APP_NAME}.app`,
-    );
-    this.binary = join(this.appPath, "Contents", "MacOS", "codex-deck-cu");
+    if (this.windows) {
+      this.appPath = join(this.root, "native", "windows-computer-use");
+      this.binary = join(this.appPath, "entry.mjs");
+    } else {
+      this.appPath = join(
+        system.homedir(),
+        "Applications",
+        `${HELPER_APP_NAME}.app`,
+      );
+      this.binary = join(this.appPath, "Contents", "MacOS", "codex-deck-cu");
+    }
     this.now = options.now ?? Date.now;
   }
 
+  private get windows() {
+    return this.system.platform === "win32";
+  }
+
   get supported() {
-    return this.system.platform === "darwin";
+    return this.windows || this.system.platform === "darwin";
   }
 
   invalidate() {
@@ -153,20 +162,51 @@ export class ComputerUseHelper {
     if (!this.supported)
       throw new PluginError(
         "conflict",
-        `Codex Deck Computer Use runs on macOS; this Codex Deck runs on ${this.system.platform}.`,
+        `Codex Deck Computer Use runs on macOS and Windows; this Codex Deck runs on ${this.system.platform}.`,
       );
   }
 
   private async requireInstalled() {
     this.requireSupported();
-    if (!(await this.system.isExecutable(this.binary)))
+    if (
+      !(this.windows
+        ? await this.system.exists(this.binary)
+        : await this.system.isExecutable(this.binary))
+    )
       throw new PluginError(
         "not-found",
         `${HELPER_APP_NAME} is not installed. Click Install first.`,
       );
   }
 
+  private requireMac() {
+    if (this.system.platform !== "darwin")
+      throw new PluginError(
+        "conflict",
+        "This helper action is only available on macOS.",
+      );
+  }
+
+  private async mcpCommand() {
+    if (!this.windows) return { command: this.binary, args: ["mcp"] };
+    const state = this.system.env.CODEX_DECK_WINDOWS_UPDATE_DIR;
+    const bundle = join(
+      dirname(process.execPath),
+      "..",
+      "app",
+      "native",
+      "windows-computer-use",
+      "entry.mjs",
+    );
+    const args =
+      state && (await this.system.exists(bundle))
+        ? [bundle, "mcp", state]
+        : [this.binary, "mcp"];
+    return { command: process.execPath, args };
+  }
+
   hostName(): Promise<string> {
+    if (this.windows) return Promise.resolve(this.system.hostname());
     this.computerName ??= (
       this.supported
         ? this.system
@@ -276,8 +316,46 @@ export class ComputerUseHelper {
       supported: this.supported,
       unsupportedReason: this.supported
         ? null
-        : `Codex Deck Computer Use runs on macOS; this Codex Deck runs on ${this.system.platform}.`,
+        : `Codex Deck Computer Use runs on macOS and Windows; this Codex Deck runs on ${this.system.platform}.`,
     };
+    if (this.windows) {
+      let error: string | null = null;
+      let interactive = false,
+        enabled = false;
+      let windows: ComputerUseStatus["windows"];
+      try {
+        const info = await this.windowsCommand("status");
+        interactive = info.interactive === true;
+        enabled = info.enabled === true;
+        windows = {
+          graphicsCapture: info.graphicsCapture === true,
+          appPermissions: Array.isArray(info.appPermissions)
+            ? info.appPermissions
+            : [],
+        };
+      } catch (e) {
+        error = errorText(e);
+      }
+      return {
+        ...base,
+        platform: this.system.platform,
+        helper: {
+          installed: !error,
+          appPath: this.appPath,
+          version: null,
+          upToDate: null,
+          canBuild: false,
+          signing: null,
+        },
+        signing: { identity: false, name: "" },
+        service: { running: !error && interactive, error },
+        permissions: { accessibility: null, screenRecording: null },
+        windows,
+        switches: error
+          ? null
+          : { computerUse: enabled, browser: false, showCursor: false },
+      };
+    }
     const installed =
       this.supported && (await this.system.isExecutable(this.binary));
     const [installedHash, shipped, canBuild, version, signing, identity] =
@@ -339,6 +417,7 @@ export class ComputerUseHelper {
     }
     return {
       ...base,
+      platform: this.system.platform,
       helper,
       signing: signingInfo,
       service,
@@ -372,7 +451,8 @@ export class ComputerUseHelper {
       codex: connectionOf(
         servers,
         (name, entry) =>
-          name === CU_MCP_SERVER_NAME || entry.command === this.binary,
+          name === CU_MCP_SERVER_NAME ||
+          (!this.windows && entry.command === this.binary),
         configPath,
         Boolean(codex?.writeMcpServerConfig) && !error,
         error,
@@ -383,7 +463,7 @@ export class ComputerUseHelper {
   }
 
   async install(): Promise<ActionResult> {
-    this.requireSupported();
+    this.requireMac();
     if (this.job?.running)
       return { message: "The helper is already being built." };
     if (!(await this.canBuild()))
@@ -410,7 +490,7 @@ export class ComputerUseHelper {
    * helper updates keep the macOS permissions. Runs only on the user's click.
    */
   async setUpSigning(): Promise<ActionResult> {
-    this.requireSupported();
+    this.requireMac();
     const result = await this.system
       .run(
         process.execPath,
@@ -437,7 +517,7 @@ export class ComputerUseHelper {
   }
 
   async installCommandLineTools(): Promise<ActionResult> {
-    this.requireSupported();
+    this.requireMac();
     await this.system
       .run("/usr/bin/xcode-select", ["--install"], { timeoutMs: PROBE_MS })
       .catch(() => null);
@@ -448,11 +528,46 @@ export class ComputerUseHelper {
     };
   }
 
+  private async windowsCommand(action: string, args: string[] = []) {
+    await this.requireInstalled();
+    const result = await this.system.run(
+      process.execPath,
+      [this.binary, action, ...args],
+      { timeoutMs: 45000 },
+    );
+    const json = parseJson(result.stdout);
+    if (result.code !== 0 || !json || json.error)
+      throw new PluginError(
+        "upstream",
+        json?.error?.message ||
+          result.stderr.trim() ||
+          "The Windows helper did not respond.",
+      );
+    return json;
+  }
+
+  async revokeAppPermission(id: string): Promise<ActionResult> {
+    if (!this.windows)
+      throw new PluginError(
+        "conflict",
+        "Application permission management requires Windows.",
+      );
+    if (id !== "all" && !/^[a-f0-9]{64}$/.test(id))
+      throw new PluginError(
+        "invalid-input",
+        "Invalid application permission id.",
+      );
+    const result = await this.windowsCommand("revoke", [id]);
+    this.invalidate();
+    return { message: result.message };
+  }
+
   private async command(
     args: string[],
     timeoutMs = STATUS_MS,
   ): Promise<Record<string, any>> {
     await this.requireInstalled();
+    this.requireMac();
     const result = await this.system.run(this.binary, args, { timeoutMs });
     const json = parseJson(result.stdout);
     if (result.code !== 0 || !json || json.error)
@@ -518,12 +633,18 @@ export class ComputerUseHelper {
     name: keyof HelperSwitches,
     value: boolean,
   ): Promise<ActionResult> {
-    await this.command(["settings", JSON.stringify({ [name]: value })]);
+    if (this.windows) {
+      if (name !== "computerUse") this.requireMac();
+      await this.windowsCommand(value ? "enable" : "disable");
+      this.invalidate();
+    } else await this.command(["settings", JSON.stringify({ [name]: value })]);
     return { message: value ? "Turned on." : "Turned off." };
   }
 
   async check(): Promise<OwnCheck> {
-    const json = await this.command(["check"], 30_000);
+    const json = this.windows
+      ? await this.windowsCommand("check")
+      : await this.command(["check"], 30_000);
     return {
       ok: json.ok === true,
       message: typeof json.message === "string" ? json.message : null,
@@ -543,15 +664,17 @@ export class ComputerUseHelper {
       );
     const servers = await codex.readMcpServerConfigs();
     const existing = servers[CU_MCP_SERVER_NAME];
+    const mcp = await this.mcpCommand();
     if (
       existing &&
       existing.enabled !== false &&
-      existing.command === this.binary
+      existing.command === mcp.command &&
+      (!this.windows ||
+        JSON.stringify(existing.args) === JSON.stringify(mcp.args))
     )
       return { message: `Codex already uses ${HELPER_APP_NAME}.` };
     await codex.writeMcpServerConfig(CU_MCP_SERVER_NAME, {
-      command: this.binary,
-      args: ["mcp"],
+      ...mcp,
       startup_timeout_sec: 30,
     });
     this.invalidate();
@@ -573,7 +696,8 @@ export class ComputerUseHelper {
     const names = Object.entries(servers)
       .filter(
         ([name, entry]) =>
-          name === CU_MCP_SERVER_NAME || entry.command === this.binary,
+          name === CU_MCP_SERVER_NAME ||
+          (!this.windows && entry.command === this.binary),
       )
       .map(([name]) => name);
     if (names.length === 0)

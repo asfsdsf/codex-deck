@@ -36,6 +36,30 @@ test("Windows browser settings locate the bundled extension and offer Edge setup
   ).toHaveCount(0);
 });
 
+test("Windows Computer use offers native setup without Apple permissions", async ({
+  app,
+  page,
+}) => {
+  await page.goto(app.baseURL);
+  await page
+    .getByRole("button", { name: "Codex Deck settings", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await dialog
+    .getByRole("button", { name: "Computer use", exact: true })
+    .click();
+  await expect(dialog.getByText("Windows helper", { exact: true })).toBeVisible(
+    { timeout: 45000 },
+  );
+  await expect(dialog.getByRole("button", { name: "Run check" })).toBeEnabled();
+  await expect(
+    dialog.getByText("macOS permissions", { exact: true }),
+  ).toHaveCount(0);
+  await expect(dialog.getByText("Keep permissions across updates")).toHaveCount(
+    0,
+  );
+});
+
 async function watchTerminal(page: Page, url: string) {
   await page.goto(new URL("/api/sessions", url).href);
   await page.evaluate(

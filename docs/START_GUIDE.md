@@ -1,3 +1,11 @@
+## Windows tray app
+
+Extract the Windows ZIP locally and double-click **Codex Deck.exe**. The tray menu opens, restarts or quits the local server. Leave Deck running to use **Settings → Updates**. The standalone console command runs outside tray management.
+
+For a source update, choose a trusted checkout containing `package.json` and `pnpm-lock.yaml` as **Source project root**. A mapped drive or UNC path works. You can set `CODEX_DECK_DAEMON_START_DIRECTORY` before launching the tray to supply an initial path. The last successful choice is remembered.
+
+The tray ships with Node and pnpm. Deck copies build inputs to a fresh release under `%LOCALAPPDATA%\Codex Deck\updates`, installs the local app and wire dependencies from the lockfile, builds and restarts. The shared checkout keeps its own dependencies. Allow network access for missing packages. npm updates require a compatible tray-aware release. A failed build leaves Deck running. If a candidate fails to start, the tray tries the previous release and then the bundled copy. Finish active turns before updating.
+
 ## Local Mode
 
 Build and run the local app:

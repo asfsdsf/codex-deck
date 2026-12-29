@@ -51,3 +51,9 @@ bun.lockb
 README.dev.md
 TODO.md
 third_party
+
+/native/windows-launcher/bin/
+/native/windows-launcher/obj/
+
+/native/windows-computer-use/bin/
+/native/windows-computer-use/obj/
