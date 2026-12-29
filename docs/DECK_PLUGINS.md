@@ -8,12 +8,12 @@ Open **Plugins** from the sidebar or enter `/plugins` to manage plugins. The
 same window lists Codex CLI marketplace plugins; those keep using the Codex
 marketplace and are not covered here.
 
-Two complete examples live in [`examples/deck-plugins/`](../examples/deck-plugins/):
-[Turn notes](../examples/deck-plugins/turn-notes/) (server and client: a
-service, an event listener, a right pane, a settings page, a session toggle
-and a status tip) and [Session context](../examples/deck-plugins/session-context/)
-(a server-only first-message transform). Both have `node --test` suites that
-use the test kit.
+The [examples directory](../examples/deck-plugins/) contains three plugins with
+`node --test` suites that use the test kit.
+
+- [Turn notes](../examples/deck-plugins/turn-notes/) combines a service, an event listener, a right pane, a settings page, a session toggle and a status tip.
+- [Session context](../examples/deck-plugins/session-context/) transforms the first message on the server.
+- [Magpie](../examples/deck-plugins/magpie/) uses a global package to select gateway models independently in Codex and agent homes.
 
 - [Principles](#principles)
 - [Quick start](#quick-start)
