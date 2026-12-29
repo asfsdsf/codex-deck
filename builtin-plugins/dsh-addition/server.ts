@@ -3,6 +3,7 @@ import type { AgentExtendOptions, AgentExtension } from "../agents/extensions";
 import { AGENTS_PLUGIN_ID } from "../agents/types";
 import { readDshHistory } from "./history";
 import { dshChoiceLabels } from "./models";
+import { describeDshSession } from "./permissions";
 import { describeDshSessions } from "./sessions";
 
 /** The part of the `codex-deck.agents` service an addition uses. */
@@ -32,6 +33,8 @@ export function dshAdditionServer(): PluginDefinition {
             readDshHistory(request, { signal }),
           describeSessions: (request, { signal }) =>
             describeDshSessions(request, { signal }),
+          describeSession: (request, { signal }) =>
+            describeDshSession(request, { signal }),
           labelChoices: (option) => dshChoiceLabels(option),
         },
         { signal: ctx.signal },

@@ -61,6 +61,8 @@ import {
   type AgentHistoryEntry,
   type AgentHistoryReplay,
   type AgentSelectOption,
+  type AgentSessionRequest,
+  type AgentSessionSupplement,
   type AgentSessionsRequest,
 } from "./extensions";
 import { AcpTranscript } from "./transcript";
@@ -303,6 +305,60 @@ function choices(
 const isModeOption = (option: AcpConfigOption) =>
   option.category === "mode" || option.id === "mode";
 
+const PERMISSION_OPTION_ID = /permission|approval|allow_?all/i;
+const isPermissionOption = (option: AcpConfigOption) =>
+  option.type === "select" &&
+  (option.category === "permissions" || PERMISSION_OPTION_ID.test(option.id));
+
+/** Defensively validate a display-only config option supplied by an addition. */
+function validConfigOption(value: unknown): AcpConfigOption | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as Record<string, unknown>;
+  if (
+    typeof item.id !== "string" ||
+    !item.id.trim() ||
+    typeof item.name !== "string" ||
+    !item.name.trim()
+  )
+    return null;
+  if (item.type === "boolean") {
+    if (typeof item.currentValue !== "boolean") return null;
+    return {
+      id: item.id,
+      name: item.name,
+      ...(typeof item.description === "string" || item.description === null
+        ? { description: item.description }
+        : {}),
+      ...(typeof item.category === "string" || item.category === null
+        ? { category: item.category }
+        : {}),
+      type: "boolean",
+      currentValue: item.currentValue,
+    };
+  }
+  if (item.type === "select") {
+    if (typeof item.currentValue !== "string" || !Array.isArray(item.options))
+      return null;
+    return {
+      id: item.id,
+      name: item.name,
+      ...(typeof item.description === "string" || item.description === null
+        ? { description: item.description }
+        : {}),
+      ...(typeof item.category === "string" || item.category === null
+        ? { category: item.category }
+        : {}),
+      type: "select",
+      currentValue: item.currentValue,
+      options: item.options as Extract<
+        AcpConfigOption,
+        { type: "select" }
+      >["options"],
+    };
+  }
+  return null;
+}
+
 /** The options with `match`'s current value set to `value`. */
 function withOptionValue(
   options: AcpConfigOption[],
@@ -407,6 +463,12 @@ class LiveSession {
   usage: { used: number; size: number } | null = null;
   models: AcpModelState | null = null;
   configOptions: AcpConfigOption[] = [];
+  /**
+   * Extra display-only config options supplied by an agent addition (kept apart
+   * from `configOptions` so `config_option_update` from the agent does not drop
+   * them, while still yielding if the agent later sends the same option).
+   */
+  supplementConfigOptions: AcpConfigOption[] = [];
   commands: AcpAvailableCommand[] = [];
   readonly permissions = new Map<
     string,
@@ -1626,6 +1688,7 @@ export class AgentsRuntime {
       );
     const session = this.adopt(agent, response.sessionId, folder);
     session.applySetup(response);
+    await this.applySessionSupplement(session);
     session.status = "idle";
     session.changed();
     return session.view(-1, agent.images, agent.audio);
@@ -1773,13 +1836,97 @@ export class AgentsRuntime {
     options: AcpConfigOption[],
   ): AgentConfigOption[] {
     const version = this.extensions.version;
+    let agentView: AgentConfigOption[];
     const known = this.optionViews.get(options);
-    if (known?.version === version) return known.view;
-    const view = configOptionsOf(options, (option) =>
-      this.choiceLabels(session, option),
-    );
-    this.optionViews.set(options, { version, view });
-    return view;
+    if (known?.version === version) {
+      agentView = known.view;
+    } else {
+      agentView = configOptionsOf(options, (option) =>
+        this.choiceLabels(session, option),
+      );
+      this.optionViews.set(options, { version, view: agentView });
+    }
+    if (session.supplementConfigOptions.length === 0) return agentView;
+    const agentIds = new Set(options.map((option) => option.id));
+    const agentHasPermissions =
+      options.some(isPermissionOption) ||
+      (session.modes?.availableModes?.length ?? 0) > 0;
+    const extras = session.supplementConfigOptions.filter((option) => {
+      if (agentIds.has(option.id)) return false;
+      if (isPermissionOption(option) && agentHasPermissions) return false;
+      return true;
+    });
+    if (extras.length === 0) return agentView;
+    return [
+      ...agentView,
+      ...configOptionsOf(extras, (option) =>
+        this.choiceLabels(session, option),
+      ),
+    ];
+  }
+
+  /**
+   * Session details an addition supplies after `session/new` or
+   * `session/resume` when the agent omits them over ACP. Never throws: a
+   * failure or timeout is logged and ignored.
+   */
+  private async applySessionSupplement(session: LiveSession): Promise<void> {
+    const { launch } = session.process;
+    const request: AgentSessionRequest = {
+      agentId: launch.agentId,
+      agentType: launch.type,
+      sessionId: session.sessionId,
+      cwd: session.cwd,
+      homePath: launch.dataHome,
+      homeEnv: launch.homeEnv,
+    };
+    for (const { extension, pluginId } of this.extensions.forType(
+      launch.type,
+    )) {
+      if (!extension.describeSession) continue;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const answer: unknown = await Promise.race([
+          Promise.resolve(
+            extension.describeSession(structuredClone(request), {
+              signal: controller.signal,
+            }),
+          ),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `it took longer than ${DETAILS_TIMEOUT_MS / 1000} s`,
+                  ),
+                ),
+              DETAILS_TIMEOUT_MS,
+            );
+          }),
+        ]);
+        if (answer === null || answer === undefined) continue;
+        if (typeof answer !== "object" || Array.isArray(answer))
+          throw new Error("it answered without session details");
+        const supplement = answer as AgentSessionSupplement;
+        if (typeof supplement.autoApprove === "boolean")
+          session.autoApprove = supplement.autoApprove;
+        if (Array.isArray(supplement.configOptions)) {
+          session.supplementConfigOptions = supplement.configOptions
+            .map(validConfigOption)
+            .filter((option): option is AcpConfigOption => option !== null);
+        }
+        return;
+      } catch (error) {
+        controller.abort();
+        this.options.log?.(
+          "warn",
+          `${extension.name}${pluginId ? ` (${pluginId})` : ""} could not describe session ${session.sessionId} of ${launch.name}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    }
   }
 
   /**
@@ -1948,6 +2095,7 @@ export class AgentsRuntime {
           ? (history.replay.note ?? null)
           : `${agent.launch.name} continues this session without sending its earlier messages, so only new ones appear here.${history.problem ? ` ${history.problem}` : ""}`;
       }
+      await this.applySessionSupplement(session);
     } catch (error) {
       this.forget(session);
       throw error;
@@ -2395,6 +2543,18 @@ export class AgentsRuntime {
   ): Promise<AgentSessionView> {
     const session = this.session(key);
     this.options.onManualAction?.(key, "config");
+    const supplement = !session.configOptions.some(
+      (option) => option.id === configId,
+    )
+      ? session.supplementConfigOptions.find((option) => option.id === configId)
+      : undefined;
+    if (supplement) {
+      if (supplement.currentValue === value)
+        return session.view(-1, session.process.images, session.process.audio);
+      throw invalid(
+        `${supplement.name} is fixed for this session and cannot be changed over ACP.`,
+      );
+    }
     const response = await session.process.request<{
       configOptions?: AcpConfigOption[];
     }>(

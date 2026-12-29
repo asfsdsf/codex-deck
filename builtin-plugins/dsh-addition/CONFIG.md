@@ -14,6 +14,7 @@ No plugin-specific configuration keys exist. Behavior depends on the `dsh` agent
 
 - **Session log formats**: `session.v4.jsonl.zstd` or `session.v4.jsonl` under `<DSH_HOME>/sessions/<projectKey>/<sessionId>/`.
 - **Session cache formats**: `<DSH_HOME>/storages/session_projcache/sessions/<sessionId>.json` (schema versions `3`–`7`).
+- **ACP profile fallback**: `<DSH_HOME>/profiles/acp/cordis.patch.yml` (used for permission preset detection if a session has no log/cache permission rows yet).
 - **Decompression**: Uses Node.js built-in `zlib.createZstdDecompress` (`>= 22.15`) or falls back to the `zstd` CLI on `PATH`.
 
 ### Declarative `plugins.patch.jsonc` targets
@@ -29,6 +30,7 @@ No plugin-specific configuration keys exist. Behavior depends on the `dsh` agent
 - **HTTP API**:
   - Enable/disable: `POST <origin>/api/plugins/codex-deck.dsh-addition/enabled` with `{"enabled": true | false}`
   - Replace/restore: `POST <origin>/api/plugins/codex-deck.dsh-addition/replacement` with `{"with":"<replacementId>"}` or `{"with":null}`
+
   ```bash
   curl -s -X POST -H "Content-Type: application/json" \
     -d '{"enabled":true}' \
@@ -38,6 +40,7 @@ No plugin-specific configuration keys exist. Behavior depends on the `dsh` agent
     -d '{"with":null}' \
     "<origin>/api/plugins/codex-deck.dsh-addition/replacement"
   ```
+
 - **Declarative patches**:
   ```bash
   curl -s "<origin>/api/plugins/patches"

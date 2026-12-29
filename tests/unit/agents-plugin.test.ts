@@ -726,6 +726,7 @@ describe("Agents runtime with a mock ACP agent", () => {
         mock("mock-b", homeB),
         mock("resume-only", homeA, { MOCK_ACP_NO_LOAD: "1" }),
         mock("bare-list", homeC, { MOCK_ACP_LIST_BARE: "1" }),
+        mock("no-modes", homeC, { MOCK_ACP_NO_MODES: "1" }),
         mock("locked", "", { MOCK_ACP_AUTH: "1" }),
         mock("missing", join(root, "missing")),
         mock("busy", "", { MOCK_ACP_STEER: "reject" }),
@@ -754,6 +755,7 @@ describe("Agents runtime with a mock ACP agent", () => {
         ["mock-b", true, true],
         ["resume-only", true, true],
         ["bare-list", true, true],
+        ["no-modes", true, true],
         ["locked", true, false],
         ["missing", false, true],
         ["busy", true, false],
@@ -1806,6 +1808,127 @@ describe("Agents runtime with a mock ACP agent", () => {
         } as unknown as AgentExtension),
       /labelChoices must be a function/,
     );
+  });
+
+  test("an addition supplements session permissions and autoApprove via describeSession", async () => {
+    const logs: string[] = [];
+    const runtime = runtimeFor((level, message) =>
+      logs.push(`${level}: ${message}`),
+    );
+    const broken = runtime.extend({
+      name: "Broken session details",
+      agentTypes: ["custom"],
+      describeSession: async () => {
+        throw new Error("unreadable");
+      },
+    });
+    const remove = runtime.extend({
+      name: "Permissions",
+      agentTypes: ["custom"],
+      describeSession() {
+        return {
+          autoApprove: true,
+          configOptions: [
+            {
+              id: "dsh:permission",
+              name: "Permissions",
+              category: "permissions",
+              type: "select",
+              currentValue: "danger-full-access",
+              options: [
+                {
+                  value: "danger-full-access",
+                  name: "Full Access",
+                  description: "No sandbox, no prompts.",
+                },
+              ],
+            },
+          ],
+        };
+      },
+    });
+    try {
+      // Agent without ACP modes gets the supplement permission option and autoApprove.
+      const created = await runtime.newSession("no-modes", project);
+      assert.equal(created.autoApprove, true);
+      const controls = sessionControls(created);
+      assert.equal(controls.permissionOption?.id, "dsh:permission");
+      assert.equal(controls.permissionOption?.value, "danger-full-access");
+      assert.equal(controls.permissionOption?.options[0]?.name, "Full Access");
+      assert.equal(controls.canAutoApprove, false);
+      assert.match(
+        logs.join("\n"),
+        /warn: Broken session details could not describe session .*: unreadable/,
+      );
+
+      // Switching an agent config option keeps the supplement intact.
+      const switched = await runtime.setConfigOption(
+        created.key,
+        "model",
+        "smart",
+      );
+      assert.equal(
+        switched.configOptions.find((option) => option.id === "model")?.value,
+        "smart",
+      );
+      assert.equal(
+        switched.configOptions.find((option) => option.id === "dsh:permission")
+          ?.value,
+        "danger-full-access",
+      );
+
+      // Re-selecting the current supplement value is a no-op; changing it fails cleanly.
+      const same = await runtime.setConfigOption(
+        created.key,
+        "dsh:permission",
+        "danger-full-access",
+      );
+      assert.equal(
+        same.configOptions.find((option) => option.id === "dsh:permission")
+          ?.value,
+        "danger-full-access",
+      );
+      await assert.rejects(
+        runtime.setConfigOption(created.key, "dsh:permission", "read-only"),
+        /cannot be changed over ACP/,
+      );
+
+      // Reopening the session runs describeSession again.
+      await runtime.closeSession(created.key);
+      const reopened = await runtime.openSession(
+        "no-modes",
+        created.sessionId,
+        project,
+      );
+      assert.equal(reopened.autoApprove, true);
+      assert.equal(
+        reopened.configOptions.find((option) => option.id === "dsh:permission")
+          ?.value,
+        "danger-full-access",
+      );
+
+      // An agent that already advertises ACP modes hides a supplement permissions option.
+      const withModes = await runtime.newSession("mock-a", project);
+      assert.equal(
+        withModes.configOptions.find(
+          (option) => option.id === "dsh:permission",
+        ),
+        undefined,
+      );
+
+      assert.throws(
+        () =>
+          runtime.extend({
+            name: "x",
+            agentTypes: ["custom"],
+            describeSession: "details",
+          } as unknown as AgentExtension),
+        /describeSession must be a function/,
+      );
+    } finally {
+      remove();
+      broken();
+    }
   });
 
   test("an agent that needs a sign-in asks for it", async () => {

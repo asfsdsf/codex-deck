@@ -248,7 +248,7 @@ export async function findSessionFileAsync(
 }
 
 /** The decompressed log as a stream: Node's zstd, else the `zstd` command. */
-function decompressed(path: string, signal: AbortSignal): Readable {
+export function openDshLogStream(path: string, signal: AbortSignal): Readable {
   const create = (zlib as { createZstdDecompress?: () => Transform })
     .createZstdDecompress;
   const compressed = path.endsWith(".zstd");
@@ -537,7 +537,7 @@ export async function readDshLog(
   signal: AbortSignal,
 ): Promise<{ entries: AgentHistoryEntry[]; torn: boolean }> {
   const builder = new DshHistoryBuilder(home);
-  const stream = decompressed(path, signal);
+  const stream = openDshLogStream(path, signal);
   let torn = false;
   let first = true;
   const lines = createInterface({ input: stream, crlfDelay: Infinity });

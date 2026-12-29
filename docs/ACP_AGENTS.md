@@ -236,6 +236,10 @@ ctx.use("codex-deck.agents").extend(
       // request: agentId, agentType, homePath, homeEnv, sessions (a list page)
       return { [sessionId]: { title, updatedAt } };
     },
+    async describeSession(request, { signal }) {
+      // request: agentId, agentType, sessionId, cwd, homePath, homeEnv
+      return { configOptions: [...], autoApprove: true };
+    },
     labelChoices(option, context) {
       // option: a select option as the agent sent it, groups kept
       // context: agentId, agentType, sessionId, cwd
@@ -278,6 +282,15 @@ ctx.use("codex-deck.agents").extend(
   logged and the page is shown as the agent listed it. Null passes the page
   to the next addition. A session opened from the list keeps the title it
   gave.
+- **`describeSession`** gives per-session details the agent omits from
+  `session/new` and `session/resume` (`configOptions` and/or initial
+  `autoApprove`), asked right after the session is created or resumed and
+  before it is shown. Supplement `configOptions` are display-only, survive
+  later `config_option_update` notifications from the agent, and yield if
+  the agent itself advertises the same option id (or, for a `permissions`
+  option, any permission option or mode). A throw or a run longer than 3 s
+  is logged and passed to the next addition. Null passes the session to the
+  next addition.
 - **`labelChoices`** names the choices of a session's select options (model,
   mode, reasoning effort, ...) where the agent's own names do not tell them
   apart: Codex Deck's pickers list an option's choices without the groups
@@ -345,6 +358,20 @@ the picker, so those choices are named with their provider after the name,
 `deepseek-v4.1-flash (pxy)`, in the list and in the closed picker. A name
 only one provider uses stays as dsh sends it; the provider still matches a
 search, as it is part of the value.
+
+`permissions.ts` surfaces each dsh session's effective permission preset.
+dsh's ACP bridge omits modes and permissions from `session/new` and
+`session/resume`, even though `@deepseek-ai/dsh-permission-presets` writes
+`permission/preset`, `sandbox/mode`, and `approval/policy` into the session
+log before `session/new` returns and checkpoints them into
+`session_projcache`. `describeSession` reads fresh `session_projcache`,
+else the session log (`session.v4.jsonl(.zstd)`), else
+`<home>/profiles/acp/cordis.patch.yml`. When the session runs with
+`approval: "never"` (for example `danger-full-access`), it exposes a
+display-only `permissions` option ("Full Access", "Workspace Write", or
+"Read Only") and sets `autoApprove: true` for `danger-full-access`; when
+the session uses `approval: "ask"`, it leaves Codex Deck's interactive
+"Ask for approval" / "Full Access" toggle in place.
 
 ## Runtime
 

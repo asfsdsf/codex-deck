@@ -46,8 +46,8 @@ export interface AgentHistoryReplay {
   note?: string | null;
 }
 
-/** The session an addition is asked about, and where its agent keeps it. */
-export interface AgentHistoryRequest {
+/** The session an addition is asked about when it is created or opened. */
+export interface AgentSessionRequest {
   /** The agent home's id (`agent:<id>` in the home picker). */
   agentId: string;
   /** Its type: a catalog id such as `dsh`, or `custom`. */
@@ -64,6 +64,27 @@ export interface AgentHistoryRequest {
   /** The home variable (`DSH_HOME`, ...), or null. */
   homeEnv: string | null;
 }
+
+/**
+ * Session details an addition supplies when the agent omits them from
+ * `session/new` / `session/resume` (for example, DeepSeek harness's session
+ * permission preset).
+ */
+export interface AgentSessionSupplement {
+  /**
+   * Extra config options shown alongside the agent's own options. Any option
+   * whose id the agent already sends (or a `permissions` option when the agent
+   * already sends permissions or modes) is ignored so the agent's own state
+   * wins. These options are display-only and are not forwarded to ACP's
+   * `session/set_config_option`.
+   */
+  configOptions?: AcpConfigOption[] | null;
+  /** Initial client-side auto-approval state for this session. */
+  autoApprove?: boolean | null;
+}
+
+/** The session an addition is asked about, and where its agent keeps it. */
+export interface AgentHistoryRequest extends AgentSessionRequest {}
 
 /** A page of an agent's session list, and where the agent keeps its data. */
 export interface AgentSessionsRequest {
@@ -153,6 +174,21 @@ export interface AgentExtension {
     | Record<string, AgentSessionDetails>
     | null;
   /**
+   * Session details the agent leaves out of `session/new` and `session/resume`
+   * (such as DeepSeek harness's effective permission preset). Asked once the
+   * session is created or resumed and before it is shown; a run longer than a
+   * few seconds, or a throw, is logged and ignored. Null leaves the session to
+   * the next addition.
+   */
+  describeSession?(
+    request: AgentSessionRequest,
+    options: { signal: AbortSignal },
+  ):
+    | Promise<AgentSessionSupplement | null | undefined>
+    | AgentSessionSupplement
+    | null
+    | undefined;
+  /**
    * Names for the choices of one of a session's select options (model,
    * mode, reasoning effort, ...), keyed by choice value, for agents whose
    * own names do not tell them apart (Codex Deck lists choices without the
@@ -206,6 +242,13 @@ export function checkExtension(value: unknown): AgentExtension {
   )
     throw new TypeError(
       `${extension.name}: describeSessions must be a function.`,
+    );
+  if (
+    extension.describeSession !== undefined &&
+    typeof extension.describeSession !== "function"
+  )
+    throw new TypeError(
+      `${extension.name}: describeSession must be a function.`,
     );
   if (
     extension.labelChoices !== undefined &&

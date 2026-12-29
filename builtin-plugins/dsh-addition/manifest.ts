@@ -17,9 +17,9 @@ export const dshAdditionPlugin: BuiltinPluginMeta = {
     id: DSH_ADDITION_PLUGIN_ID,
     uuid: "be6af23b-7b19-4f72-bce3-6956f7cd8296",
     name: "DeepSeek harness addition",
-    version: "1.2.0",
+    version: "1.3.0",
     description:
-      "Show the earlier messages of DeepSeek harness sessions in agent homes, read from DeepSeek harness's own session files (its ACP profile does not send them), list sessions with the titles and times DeepSeek harness keeps, and name a model several providers serve with its provider.",
+      "Show the earlier messages of DeepSeek harness sessions in agent homes, read from DeepSeek harness's own session files (its ACP profile does not send them), list sessions with the titles and times DeepSeek harness keeps, surface each session's recorded permission preset, and name a model several providers serve with its provider.",
     author: "Codex Deck",
   },
   canDisable: true,

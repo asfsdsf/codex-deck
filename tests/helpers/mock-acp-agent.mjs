@@ -28,6 +28,8 @@
  *   lists them (two providers serving one model of the same name)
  * - MOCK_ACP_LIST_BARE=1: session/list gives only ids and folders, as
  *   DeepSeek harness lists them (no titles or times)
+ * - MOCK_ACP_NO_MODES=1: omit ACP modes from session/new, session/load, and
+ *   session/resume, as DeepSeek harness does
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -49,6 +51,7 @@ const storeFile = home ? join(home, "sessions.json") : null;
 const canLoad = process.env.MOCK_ACP_NO_LOAD !== "1";
 const canList = process.env.MOCK_ACP_NO_LIST !== "1";
 const bareList = process.env.MOCK_ACP_LIST_BARE === "1";
+const noModes = process.env.MOCK_ACP_NO_MODES === "1";
 let authed = process.env.MOCK_ACP_AUTH !== "1";
 
 /** sessionId -> { sessionId, cwd, title, updatedAt, history: update[] , mode, model } */
@@ -88,6 +91,7 @@ const superseded = new Set();
 const rejectSteer = process.env.MOCK_ACP_STEER === "reject";
 
 function modes(session) {
+  if (noModes) return undefined;
   return {
     currentModeId: session.mode,
     availableModes: [
@@ -385,9 +389,10 @@ const handlers = {
         ),
       1,
     );
+    const sessionModes = modes(session);
     return {
       sessionId,
-      modes: modes(session),
+      ...(sessionModes ? { modes: sessionModes } : {}),
       configOptions: configOptions(session),
     };
   },
@@ -428,13 +433,21 @@ const handlers = {
           },
         },
       });
-    return { modes: modes(session), configOptions: configOptions(session) };
+    const sessionModes = modes(session);
+    return {
+      ...(sessionModes ? { modes: sessionModes } : {}),
+      configOptions: configOptions(session),
+    };
   },
   "session/resume": ({ sessionId }) => {
     needAuth();
     const session = sessions.get(sessionId);
     if (!session) throw notFound(sessionId);
-    return { modes: modes(session), configOptions: configOptions(session) };
+    const sessionModes = modes(session);
+    return {
+      ...(sessionModes ? { modes: sessionModes } : {}),
+      configOptions: configOptions(session),
+    };
   },
   "session/prompt": prompt,
   "session/set_mode": ({ sessionId, modeId }) => {

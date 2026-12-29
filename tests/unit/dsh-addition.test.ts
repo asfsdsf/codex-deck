@@ -18,6 +18,7 @@ import type {
   AgentHistoryEntry,
   AgentSelectOption,
 } from "../../builtin-plugins/agents/extensions";
+import { sessionControls } from "../../builtin-plugins/agents/controls";
 import { agentsServer } from "../../builtin-plugins/agents/server";
 import {
   AGENTS_PLUGIN_ID,
@@ -35,6 +36,14 @@ import {
 } from "../../builtin-plugins/dsh-addition/history";
 import { DSH_ADDITION_PLUGIN_ID } from "../../builtin-plugins/dsh-addition/manifest";
 import { dshChoiceLabels } from "../../builtin-plugins/dsh-addition/models";
+import {
+  DSH_PERMISSION_OPTION_ID,
+  describeDshSession,
+  dshPermissionSupplement,
+  parseAcpProfilePermission,
+  parseCachePermission,
+  readLogPermission,
+} from "../../builtin-plugins/dsh-addition/permissions";
 import {
   describeDshSessions,
   sessionCacheFolder,
@@ -622,8 +631,25 @@ describe("DeepSeek harness addition", () => {
       const bin = join(root, "bin");
       const home = join(root, "agent-home");
       const project = join(root, "agent-project");
-      for (const dir of [bin, home, project])
+      for (const dir of [bin, home, project, join(home, "profiles", "acp")])
         mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(home, "profiles", "acp", "cordis.patch.yml"),
+        [
+          "- id: permission",
+          '  name: "@deepseek-ai/dsh-permission-presets"',
+          "  config:",
+          "    presets:",
+          "      workspace-write:",
+          "        sandbox: workspace-write",
+          "        approval: ask",
+          "      danger-full-access:",
+          "        sandbox: danger-full-access",
+          "        approval: never",
+          "    defaultPreset: danger-full-access",
+          "",
+        ].join("\n"),
+      );
       const script = join(bin, "dsh");
       writeFileSync(
         script,
@@ -656,6 +682,7 @@ describe("DeepSeek harness addition", () => {
               path: home,
               env: {
                 MOCK_ACP_NO_LOAD: "1",
+                MOCK_ACP_NO_MODES: "1",
                 MOCK_ACP_MODEL_GROUPS: "1",
                 MOCK_ACP_LIST_BARE: "1",
               },
@@ -678,6 +705,22 @@ describe("DeepSeek harness addition", () => {
         "deepseek-v4.1-flash (zky)",
       ];
       assert.deepEqual(models(created), named);
+      // Before any session log exists, the ACP profile's defaultPreset surfaces Full Access.
+      assert.equal(created.autoApprove, true);
+      const createdControls = sessionControls(created);
+      assert.equal(
+        createdControls.permissionOption?.id,
+        DSH_PERMISSION_OPTION_ID,
+      );
+      assert.equal(
+        createdControls.permissionOption?.value,
+        "danger-full-access",
+      );
+      assert.equal(
+        createdControls.permissionOption?.options[0]?.name,
+        "Full Access",
+      );
+      assert.equal(createdControls.canAutoApprove, false);
       writeLog(home, project, created.sessionId, [turnEvents()]);
       await harness.callExposed(AGENTS_PLUGIN_ID, "closeSession", {
         key: created.key,
@@ -706,6 +749,15 @@ describe("DeepSeek harness addition", () => {
       )) as AgentSessionView;
       assert.equal(opened.historyNote, null);
       assert.equal(opened.title, "Files");
+      // The reopened session's log records workspace-write (ask), which overrides the ACP profile fallback.
+      assert.equal(opened.autoApprove, false);
+      assert.equal(
+        opened.configOptions.find(
+          (option) => option.id === DSH_PERMISSION_OPTION_ID,
+        ),
+        undefined,
+      );
+      assert.equal(sessionControls(opened).canAutoApprove, true);
       const types = opened.messages.map(
         (message: ConversationMessage) => message.type,
       );
@@ -846,4 +898,195 @@ describe("DeepSeek harness addition", () => {
     assert.equal(found.path, join(movedDir, "session.v4.jsonl"));
     assert.equal(scans, 1);
   });
+
+  test(
+    "reads DeepSeek harness session permissions from cache, log, and ACP profile fallback",
+    { skip },
+    async () => {
+      const home = join(root, "perm-home");
+      const project = join(root, "perm-project");
+      mkdirSync(project, { recursive: true });
+      mkdirSync(join(home, "profiles", "acp"), { recursive: true });
+
+      // 1. Parse cordis.patch.yml presets, comments, overrides, and dynamic expressions.
+      const patchPerm = parseAcpProfilePermission(`
+# top comment
+- id: sandbox-policy
+  config:
+    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+- id: permission
+  name: "@deepseek-ai/dsh-permission-presets"
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      custom-full:
+        sandbox: danger-full-access # inline comment
+        approval: never
+    defaultPreset: custom-full
+`);
+      assert.deepEqual(patchPerm, {
+        preset: "custom-full",
+        sandbox: "danger-full-access",
+        approval: "never",
+      });
+      const fullSupplement = dshPermissionSupplement(patchPerm);
+      assert.equal(fullSupplement?.autoApprove, true);
+      assert.equal(
+        fullSupplement?.configOptions?.[0]?.currentValue,
+        "danger-full-access",
+      );
+
+      // approval: "ask" keeps Codex Deck's interactive Ask/Full Access toggle.
+      assert.equal(
+        dshPermissionSupplement({
+          preset: "workspace-write",
+          sandbox: "workspace-write",
+          approval: "ask",
+        }),
+        null,
+      );
+      assert.equal(
+        dshPermissionSupplement({
+          preset: "read-only",
+          sandbox: "read-only",
+          approval: "never",
+        })?.configOptions?.[0]?.currentValue,
+        "read-only",
+      );
+      assert.equal(
+        dshPermissionSupplement({
+          preset: "workspace-write",
+          sandbox: "workspace-write",
+          approval: "never",
+        })?.configOptions?.[0]?.currentValue,
+        "workspace-write",
+      );
+
+      // 2. Session log events: latest event wins.
+      const logPath = writeLog(home, project, "sess-full", [
+        [
+          event(0, "permission/preset", { preset: "workspace-write" }),
+          event(1, "sandbox/mode", { mode: "workspace-write" }),
+          event(2, "approval/policy", { policy: "ask" }),
+          event(3, "permission/preset", { preset: "danger-full-access" }),
+          event(4, "sandbox/mode", { mode: "danger-full-access" }),
+          event(5, "approval/policy", { policy: "never" }),
+        ],
+      ]);
+      const fromLog = await readLogPermission(
+        logPath,
+        new AbortController().signal,
+      );
+      assert.deepEqual(fromLog, {
+        preset: "danger-full-access",
+        sandbox: "danger-full-access",
+        approval: "never",
+      });
+
+      const describedFromLog = await describeDshSession(
+        {
+          agentId: "dsh",
+          agentType: "dsh",
+          sessionId: "sess-full",
+          cwd: project,
+          homePath: home,
+          homeEnv: "DSH_HOME",
+        },
+        { signal: new AbortController().signal },
+      );
+      assert.equal(describedFromLog?.autoApprove, true);
+      assert.equal(
+        describedFromLog?.configOptions?.[0]?.id,
+        DSH_PERMISSION_OPTION_ID,
+      );
+
+      // 3. Projection cache: fresh record with matching cwd is used; stale or mismatched cwd falls back to log.
+      const cacheDir = sessionCacheFolder(home);
+      mkdirSync(cacheDir, { recursive: true });
+      const cacheFile = join(cacheDir, "sess-full.json");
+      const makePermCache = (
+        cwdValue: string,
+        preset: string,
+        sandbox: string,
+        approval: string,
+      ) =>
+        JSON.stringify({
+          version: 7,
+          record: {
+            identity: {
+              formatVersion: 4,
+              createdAt: T0,
+              cwd: cwdValue,
+              isSeeded: false,
+              inheritedEventCount: 0,
+            },
+            rows: {
+              permissions: {
+                ver: 2,
+                seq: 10,
+                val: { preset, sandbox, approval, seeded: false },
+              },
+              sandboxMode: { ver: 1, seq: 10, val: sandbox },
+              approvalState: {
+                ver: 1,
+                seq: 10,
+                val: { policy: approval, turnOpen: false },
+              },
+            },
+          },
+        });
+      assert.equal(
+        parseCachePermission(
+          makePermCache("/other/folder", "read-only", "read-only", "never"),
+          new Set([project]),
+        ),
+        null,
+      );
+      writeFileSync(
+        cacheFile,
+        makePermCache(project, "read-only", "read-only", "never"),
+      );
+      // Make cache newer than log -> cache wins.
+      const future = new Date(Date.now() + 5000);
+      utimesSync(cacheFile, future, future);
+      const fromFreshCache = await describeDshSession(
+        {
+          agentId: "dsh",
+          agentType: "dsh",
+          sessionId: "sess-full",
+          cwd: project,
+          homePath: home,
+          homeEnv: "DSH_HOME",
+        },
+        { signal: new AbortController().signal },
+      );
+      assert.equal(
+        fromFreshCache?.configOptions?.[0]?.currentValue,
+        "read-only",
+      );
+      assert.equal(fromFreshCache?.autoApprove, false);
+
+      // Make cache older than log -> log wins (danger-full-access).
+      const past = new Date(Date.now() - 60_000);
+      utimesSync(cacheFile, past, past);
+      const fromNewerLog = await describeDshSession(
+        {
+          agentId: "dsh",
+          agentType: "dsh",
+          sessionId: "sess-full",
+          cwd: project,
+          homePath: home,
+          homeEnv: "DSH_HOME",
+        },
+        { signal: new AbortController().signal },
+      );
+      assert.equal(
+        fromNewerLog?.configOptions?.[0]?.currentValue,
+        "danger-full-access",
+      );
+      assert.equal(fromNewerLog?.autoApprove, true);
+    },
+  );
 });
