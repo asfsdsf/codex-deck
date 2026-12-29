@@ -612,6 +612,16 @@ object (`{ threadId }`, `{ requestId }`); browsers always send the object form.
 start, new pending interaction or queue change. `manualActionAt` is the time
 of the latest manual action other than a toggle change.
 
+In the main home, plugins enabled for agent homes can also pass an agent
+[session key](#bridge) to `state`, `turns`, `lastTurnEnd` and
+`submitGuarded`. These methods track live ACP prompts started while the
+session is open. Each gets a unique ID and its actual outcome, including
+failures after a partial reply. Read `state` for the expected turn ID.
+The bridge's positional IDs describe transcript messages and may change
+when an agent replays history. A closed session is noninteractive. Reads
+never launch an agent or reset its idle timer. Use `bridge.messages` for
+the full transcript. Session lists, rollout items and trees here are Codex-only.
+
 #### `bridge`
 
 One shape for the sessions of every kind of home, so a plugin such as an
@@ -850,6 +860,12 @@ Git-style diff per file.
 `sessions.submitGuarded` answers a **failed last turn** of a user session with
 a message or a compaction (and the caller's own compaction with a message). It is how automation (for example an auto-recovery
 plugin) continues a session safely.
+
+For an agent home, listen to `codex-deck.agents/turn-ended` and pass its
+`key` as `threadId`. Only `message` is supported. The main runner checks
+the current turn again immediately before starting the ACP prompt in the
+same session, preserving the agent's model and permission settings. A
+continuation cannot reopen a session or join its queue.
 
 ```js
 const state = await sessions.state(threadId);
@@ -1399,8 +1415,10 @@ a URL opens in a new tab, and `#` links scroll the page.
 
 ### Session toggle and status tip
 
-`ctx.session.toggle({ label, icon, indicator })` adds a checkbox to every
-session row's `…` and right-click menu. The server stores it per home and
+`ctx.session.toggle({ label, icon, indicator })` adds a checkbox to the
+session row's `…` and right-click menu in supported Codex and agent homes.
+Agent toggles and tips use the full `<agent home>/<session>` key with both
+parts URI-encoded. The server stores it per home and
 session, so every browser and process sees the same value; `ctx.ui.toggles`
 reads it on the server and `ctx.session.isOn(threadId)` in the browser.
 Turning it on or off counts as a manual action on the session (its revision

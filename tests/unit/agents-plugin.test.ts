@@ -970,6 +970,10 @@ describe("Agents runtime with a mock ACP agent", () => {
       (view) => view.permissions.length === 1,
     );
     const request = asking.permissions[0]!;
+    assert.equal(
+      runtime.readPluginSession(created.key).pendingInteraction,
+      true,
+    );
     assert.equal(request.kind, "commandExecution");
     assert.equal(request.command, "rm -rf build");
     assert.deepEqual(
@@ -1045,6 +1049,13 @@ describe("Agents runtime with a mock ACP agent", () => {
         view.messages.some((message) => message.type === "turn_aborted"),
     );
     assert.equal(done.messages.at(-1)?.type, "turn_aborted");
+    const interrupted = runtime.readPluginSession(created.key).turns.at(-1)!;
+    assert.equal(interrupted.status, "interrupted");
+    assert.throws(
+      () =>
+        runtime.submitPluginMessage(created.key, "continue", interrupted.id),
+      /changed/,
+    );
   });
 
   test("messages sent during a turn queue and run after it, as in Codex", async () => {
@@ -1054,6 +1065,7 @@ describe("Agents runtime with a mock ACP agent", () => {
     const again = await runtime.prompt(created.key, { text: "again" });
     const third = await runtime.prompt(created.key, { text: "third" });
     assert.ok(again.queued && third.queued);
+    assert.equal(runtime.readPluginSession(created.key).queuedMessages, true);
     runtime.moveQueued(created.key, third.queued!, "up");
     let view = await runtime.watch(created.key, {});
     assert.deepEqual(
@@ -1256,16 +1268,60 @@ describe("Agents runtime with a mock ACP agent", () => {
     assert.equal(runtime.sessionMessages("mock-a/unknown"), undefined);
   });
 
-  test("a failed prompt leaves an error card and the session usable", async () => {
+  test("only the current live failure accepts a guarded prompt, even after a partial reply", async () => {
     const runtime = runtimeFor();
     const created = await runtime.newSession("mock-a", project);
-    await runtime.prompt(created.key, { text: "fail" });
+    await runtime.prompt(created.key, { text: "partial fail" });
     const done = await until(
       runtime,
       created,
       (view) => view.status === "idle" && view.messages.length >= 2,
     );
     assert.equal(done.messages.at(-1)?.type, "system_error");
+    assert.ok(done.messages.some((message) => message.type === "assistant"));
+    const failed = runtime.readPluginSession(created.key);
+    const last = failed.turns.at(-1)!;
+    assert.equal(last.status, "failed");
+    assert.match(last.error?.message ?? "", /failed on purpose/);
+    assert.ok(last.completedAt);
+    assert.equal(failed.interactive, true);
+    assert.throws(
+      () => runtime.submitPluginMessage(created.key, "continue", "stale"),
+      /changed/,
+    );
+    const retry = runtime.submitPluginMessage(created.key, "continue", last.id);
+    assert.equal(
+      runtime.readPluginSession(created.key).activeTurnId,
+      retry.turnId,
+    );
+    assert.throws(
+      () => runtime.submitPluginMessage(created.key, "duplicate", last.id),
+      /not idle/,
+    );
+    await until(
+      runtime,
+      done,
+      (view) => view.status === "idle" && view.messages.length >= 4,
+    );
+    const recovered = runtime.readPluginSession(created.key);
+    assert.deepEqual(
+      recovered.turns.map((turn) => [turn.userText, turn.status]),
+      [
+        ["partial fail", "failed"],
+        ["continue", "completed"],
+      ],
+    );
+    assert.equal(recovered.queuedMessages, false);
+    assert.throws(
+      () => runtime.submitPluginMessage(created.key, "duplicate", last.id),
+      /changed/,
+    );
+    await runtime.closeSession(created.key);
+    assert.equal(runtime.readPluginSession(created.key).interactive, false);
+    assert.throws(
+      () => runtime.submitPluginMessage(created.key, "late", last.id),
+      /not open/,
+    );
   });
 
   test("history comes back from the agent's own store, per home", async () => {

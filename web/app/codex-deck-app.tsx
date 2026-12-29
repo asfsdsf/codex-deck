@@ -1889,7 +1889,12 @@ export default function CodexDeckApp() {
     [agentPaneSessionForOrigin, pluginCommands, pluginRegistry],
   );
   const pluginViews = useViews(pluginRegistry);
-  const sessionToggles = useSessionToggles(pluginRegistry);
+  const registeredToggles = useSessionToggles(pluginRegistry);
+  const sessionToggles = useMemo(
+    () =>
+      registeredToggles.filter((entry) => servedPlugins.has(entry.pluginId)),
+    [registeredToggles, servedPlugins],
+  );
   const sessionUi = useReadable(pluginRegistry?.sessionUi ?? NO_SESSION_UI);
   const [leftPluginKey, setLeftPluginKey] = useState<string | null>(null);
   const leftPluginEntry = leftEntries.find(
@@ -12694,38 +12699,50 @@ export default function CodexDeckApp() {
       }}
     />
   ) : selectedAgentOrigin ? (
-    <AgentWorkspace
-      key={configScopeKey + selectedAgentOrigin.id}
-      origin={selectedAgentOrigin}
-      leftPane={leftPaneChrome}
-      listActivity={listActivity}
-      plugins={workspacePlugins}
-      expandRightPane={expandRightPane}
-      viewMode={conversationViewMode}
-      onViewModeChange={setConversationViewMode}
-      header={conversationHeader}
-      composerSize={{
-        messageBoxHeight,
-        onResizeMessageBoxStart: handleResizeMessageBoxStart,
-      }}
-      onOpenSettings={() => setConfigModalAction("agents")}
-      remote={remoteConnected}
-      onOpenSessionChange={(session) =>
-        setAgentPaneSession(
-          session ? { ...session, originId: selectedAgentOrigin.id } : null,
-        )
-      }
-      openRequest={
-        agentOpenRequest?.originId === selectedAgentOrigin.id
-          ? agentOpenRequest
-          : null
-      }
-      onOpenRequestHandled={(id) =>
-        setAgentOpenRequest((current) => (current?.id === id ? null : current))
-      }
-      onFilePathLinkClick={handleFilePathLinkClick}
-      pluginCommands={agentPluginCommands}
-    />
+    <>
+      <DeckPluginSessionTips
+        key={selectedAgentOrigin.id}
+        threadId={agentPaneSessionForOrigin?.key ?? null}
+        pluginName={pluginDisplayName}
+      />
+      <AgentWorkspace
+        key={configScopeKey + selectedAgentOrigin.id}
+        origin={selectedAgentOrigin}
+        leftPane={leftPaneChrome}
+        listActivity={listActivity}
+        plugins={workspacePlugins}
+        expandRightPane={expandRightPane}
+        viewMode={conversationViewMode}
+        onViewModeChange={setConversationViewMode}
+        header={conversationHeader}
+        composerSize={{
+          messageBoxHeight,
+          onResizeMessageBoxStart: handleResizeMessageBoxStart,
+        }}
+        onOpenSettings={() => setConfigModalAction("agents")}
+        remote={remoteConnected}
+        onOpenSessionChange={(session) =>
+          setAgentPaneSession(
+            session ? { ...session, originId: selectedAgentOrigin.id } : null,
+          )
+        }
+        openRequest={
+          agentOpenRequest?.originId === selectedAgentOrigin.id
+            ? agentOpenRequest
+            : null
+        }
+        onOpenRequestHandled={(id) =>
+          setAgentOpenRequest((current) =>
+            current?.id === id ? null : current,
+          )
+        }
+        onFilePathLinkClick={handleFilePathLinkClick}
+        pluginCommands={agentPluginCommands}
+        getRowExtensions={
+          sessionToggles.length ? getSessionRowExtensions : undefined
+        }
+      />
+    </>
   ) : (
     <>
       <DeckPluginSessionTips

@@ -42,7 +42,11 @@ import {
   coreCodexFacade,
   missingThreadAsNotFound,
 } from "../plugins/core/app-server";
-import type { CoreBridgeDeps, CoreDeps } from "../plugins/core/types";
+import type {
+  CoreAgentSessions,
+  CoreBridgeDeps,
+  CoreDeps,
+} from "../plugins/core/types";
 import { HTTPException } from "hono/http-exception";
 import { coreBuiltin } from "../../builtin-plugins/core/server";
 import { DECK_BUILTIN_PLUGINS } from "../../builtin-plugins/catalog";
@@ -2330,7 +2334,7 @@ export function createServer(options: ServerOptions) {
     pluginHost.services.resolve(AGENTS_PLUGIN_ID, {
       kind: "plugin",
       pluginId: "codex-deck.host",
-    }) as AgentsServerService | undefined;
+    }) as (AgentsServerService & CoreAgentSessions) | undefined;
   // An agent session's key (`<agent home>/<session>`) resolves to its project
   // folder, so the Files and Git panes serve agent sessions too.
   const removeAgentSessionResolver = addSessionProjectResolver(
@@ -2386,6 +2390,7 @@ export function createServer(options: ServerOptions) {
   const pluginServerDefinitions = builtinServerDefinitions({
     appVersion,
     agentsDir: join(mainCodexHome, "codex-deck", "agents"),
+    agentManualAction: (key, kind) => pluginIngest.manualAction(key, kind),
     mainProxy: {
       read: readMainProxy,
       subscribe: (listener) => {
@@ -2546,6 +2551,13 @@ export function createServer(options: ServerOptions) {
     return service;
   };
   const coreDeps: CoreDeps<ResolvedCodexHome> = {
+    agentSessions: options.conversationHoverCodexHome
+      ? undefined
+      : {
+          readPluginSession: (key) => requireAgents().readPluginSession(key),
+          submitPluginMessage: (key, text, expectedTurnId) =>
+            requireAgents().submitPluginMessage(key, text, expectedTurnId),
+        },
     ai: {
       codex: {
         create: async (cwd, permissionKey) => {

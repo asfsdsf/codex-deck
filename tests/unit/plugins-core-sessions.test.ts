@@ -63,6 +63,8 @@ interface World {
   duringSend: (() => void) | null;
   boot(options?: {
     runner?: boolean;
+    agentSessions?: CoreDeps["agentSessions"];
+    enabledFor?: NonNullable<CoreDeps["bridge"]>["enabledFor"];
     plugins?: Array<{ id: string; definition: PluginDefinition<any> }>;
   }): Promise<TestHarness>;
 }
@@ -120,6 +122,11 @@ async function world(t: test.TestContext): Promise<World> {
         return Promise.resolve({ turnId: compact ? null : turnId });
       };
       const deps: CoreDeps = {
+        agentSessions: options.agentSessions,
+        bridge: {
+          codexMessages: async () => [],
+          enabledFor: options.enabledFor,
+        },
         readSession: async (threadId) => {
           const session = value.sessions.get(threadId);
           if (!session)
@@ -207,6 +214,76 @@ async function ready(h: TestHarness, threadId = THREAD) {
   });
   return { sessions, state, request };
 }
+
+test("agent keys use the main home's guarded dispatcher and respect Works in", async (t) => {
+  const w = await world(t);
+  const key = "agent-a/session%2F1";
+  const agent = failedSession(key);
+  agent.codexHome = null;
+  const sent: string[] = [];
+  let enabled = true;
+  let refuse = false;
+  const h = await w.boot({
+    enabledFor: (id, kind) => id === CALLER && kind === "agent" && enabled,
+    agentSessions: {
+      readPluginSession: (id) => {
+        assert.equal(id, key);
+        return structuredClone(agent);
+      },
+      submitPluginMessage: (id, text, expected) => {
+        assert.equal(id, key);
+        assert.equal(expected, "turn-2");
+        if (refuse) throw new PluginError("conflict", "Session changed.");
+        sent.push(text);
+        return { turnId: "agent-retry" };
+      },
+    },
+  });
+  const { sessions, state, request } = await ready(h, key);
+  assert.equal(state.codexHome, null);
+  assert.equal((await sessions.lastTurnEnd(key))?.status, "failed");
+  await rejectsWith(sessions.items(key), "invalid-input");
+  await rejectsWith(sessions.tree(key), "invalid-input");
+  await rejectsWith(
+    sessions.submitGuarded(request({ action: "compact" })),
+    "invalid-input",
+  );
+  await rejectsWith(sessions.state("llm:chat/conversation"), "invalid-input");
+  enabled = false;
+  await rejectsWith(sessions.state(key), "not-permitted");
+  await rejectsWith(sessions.turns(key), "not-permitted");
+  await rejectsWith(sessions.submitGuarded(request()), "not-permitted");
+  enabled = true;
+  agent.pendingInteraction = true;
+  await rejectsWith(sessions.submitGuarded(request()), "busy");
+  agent.pendingInteraction = false;
+  agent.queuedMessages = true;
+  await rejectsWith(sessions.submitGuarded(request()), "busy");
+  agent.queuedMessages = false;
+  refuse = true;
+  await rejectsWith(sessions.submitGuarded(request()), "conflict");
+  assert.equal(await sessions.submission("request-1"), null);
+  refuse = false;
+  const [first, duplicate] = await Promise.all([
+    sessions.submitGuarded(request({ text: "try again" })),
+    sessions.submitGuarded(request({ requestId: "duplicate" })),
+  ]);
+  assert.equal(first.phase, "accepted");
+  assert.equal(first.turnId, "agent-retry");
+  assert.deepEqual(duplicate, first);
+  assert.deepEqual(sent, ["try again"]);
+  assert.deepEqual(w.sent, []);
+  assert.deepEqual(w.compacted, []);
+});
+
+test("agent sessions never fall back to Codex in an additional home", async (t) => {
+  const w = await world(t);
+  const key = "agent/one";
+  w.sessions.set(key, failedSession(key));
+  const h = await w.boot();
+  const sessions = h.service<SessionsService>("sessions", CALLER);
+  await rejectsWith(sessions.state(key), "service-unavailable");
+});
 
 test("state copies only documented fields, never the rollout path", async (t) => {
   const w = await world(t);

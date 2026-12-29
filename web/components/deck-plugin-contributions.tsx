@@ -8,7 +8,9 @@ import type { PluginSessionStatus } from "../../plugin-sdk";
 import type { SessionRowExtension } from "../../builtin-plugins/sessions/types";
 import { PluginMount } from "../plugin-host/mount";
 import {
+  filterEntriesForHomeKind,
   useDeckContext,
+  usePluginClients,
   useSessionTips,
   useSessionToggles,
 } from "../plugin-host/react";
@@ -337,9 +339,14 @@ export function DeckPluginSessionTips({
 }) {
   const tips = useSessionTips();
   const toggles = useSessionToggles();
+  const clients = usePluginClients();
   const context = useDeckContext();
   const [now, setNow] = useState(Date.now());
-  const visible = visibleSessionTips(tips, toggles, threadId);
+  const visible = visibleSessionTips(
+    filterEntriesForHomeKind(tips, clients, context?.homeKind),
+    toggles,
+    threadId,
+  );
   const ticking = visible.some((tip) => tip.statuses[threadId!]?.nextAt);
   useEffect(() => {
     if (!ticking) return;

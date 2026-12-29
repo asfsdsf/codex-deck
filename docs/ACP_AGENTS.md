@@ -120,7 +120,12 @@ for an agent; settings that try are refused.
   slots get `DeckContext.homeKind: "agent"`, `origin: "agent:<id>"` and the
   session key as `threadId`; the core [`bridge`](DECK_PLUGINS.md#bridge)
   reads the open session's messages and turns, and Agents publishes each turn
-  end (`codex-deck.agents/turn-ended`, relayed as `bridge/turn-ended`). Any
+  end (`codex-deck.agents/turn-ended`, relayed as `bridge/turn-ended`).
+  Session rows show the plugin's switches, and the open session shows
+  status tips and actions. A plugin such as Auto recovery can use the
+  main home's [guarded submissions](DECK_PLUGINS.md#guarded-submissions)
+  to continue a confirmed failed prompt while the agent session is open.
+  Replayed error notices cannot start recovery. Any
   plugin can open an agent session from any home:
   `ctx.navigate.session("<agent home>/<session>", { homeId: "agent:<id>", cwd })`
   switches to that agent home, whose workspace opens the session in place of
