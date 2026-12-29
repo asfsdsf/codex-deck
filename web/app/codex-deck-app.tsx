@@ -227,7 +227,6 @@ import { parseSessionKey } from "../../builtin-plugins/agents/types";
 import { useHomeActivity } from "../hooks/use-home-activity";
 import { subscribeOriginsChanged } from "../transport";
 import type { ComposerCardHandle } from "../components/composer-card";
-import CenteredConfirmDialog from "../components/centered-confirm-dialog";
 import {
   getTurnPromptText,
   type ConversationTurnAction,
@@ -301,7 +300,6 @@ import {
   deleteSession as deleteSessionRequest,
   deleteTerminal as deleteTerminalRequest,
   disconnectRemoteTransport,
-  fixDanglingSession,
   getRemoteMachines,
   isRemoteLatencyLoggingEnabled,
   hasSavedRemoteAccount,
@@ -652,7 +650,6 @@ function formatWorkflowStopHint(output: string | null | undefined): string {
   return text || "Stop request sent.";
 }
 
-const FIX_DANGLING_WAIT_THRESHOLD_MS = 8_000;
 const WAIT_STATE_SETTLE_DELAY_MS = 750;
 /** Left pane entries the shell renders itself (the session list, Terminal, Workflow). */
 const SHELL_LEFT_PANE_KEYS: ReadonlySet<string> = new Set([
@@ -1610,15 +1607,6 @@ export default function CodexDeckApp() {
     }
     return sideThreads;
   }, [sessions]);
-  const [fixingDangling, setFixingDangling] = useState(false);
-  const [showFixDanglingConfirm, setShowFixDanglingConfirm] = useState(false);
-  const [fixDanglingTargetSessionId, setFixDanglingTargetSessionId] = useState<
-    string | null
-  >(null);
-  const [waitSilenceStartedAt, setWaitSilenceStartedAt] = useState<
-    number | null
-  >(null);
-  const [showFixDangling, setShowFixDangling] = useState(false);
   const [sessionDeleteMode, setSessionDeleteMode] =
     useState<SessionDeleteMode>(null);
   const deletingSession = sessionDeleteMode !== null;
@@ -2308,11 +2296,6 @@ export default function CodexDeckApp() {
     connectionFailureNoticeRef.current = null;
     setCommandNotice(null);
     setThreadNameOverrides(EMPTY_SESSION_LOOKUP);
-    setFixingDangling(false);
-    setShowFixDanglingConfirm(false);
-    setFixDanglingTargetSessionId(null);
-    setWaitSilenceStartedAt(null);
-    setShowFixDangling(false);
     setSessionDeleteMode(null);
     setDeleteSessionTargetId(null);
     setWorkflowDeleteMode(null);
@@ -11237,8 +11220,6 @@ export default function CodexDeckApp() {
   const isGeneratingForTerminalComposer =
     !!terminalComposerSessionId &&
     pendingTurn?.sessionId === terminalComposerSessionId;
-  const isGeneratingForActiveWaitSession =
-    !!activeWaitSessionId && pendingTurn?.sessionId === activeWaitSessionId;
   const isTerminalComposerLocked = sendingMessage || terminalBindingBusy;
 
   const handleWorkflowComposerSendMessage = useCallback(
@@ -11543,40 +11524,6 @@ export default function CodexDeckApp() {
     ],
   );
 
-  useEffect(() => {
-    if (!activeWaitSessionId || !isGeneratingForActiveWaitSession) {
-      setWaitSilenceStartedAt(null);
-      setShowFixDangling(false);
-      setShowFixDanglingConfirm(false);
-      setFixDanglingTargetSessionId(null);
-      setFixingDangling(false);
-      return;
-    }
-
-    setWaitSilenceStartedAt(Date.now());
-    setShowFixDangling(false);
-  }, [activeWaitSessionId, isGeneratingForActiveWaitSession]);
-
-  useEffect(() => {
-    if (!isGeneratingForActiveWaitSession || waitSilenceStartedAt === null) {
-      return;
-    }
-
-    const elapsed = Date.now() - waitSilenceStartedAt;
-    if (elapsed >= FIX_DANGLING_WAIT_THRESHOLD_MS) {
-      setShowFixDangling(true);
-      return;
-    }
-
-    const timeout = setTimeout(() => {
-      setShowFixDangling(true);
-    }, FIX_DANGLING_WAIT_THRESHOLD_MS - elapsed);
-
-    return () => {
-      clearTimeout(timeout);
-    };
-  }, [isGeneratingForActiveWaitSession, waitSilenceStartedAt]);
-
   const handleConversationActivity = useCallback(
     (
       sessionId: string,
@@ -11625,16 +11572,6 @@ export default function CodexDeckApp() {
             : (turnLifecycleEvents[turnLifecycleEvents.length - 1]?.turnId ??
               null);
         scheduleSettledWaitStateSync(sessionId, requestedTurnId);
-      }
-
-      // Reset wait silence timer on visible message activity
-      if (
-        activeWaitSessionId === sessionId &&
-        pendingTurnRef.current?.sessionId === sessionId &&
-        details?.hasVisibleMessageIncrease
-      ) {
-        setWaitSilenceStartedAt(Date.now());
-        setShowFixDangling(false);
       }
     },
     [activeWaitSessionId, scheduleSettledWaitStateSync],
@@ -11893,15 +11830,6 @@ export default function CodexDeckApp() {
     [selectedSession, syncSessionWaitState],
   );
 
-  const handleFixDangling = useCallback(() => {
-    if (!activeWaitSessionId || fixingDangling) {
-      return;
-    }
-
-    setFixDanglingTargetSessionId(activeWaitSessionId);
-    setShowFixDanglingConfirm(true);
-  }, [activeWaitSessionId, fixingDangling]);
-
   const handleRequestDeleteSession = useCallback((sessionId: string) => {
     setDeleteSessionTargetId(sessionId);
     setInteractionError(null);
@@ -12095,35 +12023,6 @@ export default function CodexDeckApp() {
       workflowActionBusy,
     ],
   );
-
-  // Fix dangling: triggered ONLY by the user clicking the "Fix dangling"
-  // confirmation button. Must never be called automatically.
-  const handleConfirmFixDangling = useCallback(async () => {
-    if (!fixDanglingTargetSessionId || fixingDangling) {
-      return;
-    }
-    const targetSessionId = fixDanglingTargetSessionId;
-
-    setShowFixDanglingConfirm(false);
-    setFixingDangling(true);
-    setInteractionError(null);
-    try {
-      await fixDanglingSession(targetSessionId);
-      setWaitSilenceStartedAt(Date.now());
-      setShowFixDangling(false);
-      setPendingTurn((current) =>
-        current?.sessionId === targetSessionId ? null : current,
-      );
-      waitSuppressSessionsRef.current.delete(targetSessionId);
-    } catch (error) {
-      setInteractionError(
-        error instanceof Error ? error.message : String(error),
-      );
-    } finally {
-      setFixingDangling(false);
-      setFixDanglingTargetSessionId(null);
-    }
-  }, [fixDanglingTargetSessionId, fixingDangling]);
 
   const newSessionPlaceholder =
     (centerView === "terminal" ? terminalCurrentCwd : sessionCurrentCwd) ||
@@ -13610,42 +13509,6 @@ export default function CodexDeckApp() {
           />
         )}
 
-        {showFixDanglingConfirm && fixDanglingTargetSessionId && (
-          <CenteredConfirmDialog
-            tone="warning"
-            title="Fix dangling turns?"
-            message="Warning: this will modify the session file by appending synthetic ended-turn events."
-          >
-            <p className="mt-2 text-xs leading-relaxed text-zinc-300">
-              Proceed only if no other Codex instance is interacting with this
-              session.
-            </p>
-            <div className="mt-3 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowFixDanglingConfirm(false);
-                  setFixDanglingTargetSessionId(null);
-                }}
-                disabled={fixingDangling}
-                className="h-8 rounded border border-zinc-700 bg-zinc-800/80 px-3 text-xs text-zinc-200 transition-colors hover:bg-zinc-700/80 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleConfirmFixDangling();
-                }}
-                disabled={fixingDangling}
-                className="h-8 rounded border border-amber-600/70 bg-amber-700/25 px-3 text-xs text-amber-100 transition-colors hover:bg-amber-700/35 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {fixingDangling ? "Fixing..." : "Proceed"}
-              </button>
-            </div>
-          </CenteredConfirmDialog>
-        )}
-
         {showWorkflowDangerConfirm && (
           <DeckComponent
             name="dialog.workflow-confirm"
@@ -13930,20 +13793,6 @@ export default function CodexDeckApp() {
                       <span className="thinking-dot" />
                       <span className="thinking-label">Chatting...</span>
                     </div>
-                    {showFixDangling && (
-                      <div className="pointer-events-auto flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleFixDangling();
-                          }}
-                          disabled={fixingDangling}
-                          className="rounded border border-amber-600/50 bg-amber-700/12 px-2.5 py-1 text-[11px] text-amber-200 shadow-lg transition-colors hover:bg-amber-700/24 disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                          {fixingDangling ? "Fixing..." : "Fix dangling"}
-                        </button>
-                      </div>
-                    )}
                   </div>
                 )}
               </div>
@@ -14093,11 +13942,6 @@ export default function CodexDeckApp() {
                           }
                         : null
                     }
-                    latestButtonBottomOffsetPx={
-                      isGeneratingForSelectedSession && showFixDangling
-                        ? 56
-                        : undefined
-                    }
                     turnError={selectedSessionTurnError}
                     onPlanAction={handlePlanProposalAction}
                     onFilePathLinkClick={handleFilePathLinkClick}
@@ -14117,38 +13961,19 @@ export default function CodexDeckApp() {
                   />
                 )}
                 {/* The conversation shows the turn working; this corner
-                    keeps only a retry notice and Fix dangling. */}
+                    keeps only a retry notice. */}
                 {isGeneratingForSelectedSession &&
-                  (selectedSessionConnectionFailureNotice?.willRetry ||
-                    showFixDangling) && (
+                  selectedSessionConnectionFailureNotice?.willRetry && (
                     <div
                       data-conversation-chrome
                       className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex items-end justify-between gap-3 px-3"
                     >
-                      {selectedSessionConnectionFailureNotice?.willRetry ? (
-                        <div className="inline-flex max-w-[min(20rem,calc(100%-7rem))] items-center gap-2 rounded border border-amber-500/45 bg-amber-950/82 px-2.5 py-1.5 text-sm text-amber-100 shadow-lg">
-                          <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-300" />
-                          <span className="truncate">
-                            {selectedSessionConnectionFailureNotice.message}
-                          </span>
-                        </div>
-                      ) : (
-                        <span />
-                      )}
-                      {showFixDangling && (
-                        <div className="pointer-events-auto flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleFixDangling();
-                            }}
-                            disabled={fixingDangling}
-                            className="rounded border border-amber-600/50 bg-amber-700/12 px-2.5 py-1 text-[11px] text-amber-200 shadow-lg transition-colors hover:bg-amber-700/24 disabled:cursor-not-allowed disabled:opacity-60"
-                          >
-                            {fixingDangling ? "Fixing..." : "Fix dangling"}
-                          </button>
-                        </div>
-                      )}
+                      <div className="inline-flex max-w-[min(20rem,calc(100%-7rem))] items-center gap-2 rounded border border-amber-500/45 bg-amber-950/82 px-2.5 py-1.5 text-sm text-amber-100 shadow-lg">
+                        <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-300" />
+                        <span className="truncate">
+                          {selectedSessionConnectionFailureNotice.message}
+                        </span>
+                      </div>
                     </div>
                   )}
               </ConversationCanvas>

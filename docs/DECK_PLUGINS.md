@@ -1779,8 +1779,8 @@ export default {
 };
 ```
 
-Remote sign-in (which runs before remote plugins load) and the "Fix dangling"
-confirmation (manual-click only) intentionally stay in the app shell.
+Remote sign-in (which runs before remote plugins load) intentionally stays in
+the app shell.
 
 ### Replacing a plugin
 
