@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { Hono } from "hono";
 import {
@@ -49,6 +49,7 @@ async function repository(t: { after: (fn: () => Promise<void>) => void }) {
   await mkdir(join(repo, "pkg"), { recursive: true });
   await writeFile(join(repo, "pkg", "file.txt"), "hello\n");
   git(repo, "init", "-q");
+  git(repo, "config", "core.autocrlf", "false");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");
   return { base, repo, pool: join(base, "codex-home", "worktrees") };
@@ -76,14 +77,14 @@ function summary(
 }
 
 test("worktree root follows desktop.git-worktree-root", () => {
-  assert.equal(resolveWorktreeRoot("/h", null), "/h/worktrees");
+  assert.equal(resolveWorktreeRoot("/h", null), join("/h", "worktrees"));
   assert.equal(
     resolveWorktreeRoot("/h", { "git-worktree-root": " " }),
-    "/h/worktrees",
+    join("/h", "worktrees"),
   );
   assert.equal(
     resolveWorktreeRoot("/h", { "git-worktree-root": "/pool" }),
-    "/pool",
+    resolve("/pool"),
   );
   assert.throws(() =>
     resolveWorktreeRoot("/h", { "git-worktree-root": "rel" }),
@@ -94,7 +95,7 @@ test("managed worktrees are created, listed with owners, and removed", async (t)
   const { repo, pool } = await repository(t);
   const manager = new WorktreeManager(pool);
   const checkout = await manager.create(join(repo, "pkg"));
-  assert.match(checkout.root, /worktrees\/[0-9a-f]{4}\/project$/);
+  assert.match(checkout.root, /worktrees[\\/][0-9a-f]{4}[\\/]project$/);
   assert.equal(checkout.cwd, join(checkout.root, "pkg"));
   assert.equal(
     await readFile(join(checkout.cwd, "file.txt"), "utf8"),
@@ -672,21 +673,17 @@ test("a missing project subdirectory on the selected branch does not leave a che
   assert.equal(gitOutput(repo, "symbolic-ref", "HEAD"), ref);
 });
 
-test(
-  "copying local changes refuses a linked destination parent before creating subdirectories",
-  { skip: process.platform === "win32" },
-  async (t) => {
-    const { base, repo, pool } = await repository(t);
-    const tree = await new WorktreeManager(pool).create(repo);
-    const outside = join(base, "outside");
-    await mkdir(outside);
-    await symlink(outside, join(tree.root, "other"), "dir");
-    await mkdir(join(repo, "other/child"), { recursive: true });
-    await writeFile(join(repo, "other/child/example"), "local");
-    await assert.rejects(
-      copyWorkingChanges(repo, tree.root, tree.headSha),
-      /through a link/,
-    );
-    assert.equal(existsSync(join(outside, "child")), false);
-  },
-);
+test("copying local changes refuses a linked destination parent before creating subdirectories", async (t) => {
+  const { base, repo, pool } = await repository(t);
+  const tree = await new WorktreeManager(pool).create(repo);
+  const outside = join(base, "outside");
+  await mkdir(outside);
+  await symlink(outside, join(tree.root, "other"), "junction");
+  await mkdir(join(repo, "other/child"), { recursive: true });
+  await writeFile(join(repo, "other/child/example"), "local");
+  await assert.rejects(
+    copyWorkingChanges(repo, tree.root, tree.headSha),
+    /through a link/,
+  );
+  assert.equal(existsSync(join(outside, "child")), false);
+});

@@ -68,7 +68,7 @@ test("checks npm, installs a validated release, activates it, and schedules rest
     const checked = await updater.checkNpm();
     assert.equal(checked.npm.latestVersion, "0.3.0");
     assert.equal(checked.npm.updateAvailable, true);
-    assert.equal(checked.sourceRoot, "/started/from/here");
+    assert.equal(checked.sourceRoot, resolve("/started/from/here"));
 
     const response = await updater.update({ method: "npm" });
     assert.equal(response.installedVersion, "0.3.0");
@@ -76,14 +76,16 @@ test("checks npm, installs a validated release, activates it, and schedules rest
     assert.equal(restartCount, 1);
     assert.equal(commands.filter(({ args }) => args[0] === "view").length, 2);
     assert.match(
-      await readFile(join(stateDir, "active-project-root"), "utf-8"),
+      (
+        await readFile(join(stateDir, "active-project-root"), "utf-8")
+      ).replaceAll("\\", "/"),
       /releases\/npm-0\.3\.0-.+\/node_modules\/codex-deck\n$/,
     );
     assert.deepEqual(
       JSON.parse(
         await readFile(join(stateDir, "update-settings.json"), "utf-8"),
       ),
-      { method: "npm", sourceRoot: "/started/from/here" },
+      { method: "npm", sourceRoot: resolve("/started/from/here") },
     );
   } finally {
     await rm(stateDir, { recursive: true, force: true });
@@ -165,7 +167,9 @@ test("refuses live updates outside a managed daemon", async () => {
   assert.equal(status.restartSupported, false);
   await assert.rejects(
     updater.update({ method: "source", sourceRoot: process.cwd() }),
-    /available only when codex-deck is running through codex-deck-daemon/,
+    process.platform === "win32"
+      ? /Open Codex Deck\.exe/
+      : /available only when codex-deck is running through codex-deck-daemon/,
   );
 });
 

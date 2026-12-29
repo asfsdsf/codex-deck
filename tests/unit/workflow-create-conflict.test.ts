@@ -1,3 +1,4 @@
+import { pythonExecutable } from "./test-utils";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
@@ -63,7 +64,7 @@ async function runCreate(options: CreateOptions) {
     ...(options.workflowId ? ["--workflow-id", options.workflowId] : []),
     ...(options.extraArgs ?? []),
   ];
-  return execFileAsync("python3", args);
+  return execFileAsync(pythonExecutable, args);
 }
 
 test("workflow create rejects duplicate IDs in the same project and suggests alternatives", async () => {
@@ -283,7 +284,7 @@ test("the same workflow ID is allowed in different projects and resolves within 
       workflowId: "shared-workflow",
     });
 
-    const resolveA = await execFileAsync("python3", [
+    const resolveA = await execFileAsync(pythonExecutable, [
       workflowScript,
       "resolve-workflow",
       "--project-root",
@@ -294,7 +295,7 @@ test("the same workflow ID is allowed in different projects and resolves within 
       codexHome,
       "--json",
     ]);
-    const resolveB = await execFileAsync("python3", [
+    const resolveB = await execFileAsync(pythonExecutable, [
       workflowScript,
       "resolve-workflow",
       "--project-root",

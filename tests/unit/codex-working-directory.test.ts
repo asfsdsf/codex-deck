@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { Hono } from "hono";
 import {
@@ -35,21 +35,24 @@ function summary(
 test("working directory resolution expands ~ and resolves relative paths against the current cwd", () => {
   assert.equal(
     resolveRequestedWorkingDirectory("", "/a", "/home/u"),
-    "/home/u",
+    resolve("/home/u"),
   );
   assert.equal(
     resolveRequestedWorkingDirectory("~", "/a", "/home/u"),
-    "/home/u",
+    resolve("/home/u"),
   );
   assert.equal(
     resolveRequestedWorkingDirectory("~/src", "/a", "/home/u"),
-    "/home/u/src",
+    resolve("/home/u/src"),
   );
   assert.equal(
     resolveRequestedWorkingDirectory("../b", "/a/c", "/home/u"),
-    "/a/b",
+    resolve("/a/b"),
   );
-  assert.equal(resolveRequestedWorkingDirectory("/x/./y", "", "/h"), "/x/y");
+  assert.equal(
+    resolveRequestedWorkingDirectory("/x/./y", "", "/h"),
+    resolve("/x/y"),
+  );
   assert.throws(() => resolveRequestedWorkingDirectory("rel", "", "/h"));
 });
 

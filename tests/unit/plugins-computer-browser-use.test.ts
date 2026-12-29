@@ -41,8 +41,14 @@ import { builtinServerDefinitions } from "../../builtin-plugins/server";
 
 const HOME = "/Users/test";
 const ROOT = "/opt/codex-deck";
-const HELPER = `${HOME}/Applications/Codex Deck Computer Use.app/Contents/MacOS/codex-deck-cu`;
-const HELPER_PLIST = `${HOME}/Applications/Codex Deck Computer Use.app/Contents/Info.plist`;
+const HELPER = join(
+  HOME,
+  "Applications/Codex Deck Computer Use.app/Contents/MacOS/codex-deck-cu",
+);
+const HELPER_PLIST = join(
+  HOME,
+  "Applications/Codex Deck Computer Use.app/Contents/Info.plist",
+);
 
 interface FakeOptions {
   helperInstalled?: boolean;
@@ -57,7 +63,7 @@ interface FakeOptions {
 }
 
 const SIGNING_NAME = "Codex Deck Computer Use (local signing)";
-const BUILD_SCRIPT = `node ${ROOT}/scripts/build-computer-use.mjs`;
+const BUILD_SCRIPT = `node ${join(ROOT, "scripts/build-computer-use.mjs")}`;
 
 /** A Mac with (optionally) the Codex Deck helper installed. */
 function fakeSystem(options: FakeOptions = {}) {
@@ -66,7 +72,7 @@ function fakeSystem(options: FakeOptions = {}) {
   const executables = new Set(options.helperInstalled ? [HELPER] : []);
   const existing = new Set([
     "/Applications/Microsoft Edge.app",
-    `${ROOT}/native/computer-use/Package.swift`,
+    join(ROOT, "native/computer-use/Package.swift"),
     ...(options.files ?? []),
   ]);
   const outputs: Record<string, string> = {
@@ -76,9 +82,10 @@ function fakeSystem(options: FakeOptions = {}) {
       options.installedHash ?? "abc",
     [`plutil -extract CFBundleShortVersionString raw -o - ${HELPER_PLIST}`]:
       "1.0.0",
-    [`node ${ROOT}/scripts/build-computer-use.mjs --hash`]: JSON.stringify({
-      sourceHash: options.shippedHash ?? "abc",
-    }),
+    [`node ${join(ROOT, "scripts/build-computer-use.mjs")} --hash`]:
+      JSON.stringify({
+        sourceHash: options.shippedHash ?? "abc",
+      }),
     "codex-deck-cu status": JSON.stringify(
       options.helperStatus ?? {
         running: true,
@@ -101,11 +108,11 @@ function fakeSystem(options: FakeOptions = {}) {
       created: true,
       name: SIGNING_NAME,
     }),
-    [`codesign -d -r - ${HOME}/Applications/Codex Deck Computer Use.app`]:
+    [`codesign -d -r - ${join(HOME, "Applications/Codex Deck Computer Use.app")}`]:
       options.installedSigning === "local"
         ? 'designated => identifier "dev.codexdeck.computer-use" and certificate leaf = H"ab12"'
         : '# designated => cdhash H"0123"',
-    [`codex-deck-cu panel --extension-dir ${ROOT}/dist/browser-extension --deck-url http://127.0.0.1:12001 --browser-setup`]:
+    [`codex-deck-cu panel --extension-dir ${join(ROOT, "dist/browser-extension")} --deck-url http://127.0.0.1:12001 --browser-setup`]:
       '{"shown":true}',
     "xcode-select --install": "",
   };
@@ -114,6 +121,9 @@ function fakeSystem(options: FakeOptions = {}) {
     hostname: () => "studio",
     homedir: () => HOME,
     env: {},
+    async openApplication(command, args) {
+      launches.push([command, ...args]);
+    },
     async run(command, args): Promise<CommandResult> {
       const key = [basename(command).replace(/^node.*$/, "node"), ...args].join(
         " ",
@@ -209,7 +219,7 @@ test("Computer use installs, connects and controls the open source helper", asyn
   assert.equal(status.host, "Studio Mac");
   assert.deepEqual(status.helper, {
     installed: true,
-    appPath: `${HOME}/Applications/Codex Deck Computer Use.app`,
+    appPath: join(HOME, "Applications/Codex Deck Computer Use.app"),
     version: "1.0.0",
     upToDate: false,
     canBuild: true,
@@ -247,7 +257,9 @@ test("Computer use installs, connects and controls the open source helper", asyn
   assert.equal(signed.signing.identity, true);
   assert.equal(signed.helper.signing, "adhoc");
   // After "Update and sign" the installed app carries the certificate.
-  outputs[`codesign -d -r - ${HOME}/Applications/Codex Deck Computer Use.app`] =
+  outputs[
+    `codesign -d -r - ${join(HOME, "Applications/Codex Deck Computer Use.app")}`
+  ] =
     'designated => identifier "dev.codexdeck.computer-use" and certificate leaf = H"ab12"';
   helper.invalidate();
   assert.equal(
@@ -293,7 +305,7 @@ test("Computer use installs, connects and controls the open source helper", asyn
 
   await harness.callExposed(COMPUTER_USE_PLUGIN_ID, "install");
   assert.deepEqual(launches.at(-1)?.slice(1), [
-    `${ROOT}/scripts/build-computer-use.mjs`,
+    join(ROOT, "scripts/build-computer-use.mjs"),
     "--install",
   ]);
   const building = (await harness.callExposed(
@@ -334,14 +346,111 @@ test("the helper reports what is missing before it is installed", async () => {
   await rejectsWith(linux.install(), "conflict");
 });
 
+test("Windows Computer use registers the Node MCP entry and preserves other Node tools", async () => {
+  const path = join(ROOT, "native", "windows-computer-use", "entry.mjs");
+  const { system, outputs, runs } = fakeSystem({ files: [path] });
+  system.platform = "win32";
+  outputs["node " + path + " status"] = JSON.stringify({
+    running: true,
+    interactive: true,
+    enabled: true,
+    graphicsCapture: true,
+    appPermissions: [
+      {
+        id: "a".repeat(64),
+        name: "Fixture",
+        path: "C:\Fixture.exe",
+        updatedAt: "2026-12-29",
+      },
+    ],
+  });
+  outputs["node " + path + " disable"] = '{"enabled":false}';
+  outputs["node " + path + " check"] = '{"ok":true,"items":[]}';
+  const helper = new ComputerUseHelper(system, { root: ROOT });
+  const codex = fakeCodex();
+  codex.servers.other = { command: process.execPath, args: ["other.mjs"] };
+  const status = await helper.status(codex.service, "config.toml");
+  assert.equal(status.supported, true);
+  assert.equal(status.helper.installed, true);
+  assert.equal(status.platform, "win32");
+  assert.equal(status.switches?.computerUse, true);
+  assert.equal(status.codex.connected, false);
+  assert.equal(status.windows?.graphicsCapture, true);
+  assert.equal(status.windows?.appPermissions[0]?.name, "Fixture");
+  assert.equal((await helper.check()).ok, true);
+  await helper.setSwitch("computerUse", false);
+  await rejectsWith(helper.setSwitch("livePreviews", true), "conflict");
+  await rejectsWith(helper.setUpSigning(), "conflict");
+  await helper.connectCodex(codex.service, "config.toml");
+  assert.deepEqual(codex.servers["codex-deck-computer-use"], {
+    command: process.execPath,
+    args: [path, "mcp"],
+    startup_timeout_sec: 30,
+  });
+  await helper.disconnectCodex(codex.service, "config.toml");
+  assert.deepEqual(Object.keys(codex.servers), ["other"]);
+  assert.ok(runs.every((cmd) => cmd.startsWith("node " + path + " ")));
+});
+
+test("Windows permission management exposes revocation and validates the application id", async (t) => {
+  const path = join(ROOT, "native", "windows-computer-use", "entry.mjs");
+  const { system, outputs, runs } = fakeSystem({ files: [path] });
+  system.platform = "win32";
+  const id = "a".repeat(64);
+  outputs["node " + path + " revoke " + id] = '{"message":"Revoked"}';
+  outputs["node " + path + " revoke all"] = '{"message":"Revoked all"}';
+  const helper = new ComputerUseHelper(system, { root: ROOT });
+  const harness = await createTestHarness(
+    computerUseServer({ helper: () => helper }),
+    { id: COMPUTER_USE_PLUGIN_ID, builtin: true },
+  );
+  t.after(() => harness.dispose());
+  for (const invalid of [
+    null,
+    {},
+    { id: "all" },
+    { id: "x".repeat(64) },
+    { id: "; echo unsafe" },
+  ]) {
+    await rejectsWith(
+      harness.callExposed(
+        COMPUTER_USE_PLUGIN_ID,
+        "revokeAppPermission",
+        invalid,
+      ),
+      "invalid-input",
+    );
+  }
+  assert.equal(runs.length, 0);
+  assert.deepEqual(
+    await harness.callExposed(COMPUTER_USE_PLUGIN_ID, "revokeAppPermission", {
+      id,
+    }),
+    { message: "Revoked" },
+  );
+  assert.deepEqual(
+    await harness.callExposed(
+      COMPUTER_USE_PLUGIN_ID,
+      "revokeAllAppPermissions",
+    ),
+    { message: "Revoked all" },
+  );
+  assert.deepEqual(runs, [
+    "node " + path + " revoke " + id,
+    "node " + path + " revoke all",
+  ]);
+  system.platform = "darwin";
+  await rejectsWith(helper.revokeAppPermission(id), "conflict");
+});
+
 test("Browser use reports the extension and bridge and connects the browser MCP server", async (t) => {
   const state = mkdtempSync(join(tmpdir(), "codex-deck-browser-test-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   const { system, runs } = fakeSystem({
     helperInstalled: true,
     files: [
-      `${ROOT}/dist/browser-extension/manifest.json`,
-      `${ROOT}/node_modules/vite`,
+      join(ROOT, "dist/browser-extension/manifest.json"),
+      join(ROOT, "node_modules/vite"),
     ],
   });
   // The Codex home this Codex Deck serves is the user's own ($CODEX_HOME).
@@ -407,22 +516,23 @@ test("Browser use reports the extension and bridge and connects the browser MCP 
   assert.equal(deck.defaultCwd, HOME);
   // The Computer Use helper's panel takes the extension folder and the
   // browser MCP server it adds to other agents from the same file.
-  assert.equal(deck.extensionDir, `${ROOT}/dist/browser-extension`);
+  assert.equal(deck.extensionDir, join(ROOT, "dist/browser-extension"));
   assert.deepEqual(deck.browserMcp, {
     command: stableNodePath(),
-    args: [`${ROOT}/browser-control/mcp.mjs`],
+    args: [join(ROOT, "browser-control/mcp.mjs")],
   });
-  assert.equal(statSync(join(state, "deck.json")).mode & 0o777, 0o600);
+  if (process.platform !== "win32")
+    assert.equal(statSync(join(state, "deck.json")).mode & 0o777, 0o600);
 
   await harness.callExposed(BROWSER_USE_PLUGIN_ID, "connectCodex");
   assert.deepEqual(codex.servers["codex-deck-browser"], {
     command: stableNodePath(),
-    args: [`${ROOT}/browser-control/mcp.mjs`],
+    args: [join(ROOT, "browser-control/mcp.mjs")],
     startup_timeout_sec: 20,
   });
   assert.deepEqual(
     spawned,
-    [`${ROOT}/browser-control/bridge.mjs`],
+    [join(ROOT, "browser-control/bridge.mjs")],
     "connecting starts the bridge",
   );
 
@@ -454,6 +564,47 @@ test("Browser use reports the extension and bridge and connects the browser MCP 
 
   await harness.callExposed(BROWSER_USE_PLUGIN_ID, "disconnectCodex");
   assert.deepEqual(codex.servers, {});
+});
+
+test("Windows browser setup locates system and per-user installs and opens Explorer without a shell", async () => {
+  const edge =
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+  const chrome =
+    "C:\\Users\\测试 User\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe";
+  const root = "C:\\Tools & Apps\\Codex Deck";
+  const { system, launches, runs } = fakeSystem({
+    files: [edge, chrome, join(root, "dist/browser-extension/manifest.json")],
+  });
+  system.platform = "win32";
+  system.env = {
+    SystemRoot: "C:\\Windows",
+    ProgramFiles: "C:\\Program Files",
+    "ProgramFiles(x86)": "C:\\Program Files (x86)",
+  };
+  const control = new BrowserControl(system, {
+    root,
+    fetchStatus: async () => null,
+  });
+  const status = await control.status(null, "", null, "Windows host");
+  assert.equal(status.platform, "win32");
+  assert.deepEqual(
+    status.browsers.map((b) => [b.id, b.installed]),
+    [
+      ["chrome", false],
+      ["edge", true],
+    ],
+  );
+  await rejectsWith(control.openExtensionsPage("chrome"), "conflict");
+  system.env.LOCALAPPDATA = "C:\\Users\\测试 User\\AppData\\Local";
+  await control.openExtensionsPage("chrome");
+  await control.openExtensionsPage("edge");
+  await control.revealExtension();
+  assert.deepEqual(launches, [
+    [chrome, "chrome://extensions"],
+    [edge, "edge://extensions"],
+    ["C:\\Windows\\explorer.exe", control.extensionDir],
+  ]);
+  assert.deepEqual(runs, []);
 });
 
 test("the app-server client reads and writes one MCP server table", async () => {
@@ -538,12 +689,12 @@ test("only a Codex Deck on the user's own Codex home speaks for the side panel",
   const { system } = fakeSystem();
   system.env = {};
   const control = new BrowserControl(system, { root: ROOT });
-  assert.equal(control.isDefaultCodexHome(`${HOME}/.codex`), true);
-  assert.equal(control.isDefaultCodexHome(`${HOME}/.codex/`), true);
+  assert.equal(control.isDefaultCodexHome(join(HOME, ".codex")), true);
+  assert.equal(control.isDefaultCodexHome(join(HOME, ".codex/")), true);
   assert.equal(control.isDefaultCodexHome("/tmp/codex-deck-preview"), false);
   system.env = { CODEX_HOME: "/Users/test/homes/work" };
   assert.equal(control.isDefaultCodexHome("/Users/test/homes/work"), true);
-  assert.equal(control.isDefaultCodexHome(`${HOME}/.codex`), false);
+  assert.equal(control.isDefaultCodexHome(join(HOME, ".codex")), false);
 });
 
 test("finds the local signing identity, trusted or not", async () => {
@@ -573,6 +724,15 @@ test("connects Codex through a Node.js link that survives upgrades", () => {
     const cellar = join(root, "Cellar", "node", "26.1.0", "bin");
     const bin = join(root, "bin");
     mkdirSync(cellar, { recursive: true });
+    if (process.platform === "win32") {
+      // Directory junctions keep a stable executable path without admin rights.
+      symlinkSync(cellar, bin, "junction");
+      const exe = join(cellar, "node.exe");
+      writeFileSync(exe, "");
+      assert.equal(stableNodePath(exe, bin), join(bin, "node.exe"));
+      assert.equal(stableNodePath(exe, join(root, "missing")), exe);
+      return;
+    }
     mkdirSync(bin);
     const versioned = join(cellar, "node");
     writeFileSync(versioned, "");

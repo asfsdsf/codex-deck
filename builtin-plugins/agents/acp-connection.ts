@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import crossSpawn from "cross-spawn";
 import { ACP_ERRORS } from "./acp-types";
 
 /** A JSON-RPC error from the agent, or the connection ending. */
@@ -49,13 +50,11 @@ export class AcpConnection {
   private exited = false;
 
   constructor(private readonly options: AcpConnectionOptions) {
-    this.child = spawn(options.command, options.args, {
+    this.child = crossSpawn.spawn(options.command, options.args, {
       cwd: options.cwd,
       env: options.env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
-      shell:
-        process.platform === "win32" && /\.(cmd|bat)$/i.test(options.command),
     });
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => this.read(chunk));

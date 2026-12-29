@@ -94,19 +94,10 @@ import {
   appendFile,
   writeFile,
   rm,
-  rename,
 } from "fs/promises";
-import {
-  basename,
-  dirname,
-  isAbsolute,
-  join,
-  relative,
-  resolve,
-  sep,
-} from "path";
+import { basename, isAbsolute, join, relative, resolve } from "path";
 import { homedir } from "os";
-import { randomUUID } from "node:crypto";
+import { writeFileAtomic } from "../atomic-file";
 import { mergeGeneratedImage, parseGeneratedImage } from "../generated-images";
 import {
   getAnswerRestriction,
@@ -117,6 +108,7 @@ export type {
   CodexElicitationResponse,
 } from "../mcp-elicitation";
 import { spawnSync } from "node:child_process";
+import { WindowsDatabase } from "../sqlite";
 import {
   clearConversationIndexes,
   applyConversationLiveEvent,
@@ -141,7 +133,7 @@ import {
   getEditableResponseItem,
   replaceEditableEventMessageText,
 } from "../conversation-edit-records";
-import { splitPathSegments } from "../path-utils";
+import { pathKey, splitPathSegments } from "../path-utils";
 import type { ConversationHoverSettings } from "../conversation-hover-settings";
 import {
   getSessionOrigin,
@@ -174,7 +166,7 @@ export type SessionContentSearchCommand = "rg" | "ag" | "ack" | "grep";
 
 export interface SessionContentSearchResponse {
   query: string;
-  command: SessionContentSearchCommand;
+  command: SessionContentSearchCommand | "built-in search";
   sessionIds: string[];
 }
 
@@ -983,6 +975,8 @@ export interface CodexDeckUpdateOutputResponse {
 
 export interface CodexDeckUpdateStatusResponse {
   daemonManaged: boolean;
+  /** The portable Windows installation has no release ID until its first update. */
+  windowsTray?: { releaseId: string | null };
   restartSupported: boolean;
   unavailableReason: string | null;
   currentVersion: string;
@@ -1010,6 +1004,7 @@ export interface CodexDeckUpdateResponse {
   installedVersion: string;
   sourceRoot: string | null;
   restartScheduled: true;
+  windowsReleaseId?: string;
   daemonStartedAt: string;
   message: string;
 }
@@ -2370,7 +2365,7 @@ function resolvePathWithHome(value: string, baseDir: string): string {
     return baseDir;
   }
 
-  if (trimmed.startsWith("~/")) {
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
     return join(homedir(), trimmed.slice(2));
   }
   if (trimmed === "~") {
@@ -3436,17 +3431,19 @@ async function alignSummariesWithScannedRollouts(
   const root = await realpath(codexSessionsDir).catch(() =>
     resolve(codexSessionsDir),
   );
+  // Keep the spelling discovered by the scan. A Windows DB can use extended
+  // names and different casing even for the rollout's filename.
+  const scannedByPath = new Map<string, string>();
+  for (const scanned of scannedPaths) {
+    const canonical = join(root, relative(codexSessionsDir, scanned));
+    scannedByPath.set(pathKey(canonical), scanned);
+  }
   const realDirectories = new Map<string, Promise<string>>();
   const aligned = new Map(summaries);
   for (const [key, summary] of unmatched) {
-    const local = relative(
-      root,
-      await canonicalRolloutPath(summary.path, realDirectories),
-    );
-    if (!local || local === ".." || local.startsWith(`..${sep}`)) continue;
-    if (isAbsolute(local)) continue;
-    const scanned = join(codexSessionsDir, local);
-    if (!scannedPaths.has(scanned) || aligned.has(scanned)) continue;
+    const canonical = await canonicalRolloutPath(summary.path, realDirectories);
+    const scanned = scannedByPath.get(pathKey(canonical));
+    if (!scanned || aligned.has(scanned)) continue;
     aligned.delete(key);
     aligned.set(scanned, { ...summary, path: scanned });
   }
@@ -3930,7 +3927,33 @@ async function findVersionedDbPath(
   return (await sessionFileExists(legacyPath)) ? legacyPath : null;
 }
 
-function runSqliteCommand(dbPath: string, sql: string): string {
+function sqliteUnavailableReason(): string | null {
+  if (WindowsDatabase) return null;
+  const version = spawnSync("sqlite3", ["-version"], {
+    encoding: "utf-8",
+    windowsHide: true,
+  });
+  if (!version.error && version.status === 0) return null;
+  return (
+    version.error?.message || version.stderr?.trim() || "sqlite3 command failed"
+  );
+}
+
+/** Caller supplies complete statements (message text itself may contain semicolons). */
+function runSqliteCommand(dbPath: string, ...statements: string[]): string {
+  if (WindowsDatabase) {
+    const db = new WindowsDatabase(dbPath, { timeout: SQLITE_BUSY_TIMEOUT_MS });
+    try {
+      const output: string[] = [];
+      for (const sql of statements) {
+        for (const row of db.prepare(sql).all())
+          output.push(Object.values(row).join("|"));
+      }
+      return output.join("\n").trim();
+    } finally {
+      db.close();
+    }
+  }
   const result = spawnSync(
     "sqlite3",
     [
@@ -3940,9 +3963,10 @@ function runSqliteCommand(dbPath: string, sql: string): string {
       // PRAGMA busy_timeout writes the timeout to stdout alongside query results.
       `.timeout ${SQLITE_BUSY_TIMEOUT_MS}`,
       dbPath,
-      sql,
+      statements.join("\n"),
     ],
     {
+      windowsHide: true,
       encoding: "utf-8",
     },
   );
@@ -4002,13 +4026,8 @@ async function deleteSessionFromSqliteDbs(
     };
   }
 
-  const sqliteVersion = spawnSync("sqlite3", ["-version"], {
-    encoding: "utf-8",
-  });
-  if (sqliteVersion.error || sqliteVersion.status !== 0) {
-    const message = sqliteVersion.error
-      ? sqliteVersion.error.message
-      : (sqliteVersion.stderr?.trim() ?? "sqlite3 command failed");
+  const message = sqliteUnavailableReason();
+  if (message) {
     return {
       dbPath: stateDbPath,
       logsDbPath,
@@ -4028,7 +4047,8 @@ async function deleteSessionFromSqliteDbs(
     try {
       const logsOutput = runSqliteCommand(
         logsDbPath,
-        `DELETE FROM logs WHERE thread_id='${escapedSessionId}'; SELECT changes();`,
+        `DELETE FROM logs WHERE thread_id='${escapedSessionId}';`,
+        "SELECT changes();",
       );
       logsDeleted = parseChangesResult(logsOutput);
     } catch (error) {
@@ -4044,7 +4064,8 @@ async function deleteSessionFromSqliteDbs(
     try {
       const threadsOutput = runSqliteCommand(
         stateDbPath,
-        `DELETE FROM threads WHERE id='${escapedSessionId}'; SELECT changes();`,
+        `DELETE FROM threads WHERE id='${escapedSessionId}';`,
+        "SELECT changes();",
       );
       threadsDeleted = parseChangesResult(threadsOutput);
     } catch (error) {
@@ -4102,13 +4123,8 @@ async function invalidateEditedThreadHistoryProjection(
     );
   }
 
-  const sqliteVersion = spawnSync("sqlite3", ["-version"], {
-    encoding: "utf-8",
-  });
-  if (sqliteVersion.error || sqliteVersion.status !== 0) {
-    const message = sqliteVersion.error
-      ? sqliteVersion.error.message
-      : (sqliteVersion.stderr?.trim() ?? "sqlite3 command failed");
+  const message = sqliteUnavailableReason();
+  if (message) {
     return emptyThreadHistoryInvalidationResult(
       dbPath,
       "sqlite3 is unavailable",
@@ -4164,15 +4180,17 @@ async function invalidateEditedThreadHistoryProjection(
   }
 
   const escapedSessionId = escapeSqliteText(sessionId);
-  const statements = availableTables.map(
-    (table) =>
-      `DELETE FROM ${table} WHERE thread_id='${escapedSessionId}'; SELECT '${table}|' || changes();`,
-  );
+  const statements = availableTables.flatMap((table) => [
+    `DELETE FROM ${table} WHERE thread_id='${escapedSessionId}';`,
+    `SELECT '${table}|' || changes();`,
+  ]);
 
   try {
     const output = runSqliteCommand(
       dbPath,
-      `BEGIN IMMEDIATE; ${statements.join(" ")} COMMIT;`,
+      "BEGIN IMMEDIATE;",
+      ...statements,
+      "COMMIT;",
     );
     const deletedRows = new Map<string, number>();
     for (const line of output.split("\n")) {
@@ -4245,13 +4263,8 @@ async function updateEditedMessageInSqlite(
     };
   }
 
-  const sqliteVersion = spawnSync("sqlite3", ["-version"], {
-    encoding: "utf-8",
-  });
-  if (sqliteVersion.error || sqliteVersion.status !== 0) {
-    const message = sqliteVersion.error
-      ? sqliteVersion.error.message
-      : (sqliteVersion.stderr?.trim() ?? "sqlite3 command failed");
+  const message = sqliteUnavailableReason();
+  if (message) {
     return {
       dbPath: stateDbPath,
       threadsUpdated: 0,
@@ -4271,8 +4284,8 @@ async function updateEditedMessageInSqlite(
            title=CASE WHEN title='${escapedOldText}' THEN '${escapedNewText}' ELSE title END,
            preview=CASE WHEN preview='${escapedOldText}' THEN '${escapedNewText}' ELSE preview END
        WHERE id='${escapedSessionId}'
-         AND (first_user_message='${escapedOldText}' OR title='${escapedOldText}' OR preview='${escapedOldText}');
-       SELECT changes();`,
+         AND (first_user_message='${escapedOldText}' OR title='${escapedOldText}' OR preview='${escapedOldText}');`,
+      "SELECT changes();",
     );
     return {
       dbPath: stateDbPath,
@@ -4324,24 +4337,6 @@ function replaceResponseItemText(
   }
 }
 
-async function writeFileAtomically(
-  filePath: string,
-  content: string,
-  mode?: number,
-): Promise<void> {
-  const tempPath = `${filePath}.codex-deck-edit-${process.pid}-${randomUUID()}`;
-  try {
-    await writeFile(tempPath, content, {
-      encoding: "utf-8",
-      ...(typeof mode === "number" ? { mode } : {}),
-    });
-    await rename(tempPath, filePath);
-  } catch (error) {
-    await rm(tempPath, { force: true }).catch(() => undefined);
-    throw error;
-  }
-}
-
 async function updateHistoryMessageRecords(
   sessionId: string,
   oldText: string,
@@ -4385,7 +4380,7 @@ async function updateHistoryMessageRecords(
   });
 
   if (updated > 0) {
-    await writeFileAtomically(codexHistoryPath, nextLines.join("\n"), fileMode);
+    await writeFileAtomic(codexHistoryPath, nextLines.join("\n"), fileMode);
     invalidateHistoryCache();
   }
   return updated;
@@ -5911,8 +5906,8 @@ async function updateSessionFileIndex(
       plainRolloutPath(currentPath) !== plainRolloutPath(normalizedFilePath)
     ) {
       if (
-        (await canonicalRolloutPath(currentPath)) !==
-        (await canonicalRolloutPath(normalizedFilePath))
+        pathKey(await canonicalRolloutPath(currentPath)) !==
+        pathKey(await canonicalRolloutPath(normalizedFilePath))
       ) {
         // A changed ancestor is still owned by the logical thread, but must not
         // replace its selected rollout. Re-read the pointer on a possible revert.
@@ -5921,10 +5916,9 @@ async function updateSessionFileIndex(
       }
       // The same rollout through a symlink alias: keep the indexed directory so
       // summary lookups stay keyed by scanned paths.
-      normalizedFilePath = join(
-        dirname(currentPath),
-        basename(normalizedFilePath),
-      );
+      normalizedFilePath =
+        plainRolloutPath(currentPath) +
+        (/\.zst$/i.test(normalizedFilePath) ? ".zst" : "");
     }
     await addToFileIndex(normalizedSessionId, normalizedFilePath);
     return "updated";
@@ -6460,7 +6454,7 @@ export async function editConversationMessage(
     if (currentContent !== content) {
       throw new Error("session file changed before the edit was saved");
     }
-    await writeFileAtomically(filePath, rawLines.join("\n"), fileStat.mode);
+    await writeFileAtomic(filePath, rawLines.join("\n"), fileStat.mode);
     const threadHistory =
       await invalidateEditedThreadHistoryProjection(normalizedSessionId);
 

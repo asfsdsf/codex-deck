@@ -3,6 +3,7 @@ import { fork, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
   access,
+  chmod,
   mkdir,
   mkdtemp,
   readdir,
@@ -16,6 +17,7 @@ import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { renameReplacing } from "../../api/atomic-file";
 import { PluginError } from "../../api/plugins/errors";
 import { withDirectoryLock, writeFileAtomic } from "../../api/plugins/fs-lock";
 import { createPluginSecrets } from "../../api/plugins/secrets";
@@ -574,4 +576,28 @@ test("writeFileAtomic replaces files without leaving temp files", async (t) => {
   assert.deepEqual(await readdir(dir), ["data.json"]);
   await assert.rejects(writeFileAtomic(join(dir, "missing", "x"), "x"));
   assert.deepEqual(await readdir(dir), ["data.json"]);
+});
+
+test("an atomic replacement can be cancelled when its destination changes", async (t) => {
+  const dir = await tempDir(t);
+  const file = join(dir, "data.json");
+  const draft = join(dir, "draft");
+  await writeFile(file, "original");
+  await writeFile(draft, "replacement");
+  let checks = 0;
+  // Windows rejects the first rename against a read-only file. A competing
+  // editor updates it before the retry, which must repeat the comparison.
+  if (!posix) await chmod(file, 0o444);
+  const result = await renameReplacing(draft, file, async () => {
+    checks++;
+    if (posix || checks === 2) {
+      if (!posix) await chmod(file, 0o600);
+      await writeFile(file, "changed");
+    }
+    return (await readFile(file, "utf8")) === "original";
+  });
+  assert.equal(result, false);
+  assert.equal(checks, posix ? 1 : 2);
+  assert.equal(await readFile(file, "utf8"), "changed");
+  assert.equal(await readFile(draft, "utf8"), "replacement");
 });

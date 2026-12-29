@@ -606,7 +606,7 @@ test("the session's directory matches through symbolic links", async (t) => {
   const real = join(h.root, "real-work");
   const link = join(h.root, "linked-work");
   await mkdir(real);
-  await symlink(real, link);
+  await symlink(real, link, "junction");
   h.thread.cwd = real;
   const send = await h.call("POST", `/api/codex/threads/${THREAD}/messages`, {
     text: "[long] go on",

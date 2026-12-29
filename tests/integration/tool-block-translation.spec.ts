@@ -129,7 +129,7 @@ for (const theme of ["dark", "light"] as const) {
         .getByRole("button", { name: "Copy plan", exact: true })
         .click();
       await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .poll(() => ui.clipboardText())
         .toBe(
           "- [x] Inspect the existing code\n- [ ] Implement the controls (in progress)\n- [ ] Run focused tests",
         );
@@ -175,7 +175,7 @@ for (const theme of ["dark", "light"] as const) {
       await page
         .getByRole("button", { name: "Copy questions", exact: true })
         .click();
-      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      const copied = await ui.clipboardText();
       expect(copied).toContain(translated("Who is the report for?"));
       expect(copied).toContain(
         `- ${translated("Engineers")}: ${translated("Technical details")}`,

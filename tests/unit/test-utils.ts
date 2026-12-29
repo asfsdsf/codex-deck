@@ -3,6 +3,10 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 
+import { pythonExecutable as resolvePython } from "../../api/python";
+
+export const pythonExecutable = resolvePython();
+
 export async function createTempCodexDir(prefix: string): Promise<{
   rootDir: string;
   sessionsDir: string;

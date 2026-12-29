@@ -274,7 +274,10 @@ export async function createTestHarness(
     },
     dispose: async () => {
       await host.stop();
-      if (ownsHome) await rm(homePath, { recursive: true, force: true });
+      if (ownsHome) {
+        // On Windows a just-closed child process can still hold its cwd open.
+        await rm(homePath, { recursive: true, force: true, maxRetries: 5 });
+      }
     },
   };
 }

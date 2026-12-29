@@ -68,7 +68,7 @@ export interface ComputerUseServerOptions {
 }
 
 /**
- * The Computer use built-in. Codex operates macOS apps through Codex Deck's
+ * The Computer use built-in. Codex operates Windows and macOS apps through Codex Deck's
  * own open source helper (native/computer-use, installed as "Codex Deck
  * Computer Use.app").
  */
@@ -104,6 +104,16 @@ export function computerUseServer(
         },
         connectCodex: () => helper.connectCodex(codex(), configPath),
         disconnectCodex: () => helper.disconnectCodex(codex(), configPath),
+        revokeAppPermission: (params: unknown) => {
+          const { id } = serviceInput(params);
+          if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))
+            throw new PluginError(
+              "invalid-input",
+              "id must be an application permission id.",
+            );
+          return helper.revokeAppPermission(id);
+        },
+        revokeAllAppPermissions: () => helper.revokeAppPermission("all"),
       };
       ctx.provide(COMPUTER_USE_PLUGIN_ID, service as unknown as ServiceObject, {
         expose: [...OWN_COMPUTER_USE_METHODS],

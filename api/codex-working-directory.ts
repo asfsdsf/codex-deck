@@ -1,6 +1,5 @@
 import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
-import { resolveRequestedWorkingDirectory } from "./path-utils";
+import { pathKey, resolveRequestedWorkingDirectory } from "./path-utils";
 import type { CodexThreadSummary } from "./storage/runtime";
 
 export { resolveRequestedWorkingDirectory };
@@ -53,14 +52,6 @@ export interface WorkingDirectoryDeps {
 export const WORKING_DIRECTORY_BUSY_MESSAGE =
   "Changing directories requires an idle primary session without queued input.";
 
-function samePath(left: string, right: string): boolean {
-  const a = resolve(left);
-  const b = resolve(right);
-  return process.platform === "win32"
-    ? a.toLowerCase() === b.toLowerCase()
-    : a === b;
-}
-
 /**
  * Upstream `/cd` replaces the conversation with a history-preserving fork that
  * starts in the new directory (Codex reloads project config, instructions, and
@@ -99,7 +90,11 @@ export async function changeThreadWorkingDirectory(
       `Failed to change: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  if (thread.threadId === threadId || !samePath(thread.cwd || "", cwd)) {
+  if (
+    thread.threadId === threadId ||
+    !thread.cwd ||
+    pathKey(thread.cwd) !== pathKey(cwd)
+  ) {
     if (thread.threadId !== threadId) {
       await deps.archiveThread?.(thread.threadId).catch(() => undefined);
     }

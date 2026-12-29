@@ -21,10 +21,13 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import time
 from typing import Any
+
+from daemon_client import process_is_alive
 
 SCHEDULER_STALE_SECONDS = 120
 MAX_RECENT_OUTCOMES = 5
@@ -94,6 +97,8 @@ def codex_cli_path(explicit: str | None) -> str:
 
 def codex_command(settings: dict[str, Any], *args: str) -> list[str]:
     executable = str(settings.get("codexCliPath") or "").strip() or codex_cli_path(None)
+    if os.name == "nt":
+        executable = shutil.which(executable) or executable
     if args and args[0] == "exec":
         return [executable, "exec", "--sandbox", DEFAULT_CODEX_SANDBOX_MODE, *args[1:]]
     return [executable, "--sandbox", DEFAULT_CODEX_SANDBOX_MODE, *args]
@@ -498,12 +503,21 @@ def resolve_workflow_path(
 
 
 def with_lock(lock_path: pathlib.Path):
-    import fcntl
-
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = lock_path.open("a+", encoding="utf-8")
-    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-    return handle
+    handle = lock_path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            # Always lock the same byte, including on an empty lock file.
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        return handle  # The caller's context manager closes it and releases the lock.
+    except BaseException:
+        handle.close()
+        raise
 
 
 def append_history(data: dict[str, Any], kind: str, details: dict[str, Any] | None = None) -> None:
@@ -634,16 +648,6 @@ def set_scheduler_active_command(
             controller["activeCommandSummary"] = None
             controller["activeCommandSessionId"] = None
         write_json(workflow_path, data)
-
-
-def process_is_alive(pid: int | None) -> bool:
-    if not pid or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
 
 
 def task_terminal(status: str | None) -> bool:
@@ -1033,6 +1037,17 @@ def ensure_worktree(root: pathlib.Path, task: dict[str, Any], base_commit: str) 
     return str(wt_dir)
 
 
+def background_options() -> dict[str, Any]:
+    # The API reads the launcher's stdout until EOF. A background worker must
+    # never keep these pipes open after the launcher returns.
+    options: dict[str, Any] = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    else:
+        options["start_new_session"] = True
+    return options
+
+
 def run_task_runner(workflow_path: pathlib.Path, task_id: str) -> int:
     cmd = [
         sys.executable,
@@ -1049,7 +1064,7 @@ def run_task_runner(workflow_path: pathlib.Path, task_id: str) -> int:
         cwd=workflow_path.parent.parent,
         task_id=task_id,
     )
-    proc = subprocess.Popen(cmd, start_new_session=True)
+    proc = subprocess.Popen(cmd, **background_options())
     return proc.pid
 
 
@@ -1419,15 +1434,24 @@ def compose_scheduler_prompt(data: dict[str, Any], reason: str, workflow_path: p
             f"- request={item.get('requestId') or '-'} type={item.get('type') or '-'} payload={json.dumps(item.get('payload') or {}, ensure_ascii=True)}"
         )
 
+    command_prefix = str(run_sh)
+    workflow_arg = str(workflow_path)
+    if os.name == "nt":
+        # Quote paths for a PowerShell terminal, including spaces and apostrophes.
+        def quote(value: object) -> str:
+            return "'" + str(value).replace("'", "''") + "'"
+        command_prefix = f"& {quote(sys.executable)} {quote(run_sh.with_name('run.py'))}"
+        workflow_arg = quote(workflow_path)
+
     commands = (
-        f"Skill command path: {run_sh}\n"
+        f"Skill command path: {command_prefix}\n"
         "Use only these commands for workflow control in this turn:\n"
-        f"- {run_sh} validate --workflow {workflow_path}\n"
-        f"- {run_sh} ready-tasks --workflow {workflow_path} --json\n"
-        f"- {run_sh} launch-task --workflow {workflow_path} --task-id <task-id>\n"
-        f"- {run_sh} reconcile --workflow {workflow_path}\n"
-        f"- {run_sh} show --workflow {workflow_path}\n"
-        f"- {run_sh} status --workflow {workflow_path}\n"
+        f"- {command_prefix} validate --workflow {workflow_arg}\n"
+        f"- {command_prefix} ready-tasks --workflow {workflow_arg} --json\n"
+        f"- {command_prefix} launch-task --workflow {workflow_arg} --task-id <task-id>\n"
+        f"- {command_prefix} reconcile --workflow {workflow_arg}\n"
+        f"- {command_prefix} show --workflow {workflow_arg}\n"
+        f"- {command_prefix} status --workflow {workflow_arg}\n"
     )
 
     built_in = str(scheduler_state.get("builtInPrompt") or "").strip() or DEFAULT_SCHEDULER_PROMPT
@@ -1461,14 +1485,27 @@ def _run_codex_command(
     *,
     workflow_path: pathlib.Path | None = None,
 ) -> tuple[int, str]:
+    stdin_text = None
+    if os.name == "nt":
+        # Neither a batch shim nor CreateProcess should receive the potentially
+        # very long, multiline prompt as a command-line argument.
+        if cmd[1] == "exec":
+            stdin_text = cmd[-1]
+            cmd = [*cmd[:-1], "-"]
+        elif pathlib.Path(cmd[1]).name == "codex_resume_noninteractive.py":
+            stdin_text = cmd[3]
+            cmd = [*cmd[:3], *cmd[4:]]
     proc = subprocess.Popen(
         cmd,
         cwd=str(project_root),
+        stdin=subprocess.PIPE if stdin_text is not None else None,
+        encoding="utf-8",
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=env,
-        start_new_session=True,
+        start_new_session=os.name != "nt",
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
     )
     if workflow_path is not None:
         try:
@@ -1477,7 +1514,7 @@ def _run_codex_command(
             # Scheduler process tracking is best-effort.
             pass
     try:
-        stdout, stderr = proc.communicate()
+        stdout, stderr = proc.communicate(input=stdin_text)
     finally:
         if workflow_path is not None:
             try:

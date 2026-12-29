@@ -1,19 +1,15 @@
+import { writeFileAtomic } from "./atomic-file";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import {
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { basename, dirname, join, resolve } from "node:path";
 import { deleteSession, getCodexDir } from "./storage";
 import { resolveGitWorktreeParents } from "./git-worktree-parent";
 import { isPathWithinDirectory } from "./path-utils";
+import { pythonExecutable } from "./python";
 import type {
   CreateWorkflowRequest,
   DeleteWorkflowResponse,
@@ -43,6 +39,9 @@ const WORKFLOW_DAEMON_DIRNAME = "codex-deck/workflows/daemon-state";
 const RUN_SCRIPT_PATH = resolve(
   process.cwd(),
   ".claude/skills/codex-deck-flow/scripts/run.sh",
+);
+const BUNDLED_RUNNER = fileURLToPath(
+  new URL("../skills/codex-deck-flow/scripts/run.py", import.meta.url),
 );
 const DEFAULT_TARGET_BRANCH_FALLBACK = "main";
 const DEFAULT_STOP_SIGNAL = "[codex-deck:stop-pending]";
@@ -273,22 +272,6 @@ async function readOptionalJsonFile(path: string): Promise<JsonObject | null> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return null;
     }
-    throw error;
-  }
-}
-
-async function writeTextFileAtomic(path: string, text: string): Promise<void> {
-  const tempPath = join(
-    dirname(path),
-    `.${basename(path)}.${process.pid}.${Date.now()}.${Math.random()
-      .toString(16)
-      .slice(2)}.tmp`,
-  );
-  try {
-    await writeFile(tempPath, text, "utf-8");
-    await rename(tempPath, path);
-  } catch (error) {
-    await rm(tempPath, { force: true }).catch(() => {});
     throw error;
   }
 }
@@ -692,7 +675,7 @@ async function syncWorkflowSessionIndex(
         throw error;
       }
     }
-    await writeTextFileAtomic(
+    await writeFileAtomic(
       sessionIndexPath,
       JSON.stringify(entry, null, 2) + "\n",
     );
@@ -751,7 +734,7 @@ async function loadWorkflowSummaryFromRegistryEntry(
       );
       const refreshedText = JSON.stringify(refreshedRecord, null, 2) + "\n";
       if (refreshedText !== registryText) {
-        await writeTextFileAtomic(registryPath, refreshedText);
+        await writeFileAtomic(registryPath, refreshedText);
       }
       return summarizeWorkflowRegistryRecord(refreshedRecord);
     } catch {
@@ -790,6 +773,9 @@ async function ensureWorkflowRegistryBackfill(
   codexHome?: string | null,
   options?: WorkflowBackfillOptions,
 ): Promise<void> {
+  // The backfill only scans the launch directory's .codex-deck folder. Most
+  // page loads need only the existing registry and should never launch Python.
+  if (!options?.required && !existsSync(resolve(".codex-deck"))) return;
   try {
     await runCodexDeckCommand(
       ["backfill-registry", ...(codexHome ? ["--codex-home", codexHome] : [])],
@@ -1233,14 +1219,16 @@ async function runCodexDeckCommand(
       ...(options?.codexHome ? { CODEX_HOME: options.codexHome } : {}),
       CODEX_DECK_RUNNER: "api",
     };
-    if (process.platform === "win32" && !env.PYTHON_BIN) {
-      env.PYTHON_BIN = "python";
-    }
-
+    const windows = process.platform === "win32";
+    if (windows) env.PYTHONUTF8 = "1";
+    // Keep an installed project's shell entry point on Unix. The npm package
+    // also carries a Python entry point that works without a checkout or Bash.
+    const useShellScript = !windows && existsSync(RUN_SCRIPT_PATH);
     const child = spawn(
-      process.platform === "win32" ? "bash" : RUN_SCRIPT_PATH,
-      process.platform === "win32" ? [RUN_SCRIPT_PATH, ...args] : args,
+      useShellScript ? RUN_SCRIPT_PATH : pythonExecutable(env),
+      useShellScript ? args : ["-B", BUNDLED_RUNNER, ...args],
       {
+        windowsHide: true,
         cwd: process.cwd(),
         stdio: ["ignore", "pipe", "pipe"],
         env,
@@ -1248,11 +1236,11 @@ async function runCodexDeckCommand(
     );
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk: Buffer | string) => {
-      stdout += chunk.toString();
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
     });
-    child.stderr.on("data", (chunk: Buffer | string) => {
-      stderr += chunk.toString();
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
     });
     child.on("error", reject);
     child.on("close", (code) => {
@@ -1277,16 +1265,17 @@ async function runGitCommand(
 ): Promise<GitCommandResult> {
   return await new Promise((resolvePromise, reject) => {
     const child = spawn("git", args, {
+      windowsHide: true,
       cwd: projectRoot,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk: Buffer | string) => {
-      stdout += chunk.toString();
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
     });
-    child.stderr.on("data", (chunk: Buffer | string) => {
-      stderr += chunk.toString();
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
     });
     child.on("error", reject);
     child.on("close", (code) => {
@@ -1514,7 +1503,7 @@ async function writeWorkflowJson(
   path: string,
   payload: JsonObject,
 ): Promise<void> {
-  await writeTextFileAtomic(path, JSON.stringify(payload, null, 2) + "\n");
+  await writeFileAtomic(path, JSON.stringify(payload, null, 2) + "\n");
 }
 
 function defaultTaskPrompt(userRequest: string, taskName: string): string {
@@ -1735,7 +1724,7 @@ export async function createWorkflow(
       sessionIndexEntries,
       [],
     );
-    await writeTextFileAtomic(
+    await writeFileAtomic(
       registryPath,
       JSON.stringify(registryPayload, null, 2) + "\n",
     );
@@ -1914,7 +1903,7 @@ export async function bindWorkflowSession(
     ),
     readSessionIndexSummaryFromRegistryRecord(previousRegistryPayload),
   );
-  await writeTextFileAtomic(
+  await writeFileAtomic(
     registryPath,
     JSON.stringify(refreshedRegistryPayload, null, 2) + "\n",
   );

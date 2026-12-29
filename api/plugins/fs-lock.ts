@@ -2,18 +2,11 @@
  * Small filesystem primitives shared by plugin storage, secrets and the
  * runner lock: a cross-process directory mutex and atomic file replacement.
  */
-import { randomBytes, randomUUID } from "node:crypto";
-import {
-  chmod,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
+import { pathKey } from "../path-utils";
 import { PluginError } from "./errors";
 
 export interface DirectoryLockOptions {
@@ -250,7 +243,7 @@ export async function withDirectoryLock<T>(
   const timeoutMs = options.timeoutMs ?? 15_000;
   const retryMs = options.retryMs ?? 25;
   const deadline = Date.now() + timeoutMs;
-  const queueKey = resolve(lockDir);
+  const queueKey = pathKey(lockDir);
 
   const previous = localQueues.get(queueKey) ?? Promise.resolve();
   let releaseTurn!: () => void;
@@ -282,44 +275,4 @@ export async function withDirectoryLock<T>(
   }
 }
 
-const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
-
-async function renameReplacing(from: string, to: string): Promise<void> {
-  // Windows refuses to replace a file that another process has open; retry.
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await rename(from, to);
-      return;
-    } catch (error) {
-      const retry =
-        process.platform === "win32" &&
-        attempt < 10 &&
-        RENAME_RETRY_CODES.has(errorCode(error) ?? "");
-      if (!retry) throw error;
-      await sleep(10 * (attempt + 1));
-    }
-  }
-}
-
-/**
- * Replace `path` with `data` atomically: readers see the old or the new
- * contents, never a partial file. `mode` (when given) applies to the new file.
- */
-export async function writeFileAtomic(
-  path: string,
-  data: string,
-  mode?: number,
-): Promise<void> {
-  const temp = join(
-    dirname(path),
-    `.${basename(path)}.${randomBytes(6).toString("hex")}.tmp`,
-  );
-  try {
-    await writeFile(temp, data, { flag: "wx", mode: mode ?? 0o666 });
-    if (mode !== undefined) await chmod(temp, mode);
-    await renameReplacing(temp, path);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
-}
+export { writeFileAtomic } from "../atomic-file";

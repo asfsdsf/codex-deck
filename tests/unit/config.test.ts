@@ -23,6 +23,7 @@ import {
   resolveMainCodexHome,
   writeCodexDeckHomeConfigFile,
 } from "../../api/config";
+import { parseCodexDeckConfigContent } from "../../web/codex-deck-config";
 import {
   DEFAULT_TRANSLATION_PROMPT,
   resolveTranslationSettings,
@@ -212,6 +213,13 @@ test("translation settings pick a home's backend, else the main one, else macOS"
   );
 });
 
+test("TOML literal Windows paths survive both the backend and settings editor", () => {
+  const path = "C:\\Users\\nina\\测试 files\\.codex";
+  const content = "[codex_homes.work]\r\npath = '" + path + "' # Windows\r\n";
+  assert.equal(parseConfigToml(content).codexHomes?.work?.path, path);
+  assert.equal(parseCodexDeckConfigContent(content).codexHomes[0]?.path, path);
+});
+
 test("parseConfigToml parses named Codex home tables", () => {
   const config = parseConfigToml(
     [
@@ -279,7 +287,8 @@ test("Codex Deck home config files are read and written atomically", async () =>
 
   assert.equal(readFileSync(written.path, "utf-8"), content);
   assert.equal(written.revision.length, 64);
-  assert.equal(statSync(written.path).mode & 0o777, 0o600);
+  if (process.platform !== "win32")
+    assert.equal(statSync(written.path).mode & 0o777, 0o600);
   assert.deepEqual(await readCodexDeckHomeConfigFile(codexHome), written);
 });
 

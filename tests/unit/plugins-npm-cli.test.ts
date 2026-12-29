@@ -300,14 +300,14 @@ test("parsePackageSource, parsePackageOrigin, resolvePackageSource, and PluginRe
       null,
       "/home/alice",
     ),
-    { kind: "npm", spec: "/home/alice/packs/a.tgz" },
+    { kind: "npm", spec: resolve("/home/alice/packs/a.tgz") },
   );
   assert.deepEqual(
     resolvePackageSource(
       { kind: "npm", spec: "./a.tgz" },
       { kind: "path", path: "/work/parent" },
     ),
-    { kind: "npm", spec: "/work/parent/a.tgz" },
+    { kind: "npm", spec: resolve("/work/parent/a.tgz") },
   );
   assert.throws(
     () =>
@@ -522,7 +522,7 @@ test("resolveCliSource auto-detects npm, git, and local paths", async (t) => {
   );
   assert.deepEqual(
     await resolveCliSource("~/pack.tgz", { homeDir: "/home/bob" }),
-    { kind: "npm", spec: "/home/bob/pack.tgz" },
+    { kind: "npm", spec: resolve("/home/bob/pack.tgz") },
   );
   assert.deepEqual(
     await resolveCliSource("https://github.com/u/r.git", {
@@ -542,7 +542,7 @@ test("resolveCliSource auto-detects npm, git, and local paths", async (t) => {
   });
   assert.deepEqual(
     await resolveCliSource("~/local-plugin", { homeDir: "/home/bob" }),
-    { kind: "path", path: "/home/bob/local-plugin" },
+    { kind: "path", path: resolve("/home/bob/local-plugin") },
   );
   assert.deepEqual(await resolveCliSource("plain-npm-name", { from: "npm" }), {
     kind: "npm",

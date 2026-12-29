@@ -50,13 +50,13 @@ Written by `connectCodex` and removed by `disconnectCodex`:
 
 | Method | `params` schema | Confirmation / Effect |
 | --- | --- | --- |
-| `status` | `{}` | Read-only (also refreshes `deck.json` on main default home). Returns `BrowserControlStatus` (`host`, `deckUrl`, `extension`, `bridge`, `browsers`, `codex`, `build`, `checkedAt`). |
+| `status` | `{}` | Read-only (also refreshes `deck.json` on main default home). Returns `BrowserControlStatus` (`host`, `platform`, `deckUrl`, `extension`, `bridge`, `browsers`, `codex`, `build`, `checkedAt`). |
 | `buildExtension` | `{}` | **Mutating — requires explicit user confirmation.** Starts building `dist/browser-extension` via `browser-extension/build.mjs`. |
 | `startBridge` | `{}` | **Mutating — requires explicit user confirmation.** Starts the local bridge daemon on `127.0.0.1:17860` if not already running. |
 | `restartBridge` | `{}` | **Mutating — requires explicit user confirmation.** Terminates the bridge PID in `bridge.json` and restarts the daemon. |
-| `openExtensionsPage` | `{"browser": "chrome" \| "edge"}` | **Desktop action — requires explicit user confirmation.** On macOS, opens `chrome://extensions` or `edge://extensions`. |
-| `revealExtension` | `{}` | **Desktop action — requires explicit user confirmation.** On macOS, reveals `dist/browser-extension/manifest.json` in Finder. |
-| `openSetupGuide` | `{}` | **Desktop action — requires explicit user confirmation.** Opens the Computer Use helper panel on the browser extension setup step. |
+| `openExtensionsPage` | `{"browser": "chrome" \| "edge"}` | **Desktop action — requires explicit user confirmation.** On Windows and macOS, opens `chrome://extensions` or `edge://extensions`. |
+| `revealExtension` | `{}` | **Desktop action — requires explicit user confirmation.** On Windows, opens the extension folder in File Explorer. On macOS, reveals the manifest in Finder. |
+| `openSetupGuide` | `{}` | **Desktop action — requires explicit user confirmation.** On macOS, opens the Computer Use helper panel on the browser extension setup step. |
 | `connectCodex` | `{}` | **Mutating — requires explicit user confirmation.** Adds `[mcp_servers.codex-deck-browser]` to `<home>/config.toml` and starts the bridge. |
 | `disconnectCodex` | `{}` | **Mutating/destructive — requires explicit user confirmation.** Removes `[mcp_servers.codex-deck-browser]` from `<home>/config.toml`. |
 

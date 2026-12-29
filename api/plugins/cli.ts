@@ -178,7 +178,8 @@ function validateNewPluginId(id: string): void {
 
 function expandUserPath(value: string, home: string): string {
   if (value === "~") return home;
-  if (value.startsWith("~/")) return join(home, value.slice(2));
+  if (value.startsWith("~/") || value.startsWith("~\\"))
+    return join(home, value.slice(2));
   return value;
 }
 

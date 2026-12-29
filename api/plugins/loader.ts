@@ -13,7 +13,6 @@ import {
   readFile,
   readdir,
   realpath,
-  rename,
   rm,
   stat,
   symlink,
@@ -24,6 +23,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { extname } from "node:path/posix";
 import { pathToFileURL } from "node:url";
 import { watch } from "chokidar";
+import { renameReplacing } from "../atomic-file";
 import { PluginError } from "./errors";
 import {
   PLUGIN_MANIFEST_FILE,
@@ -502,13 +502,17 @@ export class PackageLoader {
       }
       if (hash.digest("hex") !== record.hash) throw changed();
       try {
-        await rename(temporary, snapshotDir);
+        await renameReplacing(
+          temporary,
+          snapshotDir,
+          async () => !(await isDirectory(snapshotDir)),
+        );
       } catch (error) {
         // Another loader may have published the same snapshot first.
         if (!(await isDirectory(snapshotDir))) throw error;
       }
     } finally {
-      await rm(temporary, { recursive: true, force: true });
+      await rm(temporary, { recursive: true, force: true, maxRetries: 5 });
     }
   }
 
@@ -685,6 +689,11 @@ export class PackageLoader {
 
     const watcher = watch(this.pluginsDir, {
       ignoreInitial: true,
+      // The loader excludes links, including junctions back to the package.
+      followSymlinks: false,
+      // Windows invalidates fs.watch handles with EPERM when a package is
+      // replaced or removed. Match the session watcher's polling default.
+      usePolling: process.platform === "win32",
       // Never what keeps the process alive: a directory chokidar is still
       // adding when it closes can leave its fs.watch behind.
       persistent: false,
@@ -717,7 +726,11 @@ export class PackageLoader {
       throw new PluginError("invalid-input", `Invalid plugin ID "${id}".`);
     }
     await this.serialize(id, () =>
-      rm(join(this.cacheDir, id), { recursive: true, force: true }),
+      rm(join(this.cacheDir, id), {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+      }),
     );
   }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { execFileSync, spawnSync } from "node:child_process";
+import { hasSqlite, sqliteFixture } from "./sqlite-fixture";
 import { access, appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -21,8 +21,6 @@ import {
   zstdFrame,
   writeSessionFile,
 } from "./test-utils";
-
-const hasSqlite = spawnSync("sqlite3", ["-version"]).status === 0;
 
 for (const indexed of [false, true]) {
   for (const kind of ["review", "side"] as const) {
@@ -101,10 +99,10 @@ for (const indexed of [false, true]) {
             ),
           ]);
           if (indexed)
-            execFileSync("sqlite3", [
+            sqliteFixture(
               join(rootDir, "state_5.sqlite"),
               statements.join("\n"),
-            ]);
+            );
           initStorage(rootDir);
           await loadStorage();
           const sessions = await getSessions();
@@ -310,11 +308,11 @@ for (const indexed of [false, true]) {
         responseItemMessageLine("user", "Child request"),
       ]);
       if (indexed) {
-        execFileSync("sqlite3", [
+        sqliteFixture(
           join(rootDir, "state_5.sqlite"),
           "CREATE TABLE threads (id TEXT PRIMARY KEY, attached_thread_parent_id TEXT);" +
             "INSERT INTO threads VALUES ('parent', NULL), ('child', 'parent');",
-        ]);
+        );
       }
       initStorage(rootDir);
       await loadStorage();

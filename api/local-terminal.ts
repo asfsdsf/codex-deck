@@ -354,6 +354,7 @@ class TerminalInstance {
     const processHandle = created.process;
 
     processHandle.onData((chunk) => {
+      if (this.terminalProcess !== processHandle || this.removed) return;
       this.pushOutput(chunk);
     });
 
@@ -827,6 +828,7 @@ type PtySpawn = (
     rows: number;
     cwd: string;
     env: Record<string, string>;
+    useConptyDll?: boolean;
   },
 ) => PtyProcess;
 
@@ -941,6 +943,9 @@ function createTerminalProcess(
               name: "xterm-256color",
               cols: size.cols,
               rows: size.rows,
+              // The bundled ConPTY closes the session without racing a
+              // console-list subprocess against the shell's shutdown.
+              useConptyDll: process.platform === "win32",
               cwd,
               env,
             }),
@@ -1024,6 +1029,7 @@ function createPipeShellProcess(
   const child = spawnChild(shell, args, {
     cwd,
     env,
+    windowsHide: true,
     stdio: "pipe",
   });
 

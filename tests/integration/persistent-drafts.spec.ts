@@ -3,6 +3,57 @@ import { CodexDeckPage } from "./pages/codex-deck-page";
 const alpha = "Review the launch checklist";
 const beta = "Summarize the beta release notes";
 
+test("a delayed plugin snapshot cannot lose the first draft or send a plugin command as text", async ({
+  page,
+  app,
+}) => {
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/plugins?*", async (route) => {
+    await waiting;
+    await route.continue();
+  });
+  let sent = false;
+  await page.route("**/api/codex/threads/*/messages", async (route) => {
+    sent = true;
+    await route.fulfill({ status: 500, json: { error: "Unexpected send" } });
+  });
+  const ui = new CodexDeckPage(page);
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  try {
+    await ui.goto(app.baseURL);
+    await ui.selectSession(alpha);
+    await expect(composer).toBeVisible();
+    await expect(composer).toBeDisabled({ timeout: 1000 });
+  } finally {
+    release();
+  }
+  await composer.fill("Review the third item");
+  await ui.selectSession(beta);
+  await expect(composer).toHaveValue("");
+  await expect(page.getByTitle("Unsent message")).toHaveCount(1);
+  await composer.fill("/ps");
+  await composer.press("Enter");
+  await expect(page.getByRole("tab", { name: "Process Close" })).toBeVisible();
+  expect(sent).toBe(false);
+});
+
+test("a failed plugin snapshot leaves the basic composer usable", async ({
+  page,
+  app,
+}) => {
+  await page.route("**/api/plugins?*", (route) =>
+    route.fulfill({ status: 503, json: { error: "Plugins unavailable" } }),
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+  const composer = page.getByPlaceholder("Ask Codex anything...");
+  await expect(composer).toBeEnabled();
+  await composer.fill("Local composition still works");
+  await expect(composer).toHaveValue("Local composition still works");
+});
+
 test("drafts survive navigation, reload and failed sends, and clear on success", async ({
   page,
   app,

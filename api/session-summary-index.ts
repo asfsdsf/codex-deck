@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { WindowsDatabase } from "./sqlite";
 import { plainRolloutPath } from "./rollout-files";
 
 const execFileAsync = promisify(execFile);
@@ -21,6 +22,14 @@ export async function readSessionSummaryIndex(
 ): Promise<Map<string, SessionSummary>> {
   const result = new Map<string, SessionSummary>();
   const query = async (sql: string) => {
+    if (WindowsDatabase) {
+      const db = new WindowsDatabase(dbPath, { readOnly: true, timeout: 250 });
+      try {
+        return db.prepare(sql).all();
+      } finally {
+        db.close();
+      }
+    }
     const { stdout } = await execFileAsync(
       "sqlite3",
       ["-readonly", "-json", dbPath, sql],

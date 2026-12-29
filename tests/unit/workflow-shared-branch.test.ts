@@ -1,3 +1,4 @@
+import { pythonExecutable } from "./test-utils";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
@@ -11,6 +12,28 @@ const workflowScript = join(
   process.cwd(),
   "skills/codex-deck-flow/scripts/workflow.py",
 );
+
+test("workflow process checks leave a live runner alone and notice its exit", async () => {
+  const { stdout } = await execFileAsync(pythonExecutable, [
+    "-B",
+    "-c",
+    [
+      "import pathlib, subprocess, sys",
+      "sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent))",
+      "from daemon_client import process_is_alive",
+      "child = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE)",
+      "try:",
+      "    assert process_is_alive(child.pid)",
+      "    child.communicate(b'continue\\n', timeout=5)",
+      "    assert child.returncode == 0 and not process_is_alive(child.pid)",
+      "    print('ok')",
+      "finally:",
+      "    if child.poll() is None: child.kill()",
+    ].join("\n"),
+    workflowScript,
+  ]);
+  assert.equal(stdout.trim(), "ok");
+});
 
 function workflowJson(projectRoot: string, tasks: unknown[]): string {
   return `${JSON.stringify(
@@ -117,7 +140,7 @@ test("workflow validate rejects shared-branch tasks without dependency ordering"
     );
 
     await assert.rejects(
-      execFileAsync("python3", [
+      execFileAsync(pythonExecutable, [
         workflowScript,
         "validate",
         "--workflow",
@@ -214,7 +237,7 @@ test("workflow launch hands off a shared branch from a completed predecessor", a
       "utf-8",
     );
 
-    const validation = await execFileAsync("python3", [
+    const validation = await execFileAsync(pythonExecutable, [
       workflowScript,
       "validate",
       "--workflow",
@@ -232,6 +255,7 @@ import sys
 
 workflow_path = pathlib.Path(sys.argv[1])
 workflow_script = pathlib.Path(sys.argv[2])
+sys.path.insert(0, str(workflow_script.parent))
 
 spec = importlib.util.spec_from_file_location("codex_deck_workflow", workflow_script)
 module = importlib.util.module_from_spec(spec)
@@ -262,7 +286,7 @@ raise SystemExit(rc)
 `;
 
     const launchResult = await execFileAsync(
-      "python3",
+      pythonExecutable,
       ["-c", launchProbe, workflowPath, workflowScript],
       { cwd: projectDir },
     );
@@ -296,11 +320,19 @@ raise SystemExit(rc)
     );
     assert.match(
       summary.worktreeList,
-      new RegExp(secondWorktree.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      new RegExp(
+        secondWorktree
+          .replaceAll("\\", "/")
+          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      ),
     );
     assert.doesNotMatch(
       summary.worktreeList,
-      new RegExp(firstWorktree.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+      new RegExp(
+        firstWorktree
+          .replaceAll("\\", "/")
+          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      ),
     );
   } finally {
     await rm(rootDir, { recursive: true, force: true });

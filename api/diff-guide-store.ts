@@ -4,13 +4,11 @@ import {
   readFile,
   readdir,
   realpath,
-  rename,
   rm,
   stat,
-  writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { writeFileAtomic } from "./atomic-file";
 import { isDeepStrictEqual } from "node:util";
 import type { CodexThreadSummary, DiffGuideSummary } from "./storage";
 
@@ -92,15 +90,10 @@ export class DiffGuideStore {
     const dir = await this.safePath(["sessions", record.sessionId]);
     await mkdir(dir, { recursive: true });
     await this.safePath(["sessions", record.sessionId, "session.json"]);
-    const temp = join(dir, `.${randomUUID()}.tmp`);
-    try {
-      await writeFile(temp, JSON.stringify(record, null, 2) + "\n", {
-        flag: "wx",
-      });
-      await rename(temp, join(dir, "session.json"));
-    } finally {
-      await rm(temp, { force: true });
-    }
+    await writeFileAtomic(
+      join(dir, "session.json"),
+      JSON.stringify(record, null, 2) + "\n",
+    );
   }
 
   async records(): Promise<DiffGuideRecord[]> {

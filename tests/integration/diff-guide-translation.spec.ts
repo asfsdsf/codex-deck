@@ -10,6 +10,7 @@ import {
   type IntegrationAppFixture,
 } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
+import { pythonExecutable } from "../unit/test-utils";
 import { mockStreamingTranslations } from "./helpers/translation-stream";
 
 const run = promisify(execFile);
@@ -25,7 +26,7 @@ const translated = (text: string) => `中文：${text}`;
 async function publishGuide(app: IntegrationAppFixture, stepCount?: number) {
   const output = join(app.rootDir, "translation-guide");
   // Read the skill's existing fixture generator; do not edit or regenerate the skill.
-  await run("python3", [
+  await run(pythonExecutable, [
     join(process.cwd(), "skills/codex-deck-diff/tests/create_fixture.py"),
     "--output",
     output,

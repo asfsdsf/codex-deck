@@ -12,11 +12,11 @@ jobs:
   install-and-build:
     name: Install and build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,8 +24,12 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: ${{ runner.os == 'Windows' && 24 || 20 }}
           cache: pnpm
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
       - name: Verify native build policy
@@ -34,5 +38,17 @@ jobs:
         run: node -e "require('node-pty')"
       - name: Build local app
         run: pnpm build
+      - name: Build Windows tray launcher
+        if: runner.os == 'Windows'
+        run: dotnet build native/windows-launcher/CodexDeck.csproj --configuration Release
+      - name: Build Windows Computer Use helper
+        if: runner.os == 'Windows'
+        run: dotnet build native/windows-computer-use/ComputerUse.csproj --configuration Release
+      - name: Test Windows local app
+        if: runner.os == 'Windows'
+        run: pnpm test
+      - name: Test tray lifecycle and terminal streams on Windows
+        if: runner.os == 'Windows'
+        run: pnpm exec playwright test tests/integration/windows.spec.ts tests/integration/windows-tray.spec.ts
       - name: Check dependency files remain unchanged
         run: git diff --exit-code -- package.json server/package.json wire/package.json pnpm-lock.yaml pnpm-workspace.yaml

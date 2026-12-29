@@ -4,7 +4,6 @@ import {
   realpath,
   stat,
   writeFile,
-  rename,
   unlink,
   mkdir,
   open,
@@ -12,7 +11,13 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import type { Hono } from "hono";
-import { isPathWithinDirectory, splitPathSegments } from "../path-utils";
+import { renameReplacing } from "../atomic-file";
+import {
+  isGitMetadataName,
+  isPathWithinDirectory,
+  pathKey,
+  splitPathSegments,
+} from "../path-utils";
 
 export function registerWorkspaceFileRoutes(
   app: Hono,
@@ -64,7 +69,7 @@ export function registerWorkspaceFileRoutes(
         isAbsolute(body.path) ||
         /^[a-z]:/i.test(body.path) ||
         body.path.includes("\0") ||
-        parts.some((part) => part === ".." || part === ".git")
+        parts.some((part) => part === ".." || isGitMetadataName(part))
       )
         return c.json(
           { error: "Path is outside the allowed workspace tree." },
@@ -84,7 +89,7 @@ export function registerWorkspaceFileRoutes(
           parent = await realpath(directory);
           if (
             !isPathWithinDirectory(parent, root) ||
-            splitPathSegments(parent.slice(root.length)).includes(".git")
+            splitPathSegments(parent.slice(root.length)).some(isGitMetadataName)
           )
             return c.json({ error: "Path is outside the workspace." }, 403);
         }
@@ -145,7 +150,7 @@ export function registerWorkspaceFileRoutes(
           },
           400,
         );
-      if (splitPathSegments(body.path).includes(".git"))
+      if (splitPathSegments(body.path).some(isGitMetadataName))
         return c.json({ error: "Git metadata cannot be edited." }, 403);
       const key = c.req.param("id");
       const project = await resolver(key);
@@ -155,10 +160,11 @@ export function registerWorkspaceFileRoutes(
         const path = await realpath(resolve(root, body.path));
         if (
           !isPathWithinDirectory(path, root) ||
-          splitPathSegments(path.slice(root.length)).includes(".git")
+          splitPathSegments(path.slice(root.length)).some(isGitMetadataName)
         )
           return c.json({ error: "Path is outside the workspace." }, 403);
-        const pending = writes.get(path) ?? Promise.resolve();
+        const writeKey = pathKey(path);
+        const pending = writes.get(writeKey) ?? Promise.resolve();
         const save = pending
           .catch(() => {})
           .then(async () => {
@@ -185,15 +191,17 @@ export function registerWorkspaceFileRoutes(
               });
               await chmod(temporary, metadata.mode);
               // Also detect a CLI/editor changing the file during our asynchronous write.
-              if (!(await readFile(path)).equals(original)) return "conflict";
-              await rename(temporary, path);
+              const saved = await renameReplacing(temporary, path, async () =>
+                (await readFile(path)).equals(original),
+              );
+              if (!saved) return "conflict";
             } finally {
               await unlink(temporary).catch(() => {});
             }
             options.onChanged(project, key, scope);
             return "saved";
           });
-        writes.set(path, save);
+        writes.set(writeKey, save);
         try {
           const result = await save;
           if (result === "conflict")
@@ -211,7 +219,7 @@ export function registerWorkspaceFileRoutes(
             );
           return c.json({ saved: true });
         } finally {
-          if (writes.get(path) === save) writes.delete(path);
+          if (writes.get(writeKey) === save) writes.delete(writeKey);
         }
       } catch (cause) {
         const code = (cause as NodeJS.ErrnoException).code;

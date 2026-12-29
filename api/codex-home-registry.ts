@@ -1,5 +1,6 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
+import { pathKey } from "./path-utils";
 import type { CodexHomeDescriptor } from "./storage";
 import type { CodexDeckConfig } from "./config";
 
@@ -61,7 +62,7 @@ export function buildCodexHomeRegistry(input: {
       unavailableReason: null,
     },
   ];
-  const claimedPaths = new Set([mainPath]);
+  const claimedPaths = new Set([pathKey(mainPath)]);
 
   for (const [id, configured] of Object.entries(
     input.mainConfig.codexHomes ?? {},
@@ -83,16 +84,14 @@ export function buildCodexHomeRegistry(input: {
         available: false,
         unavailableReason: "Home id may contain only letters, numbers, _ and -",
       };
-    } else if (path && claimedPaths.has(path)) {
+    } else if (path && claimedPaths.has(pathKey(path))) {
       availability = {
         available: false,
         unavailableReason: "Another Codex home uses this directory",
       };
     }
 
-    if (path && !claimedPaths.has(path)) {
-      claimedPaths.add(path);
-    }
+    if (path) claimedPaths.add(pathKey(path));
 
     homes.push({
       id,

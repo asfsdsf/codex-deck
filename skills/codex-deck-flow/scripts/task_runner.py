@@ -10,6 +10,7 @@ and reporting the final result to the daemon.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -17,6 +18,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 from daemon_client import post_json
@@ -509,15 +511,23 @@ def main() -> int:
         command=cmd,
     )
     try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=worktree,
-            env=command_env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=1,
-        )
+        # Windows shims have short command lines. Hand the child a temporary
+        # input handle so writing the prompt cannot block its stdout reader.
+        with tempfile.TemporaryFile() if os.name == "nt" else contextlib.nullcontext() as source:
+            if source is not None:
+                source.write(prompt.encode("utf-8"))
+                source.seek(0)
+            proc = subprocess.Popen(
+                [*cmd[:-1], "-"] if source is not None else cmd,
+                stdin=source,
+                encoding="utf-8",
+                cwd=worktree,
+                env=command_env,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=1,
+            )
     except FileNotFoundError:
         return fail_and_trigger(workflow, wf_script, args.task_id, "codex executable not found in PATH")
     except Exception as exc:

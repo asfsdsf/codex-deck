@@ -38,13 +38,15 @@ export function workflowNotificationsServer(): PluginDefinition {
             });
         }
       }
+      // Let the event bus wait for the opt-in baseline before processing a
+      // subsequent workflow change, even when reading device storage is slow.
       const start = () =>
-        void check(true).catch(() =>
+        check(true).catch(() =>
           ctx.logger.warn(
             "Workflow notifications are waiting for the workflow list.",
           ),
         );
-      start();
+      void start();
       ctx.on(NOTIFICATIONS_DEVICES_CHANGED, start);
       ctx.on("workflow/changed", () => check(false));
     },

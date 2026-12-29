@@ -62,7 +62,7 @@ def main():
                           'unavailable': [p for p, f in data['files'].items() if f.get('notice')],
                           'transitions': data['transitionSummary'],
                           'warnings': data['warnings'],
-                          'source_lines_verified': True}, ensure_ascii=False))
+                          'source_lines_verified': True}, ensure_ascii=True))
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Guide build failed: {error}\n')
 

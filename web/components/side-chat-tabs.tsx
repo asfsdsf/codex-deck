@@ -147,7 +147,7 @@ export default function SideChatTabs({
   };
 
   const selectedClass = "border-sky-500/50 bg-sky-500/10";
-  const tabClass = "rounded px-2 text-xs";
+  const tabClass = "rounded px-1.5 text-xs sm:px-2";
   const iconClass =
     "flex h-8 w-8 shrink-0 items-center justify-center rounded hover:bg-zinc-500/15";
   return (

@@ -9,6 +9,10 @@
 - **Plugin config (`/api/plugins/codex-deck.translation/config`)**: Unused; this plugin defines no standalone plugin config keys and stores no plugin secrets.
 - **Plugin overrides (`plugins.patch.jsonc`)**: Controls plugin enablement and replacement in `<home>/codex-deck/plugins.patch.jsonc` or `<main home>/codex-deck/global/plugins.patch.jsonc`.
 
+## Windows
+
+For command translation, install Git for Windows with Git on PATH. Codex Deck finds its bundled <code>sh.exe</code> and uses the same shell templates as on Linux and macOS. Leave the placeholders unquoted because Codex Deck quotes each value. Chat provider translation works without a shell.
+
 ## Supported Options
 
 | Key / Address | Where | Type / Values | Default / Effect |

@@ -7,6 +7,8 @@ description: Create guide.json and a standalone HTML walkthrough of a repository
 
 Author a reading guide to actual Git changes and build it with the bundled renderer. Spend reasoning on behavior and code flow; the scripts supply source text, real diffs, and validation. Python 3.10+ and Git are required.
 
+In Windows PowerShell invoke the scripts with `python -X utf8` or the Python executable specified in `PYTHON_BIN`. Pass each path as one argument and put the command on one line.
+
 ## Choose the comparison and destination
 
 - Default: `HEAD` → current code, including staged changes, unstaged changes, and non-ignored untracked files. This is the final working-tree state, not separate staged and unstaged patches. Before the first commit, the baseline is an empty tree.

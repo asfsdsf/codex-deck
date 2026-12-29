@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 import { program } from "commander";
 import { createServer } from "./server";
+import { DaemonUpdater } from "./daemon-updater";
+import {
+  WINDOWS_TRAY_UPDATE_EXIT,
+  WindowsTrayUpdates,
+} from "./windows-tray-updates";
 import { join } from "path";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
@@ -75,6 +80,7 @@ program
   .description("A beautiful web UI for browsing Codex CLI conversation history")
   .version(getVersion())
   .option("-p, --port <number>", "Port to listen on", "12001")
+  .option("--local-only", "Listen on 127.0.0.1 only")
   .option("-d, --dir <path>", "Codex directory path", resolveDefaultCodexHome())
   .option("--dev", "Enable CORS for development")
   .option("--no-open", "Do not open browser automatically")
@@ -134,6 +140,7 @@ registerPluginCliCommands(program, {
 async function runServer(): Promise<void> {
   const rawOpts = program.opts<{
     port: string;
+    localOnly?: boolean;
     dir: string;
     dev: boolean;
     open: boolean;
@@ -182,6 +189,24 @@ async function runServer(): Promise<void> {
 
   const isRuntimeChild =
     process.env[CODEX_HOME_RUNTIME_CHILD_ENV]?.trim() === "1";
+  // Only the Windows tray's direct child owns the redirected standard streams.
+  // Do not pass the launcher protocol on to other homes or terminal commands.
+  const windowsTray =
+    process.platform === "win32" &&
+    !isRuntimeChild &&
+    process.env.CODEX_DECK_WINDOWS_TRAY === "1";
+  const trayUpdateDir = process.env.CODEX_DECK_WINDOWS_UPDATE_DIR;
+  const trayUpdates =
+    windowsTray && trayUpdateDir
+      ? new WindowsTrayUpdates(
+          trayUpdateDir,
+          process.env.CODEX_DECK_WINDOWS_RELEASE || null,
+        )
+      : undefined;
+  delete process.env.CODEX_DECK_WINDOWS_TRAY;
+  // Other homes need the path (without the management flag) to register
+  // a stable Computer Use MCP entry across tray updates.
+  delete process.env.CODEX_DECK_WINDOWS_RELEASE;
   // A Codex home runtime serves the home in its `--dir`, but its settings come
   // from the main config, as they do for the daemon that started it.
   const runtimeMainCodexHome = isRuntimeChild
@@ -266,9 +291,27 @@ async function runServer(): Promise<void> {
     }
   }
 
+  const appVersion = getVersion();
   const server = createServer({
     port: opts.port,
-    appVersion: getVersion(),
+    appVersion,
+    daemonUpdater: trayUpdates
+      ? new DaemonUpdater({
+          currentVersion: appVersion,
+          managed: true,
+          windowsTray: trayUpdates,
+          startDirectory: process.env.CODEX_DECK_DAEMON_START_DIRECTORY,
+          npmExecutable: process.env.CODEX_DECK_DAEMON_NPM_BIN,
+          pnpmExecutable: process.env.CODEX_DECK_DAEMON_PNPM_BIN,
+          scheduleRestart: () => {
+            // Let the POST response and final SSE output reach every browser.
+            setTimeout(
+              () => void shutdown(WINDOWS_TRAY_UPDATE_EXIT),
+              1_000,
+            ).unref();
+          },
+        })
+      : undefined,
     codexDir: opts.dir,
     codexDirSource: isRuntimeChild
       ? undefined
@@ -276,7 +319,7 @@ async function runServer(): Promise<void> {
     conversationHoverCodexHome: isRuntimeChild
       ? process.env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV]?.trim() || undefined
       : undefined,
-    hostname: "0.0.0.0",
+    hostname: rawOpts.localOnly ? "127.0.0.1" : "0.0.0.0",
     runtimeEntryPath: isRuntimeChild ? undefined : __filename,
     warmAppServer: true,
     additionalCodexHomes,
@@ -354,7 +397,16 @@ async function runServer(): Promise<void> {
           },
         ),
       )
-    : server.start().then(() => {});
+    : server.start().then(async () => {
+        if (windowsTray) {
+          await trayUpdates?.markReady();
+          // Windows process termination skips SIGTERM. Closing the launcher's
+          // private pipe lets plugins, terminals and home runtimes shut down.
+          process.stdin.once("end", () => void shutdown(0));
+          process.stdin.resume();
+          process.stdout.write(`CODEX_DECK_READY ${opts.port}\n`);
+        }
+      });
 
   startup.catch((err) => {
     const message = toErrorMessage(err);

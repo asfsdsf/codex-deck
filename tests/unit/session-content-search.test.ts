@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import {
   buildSessionSearchArgs,
@@ -13,6 +13,9 @@ import {
 } from "../../api/session-content-search";
 import type { SessionContentSearchCommand } from "../../api/storage";
 import { zstdFrame } from "./test-utils";
+
+const executableName = (name: string) =>
+  process.platform === "win32" ? name + ".exe" : name;
 
 test("detectSessionSearchCommand follows rg, ag, ack, grep priority", async () => {
   const pathValue = ["/first", "/second"].join(delimiter);
@@ -30,7 +33,9 @@ test("detectSessionSearchCommand follows rg, ag, ack, grep priority", async () =
     const command = await detectSessionSearchCommand(
       pathValue,
       async (filePath) =>
-        available.some((candidate) => filePath.endsWith(`/${candidate}`)),
+        available.some(
+          (candidate) => basename(filePath) === executableName(candidate),
+        ),
     );
     assert.equal(command, expected);
   }
@@ -84,7 +89,8 @@ test("searchSessionContent maps command paths to indexed session ids", async () 
       },
       {
         pathValue: "/tools",
-        isExecutable: async (filePath) => filePath.endsWith("/rg"),
+        isExecutable: async (filePath) =>
+          basename(filePath) === executableName("rg"),
         executeSearchProcess: async (command, args, cwd) => {
           executedCommand = command;
           assert.equal(cwd, searchRoot);
@@ -117,7 +123,31 @@ test("searchSessionContent maps command paths to indexed session ids", async () 
   }
 });
 
-test("searchSessionContent reports unavailable command tooling", async () => {
+test("searchSessionContent handles missing command tooling", async (t) => {
+  if (process.platform === "win32") {
+    const searchRoot = await mkdtemp(join(tmpdir(), "deck search "));
+    t.after(() => rm(searchRoot, { recursive: true, force: true }));
+    const filePath = join(searchRoot, "会话.jsonl");
+    await writeFile(
+      filePath,
+      JSON.stringify({ text: "a.文本", moderation: {} }),
+    );
+    const result = await searchSessionContent(
+      {
+        query: "A.文本",
+        searchRoot,
+        sessionFiles: [{ sessionId: "one", filePath }],
+      },
+      { pathValue: "" },
+    );
+    assert.deepEqual(result, {
+      query: "A.文本",
+      command: "built-in search",
+      sessionIds: ["one"],
+      moderatedSessionIds: ["one"],
+    });
+    return;
+  }
   await assert.rejects(
     searchSessionContent(
       { query: "text", searchRoot: "/missing", sessionFiles: [] },
@@ -196,7 +226,8 @@ test("searchSessionContent scans compressed and out-of-root rollouts in-process"
       },
       {
         pathValue: "/tools",
-        isExecutable: async (filePath) => filePath.endsWith("/rg"),
+        isExecutable: async (filePath) =>
+          basename(filePath) === executableName("rg"),
         // Stand in for rg: report plain files under the root that match.
         executeSearchProcess: async (_command, args) => {
           const query = args[args.indexOf("--") + 1];

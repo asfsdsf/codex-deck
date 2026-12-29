@@ -254,9 +254,16 @@ async function boot(t: test.TestContext): Promise<Boot> {
   await writeFile(join(repo, "notes.md"), "# Notes\n");
   await writeFile(join(repo, "binary.dat"), Buffer.from([0, 1, 2, 3]));
   await writeFile(join(outside, "secret.txt"), "private");
-  await symlink(join(outside, "secret.txt"), join(repo, "escape.txt"));
-  await symlink(outside, join(repo, "escape-dir"));
-  await symlink(join(repo, "notes.md"), join(repo, "inner-link.md"));
+  await symlink(outside, join(repo, "escape-dir"), "junction");
+  if (process.platform === "win32") {
+    await symlink(outside, join(repo, "escape.txt"), "junction");
+    await mkdir(join(repo, "inside"));
+    await writeFile(join(repo, "inside", "notes.md"), "# Notes\n");
+    await symlink(join(repo, "inside"), join(repo, "inner-link"), "junction");
+  } else {
+    await symlink(join(outside, "secret.txt"), join(repo, "escape.txt"));
+    await symlink(join(repo, "notes.md"), join(repo, "inner-link.md"));
+  }
   await writeSessionFile(sessionsDir, `${SESSION}.jsonl`, [
     sessionMetaLine(SESSION, repo, Date.now()),
     responseItemMessageLine("user", "pane built-ins"),
@@ -561,9 +568,14 @@ test("files service reads inside the session cwd and refuses escapes", async (t)
   assert.equal(binary.body.result.encoding, "base64");
   assert.equal(binary.body.result.content, "AAECAw==");
   // A link that stays inside resolves to its target.
-  const inner = await read("inner-link.md");
+  const inner = await read(
+    process.platform === "win32" ? "inner-link/notes.md" : "inner-link.md",
+  );
   assert.equal(inner.body.result.content, "# Notes\n");
-  assert.equal(inner.body.result.path, "notes.md");
+  assert.equal(
+    inner.body.result.path,
+    process.platform === "win32" ? "inside/notes.md" : "notes.md",
+  );
   const stat = await h.service("files", "stat", {
     threadId: SESSION,
     path: "notes.md",

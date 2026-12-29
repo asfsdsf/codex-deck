@@ -14,7 +14,6 @@ import {
   mkdir,
   readFile,
   realpath,
-  rename,
   rmdir,
   stat,
   unlink,
@@ -30,7 +29,8 @@ import {
   sep,
 } from "node:path";
 import { clearGitWorktreeParentCache } from "./git-worktree-parent";
-import { isPathWithinDirectory } from "./path-utils";
+import { renameReplacing } from "./atomic-file";
+import { isPathWithinDirectory, pathKey } from "./path-utils";
 import { CodexWorkspaceError } from "./codex-working-directory";
 import type {
   CodexThreadSummary,
@@ -311,10 +311,10 @@ export class WorktreeManager {
           (await realpath(join(canonical, ".git")))
         )
           return;
-        const cwd = join(root, relativeCwd);
+        const cwd = join(canonical, relativeCwd);
         if (!(await isSafeCwd(canonical, cwd)) || !head) return;
         worktrees.push({
-          root,
+          root: canonical,
           cwd,
           sourceRoot,
           sourceCwd,
@@ -402,12 +402,16 @@ export class WorktreeManager {
       flag: "wx",
     });
     try {
-      if ((await this.owner(checkout)) !== previous)
+      const replaced = await renameReplacing(
+        lock,
+        path,
+        async () => (await this.owner(checkout)) === previous,
+      );
+      if (!replaced)
         throw new CodexWorkspaceError(
           "The worktree owner changed before the first message.",
           409,
         );
-      await rename(lock, path);
     } catch (error) {
       await unlink(lock).catch(() => undefined);
       throw error;
@@ -417,13 +421,13 @@ export class WorktreeManager {
   /** Removes a registered checkout, refusing ignored local files. */
   public async remove(sourceCwd: string, root: string): Promise<void> {
     const checkout = (await this.list(sourceCwd)).find(
-      (entry) => entry.root === root,
+      (entry) => isAbsolute(root) && pathKey(entry.root) === pathKey(root),
     );
     if (!checkout)
       throw new CodexWorkspaceError(
         `${root} is not a managed worktree in this repository`,
       );
-    if (isPathWithinDirectory(await realpath(sourceCwd), await realpath(root)))
+    if (isPathWithinDirectory(await realpath(sourceCwd), checkout.root))
       throw new CodexWorkspaceError(
         "switch to another checkout before deleting the current worktree",
       );
@@ -438,8 +442,12 @@ export class WorktreeManager {
       throw new CodexWorkspaceError(
         "worktree contains ignored local files; remove them before deleting it",
       );
-    await workingTreeGit(checkout.sourceRoot, ["worktree", "remove", root]);
-    await removeEmptyBucket(root);
+    await workingTreeGit(checkout.sourceRoot, [
+      "worktree",
+      "remove",
+      checkout.root,
+    ]);
+    await removeEmptyBucket(checkout.root);
     clearGitWorktreeParentCache();
   }
 }
@@ -522,10 +530,23 @@ export class WorktreeService {
       .toString("utf8")
       .split("\0", 1)[0]
       .replace(/^worktree /, "");
+    const entries = Object.entries(projects).filter(([path]) =>
+      isAbsolute(path),
+    );
     for (const path of [resolve(cwd), await realpath(cwd), main]) {
-      const project = projects[path] as { trust_level?: unknown } | undefined;
-      if (!project) continue;
-      if (project.trust_level === "untrusted")
+      if (!path) continue;
+      const key = pathKey(path);
+      const matches = entries.filter(
+        ([candidate]) => pathKey(candidate) === key,
+      );
+      if (!matches.length) continue;
+      if (
+        matches.some(
+          ([, project]) =>
+            (project as { trust_level?: unknown } | null)?.trust_level ===
+            "untrusted",
+        )
+      )
         throw new CodexWorkspaceError(
           "Cannot create a worktree from an explicitly untrusted source.",
         );
@@ -627,7 +648,7 @@ export class WorktreeService {
     try {
       if (
         thread.threadId === forkSource ||
-        (thread.cwd && resolve(thread.cwd) !== resolve(checkout.cwd))
+        (thread.cwd && pathKey(thread.cwd) !== pathKey(checkout.cwd))
       )
         throw new Error("Requested directory or permissions not applied.");
       await manager.bindThread(checkout.root, thread.threadId);
@@ -673,7 +694,7 @@ export class WorktreeService {
         ...(developerInstructions ? { developerInstructions } : {}),
       });
     if (checkout.mode === "local") {
-      const root = await repositoryRoot(cwd);
+      const root = pathKey(await repositoryRoot(cwd));
       if (switchingBranches.has(root))
         throw new CodexWorkspaceError(
           "Another session is switching this project's branch. Refresh and try again.",

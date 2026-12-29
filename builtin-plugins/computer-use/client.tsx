@@ -17,7 +17,7 @@ const client: ClientModule = {
     ctx.settings.register({
       title: TITLE,
       description:
-        "Let Codex operate macOS apps through Codex Deck Computer Use, an open source helper that holds the macOS permissions and shows Codex's pointer. Codex gets its tools through an MCP server.",
+        "Let Codex read and operate Windows and macOS apps through Codex Deck’s native helper and MCP server.",
       icon: MousePointerClick,
       order: 10,
       component: Settings,

@@ -3,6 +3,7 @@
 Codex Deck lets Codex operate the computer it runs on, with open source parts
 that ship in this repository:
 
+- **Computer use (Windows 11)** uses Windows UI Automation to inspect and act on approved apps, captures individual windows and sends foreground input. The Windows portable ZIP includes the helper.
 - **Computer use (macOS):** _Codex Deck Computer Use.app_, a native helper
   (`native/computer-use`, Swift) that reads app windows through the
   accessibility tree and screenshots, and clicks, types and scrolls, usually
@@ -28,10 +29,10 @@ choice is unavailable. Otherwise these are the defaults.
 | Work without a UI                                                                      | A dedicated connector, API, CLI or file tool                                      |
 | Test a site or automate many pages                                                     | An isolated browser such as Playwright, unless the task needs your tab or profile |
 | Read the current page, use an existing login or interact with a site in Chrome or Edge | Codex Deck Browser. The side panel supplies the tab ID for its page.              |
-| Operate a Mac app, handle a system dialog or work across apps                          | Codex Deck Computer Use, starting in the background                               |
+| Operate a Windows or Mac app, handle a system dialog or work across apps               | Codex Deck Computer Use. Mac input starts in the background.                      |
 
 For example, the agent uses Browser to click a website's upload button and
-Computer Use for the macOS file picker. If a page action needs Computer Use
+Computer Use for the system file picker. If a page action needs Computer Use
 because browser tools are unavailable or lack that action, the agent explains
 the switch and asks for consent for bulk work, test accounts or changes to
 accounts or stored data. It checks an uncertain result before retrying and
@@ -40,7 +41,45 @@ stops if you deny an action or stop control.
 These are instructions for the model. The two servers work independently
 and do not forward calls to each other.
 
-## How it fits together
+## Windows 11
+
+1. Open **Settings → Computer use**. **Run check** verifies the unlocked desktop, UI Automation and Windows Graphics Capture without sending input.
+2. Choose **Connect** in the intended Codex home and start a new session.
+3. Check the application identity in the local Windows approval dialog. Choose **Allow once**, **Always allow**, or **Deny**. Executable permissions are tied to the canonical path and SHA-256 digest. Installed application IDs have separate permissions. Executable changes require approval again.
+4. Manage saved decisions in **Remembered app permissions**. **Revoke** also ends active tasks using that permission. Decisions apply across Deck homes for the same Windows account.
+5. Press **Esc** or click **Stop** during a program to end that connection and release held input. Saved decisions remain until revoked. Turning off **Computer apps** stops all connections. **Disconnect** removes the MCP entry for future sessions.
+
+### Implementation
+
+The Windows entry point in `native/windows-computer-use/entry.mjs` exposes the same three MCP tools as the Mac. It follows the active Windows tray release when available. Portable ZIPs contain an AnyCPU native helper. Source and npm installations compile the C# 5 sources once per source revision using Windows 11's included .NET Framework 4.8 compiler and WinRT metadata. End users need no .NET SDK or additional download. Package builders use the .NET SDK and the Windows SDK Contracts reference package.
+
+Programs run in QuickJS WebAssembly with no Node globals, module loader, network or filesystem access. Each connection has private standard I/O pipes to its C# helper. A desktop-wide mutex permits one program at a time across homes. Timeout, reset and disconnect clear observations, one-time approvals and variables. No background Windows service or network listener is installed.
+
+### Applications and launch
+
+`cua.listApps()` lists visible running applications. `cua.findApps(query?)` also searches the Windows AppsFolder catalog, including stopped applications. It accepts display names, exact application IDs and executable paths. The catalog is bounded to 3,000 entries and refreshed after 30 seconds. Registered shortcuts can be unavailable or incomplete. Select an exact returned ID with `cua.getApp(id)`, or an existing absolute `.exe` path. `app.launch()` starts that selected executable or registered application without caller-supplied arguments. Launch can take focus.
+
+Use `app.getWindows()` and `app.getWindow(windowId)` to select a window. A process selection stays bound to that process's start time. An installed-app selection matches its exact application ID, or its executable path for direct `.exe` selections. Labels never establish ownership.
+
+### Capture and accessibility
+
+Screenshots use Windows Graphics Capture and Direct3D, including hardware-rendered content. Windows displays its capture border. Absolute coordinates use physical screenshot pixels with the captured frame's offset accounted for. Capture again after resizing or changing DPI. PrintWindow is used only when Windows Graphics Capture reports unsupported. Neither route crops the desktop. Protected content can remain blank or unavailable, and minimized windows must be restored.
+
+Read `win.getAccessibilityTree()` before using element IDs, and check `listActions()` before invoking UI Automation actions. `showDiff` compares complete snapshots. Native structure, property, text-change and selection events are also collected after the first tree read. `win.getNotifications({waitMs:1500})` drains them without polling a new tree. Each event includes a sequence, kind and available element ID, without text values. Each window holds at most 256 events, and each connection watches at most 32 windows. Overflow requires a fresh tree. Provider support varies, so absence of events does not establish an unchanged UI. Window close, reset and disconnect release subscriptions.
+
+### Sharing the desktop
+
+Raw Input observes timestamps of external mouse and keyboard input. It retains no key contents or device identifiers. The helper marks its own SendInput events so they do not count as user activity. Input, UI Automation actions, launch and focus changes normally wait for 500ms of quiet, with a two-second maximum wait. New external input interrupts an input sequence. Read operations and input release remain available while the user is active. `cua.getDesktopActivity()` reports availability and idle duration. `cua.waitForIdle()` offers a bounded explicit wait.
+
+Keyboard and pointer input use the real foreground window. Ask before taking focus with `show()`, `activate()` or `launch()`. Windows can refuse focus or block input to elevated apps. Paste types Unicode without changing the clipboard. Locked desktops and macOS live previews remain unavailable. Prefer the browser extension for web pages.
+
+### Permission storage
+
+Remembered decisions live in `%LOCALAPPDATA%\Codex Deck\Computer Use\permissions.json`, shared by this Windows user. Updates use a named mutex and atomic file replacement. Revocation changes the decision revision, which active helpers check before operations and while a program runs. Settings can inspect and revoke decisions. Only the local native approval dialog can create an allow decision. These permissions protect against accidental agent access and do not isolate other software running as the same Windows user.
+
+Capture and input-observation code adapt the MIT-licensed DeepSeek Harness implementation. See `native/windows-computer-use/THIRD-PARTY-NOTICES.md`.
+
+## How macOS and the browser extension fit together
 
 ```text
                  ┌──────────── Codex (app-server or CLI) ───────────┐
@@ -353,9 +392,8 @@ on Codex Deck's session API so chats are ordinary Codex sessions.
 
 ## Limits
 
-- Computer use is macOS only (14 or later). Browser use works in Chromium
-  browsers; its setup buttons and the helper panel are macOS conveniences.
-- Background input works with most native apps; some apps (games, some
+- Computer use supports Windows 11 and macOS 14 or later. Browser use works in Chromium browsers. The Swift helper panel is specific to macOS.
+- On macOS, background input works with most native apps. Some apps (games, some
   Electron apps) only react to real input, which `useSystemInput: true` provides.
 - Synthetic page events cover forms, links and most web apps; sites that
   require trusted input may not react.

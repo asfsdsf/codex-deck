@@ -36,8 +36,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "shx rm -rf dist && pnpm exec tsc --noEmit && pnpm exec pkgroll",
-    "test": "$npm_execpath run build && vitest run",
-    "prepublishOnly": "$npm_execpath run build && $npm_execpath run test",
+    "test": "pnpm build && vitest run",
+    "prepublishOnly": "pnpm test",
     "release": "pnpm exec release-it"
   },
   "dependencies": {

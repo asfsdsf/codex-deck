@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
+import { writeFileAtomic } from "./atomic-file";
 import { dirname, join } from "node:path";
 import { resolveDefaultCodexHome } from "./codex-home";
 import {
@@ -263,6 +264,8 @@ function assignTopLevel(
 
 function parseTomlString(rawValue: string): string | undefined {
   const trimmed = rawValue.trim();
+  // TOML literal strings keep backslashes in Windows paths intact.
+  if (trimmed.startsWith("'")) return /^'([^']*)'/.exec(trimmed)?.[1];
   if (!trimmed.startsWith('"')) {
     return undefined;
   }
@@ -472,9 +475,7 @@ export async function writeCodexDeckHomeConfigFile(
 
   const path = getCodexDeckHomeConfigPath(codexHome);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tempPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, content, { encoding: "utf-8", mode: 0o600 });
-  await rename(tempPath, path);
+  await writeFileAtomic(path, content, 0o600);
   return {
     path,
     content,

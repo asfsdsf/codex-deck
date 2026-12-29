@@ -1,4 +1,5 @@
 import { plainRolloutPath, resolveRolloutSource } from "./rollout-files";
+import { pathKey } from "./path-utils";
 import { constants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import { availableParallelism } from "node:os";
@@ -73,7 +74,7 @@ interface SearchSessionContentDependencies {
 async function isExecutableFile(filePath: string): Promise<boolean> {
   try {
     await access(filePath, constants.X_OK);
-    return true;
+    return (await stat(filePath)).isFile();
   } catch {
     return false;
   }
@@ -83,14 +84,28 @@ export async function detectSessionSearchCommand(
   pathValue: string = process.env.PATH ?? "",
   isExecutable: IsExecutable = isExecutableFile,
 ): Promise<SessionContentSearchCommand | null> {
+  return (await findSearchCommand(pathValue, isExecutable))?.command ?? null;
+}
+
+async function findSearchCommand(
+  pathValue: string = process.env.PATH ?? "",
+  isExecutable: IsExecutable = isExecutableFile,
+) {
   const pathDirectories = pathValue
     .split(delimiter)
-    .map((entry) => entry || process.cwd());
+    .filter(Boolean)
+    .map((entry) =>
+      process.platform === "win32" ? entry.replace(/^"(.*)"$/, "$1") : entry,
+    );
 
   for (const command of SEARCH_COMMANDS) {
     for (const directory of pathDirectories) {
-      if (await isExecutable(join(directory, command))) {
-        return command;
+      const file = join(
+        directory,
+        process.platform === "win32" ? command + ".exe" : command,
+      );
+      if (await isExecutable(file)) {
+        return { command, executable: resolve(file) };
       }
     }
   }
@@ -157,7 +172,7 @@ function appendOutput(
 }
 
 async function executeSearchProcess(
-  command: SessionContentSearchCommand,
+  command: string,
   args: string[],
   cwd: string,
   signal?: AbortSignal,
@@ -169,6 +184,7 @@ async function executeSearchProcess(
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, {
       cwd,
+      windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
     const stdoutChunks: Buffer[] = [];
@@ -318,11 +334,11 @@ export async function searchSessionContent(
   options: SearchSessionContentOptions,
   dependencies: SearchSessionContentDependencies = {},
 ): Promise<SessionContentSearchResult> {
-  const command = await detectSessionSearchCommand(
+  const tool = await findSearchCommand(
     dependencies.pathValue,
     dependencies.isExecutable,
   );
-  if (!command) {
+  if (!tool && process.platform !== "win32") {
     throw new SessionSearchCommandUnavailableError();
   }
 
@@ -332,24 +348,31 @@ export async function searchSessionContent(
   // when the index points at a compressed path, and vice versa.
   const sessionIdByPlainPath = new Map(
     options.sessionFiles.map(({ sessionId, filePath }) => [
-      resolve(plainRolloutPath(filePath)),
+      pathKey(plainRolloutPath(filePath)),
       sessionId,
     ]),
   );
 
-  const runSearchProcess =
-    dependencies.executeSearchProcess ?? executeSearchProcess;
   const searchPlainRollouts = async (query: string): Promise<Set<string>> => {
     const sessionIds = new Set<string>();
-    if (!searchRootExists) {
+    if (!tool || !searchRootExists) {
       return sessionIds;
     }
-    const result = await runSearchProcess(
-      command,
-      buildSessionSearchArgs(command, query),
-      searchRoot,
-      options.signal,
-    );
+    const { command, executable } = tool;
+    const args = buildSessionSearchArgs(command, query);
+    const result = dependencies.executeSearchProcess
+      ? await dependencies.executeSearchProcess(
+          command,
+          args,
+          searchRoot,
+          options.signal,
+        )
+      : await executeSearchProcess(
+          executable,
+          args,
+          searchRoot,
+          options.signal,
+        );
     if (result.exitCode !== 0 && result.exitCode !== 1) {
       const details = result.stderr.trim();
       throw new Error(
@@ -366,7 +389,7 @@ export async function searchSessionContent(
       const absolutePath = isAbsolute(trimmedPath)
         ? resolve(trimmedPath)
         : resolve(searchRoot, trimmedPath);
-      const sessionId = sessionIdByPlainPath.get(absolutePath);
+      const sessionId = sessionIdByPlainPath.get(pathKey(absolutePath));
       if (sessionId) {
         sessionIds.add(sessionId);
       }
@@ -376,7 +399,8 @@ export async function searchSessionContent(
 
   // Search tools only scan plain JSONL under the search root. Everything else
   // (compressed rollouts, including ones compressed since indexing, and plain
-  // rollouts outside the root) is read here, several files at a time.
+  // rollouts outside the root) is read here, several files at a time. On a
+  // stock Windows install without grep or rg, include plain rollouts too.
   const matchesQuery = createRolloutContentMatcher(options.query);
   const scannedMatches: Array<{ index: number; moderated: boolean }> = [];
   // Stop decoding as soon as the request is cancelled or a tool run fails.
@@ -396,7 +420,8 @@ export async function searchSessionContent(
         );
         if (
           !source ||
-          (!source.endsWith(".zst") &&
+          (tool &&
+            !source.endsWith(".zst") &&
             searchRootExists &&
             isWithinDirectory(searchRoot, resolve(source)))
         ) {
@@ -444,7 +469,7 @@ export async function searchSessionContent(
 
   return {
     query: options.query,
-    command,
+    command: tool?.command ?? "built-in search",
     sessionIds: [...matchedSessionIds],
     moderatedSessionIds: [...moderatedSessionIds],
   };

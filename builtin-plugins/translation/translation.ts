@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { translateTextInChunks } from "./translation-chunks";
 import {
   DEFAULT_TRANSLATION_PROMPT,
@@ -164,6 +164,24 @@ export function expandTranslationCommand(
   );
 }
 
+/** Git for Windows normally puts only its cmd folder on PATH. */
+function windowsShell(): string {
+  for (const entry of (process.env.PATH ?? "").split(delimiter)) {
+    const dir = entry.replace(/^"(.*)"$/, "$1");
+    if (!dir) continue;
+    const shell = join(dir, "sh.exe");
+    if (existsSync(shell)) return shell;
+    if (!existsSync(join(dir, "git.exe"))) continue;
+    for (const bin of ["bin", "usr/bin"]) {
+      const candidate = resolve(dir, "..", bin, "sh.exe");
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  throw new TranslationUnavailableError(
+    "Command translation needs sh.exe. Install Git for Windows on PATH or select a chat provider in Settings → Translation.",
+  );
+}
+
 async function translateWithCommand(
   command: string,
   text: string,
@@ -177,11 +195,19 @@ async function translateWithCommand(
     inputLang,
     outputLang,
   });
-  const { stdout, stderr } = await runProcess("/bin/sh", ["-c", expanded], {
-    timeoutMs: COMMAND_TIMEOUT_MS,
-    onStdout: onProgress,
-    signal,
-  });
+  // Send the script over stdin on Windows. Quoting a long chunk can exceed
+  // CreateProcess's command-line limit and exposes the text to process lists.
+  const windows = process.platform === "win32";
+  const { stdout, stderr } = await runProcess(
+    windows ? windowsShell() : "/bin/sh",
+    windows ? ["-s"] : ["-c", expanded],
+    {
+      input: windows ? expanded + "\n" : undefined,
+      timeoutMs: COMMAND_TIMEOUT_MS,
+      onStdout: onProgress,
+      signal,
+    },
+  );
   const translated = stdout.replace(/\n+$/, "");
   if (!translated) {
     const detail = stderr.trim().slice(-300);
@@ -215,7 +241,10 @@ function runProcess(
 ): Promise<ProcessResult> {
   options.signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(file, args, {
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
     let settled = false;

@@ -152,7 +152,11 @@ test("batch resolution aligns worktree parents with symlinked main repo paths", 
   const mainRepo = join(root, "real-repo");
   await initCommitRepo(mainRepo);
   const symlinkedMain = join(root, "link-repo");
-  await symlink(mainRepo, symlinkedMain);
+  await symlink(
+    mainRepo,
+    symlinkedMain,
+    process.platform === "win32" ? "junction" : "dir",
+  );
 
   const wt = join(root, "wt-1");
   await git(mainRepo, ["worktree", "add", "--detach", wt]);

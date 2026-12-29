@@ -10,12 +10,13 @@ import {
   type IntegrationAppFixture,
 } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
+import { pythonExecutable } from "../unit/test-utils";
 
 const run = promisify(execFile);
 const frameSelector = 'iframe[title="Generated Git diff guide"]';
 async function publish(page: Page, app: IntegrationAppFixture) {
   const directory = join(app.rootDir, "source-guide");
-  await run("python3", [
+  await run(pythonExecutable, [
     join(process.cwd(), "skills/codex-deck-diff/tests/create_fixture.py"),
     "--output",
     directory,

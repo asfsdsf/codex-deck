@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { writeFileAtomic } from "./atomic-file";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { getCodexDir } from "./storage";
 import type {
@@ -133,15 +134,6 @@ async function readOptionalBindingRecord(
   }
 }
 
-async function writeTextFileAtomic(path: string, text: string): Promise<void> {
-  const tempPath = join(
-    dirname(path),
-    `.${basename(path)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`,
-  );
-  await writeFile(tempPath, text, "utf-8");
-  await rename(tempPath, path);
-}
-
 async function ensureTerminalBindingDirs(
   codexHome?: string | null,
 ): Promise<void> {
@@ -156,11 +148,11 @@ async function writeBindingRecord(
   codexHome?: string | null,
 ): Promise<void> {
   const payload = JSON.stringify(record, null, 2) + "\n";
-  await writeTextFileAtomic(
+  await writeFileAtomic(
     getTerminalBindingPath(record.terminalId, codexHome),
     payload,
   );
-  await writeTextFileAtomic(
+  await writeFileAtomic(
     getTerminalSessionIndexPath(record.sessionId, codexHome),
     payload,
   );

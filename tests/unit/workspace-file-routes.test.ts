@@ -19,17 +19,21 @@ test("workspace saves compare original contents, serialize concurrent callers, a
       workflowRouteUnavailable: () => false,
       onChanged: (path) => changes.push(path),
     });
-    const save = (content: string) =>
+    const save = (content: string, path = "notes.md") =>
       app.request("/sessions/thread/file-content", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          path: "notes.md",
+          path,
           content,
           expectedContent: "# Before\n",
         }),
       });
-    const responses = await Promise.all([save("# One\n"), save("# Two\n")]);
+    const otherName = process.platform === "win32" ? "Notes.MD" : "notes.md";
+    const responses = await Promise.all([
+      save("# One\n"),
+      save("# Two\n", otherName),
+    ]);
     assert.deepEqual(
       responses.map((response) => response.status).sort(),
       [200, 409],
@@ -48,7 +52,9 @@ test("workspace editor rejects symlink escapes, git metadata, binary files and u
   const outside = await mkdtemp(join(tmpdir(), "deck-file-outside-"));
   try {
     await writeFile(join(outside, "secret.txt"), "private");
-    await symlink(join(outside, "secret.txt"), join(root, "link.txt"));
+    if (process.platform === "win32")
+      await symlink(outside, join(root, "link"), "junction");
+    else await symlink(join(outside, "secret.txt"), join(root, "link.txt"));
     await writeFile(join(root, "binary.dat"), Buffer.from([0, 1, 2]));
     const app = new Hono();
     registerWorkspaceFileRoutes(app, {
@@ -67,9 +73,18 @@ test("workspace editor rejects symlink escapes, git metadata, binary files and u
           expectedContent: "private",
         }),
       });
-    assert.equal((await save("link.txt")).status, 403);
+    assert.equal(
+      (
+        await save(
+          process.platform === "win32" ? "link/secret.txt" : "link.txt",
+        )
+      ).status,
+      403,
+    );
     assert.equal((await save(join(outside, "secret.txt"))).status, 403);
     assert.equal((await save(".git/config")).status, 403);
+    if (process.platform === "win32")
+      assert.equal((await save(".GiT\\config")).status, 403);
     assert.equal((await save("binary.dat")).status, 400);
     assert.equal((await save("notes.md", "workflow-project")).status, 409);
     assert.equal(
@@ -88,7 +103,7 @@ test("file and folder uploads create new workspace files without overwriting or 
   const root = await mkdtemp(join(tmpdir(), "deck-file-upload-"));
   const outside = await mkdtemp(join(tmpdir(), "deck-upload-outside-"));
   try {
-    await symlink(outside, join(root, "escape"));
+    await symlink(outside, join(root, "escape"), "junction");
     const events: string[] = [];
     const app = new Hono();
     registerWorkspaceFileRoutes(app, {

@@ -1,5 +1,11 @@
 # Agent Flow Design
 
+## Windows runtime
+
+The `scripts/run.py` entry point accepts the same operations as `scripts/run.sh`. In scheduler commands on Windows, replace the shell script path with `& '[absolute path to the Python interpreter]' '[absolute path to scripts/run.py]'`. The scheduler quotes PowerShell paths, including embedded apostrophes. It sends long prompts to the CLI through standard input.
+
+Windows workers and the daemon run in separate process groups with their own standard handles. Writers lock the same byte of the workflow lock file. A zero-time wait checks runner liveness without signalling it. Explicit cancellation terminates the tracked process tree, including npm command wrappers.
+
 ## Summary
 
 This design defines a persistent workflow skill for standalone multi-agent execution in git-based coding repositories with these fixed constraints:

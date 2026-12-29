@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pythonExecutable } from "./python";
 import type { CodexAppServerClientFacade } from "./codex-app-server";
 import type {
   DiffGuideStartRequest,
@@ -20,13 +21,16 @@ export async function checkDiffGuideTools(cwd: string): Promise<string> {
     const { stdout } = await runFile(
       "git",
       ["-C", cwd, "rev-parse", "--show-toplevel"],
-      { timeout: 10_000 },
+      { timeout: 10_000, windowsHide: true },
     );
-    await runFile("python3", ["--version"], { timeout: 10_000 });
-    return stdout.trim();
+    await runFile(pythonExecutable(), ["--version"], {
+      timeout: 10_000,
+      windowsHide: true,
+    });
+    return resolve(stdout.trim());
   } catch {
     throw new Error(
-      "Diff guides require a Git working tree, git, and python3 on the CLI machine.",
+      "Diff guides require a Git working tree, Git, and Python 3 on the CLI machine. Set PYTHON_BIN to the Python executable if needed.",
     );
   }
 }

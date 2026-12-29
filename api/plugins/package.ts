@@ -8,8 +8,9 @@
  * directories start with "." so the loader and its watcher ignore them.
  */
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { renameReplacing } from "../atomic-file";
 import { PluginError } from "./errors";
 import { withDirectoryLock } from "./fs-lock";
 import type { PackageLoader } from "./loader";
@@ -43,8 +44,9 @@ export const PLUGIN_RESERVED_IDS: ReadonlySet<string> = new Set([
   "services",
 ]);
 
-const BASE64_PATTERN =
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+// Check the quartet length separately. Repeating a group per quartet can
+// exhaust V8's regexp stack on a single multi-megabyte plugin asset.
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const LOCK_NAME = ".install.lock";
 
@@ -136,6 +138,7 @@ function decodeFile(value: unknown): PluginUploadFile {
   const path = parseUploadPath(source.path);
   if (
     typeof source.contentBase64 !== "string" ||
+    source.contentBase64.length % 4 !== 0 ||
     !BASE64_PATTERN.test(source.contentBase64)
   ) {
     throw invalid(`Package file "${path}" must contain valid base64 data.`, {
@@ -314,19 +317,22 @@ export async function installPluginPackage(
         await writeFile(destination, file.bytes, { mode: 0o600, flag: "wx" });
       }
       if (existing) {
-        await rename(target, backup);
+        await renameReplacing(target, backup);
         movedExisting = true;
       }
-      await rename(temporary, target);
+      await renameReplacing(temporary, target);
       movedNew = true;
     } catch (error) {
-      if (movedNew) await rm(target, { recursive: true, force: true });
-      if (movedExisting) await rename(backup, target).catch(() => undefined);
+      if (movedNew)
+        await rm(target, { recursive: true, force: true, maxRetries: 5 });
+      if (movedExisting)
+        await renameReplacing(backup, target).catch(() => undefined);
       throw error;
     } finally {
-      await rm(temporary, { recursive: true, force: true });
+      await rm(temporary, { recursive: true, force: true, maxRetries: 5 });
     }
-    if (movedExisting) await rm(backup, { recursive: true, force: true });
+    if (movedExisting)
+      await rm(backup, { recursive: true, force: true, maxRetries: 5 });
     return { id, dir: target, replaced: movedExisting };
   });
 }
@@ -361,19 +367,20 @@ export async function uninstallPluginPackage(
       throw error;
     }
     const moved = join(pluginsDir, `.uninstall-${randomUUID()}`);
-    await rename(target, moved);
+    await renameReplacing(target, moved);
     return moved;
   });
   try {
     await options.stop?.();
   } finally {
     // A linked package is only unlinked: rm does not follow symbolic links.
-    await rm(trash, { recursive: true, force: true });
+    await rm(trash, { recursive: true, force: true, maxRetries: 5 });
     await options.registry.remove(id);
     await options.loader.removeSnapshots(id);
     await rm(join(resolve(deckDir), "plugin-data", id), {
       recursive: true,
       force: true,
+      maxRetries: 5,
     });
   }
 }

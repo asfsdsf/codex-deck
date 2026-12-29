@@ -363,14 +363,14 @@ unixOnly(
 test("socket discovery matches upstream paths", () => {
   assert.equal(
     primaryIpcSocketPath("/home/me/.codex"),
-    "/home/me/.codex/ipc/ipc.sock",
+    join("/home/me/.codex/ipc/ipc.sock"),
   );
   assert.deepEqual(legacyIpcSocketPaths("/tmp", 501), [
-    "/tmp/codex-ipc/ipc-501.sock",
+    join("/tmp/codex-ipc/ipc-501.sock"),
   ]);
   assert.deepEqual(legacyIpcSocketPaths("/tmp", 0), [
-    "/tmp/codex-ipc/ipc.sock",
-    "/tmp/codex-ipc/ipc-0.sock",
+    join("/tmp/codex-ipc/ipc.sock"),
+    join("/tmp/codex-ipc/ipc-0.sock"),
   ]);
   assert.ok(uid >= 0);
 });

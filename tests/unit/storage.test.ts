@@ -4,7 +4,7 @@ import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { sqliteFixture } from "./sqlite-fixture";
 import {
   addToFileIndex,
   archiveSession,
@@ -1491,16 +1491,11 @@ test("editConversationMessage updates paired JSONL records, history, and thread 
     ]);
 
     const stateDbPath = join(rootDir, "state_5.sqlite");
-    const sqliteSetup = spawnSync(
-      "sqlite3",
-      [
-        stateDbPath,
-        `CREATE TABLE threads (id TEXT PRIMARY KEY, first_user_message TEXT NOT NULL, title TEXT NOT NULL, preview TEXT NOT NULL);
+    sqliteFixture(
+      stateDbPath,
+      `CREATE TABLE threads (id TEXT PRIMARY KEY, first_user_message TEXT NOT NULL, title TEXT NOT NULL, preview TEXT NOT NULL);
          INSERT INTO threads VALUES ('${SESSION_A}', '${originalUserText}', '${originalUserText}', '${originalUserText}');`,
-      ],
-      { encoding: "utf-8" },
     );
-    assert.equal(sqliteSetup.status, 0, sqliteSetup.stderr);
 
     setStorageDir(rootDir);
     await loadStorage();
@@ -1613,17 +1608,12 @@ test("editConversationMessage updates paired JSONL records, history, and thread 
     assert.equal(historyContent.includes(originalUserText), false);
     assert.equal(historyContent.match(/Edited user prompt/g)?.length, 2);
 
-    const sqliteRow = spawnSync(
-      "sqlite3",
-      [
-        stateDbPath,
-        `SELECT first_user_message || '|' || title || '|' || preview FROM threads WHERE id='${SESSION_A}';`,
-      ],
-      { encoding: "utf-8" },
+    const sqliteRow = sqliteFixture(
+      stateDbPath,
+      `SELECT first_user_message || '|' || title || '|' || preview FROM threads WHERE id='${SESSION_A}';`,
     );
-    assert.equal(sqliteRow.status, 0, sqliteRow.stderr);
     assert.equal(
-      sqliteRow.stdout.trim(),
+      sqliteRow,
       `${editedUserText}|${editedUserText}|${editedUserText}`,
     );
   } finally {
@@ -1685,11 +1675,9 @@ test("editConversationMessage invalidates only the edited thread's paginated his
     );
 
     const threadHistoryDbPath = join(rootDir, "thread_history_7.sqlite");
-    const sqliteSetup = spawnSync(
-      "sqlite3",
-      [
-        threadHistoryDbPath,
-        `CREATE TABLE thread_history_projection_state (
+    sqliteFixture(
+      threadHistoryDbPath,
+      `CREATE TABLE thread_history_projection_state (
            thread_id TEXT PRIMARY KEY,
            next_rollout_byte_offset INTEGER NOT NULL,
            next_rollout_ordinal INTEGER NOT NULL
@@ -1720,10 +1708,7 @@ test("editConversationMessage invalidates only the edited thread's paginated his
          INSERT INTO thread_items VALUES ('${SESSION_B}', 'turn-2', 'item-2', 2, '{"text":"keep"}');
          INSERT INTO thread_realtime_items VALUES ('${SESSION_A}', 'realtime-1', 3, '{"text":"${originalText}"}');
          INSERT INTO thread_realtime_items VALUES ('${SESSION_B}', 'realtime-2', 3, '{"text":"keep"}');`,
-      ],
-      { encoding: "utf-8" },
     );
-    assert.equal(sqliteSetup.status, 0, sqliteSetup.stderr);
 
     setStorageDir(rootDir);
     await loadStorage();
@@ -1743,35 +1728,25 @@ test("editConversationMessage invalidates only the edited thread's paginated his
     assert.equal(result.sqlite.threadHistory.skippedReason, null);
     assert.deepEqual(result.sqlite.threadHistory.warnings, []);
 
-    const affectedRows = spawnSync(
-      "sqlite3",
-      [
-        threadHistoryDbPath,
-        `SELECT
+    const affectedRows = sqliteFixture(
+      threadHistoryDbPath,
+      `SELECT
            (SELECT count(*) FROM thread_history_projection_state WHERE thread_id='${SESSION_A}') || '|' ||
            (SELECT count(*) FROM thread_turns WHERE thread_id='${SESSION_A}') || '|' ||
            (SELECT count(*) FROM thread_items WHERE thread_id='${SESSION_A}') || '|' ||
            (SELECT count(*) FROM thread_realtime_items WHERE thread_id='${SESSION_A}');`,
-      ],
-      { encoding: "utf-8" },
     );
-    assert.equal(affectedRows.status, 0, affectedRows.stderr);
-    assert.equal(affectedRows.stdout.trim(), "0|0|0|0");
+    assert.equal(affectedRows, "0|0|0|0");
 
-    const unrelatedRows = spawnSync(
-      "sqlite3",
-      [
-        threadHistoryDbPath,
-        `SELECT
+    const unrelatedRows = sqliteFixture(
+      threadHistoryDbPath,
+      `SELECT
            (SELECT count(*) FROM thread_history_projection_state WHERE thread_id='${SESSION_B}') || '|' ||
            (SELECT count(*) FROM thread_turns WHERE thread_id='${SESSION_B}') || '|' ||
            (SELECT count(*) FROM thread_items WHERE thread_id='${SESSION_B}') || '|' ||
            (SELECT count(*) FROM thread_realtime_items WHERE thread_id='${SESSION_B}');`,
-      ],
-      { encoding: "utf-8" },
     );
-    assert.equal(unrelatedRows.status, 0, unrelatedRows.stderr);
-    assert.equal(unrelatedRows.stdout.trim(), "1|1|1|1");
+    assert.equal(unrelatedRows, "1|1|1|1");
 
     const editedFileSize = Buffer.byteLength(
       await readFile(sessionFilePath, "utf-8"),
@@ -1814,12 +1789,10 @@ test("editConversationMessage preserves the JSONL edit when the projection schem
       ],
     );
     const threadHistoryDbPath = join(rootDir, "thread_history_1.sqlite");
-    const sqliteSetup = spawnSync(
-      "sqlite3",
-      [threadHistoryDbPath, "CREATE TABLE unrelated_cache (id TEXT);"],
-      { encoding: "utf-8" },
+    sqliteFixture(
+      threadHistoryDbPath,
+      "CREATE TABLE unrelated_cache (id TEXT);",
     );
-    assert.equal(sqliteSetup.status, 0, sqliteSetup.stderr);
 
     setStorageDir(rootDir);
     await loadStorage();

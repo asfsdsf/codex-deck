@@ -69,6 +69,12 @@ export class CodexDeckPage {
     await composer.press("Enter");
   }
 
+  /** Windows stores multiline clipboard text with CRLF. Compare the text as authored. */
+  async clipboardText(): Promise<string> {
+    const text = await this.page.evaluate(() => navigator.clipboard.readText());
+    return text.replace(/\r\n/g, "\n");
+  }
+
   async filterSessions(query: string): Promise<void> {
     await this.page.getByPlaceholder("Search...").fill(query);
   }
@@ -189,14 +195,17 @@ export class CodexDeckPage {
       name: "Expand right pane",
       exact: true,
     });
-    if (await expandRightPaneButton.isVisible().catch(() => false)) {
+    // The conversation header mounts after the session list. Wait for either
+    // layout before deciding whether this page needs to expand the pane.
+    const tool = this.page
+      .locator(".pane-right")
+      .locator(`[data-right-pane-guide-entry="${entry}"]`);
+    await expect(expandRightPaneButton.or(tool).first()).toBeVisible();
+    if (await expandRightPaneButton.isVisible()) {
       await expandRightPaneButton.click();
     }
 
-    await this.page
-      .locator(".pane-right")
-      .locator(`[data-right-pane-guide-entry="${entry}"]`)
-      .click();
+    await tool.click();
   }
 
   async openProjectDirectory(name: string): Promise<void> {

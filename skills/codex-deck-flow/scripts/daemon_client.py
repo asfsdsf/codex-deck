@@ -174,6 +174,20 @@ def write_legacy_state(project_root: pathlib.Path, payload: dict[str, Any]) -> p
 def process_is_alive(pid: int | None) -> bool:
     if not pid or pid <= 0:
         return False
+    # On Windows os.kill(pid, 0) terminates the process. A zero-time wait
+    # on a synchronization handle checks liveness without sending a signal.
+    if os.name == "nt":
+        import _winapi
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except PermissionError:
+            return True
+        except (OSError, OverflowError):
+            return False
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        finally:
+            _winapi.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True

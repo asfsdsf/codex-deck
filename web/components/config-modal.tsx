@@ -731,10 +731,21 @@ export default function ConfigModal(props: ConfigModalProps) {
         if (nextStatus.daemonStartedAt !== response.daemonStartedAt) {
           setUpdateMethod(nextStatus.updateMethod);
           setSourceRoot(nextStatus.sourceRoot || nextStatus.defaultSourceRoot);
+          if (
+            response.windowsReleaseId &&
+            nextStatus.windowsTray?.releaseId !== response.windowsReleaseId
+          ) {
+            const error =
+              "The new build could not start. The Windows tray app restored a working version of Codex Deck.";
+            setUpdateResult(null);
+            setUpdateError(error);
+            setUpdateRestartOutput(error + "\n");
+            return;
+          }
           setUpdateResult(
-            `${response.message} The restarted daemon is online. Reload the page to use its updated web assets.`,
+            `${response.message} Codex Deck is back online. Reload the page to use its updated web assets.`,
           );
-          setUpdateRestartOutput("The restarted daemon is online.\n");
+          setUpdateRestartOutput("Codex Deck is back online.\n");
           return;
         }
       } catch {
@@ -742,7 +753,7 @@ export default function ConfigModal(props: ConfigModalProps) {
       }
     }
     setUpdateResult(
-      `${response.message} Restart was scheduled, but the Web UI could not confirm that the daemon came back online.`,
+      `${response.message} Restart was scheduled, but the Web UI could not confirm that Codex Deck came back online.`,
     );
     setUpdateRestartOutput(
       "Restart was scheduled, but the Web UI could not confirm that the daemon came back online within 60 seconds.\n",
@@ -1584,9 +1595,15 @@ export default function ConfigModal(props: ConfigModalProps) {
                 {activeSection === "updates" ? (
                   <div>
                     <SectionHeader
-                      title="Daemon updates"
+                      title={
+                        updateStatus?.windowsTray
+                          ? "Windows updates"
+                          : "Daemon updates"
+                      }
                       badge={
-                        <StatusBadge tone="live">Live restart</StatusBadge>
+                        updateStatus?.restartSupported ? (
+                          <StatusBadge tone="live">Live restart</StatusBadge>
+                        ) : null
                       }
                       action={
                         <button
@@ -1608,11 +1625,12 @@ export default function ConfigModal(props: ConfigModalProps) {
                     {loadingUpdateStatus ? (
                       <div className="flex min-h-64 items-center justify-center text-sm text-zinc-500">
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Loading daemon update status
+                        Loading update status
                       </div>
                     ) : updateStatus ? (
                       <div className="space-y-4 py-5">
-                        {!updateStatus.daemonManaged ? (
+                        {!updateStatus.restartSupported &&
+                        updateStatus.unavailableReason ? (
                           <div className="flex gap-2 rounded border border-amber-500/35 bg-amber-500/10 p-3 text-xs leading-5 text-amber-200">
                             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                             <span>{updateStatus.unavailableReason}</span>
@@ -1636,8 +1654,8 @@ export default function ConfigModal(props: ConfigModalProps) {
                               npm release
                             </span>
                             <span className="mt-2 block text-xs leading-5 text-zinc-500">
-                              Check the npm latest tag, install that release in
-                              the daemon state directory, then restart.
+                              Check for the latest npm release, install it in a
+                              separate folder and restart Codex Deck.
                             </span>
                           </button>
                           <button
@@ -1656,8 +1674,8 @@ export default function ConfigModal(props: ConfigModalProps) {
                               Source project
                             </span>
                             <span className="mt-2 block text-xs leading-5 text-zinc-500">
-                              Build the source currently on disk and restart; no
-                              version check is required.
+                              Build the source currently on disk and restart
+                              without a version check.
                             </span>
                           </button>
                         </div>
@@ -1743,19 +1761,35 @@ export default function ConfigModal(props: ConfigModalProps) {
                                   setUpdateResult(null);
                                 }}
                                 disabled={updateBusy}
-                                placeholder={updateStatus.defaultSourceRoot}
+                                placeholder={
+                                  updateStatus.defaultSourceRoot ||
+                                  (updateStatus.windowsTray
+                                    ? "C:\\source\\codex-deck"
+                                    : "")
+                                }
                                 spellCheck={false}
                                 className={`${INPUT_CLASS} font-mono text-xs`}
                               />
                             </Field>
                             <div className="mt-2 text-[11px] leading-4 text-zinc-500">
-                              Defaulted from the directory where
-                              <code className="mx-1 text-zinc-400">
-                                codex-deck-daemon start
-                              </code>
-                              was run. The update runs a frozen pnpm install and
-                              the project build before switching the daemon to
-                              this root.
+                              {updateStatus.windowsTray ? (
+                                <>
+                                  Choose a trusted Codex Deck checkout. The tray
+                                  app builds a local copy with pnpm, leaving the
+                                  original folder untouched. Finish active turns
+                                  before restarting.
+                                </>
+                              ) : (
+                                <>
+                                  Defaults to the directory where{" "}
+                                  <code className="text-zinc-400">
+                                    codex-deck-daemon start
+                                  </code>{" "}
+                                  was run. The update runs a frozen pnpm install
+                                  and builds the project before switching the
+                                  daemon to this root.
+                                </>
+                              )}
                             </div>
                             <div className="mt-4 flex justify-end">
                               <button

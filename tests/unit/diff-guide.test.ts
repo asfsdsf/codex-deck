@@ -265,7 +265,9 @@ test("diff start deduplicates concurrent calls, preserves prompts, and forces de
     assert.match(text, /never from later working-tree edits/);
     assert.ok(
       text.includes(
-        join(home, "codex-deck", "diff", "sessions", "fork-1", "guide.json"),
+        JSON.stringify(
+          join(home, "codex-deck", "diff", "sessions", "fork-1", "guide.json"),
+        ),
       ),
     );
     assert.match(text, /--snapshot and --manifest/);
@@ -430,7 +432,8 @@ test("artifact directories are home-isolated, reject symlinks/traversal, and del
     const outside = join(home, "outside.html");
     await writeFile(outside, "private");
     await rm(html);
-    await symlink(outside, html);
+    if (process.platform === "win32") await symlink(home, html, "junction");
+    else await symlink(outside, html);
     await assert.rejects(service.store.content(record), /symbolic links/);
     await service.store.remove(record.sessionId);
     assert.equal(await readFile(outside, "utf8"), "private");

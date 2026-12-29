@@ -1755,6 +1755,8 @@ export default function CodexDeckApp() {
   const pluginConnection = remoteConnected ? "remote" : "local";
   const [activeRegistry, setPluginRegistry] =
     useState<PluginClientRegistry | null>(null);
+  const [composerWaitingForPlugins, setComposerWaitingForPlugins] =
+    useState(true);
   // Agent homes and chat providers use the main home's plugins: its process
   // runs the agents and bridges their sessions.
   const pluginRegistryHomeId = nonCodexOrigin
@@ -1774,9 +1776,23 @@ export default function CodexDeckApp() {
     });
     const unbindTransport = bindTransportRegistry(registry);
     void registry.reconcile(initialBuiltinSnapshot(), builtinClientModules);
-    void registry.start(builtinClientModules);
+    // Draft persistence and slash commands register with the first snapshot.
+    // Accepting input before then can lose edits on navigation or send a
+    // command as a prompt. Keep the composer usable if startup fails or stalls.
+    setComposerWaitingForPlugins(true);
+    let disposed = false;
+    const ready = () => {
+      if (!disposed) setComposerWaitingForPlugins(false);
+    };
+    const fallback = setTimeout(ready, 5000);
+    void registry.start(builtinClientModules).finally(() => {
+      clearTimeout(fallback);
+      ready();
+    });
     setPluginRegistry(registry);
     return () => {
+      disposed = true;
+      clearTimeout(fallback);
       unbindTransport();
       setPluginRegistry((current) => (current === registry ? null : current));
       void registry.dispose();
@@ -12307,7 +12323,7 @@ export default function CodexDeckApp() {
               slashCommands={input.slashCommands}
               isGeneratingForSelectedSession={input.isGeneratingForSession}
               isSendingLocked={input.isSendingLocked || !!input.heldElsewhere}
-              inputDisabled={!!input.heldElsewhere}
+              inputDisabled={!!input.heldElsewhere || composerWaitingForPlugins}
               sendingMessage={input.sendingMessage}
               stoppingTurn={input.stoppingTurn}
               idlePrimaryActionLabel={input.idlePrimaryActionLabel}

@@ -112,7 +112,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { delimiter, extname, join, resolve } from "node:path";
 import {
   createInterface,
   type Interface as ReadlineInterface,
@@ -5392,6 +5392,7 @@ export class CodexAppServerClient {
         CODEX_CLIENT_ID: `codex-deck-${randomUUID()}`,
       },
       shell: spawnSpec.shell,
+      windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.authFileFingerprint = authFileFingerprint;
@@ -8541,23 +8542,19 @@ function resolveWindowsPathCandidate(
 }
 
 function queryWindowsCommandMatches(command: string): string[] {
-  const result = spawnSync("where.exe", [command], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-
-  if (
-    result.error ||
-    result.status !== 0 ||
-    typeof result.stdout !== "string"
-  ) {
-    return [];
+  // where.exe writes the console code page, which can corrupt non-ASCII
+  // profile names. Look up the native files on PATH without a subprocess.
+  const matches: string[] = [];
+  for (const entry of (process.env.PATH ?? "").split(delimiter)) {
+    const dir = stripWrappingQuotes(entry.trim());
+    if (!dir) continue;
+    const candidate = resolveWindowsPathCandidate(
+      join(dir, command),
+      (path) => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false,
+    );
+    if (candidate) matches.push(candidate);
   }
-
-  return result.stdout
-    .split(/\r?\n/u)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  return matches;
 }
 
 function pickPreferredWindowsCommandPath(paths: string[]): string | null {
@@ -8615,6 +8612,7 @@ function quoteWindowsShellArgument(value: string): string {
 
 function isCommandAvailable(command: string): boolean {
   const result = spawnSync(command, ["--version"], {
+    windowsHide: true,
     stdio: "ignore",
   });
 

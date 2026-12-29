@@ -41,7 +41,7 @@ Codex capabilities:
 - **Async questions** - Answer multiple pending questions while Codex keeps working, with choice and free-text replies.
 - **`/`, `@`, and `$` support** - Use slash commands, file mentions, and skill mentions in the composer (similar to Codex CLI).
 - **Unified plugins** - The /plugins floating window lists Codex CLI marketplace plugins and Codex Deck plugin manifests, labeled by system. Codex Deck manifests are managed in the selected Codex home's data directory. Codex Deck's own features are built-in plugins, small enough to turn off one at a time (Drafts, Deep search, Workspaces, Performance, Workflow notifications and more). A built-in that needs another, such as Workflow notifications with Notifications and Workflow, pauses while that one is off. Your own plugins (installed from npm, Git, or a local folder via the UI or `codex-deck plugin ...`, with bundled `codex-deck/plugin-sdk` types and docs) and patch files can also replace, wrap, configure, hide or reorder almost anything that ships, without touching Codex Deck's files, and `?safeMode=1` always brings the shipped interface back. [Plugin guide](docs/DECK_PLUGINS.md#changing-what-ships)
-- **Computer and browser use** - Open source computer use for Codex: a native macOS helper (Swift) that operates apps in the background with a visible "Codex" pointer, and a Chrome/Edge extension that operates pages and adds a Codex chat to the browser's side panel. Settings → Computer use and Browser use install them, guide the macOS permissions and connect them to Codex. [Computer use](docs/COMPUTER_USE.md)
+- **Computer and browser use** - Codex can operate approved Windows apps through UI Automation and macOS apps through Accessibility. The Chrome/Edge extension operates pages and adds a Codex chat to the browser side panel. Settings → Computer use and Browser use install them, guide the macOS permissions and connect them to Codex. [Computer use](docs/COMPUTER_USE.md)
 - **SpriteCubby office** - Run a [SpriteCubby](docs/SPRITECUBBY.md) pixel office of agents from a folder or Git repository (branch, tag or commit) and open it from the left pane. Its Codex agents share their sessions with the Codex pane through Codex Deck's own app-server, so either side can send, steer or stop, and you jump between an agent and its conversation in one click.
 - **Live session list** - Real-time session updates grouped by project or date, sorted by last activity or creation time, with pins, search, project and status filters, and rows that call out sessions waiting for an approval or an answer. Hover a row for its full title, path and times; the row's `…` or right-click menu pins, renames, archives, copies IDs and paths, marks read or unread, and switches plugin session toggles. The Terminal and Workflow lists in the left pane work the same way, with their own filters (workflows by running, draft or failed), pins and **New** button.
 - **Deep search** - Type in the sidebar search box and press Enter to search conversation content. Select a highlighted preview to jump to that message.
@@ -137,9 +137,9 @@ Terminal:
 
 ## Requirements
 
-- macOS, Linux, or WSL (Windows Subsystem for Linux)
-- Node.js 20+
-- Codex CLI installed and initialized at least once
+- Windows 11 (ARM64 or x64), macOS, Linux, or WSL
+- Node.js 20+ for source and npm installs. Use Node.js 24 on Windows for built-in SQLite support.
+- Codex CLI installed and initialized for interactive sessions
 
 Interactive mode uses `codex` under the hood. If `codex` is not on your `PATH`, set:
 
@@ -147,13 +147,63 @@ Interactive mode uses `codex` under the hood. If `codex` is not on your `PATH`, 
 export CODEX_CLI_PATH="/absolute/path/to/codex"
 ```
 
-When a Codex app-server daemon is already running for the selected Codex home,
+On macOS and Linux, when a Codex app-server daemon is already running for the selected Codex home,
 Deck connects to its local control socket. This lets Deck continue conversations
 that are open in the desktop app without opening a second thread writer. Closing
 Deck disconnects its client and leaves the shared daemon running. If no daemon
 is available, Deck starts its own `codex app-server` as before.
 
 ## Installation (Local mode)
+
+### Windows 11
+
+**Portable build.** Extract the whole `windows-arm64` or `windows-x64` ZIP to a local folder. Use ARM64 in Parallels on Apple silicon. Double-click **Codex Deck.exe** to open Deck in your browser. For quicker access, right-click the executable and choose **Pin to Start**.
+
+Closing the browser tab leaves Deck running. Open **Codex Deck.exe** again to return to the same server. Right-click the Deck icon near the clock (look under **Show hidden icons** if needed) to see its status, open Deck, restart it or quit. Finish active turns before restarting or quitting. The launcher listens only on `http://127.0.0.1:12001/` by default. It runs under your Windows account and does not register a service or start at sign-in.
+
+**Live updates.** Open **Settings → Updates** in the tray app. Choose a trusted source checkout on Windows or a shared drive for **Source project root**. Deck copies the build inputs locally, builds with bundled pnpm and restarts. Keep the shared folder accessible during the copy. The npm option requires a release with Windows tray support. Finish active turns before updating.
+
+**Computer use.** In **Settings → Computer use**, click **Run check**, then **Connect** and start a new Codex session. Codex can discover and launch installed apps, read UI Automation events and capture windows with Windows Graphics Capture. Check the app identity in the local approval dialog and choose **Allow once**, **Always allow**, or **Deny**. Manage remembered access in Settings. Saved permissions apply across Deck homes on your Windows account, and executable changes require approval again. Keyboard and mouse actions use the foreground window and wait while you are using the desktop. **Stop** or **Esc** ends the task. Saved permissions remain until revoked.
+
+The ZIP includes Node.js and the native terminal. An npm-installed Codex CLI should match the Node architecture in the bundle. For custom CLI options, quit the tray app first and use `.\codex-deck.cmd --local-only` in PowerShell. Keep the console open and press Ctrl+C to stop it. Omit `--local-only` only if you want access from other devices on your network.
+
+**From source.** In a Windows checkout, run these commands in PowerShell with Node.js 24 installed.
+
+```powershell
+npm.cmd install -g pnpm@10.32.1
+pnpm.cmd install --frozen-lockfile
+pnpm.cmd build
+node.exe .\dist\index.js
+```
+
+For development use `pnpm.cmd dev`. To verify a build run `pnpm.cmd test` and `pnpm.cmd exec playwright test tests/integration/windows` with Edge installed. This covers the tray startup and shutdown protocol, browser settings and the native terminal. Use separate checkouts for Windows and macOS so each OS has its own `node_modules`. In Parallels you can still open files in a mapped project from Deck. Check the drive letter in Explorer after restarting the VM.
+
+**CLI and history.** You can browse local history without signing in. For interactive sessions, install Codex CLI on Windows and sign in once. The ChatGPT desktop app is optional. With Node.js 24 installed, run these PowerShell commands.
+
+```powershell
+npm.cmd install -g @openai/codex
+codex.cmd --version
+codex.cmd login
+```
+
+Deck finds `codex.exe` and npm's `codex.cmd` on `PATH`. To select a specific installation or home, set these in the PowerShell window before starting Deck.
+
+```powershell
+$env:CODEX_CLI_PATH = "$env:APPDATA\npm\codex.cmd"
+$env:CODEX_HOME = "$env:USERPROFILE\.codex"
+```
+
+For another home in `%USERPROFILE%\.codex\codex-deck\config.toml`, use single quotes to preserve backslashes.
+
+```toml
+[codex_homes.work]
+path = 'D:\Projects\Codex Work\.codex'
+```
+
+- Search works without external tools. Install `rg.exe` on `PATH` to speed up searches of large histories. Older Node versions without `node:sqlite` need `sqlite3.exe` for SQLite-backed history operations.
+- Install Git for Windows for Git and worktree features. Workflows and diff guides also use Python 3.10+ (`PYTHON_BIN` can specify the executable). Command translation uses `sh.exe` from Git for Windows. Provider translation works without it.
+- Use Settings → Browser use to load the bundled extension in Edge or Chrome.
+- Windows starts its own `codex app-server`. Shared Unix control sockets, `/ide` socket integration, and the launchd/systemd installer are Unix-only. System translation requires macOS.
 
 ### Option 1: Install globally from npm
 
@@ -193,7 +243,7 @@ cd ..
 rm -rf codex-deck
 ```
 
-### Run as a user daemon
+### Run as a user daemon on macOS or Linux
 
 From a source checkout, install a native user service for the built local
 server:
@@ -278,6 +328,7 @@ Options:
   -d, --dir <path>     Codex directory path (default: $CODEX_HOME or ~/.codex)
   --dev                Enable CORS for development (frontend at localhost:12000)
   --no-open            Do not open browser automatically
+  --local-only         Listen on 127.0.0.1 only
   --safe-mode          Run only the built-in plugins, as shipped
   --dump-plugins       Print the plugins the home would run, as JSON, and exit
   -h, --help           Show help
@@ -525,8 +576,10 @@ pnpm build
 ```
 
 The [Dependency checks](.github/workflows/dependencies.yml) workflow verifies a
-frozen install, the native terminal module, and the local app build on Linux and
-macOS for every pull request and push. Maintainers should require both checks in
+frozen install, the native terminal module, and the local app build on Linux,
+macOS and Windows. The Windows job also builds the tray launcher, runs the
+unit suite, tests tray startup and shutdown, and exercises the terminal in
+Edge. Maintainers should require these checks in
 the target branch's protection rules before merging. If a frozen install reports
 an outdated lockfile, the dependency change needs a matching lockfile update.
 
@@ -546,6 +599,8 @@ This builds portable archives in `./build/` for:
 - `macos-arm64`
 - `macos-x64`
 - `linux-x64`
+- `windows-arm64`
+- `windows-x64`
 
 On non-Linux hosts, `linux-x64` packaging requires Docker because `node-pty` must be installed on Linux.
 
@@ -553,7 +608,14 @@ Limit targets with:
 
 ```bash
 ./scripts/build-packages.sh --targets macos-arm64,macos-x64
+./scripts/build-packages.sh --node-version 24.24.0 --targets windows-arm64,windows-x64
 ```
+
+Run the packaging script in Bash on macOS or Linux. Windows targets require the
+.NET SDK on the build host to compile the tray app in `native/windows-launcher`
+and the computer-use helper in `native/windows-computer-use`.
+Both Windows architectures use the same .NET Framework 4.8 executable and
+CPU-specific Node.js and terminal binaries. Windows users do not need the SDK.
 
 ## Acknowledgements
 

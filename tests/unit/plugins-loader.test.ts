@@ -354,9 +354,22 @@ async function createWorkspace(t: test.TestContext) {
     }),
     "node_modules/dep/index.js": `export const tag = "dep";\n`,
   });
-  await symlink(outside, join(demo, "escape.txt"));
-  await symlink(join(root, "missing-target"), join(demo, "broken.txt"));
-  await symlink(demo, join(demo, "assets", "loop"));
+  // Directory junctions work without Developer Mode or admin rights on Windows.
+  if (process.platform === "win32") {
+    const external = join(root, "external");
+    await mkdir(external);
+    await writeFile(join(external, "outside.txt"), "secret");
+    await symlink(external, join(demo, "escape.txt"), "junction");
+    await symlink(
+      join(root, "missing-target"),
+      join(demo, "broken.txt"),
+      "junction",
+    );
+  } else {
+    await symlink(outside, join(demo, "escape.txt"));
+    await symlink(join(root, "missing-target"), join(demo, "broken.txt"));
+  }
+  await symlink(demo, join(demo, "assets", "loop"), "junction");
   await writeFiles(join(pluginsDir, "mismatch"), {
     "plugin.json": manifestJson({ ...GOOD_MANIFEST, id: "other" }),
   });
@@ -643,6 +656,7 @@ test("readClient and readAsset serve listed package files only", async (t) => {
     "/etc/passwd",
     "./client.js",
     "escape.txt",
+    "escape.txt/outside.txt",
     "broken.txt",
     ".git/HEAD",
     "node_modules/dep/index.js",

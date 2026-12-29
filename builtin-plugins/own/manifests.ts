@@ -26,7 +26,7 @@ export const computerUsePlugin = builtin(
   "computer-use",
   "842407f2-6e5b-4dfe-8115-92d1b9f47b7e",
   "Computer use",
-  "Let Codex operate macOS apps through Codex Deck's open source helper.",
+  "Let Codex operate Windows and macOS apps through Codex Deck's open source helper.",
 );
 
 export const browserUsePlugin = builtin(

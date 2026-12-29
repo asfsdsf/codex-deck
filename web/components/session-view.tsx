@@ -2281,6 +2281,20 @@ const SessionView = memo(
       );
       const extractPageRange = useCallback<typeof defaultRangeExtractor>(
         (range) => {
+          // As the pages before a jump are measured, the estimated viewport
+          // can drift several pages away. Keep the destination and its two
+          // neighbors mounted until we can align the actual message.
+          if (messageJumpTarget !== null) {
+            const index = Math.min(
+              Math.floor((messageJumpTarget - 1) / MESSAGES_PER_PAGE),
+              range.count - 1,
+            );
+            return defaultRangeExtractor({
+              ...range,
+              startIndex: index,
+              endIndex: index,
+            });
+          }
           if (startAtTail && range.count > 1) return [range.count - 1];
           // Estimated offsets may still point at an earlier page while the
           // tail is being measured. Keep its blocks mounted during that gap.
@@ -2292,7 +2306,7 @@ const SessionView = memo(
           }
           return defaultRangeExtractor(range);
         },
-        [autoScroll, isLatestPage, startAtTail],
+        [autoScroll, isLatestPage, messageJumpTarget, startAtTail],
       );
       // After opening, keep every intersecting page plus one on either side.
       // Only numeric height measurements survive after a page is unmounted.
@@ -2802,7 +2816,12 @@ const SessionView = memo(
         for (const page of container.querySelectorAll<HTMLDivElement>(
           "[data-conversation-page]",
         )) {
-          pageVirtualizer.measureElement(page);
+          // measureElement defers reads during scrolling. The jump must use
+          // the committed heights before releasing the pinned range.
+          pageVirtualizer.resizeItem(
+            Number(page.dataset.index),
+            page.offsetHeight,
+          );
         }
         const renderedPage = virtualPages.find(
           (page) => page.index === pageIndex,
@@ -2837,6 +2856,15 @@ const SessionView = memo(
             : Math.max(0, Math.min(targetTop, maxScrollTop)),
         );
         programmaticScrollTopRef.current = container.scrollTop;
+        // Scroll events arrive after layout. Releasing the range while the
+        // virtualizer still sees the previous viewport can mount and measure
+        // unrelated pages above the target, displacing it again.
+        const range = pageVirtualizer.range;
+        if (
+          range &&
+          (pageIndex < range.startIndex || pageIndex > range.endIndex)
+        )
+          return;
         setMessageJumpTarget(null);
         requestAnimationFrame(() => {
           isScrollingProgrammaticallyRef.current = false;

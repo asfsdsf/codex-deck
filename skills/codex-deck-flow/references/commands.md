@@ -4,6 +4,8 @@ This file is the canonical operational command reference for codex-deck-flow ski
 
 Run commands from the repository root unless noted.
 
+In Windows PowerShell, use `python -X utf8 '[absolute path to scripts/run.py]'` wherever the examples invoke `run.sh`. Keep the subcommand and its arguments. Set `CODEX_HOME` before invocation to select a different workflow registry.
+
 ## Runtime principles
 
 - The skill is an operator control client, not the long-running orchestrator.

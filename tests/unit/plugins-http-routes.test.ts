@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   access,
   mkdir,
@@ -23,6 +25,10 @@ import type {
   PluginListResponse,
 } from "../../api/plugins/http-types";
 import { PluginLogs } from "../../api/plugins/logs";
+import {
+  installPluginPackage,
+  parsePluginUpload,
+} from "../../api/plugins/package";
 import type { PluginDefinition } from "../../api/plugins/types";
 import { testPluginUuid } from "./test-utils";
 
@@ -276,6 +282,72 @@ test("installing a package activates it; reinstalling reloads; uninstalling remo
   );
   assert.equal((await s.call("DELETE", "/pkg-demo")).status, 404);
 });
+
+test("a large binary plugin asset round-trips without exhausting the regexp stack", () => {
+  const files = packageFiles("1.0.0", "v1");
+  const bytes = Buffer.alloc(7 * 1024 * 1024, 0xff);
+  const asset = {
+    path: "assets/model.bin",
+    contentBase64: bytes.toString("base64"),
+  };
+  const upload = parsePluginUpload([...files, asset]);
+  assert.ok(upload.files.at(-1)?.bytes.equals(bytes));
+  for (const contentBase64 of [
+    "ab",
+    "ab=",
+    "a===",
+    "aa=a",
+    "aa==aaaa",
+    "ab c",
+  ]) {
+    assert.throws(
+      () => parsePluginUpload([...files, { ...asset, contentBase64 }]),
+      /valid base64/,
+    );
+  }
+});
+
+test(
+  "Windows plugin updates survive another process briefly holding the folder open",
+  {
+    skip: process.platform !== "win32",
+  },
+  async (t) => {
+    const s = await setup(t);
+    const install = (version: string) =>
+      installPluginPackage(
+        s.deckDir,
+        parsePluginUpload(packageFiles(version, version)),
+      );
+    const { dir } = await install("1.0.0");
+    const reader = spawn(
+      process.execPath,
+      ["-e", "process.stdin.resume(); console.log('ready')"],
+      {
+        cwd: dir,
+        windowsHide: true,
+      },
+    );
+    const closed = once(reader, "close");
+    try {
+      await once(reader.stdout, "data");
+      const release = setTimeout(() => reader.stdin.end(), 100);
+      try {
+        const updated = await install("1.0.1");
+        assert.equal(updated.replaced, true);
+        assert.match(
+          await readFile(join(dir, "server.mjs"), "utf8"),
+          /started 1\.0\.1/,
+        );
+      } finally {
+        clearTimeout(release);
+      }
+    } finally {
+      reader.stdin.end();
+      await closed;
+    }
+  },
+);
 
 test("install rejects invalid packages and reserved ids", async (t) => {
   const s = await setup(t, [builtin("codex-deck.core", { apply() {} })]);

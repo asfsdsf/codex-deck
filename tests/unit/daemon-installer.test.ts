@@ -13,7 +13,10 @@ import { join, resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import { test as nodeTest } from "node:test";
+
+// This installer targets launchd and systemd and uses POSIX shell fixtures.
+const test = process.platform === "win32" ? nodeTest.skip : nodeTest;
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(

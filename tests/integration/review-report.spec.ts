@@ -101,9 +101,7 @@ for (const theme of ["dark", "light"] as const) {
       await message
         .getByRole("button", { name: "Copy message", exact: true })
         .click();
-      await expect
-        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-        .toBe(json);
+      await expect.poll(() => ui.clipboardText()).toBe(json);
 
       const sourceLine = page.getByText("export const launchChecklist = [", {
         exact: true,
