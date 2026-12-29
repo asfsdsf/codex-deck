@@ -397,8 +397,7 @@ registry poll also picks up edits on disk; a change publishes
   (`builtin-plugins/shell-parts.ts`). `web/plugin-host/shell-components.ts`
   types what the shell passes to UI parts. Built-ins get exactly those props
   without a wrapper element, so the page's DOM does not depend on who draws it.
-  Remote sign-in (which runs before remote plugins load) and the confirmation
-  of Fix dangling (manual-click only) stay in the shell.
+  Remote sign-in (which runs before remote plugins load) stays in the shell.
 - **Safe mode** (`--safe-mode`, inherited by child runtimes, or `?safeMode=1`
   for a page) skips packages, patch files and replacements.
   `--dump-plugins` (`dump.ts`) prints the composition without package code.
