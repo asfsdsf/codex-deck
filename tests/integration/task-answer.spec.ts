@@ -505,3 +505,126 @@ test("copy and translation include every explanatory and final paragraph but exc
   await expect(translated).not.toContainText("Returned image");
   await expect(translated).not.toContainText("Promise.allSettled");
 });
+
+test("completed turns ending in non-text messages stay folded instead of showing the last one as a block", async ({
+  page,
+  context,
+  app,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const sessionPath = join(
+    app.rootDir,
+    "sessions",
+    `${app.sessions.alpha}.jsonl`,
+  );
+  await appendFile(
+    sessionPath,
+    [
+      eventMsgLine({ type: "task_started", turn_id: "turn-trailing-tool" }),
+      responseItemMessageLine("user", "Run checks and inspect screenshots"),
+      responseItemMessageLine("assistant", "The initial build passed."),
+      responseItemRawLine({
+        type: "function_call",
+        call_id: "trailing-cmd-1",
+        name: "exec_command",
+        arguments: JSON.stringify({ cmd: "echo first-step" }),
+      }),
+      responseItemRawLine({
+        type: "function_call_output",
+        call_id: "trailing-cmd-1",
+        output: "first-step-output-marker",
+      }),
+      responseItemRawLine({
+        type: "reasoning",
+        summary: [{ type: "summary_text", text: "Inspecting screenshots" }],
+      }),
+      responseItemRawLine({
+        type: "function_call",
+        call_id: "trailing-cmd-2",
+        name: "exec_command",
+        arguments: JSON.stringify({ cmd: "echo final-step" }),
+      }),
+      responseItemRawLine({
+        type: "function_call_output",
+        call_id: "trailing-cmd-2",
+        output: "final-step-output-marker",
+      }),
+      eventMsgLine({ type: "task_complete", turn_id: "turn-trailing-tool" }),
+    ].join("\n") + "\n",
+  );
+
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+
+  await expect(
+    page.getByText("The initial build passed.", { exact: true }),
+  ).toBeVisible();
+  const runSummary = page.getByRole("button", { name: /^Ran 2 commands/ });
+  await expect(runSummary).toHaveCount(1);
+  await expect(runSummary).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByText("final-step-output-marker")).toHaveCount(0);
+
+  const actions = page.getByRole("group", { name: "Completed task actions" });
+  await expect(actions).toHaveCount(1);
+  await actions
+    .getByRole("button", { name: "Copy entire answer", exact: true })
+    .click();
+  await expect.poll(() => ui.clipboardText()).toBe("The initial build passed.");
+
+  // Unfolding into text mode keeps both commands collapsed and keeps task actions visible.
+  await runSummary.click();
+  await expect(runSummary).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText("echo first-step")).toBeVisible();
+  await expect(page.getByText("echo final-step")).toBeVisible();
+  await expect(page.getByText("final-step-output-marker")).toHaveCount(0);
+  await expect(actions).toHaveCount(1);
+
+  // Expanding the rail into block mode reveals the tool output without duplicating task actions.
+  await page
+    .getByRole("button", { name: "Expand this default block group" })
+    .click();
+  await expect(page.getByText("final-step-output-marker")).toBeVisible();
+  await expect(actions).toHaveCount(1);
+
+  // Re-folding hides the blocks again while keeping task actions below the summary line.
+  await runSummary.click();
+  await expect(runSummary).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByText("final-step-output-marker")).toHaveCount(0);
+  await expect(actions).toHaveCount(1);
+
+  // Live completion on a reasoning-final turn also stays folded instead of popping out as a block.
+  await appendFile(
+    sessionPath,
+    [
+      eventMsgLine({
+        type: "task_started",
+        turn_id: "turn-trailing-reasoning",
+      }),
+      responseItemMessageLine("user", "Double check the result"),
+      responseItemMessageLine("assistant", "Everything looks consistent."),
+      responseItemRawLine({
+        type: "reasoning",
+        summary: [
+          { type: "summary_text", text: "Final silent verification note" },
+        ],
+      }),
+    ].join("\n") + "\n",
+  );
+  const thinkingSummary = page.getByRole("button", { name: /^Thinking/ });
+  await expect(thinkingSummary).toHaveCount(1);
+  await expect(page.getByText("Final silent verification note")).toHaveCount(0);
+
+  await appendFile(
+    sessionPath,
+    eventMsgLine({
+      type: "task_complete",
+      turn_id: "turn-trailing-reasoning",
+    }) + "\n",
+  );
+  const thoughtSummary = page.getByRole("button", { name: /^Thought/ });
+  await expect(actions).toHaveCount(2);
+  await expect(thoughtSummary).toHaveCount(1);
+  await expect(thoughtSummary).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByText("Final silent verification note")).toHaveCount(0);
+});

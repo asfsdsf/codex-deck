@@ -8,7 +8,10 @@ import type {
   ConversationMessage,
 } from "@codex-deck/api";
 import { CollapsedViewportSummary } from "../../web/components/collapsed-viewport-summary";
-import { shouldAutoForceBlockModeForMessages } from "../../web/components/session-view";
+import {
+  getDefaultSegmentFooterEntry,
+  shouldAutoForceBlockModeForMessages,
+} from "../../web/components/session-view";
 import type { CollapsedViewportLine } from "../../web/message-viewport-groups";
 
 (globalThis as { React?: typeof React }).React = React;
@@ -183,4 +186,23 @@ test("text mode does not auto-force when approval itemId does not match exec_com
   const requests = [createApprovalRequest({ itemId: "other-id" })];
 
   assert.equal(shouldAutoForceBlockModeForMessages(messages, requests), false);
+});
+
+test("default segment footer anchors to run tail when folded and chunk tail when unfolded", () => {
+  const page1Entries = ["m1", "m2"];
+  const page2Entries = ["m3", "m4"];
+  const runEntries = [...page1Entries, ...page2Entries];
+
+  assert.equal(
+    getDefaultSegmentFooterEntry(runEntries, page1Entries, true),
+    "m4",
+  );
+  assert.equal(
+    getDefaultSegmentFooterEntry(runEntries, page1Entries, false),
+    "m2",
+  );
+  assert.equal(
+    getDefaultSegmentFooterEntry(runEntries, page2Entries, false),
+    "m4",
+  );
 });
