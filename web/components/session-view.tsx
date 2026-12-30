@@ -575,6 +575,16 @@ function messageHasPendingExecApproval(
   });
 }
 
+export function getDefaultSegmentFooterEntry<T>(
+  runEntries: readonly T[],
+  chunkEntries: readonly T[],
+  runFolded: boolean,
+): T | undefined {
+  return runFolded
+    ? runEntries[runEntries.length - 1]
+    : chunkEntries[chunkEntries.length - 1];
+}
+
 export function shouldAutoForceBlockModeForMessages(
   messages: readonly ConversationMessage[],
   pendingApprovalRequests: readonly CodexApprovalRequest[],
@@ -2128,17 +2138,11 @@ const SessionView = memo(
             usesUserInputState,
             timestampText,
             timestampAlignment,
-            group: completedTaskAnswers.has(message)
-              ? "important"
-              : getViewportMessageGroup(message),
+            group: getViewportMessageGroup(message),
             pendingUserMessage,
           };
         });
-      }, [
-        visibleConversationMessages,
-        serverMessageCount,
-        completedTaskAnswers,
-      ]);
+      }, [visibleConversationMessages, serverMessageCount]);
       const turnErrorAnchorEntryKey = useMemo(() => {
         if (!turnError) return null;
         const index = findTurnErrorAnchorIndex(
@@ -2906,7 +2910,10 @@ const SessionView = memo(
         [cachedMessagesByNumber, toolTimestampMapByCallId, hoverSettings],
       );
       const hasMessageRenderers = useRendererEntries("message").length > 0;
-      const renderMessageEntry = (entry: PagedMessageEntry) => {
+      const renderMessageEntry = (
+        entry: PagedMessageEntry,
+        options?: { omitTurnFooter?: boolean },
+      ) => {
         const {
           message,
           usesUserInputState,
@@ -3111,7 +3118,7 @@ const SessionView = memo(
               />
             </div>
             {presentation?.after}
-            {taskCompletion && (
+            {!options?.omitTurnFooter && taskCompletion && (
               <TaskAnswerActions
                 key={`${sessionId}:${taskCompletion.sequence ?? taskCompletion.uuid ?? taskCompletion.turnId}`}
                 sessionId={sessionId}
@@ -3119,7 +3126,9 @@ const SessionView = memo(
                 onFilePathLinkClick={onFilePathLinkClick}
               />
             )}
-            {turnEnd && renderTurnEnd ? renderTurnEnd(turnEnd) : null}
+            {!options?.omitTurnFooter && turnEnd && renderTurnEnd
+              ? renderTurnEnd(turnEnd)
+              : null}
             {timestampText && (
               <div
                 className={`mt-1 flex ${timestampAlignment} text-[10px] font-mono leading-none text-zinc-500/90`}
@@ -3979,14 +3988,23 @@ const SessionView = memo(
                           // Folded under a line on an earlier page.
                           return null;
                         }
-                        const runLastEntry = runEntries[runEntries.length - 1];
+                        const chunkLastEntry =
+                          chunk.entries[chunk.entries.length - 1];
+                        const trailingEntry =
+                          getDefaultSegmentFooterEntry(
+                            runEntries,
+                            chunk.entries,
+                            runFolded,
+                          ) ?? chunkLastEntry;
                         const runTimestamp = [...runEntries]
                           .reverse()
                           .find((entry) => entry.timestampText)?.timestampText;
-                        const runTurnEnd =
-                          runFolded && renderTurnEnd
-                            ? turnEndAnchors?.get(runLastEntry.message)
-                            : undefined;
+                        const trailingTaskCompletion = completedTaskAnswers.get(
+                          trailingEntry.message,
+                        );
+                        const trailingTurnEnd = renderTurnEnd
+                          ? turnEndAnchors?.get(trailingEntry.message)
+                          : undefined;
                         const runSummaryLine =
                           runSummary === undefined ? null : (
                             <button
@@ -4041,22 +4059,10 @@ const SessionView = memo(
                                 )}
                             </button>
                           );
-                        if (runFolded) {
-                          return (
-                            <div
-                              key={chunk.segmentKey}
-                              className="flex min-w-0 flex-col gap-2"
-                            >
-                              {runSummaryLine}
-                              {runTurnEnd && renderTurnEnd
-                                ? renderTurnEnd(runTurnEnd)
-                                : null}
-                            </div>
-                          );
-                        }
 
-                        const autoForceBlockMode =
-                          shouldAutoForceBlockModeForEntries(chunk.entries);
+                        const autoForceBlockMode = runFolded
+                          ? false
+                          : shouldAutoForceBlockModeForEntries(chunk.entries);
                         const isCollapsedByPreference =
                           Object.prototype.hasOwnProperty.call(
                             collapsedDefaultSegmentKeys,
@@ -4068,16 +4074,17 @@ const SessionView = memo(
                         const isCollapsed = autoForceBlockMode
                           ? false
                           : isCollapsedByPreference;
-                        const collapsedEntries = isCollapsed
-                          ? chunk.entries.map((entry) => ({
-                              entry,
-                              line: getCollapsedViewportLine(entry.message, {
-                                projectPath,
-                                toolMapByCallId,
-                                toolInputMapByCallId,
-                              }),
-                            }))
-                          : [];
+                        const collapsedEntries =
+                          !runFolded && isCollapsed
+                            ? chunk.entries.map((entry) => ({
+                                entry,
+                                line: getCollapsedViewportLine(entry.message, {
+                                  projectPath,
+                                  toolMapByCallId,
+                                  toolInputMapByCallId,
+                                }),
+                              }))
+                            : [];
                         const collapsedLines = collapsedEntries.filter(
                           (
                             item,
@@ -4109,151 +4116,172 @@ const SessionView = memo(
                             className="flex min-w-0 flex-col gap-2"
                           >
                             {runSummaryLine}
-                            <div className="flex min-w-0 items-stretch gap-3">
-                              <button
-                                type="button"
-                                ref={(node) =>
-                                  registerRailButtonRef(chunk.segmentKey, node)
-                                }
-                                onClick={(
-                                  event: MouseEvent<HTMLButtonElement>,
-                                ) => {
-                                  if (autoForceBlockMode) {
-                                    return;
-                                  }
-                                  const pointerY =
-                                    event.detail === 0 ? null : event.clientY;
-                                  toggleDefaultSegment(
-                                    chunk.segmentKey,
-                                    pointerY,
-                                  );
-                                }}
-                                className={`relative w-4 shrink-0 rounded transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
-                                  autoForceBlockMode
-                                    ? "cursor-not-allowed opacity-70"
-                                    : ""
-                                }`}
-                                disabled={autoForceBlockMode}
-                                title={
-                                  autoForceBlockMode
-                                    ? "Block mode is temporarily forced while a permission approval is pending"
-                                    : isCollapsed
-                                      ? "Expand this default block group"
-                                      : "Collapse this default block group"
-                                }
-                                aria-label={
-                                  autoForceBlockMode
-                                    ? "Block mode is temporarily forced while a permission approval is pending"
-                                    : isCollapsed
-                                      ? "Expand this default block group"
-                                      : "Collapse this default block group"
-                                }
-                              >
-                                <span
-                                  className={`absolute left-1/2 top-0 h-full w-[2px] -translate-x-1/2 rounded-full transition-colors ${
-                                    isCollapsed
-                                      ? "bg-zinc-600 hover:bg-zinc-400"
-                                      : "bg-zinc-800 hover:bg-zinc-500"
-                                  }`}
-                                />
-                              </button>
-
-                              <div
-                                className="min-w-0 flex-1"
-                                data-conversation-click-action={
-                                  isCollapsed && !autoForceBlockMode
-                                    ? "true"
-                                    : undefined
-                                }
-                                onClick={(
-                                  event: MouseEvent<HTMLDivElement>,
-                                ) => {
-                                  if (autoForceBlockMode) {
-                                    return;
-                                  }
-                                  if (
-                                    !shouldToggleCollapsedSegmentFromContentClick(
-                                      {
-                                        isCollapsed,
-                                        target: event.target,
-                                        currentTarget: event.currentTarget,
-                                      },
+                            {runFolded ? null : (
+                              <div className="flex min-w-0 items-stretch gap-3">
+                                <button
+                                  type="button"
+                                  ref={(node) =>
+                                    registerRailButtonRef(
+                                      chunk.segmentKey,
+                                      node,
                                     )
-                                  ) {
-                                    return;
                                   }
-                                  const pointerY =
-                                    event.detail === 0 ? null : event.clientY;
-                                  toggleDefaultSegment(
-                                    chunk.segmentKey,
-                                    pointerY,
-                                  );
-                                }}
-                              >
-                                {isCollapsed ? (
-                                  <div className="flex flex-col gap-1.5">
-                                    {collapsedLines.length > 0 ||
-                                    hiddenTimestampEntries.length > 0 ? (
-                                      <>
-                                        {collapsedLines.map(
-                                          ({ entry, line }) => (
-                                            <div
-                                              key={entry.entryKey}
-                                              data-conversation-message={
-                                                entry.visibleIndex + 1
-                                              }
-                                              className={`flex min-w-0 items-center gap-2 text-[12px] leading-relaxed ${getCollapsedLineToneClasses(line.tone)}`}
-                                              title={line.text}
-                                            >
-                                              <CollapsedViewportSummary
-                                                line={line}
-                                              />
-                                              {entry.timestampText && (
+                                  onClick={(
+                                    event: MouseEvent<HTMLButtonElement>,
+                                  ) => {
+                                    if (autoForceBlockMode) {
+                                      return;
+                                    }
+                                    const pointerY =
+                                      event.detail === 0 ? null : event.clientY;
+                                    toggleDefaultSegment(
+                                      chunk.segmentKey,
+                                      pointerY,
+                                    );
+                                  }}
+                                  className={`relative w-4 shrink-0 rounded transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 ${
+                                    autoForceBlockMode
+                                      ? "cursor-not-allowed opacity-70"
+                                      : ""
+                                  }`}
+                                  disabled={autoForceBlockMode}
+                                  title={
+                                    autoForceBlockMode
+                                      ? "Block mode is temporarily forced while a permission approval is pending"
+                                      : isCollapsed
+                                        ? "Expand this default block group"
+                                        : "Collapse this default block group"
+                                  }
+                                  aria-label={
+                                    autoForceBlockMode
+                                      ? "Block mode is temporarily forced while a permission approval is pending"
+                                      : isCollapsed
+                                        ? "Expand this default block group"
+                                        : "Collapse this default block group"
+                                  }
+                                >
+                                  <span
+                                    className={`absolute left-1/2 top-0 h-full w-[2px] -translate-x-1/2 rounded-full transition-colors ${
+                                      isCollapsed
+                                        ? "bg-zinc-600 hover:bg-zinc-400"
+                                        : "bg-zinc-800 hover:bg-zinc-500"
+                                    }`}
+                                  />
+                                </button>
+
+                                <div
+                                  className="min-w-0 flex-1"
+                                  data-conversation-click-action={
+                                    isCollapsed && !autoForceBlockMode
+                                      ? "true"
+                                      : undefined
+                                  }
+                                  onClick={(
+                                    event: MouseEvent<HTMLDivElement>,
+                                  ) => {
+                                    if (autoForceBlockMode) {
+                                      return;
+                                    }
+                                    if (
+                                      !shouldToggleCollapsedSegmentFromContentClick(
+                                        {
+                                          isCollapsed,
+                                          target: event.target,
+                                          currentTarget: event.currentTarget,
+                                        },
+                                      )
+                                    ) {
+                                      return;
+                                    }
+                                    const pointerY =
+                                      event.detail === 0 ? null : event.clientY;
+                                    toggleDefaultSegment(
+                                      chunk.segmentKey,
+                                      pointerY,
+                                    );
+                                  }}
+                                >
+                                  {isCollapsed ? (
+                                    <div className="flex flex-col gap-1.5">
+                                      {collapsedLines.length > 0 ||
+                                      hiddenTimestampEntries.length > 0 ? (
+                                        <>
+                                          {collapsedLines.map(
+                                            ({ entry, line }) => (
+                                              <div
+                                                key={entry.entryKey}
+                                                data-conversation-message={
+                                                  entry.visibleIndex + 1
+                                                }
+                                                className={`flex min-w-0 items-center gap-2 text-[12px] leading-relaxed ${getCollapsedLineToneClasses(line.tone)}`}
+                                                title={line.text}
+                                              >
+                                                <CollapsedViewportSummary
+                                                  line={line}
+                                                />
+                                                {entry.timestampText && (
+                                                  <span className="shrink-0 text-[10px] font-mono text-zinc-400/90">
+                                                    {entry.timestampText}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            ),
+                                          )}
+                                          {hiddenTimestampEntries.map(
+                                            (entry) => (
+                                              <div
+                                                key={`${entry.entryKey}:hidden-timestamp`}
+                                                data-conversation-message={
+                                                  entry.visibleIndex + 1
+                                                }
+                                                className="flex min-w-0 items-center gap-2 text-[11px] leading-relaxed text-zinc-400/90"
+                                              >
+                                                <span className="min-w-0 flex-1 truncate text-zinc-500">
+                                                  Hidden block
+                                                </span>
                                                 <span className="shrink-0 text-[10px] font-mono text-zinc-400/90">
                                                   {entry.timestampText}
                                                 </span>
-                                              )}
-                                            </div>
-                                          ),
-                                        )}
-                                        {hiddenTimestampEntries.map((entry) => (
-                                          <div
-                                            key={`${entry.entryKey}:hidden-timestamp`}
-                                            data-conversation-message={
-                                              entry.visibleIndex + 1
-                                            }
-                                            className="flex min-w-0 items-center gap-2 text-[11px] leading-relaxed text-zinc-400/90"
-                                          >
-                                            <span className="min-w-0 flex-1 truncate text-zinc-500">
-                                              Hidden block
-                                            </span>
-                                            <span className="shrink-0 text-[10px] font-mono text-zinc-400/90">
-                                              {entry.timestampText}
-                                            </span>
-                                          </div>
-                                        ))}
-                                      </>
-                                    ) : (
-                                      <div
-                                        data-conversation-message={
-                                          chunk.entries[0].visibleIndex + 1
-                                        }
-                                        className="text-[11px] leading-relaxed text-zinc-500"
-                                      >
-                                        All blocks in this group are hidden in
-                                        text mode.
-                                      </div>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <div className="flex flex-col gap-2">
-                                    {chunk.entries.map((entry) =>
-                                      renderMessageEntry(entry),
-                                    )}
-                                  </div>
-                                )}
+                                              </div>
+                                            ),
+                                          )}
+                                        </>
+                                      ) : (
+                                        <div
+                                          data-conversation-message={
+                                            chunk.entries[0].visibleIndex + 1
+                                          }
+                                          className="text-[11px] leading-relaxed text-zinc-500"
+                                        >
+                                          All blocks in this group are hidden in
+                                          text mode.
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="flex flex-col gap-2">
+                                      {chunk.entries.map((entry) =>
+                                        renderMessageEntry(entry, {
+                                          omitTurnFooter:
+                                            entry === chunkLastEntry,
+                                        }),
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                            </div>
+                            )}
+                            {trailingTaskCompletion && (
+                              <TaskAnswerActions
+                                key={`${sessionId}:${trailingTaskCompletion.sequence ?? trailingTaskCompletion.uuid ?? trailingTaskCompletion.turnId}`}
+                                sessionId={sessionId}
+                                completion={trailingTaskCompletion}
+                                onFilePathLinkClick={onFilePathLinkClick}
+                              />
+                            )}
+                            {trailingTurnEnd && renderTurnEnd
+                              ? renderTurnEnd(trailingTurnEnd)
+                              : null}
                           </div>
                         );
                       },
