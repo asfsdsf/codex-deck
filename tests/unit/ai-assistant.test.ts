@@ -3,6 +3,10 @@ import test from "node:test";
 import type { AiAction, DeckContext } from "../../plugin-sdk";
 import { assistantActions } from "../../web/ai/actions";
 import { AssistantStore } from "../../web/ai/assistant-store";
+import {
+  buildAsyncQuestionReplyText,
+  getAsyncQuestionItemId,
+} from "../../web/async-question-reply";
 import { needsCatalogRefreshForDestination } from "../../web/ai/use-ai-destination";
 import {
   assistantContext,
@@ -232,6 +236,44 @@ test("a different button switches assistants, repeating the same button closes i
   assert.equal(store.getSnapshot(), differentSession);
   store.toggle({ ...differentSession });
   assert.equal(store.getSnapshot(), null);
+});
+
+test("an early transcript reply cannot be resurrected by a late send acknowledgment", async () => {
+  const store = new AssistantStore();
+  const destination = { homeId: "work", session: "release" };
+  const text = buildAsyncQuestionReplyText([
+    {
+      questionItemId: getAsyncQuestionItemId("call-1", 0),
+      question: "Where?",
+      answer: "Staging",
+    },
+  ]);
+  let finish!: () => void;
+  const sent = store.sendAnswer(destination, text, async () => {
+    await new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    return { ok: true, turnId: "running", steered: true };
+  });
+  const duplicate = async () => assert.fail("Answer was sent twice");
+  await store.sendAnswer(destination, text, duplicate);
+  store.confirmAnswers({ ...destination, homeId: "main" }, [text]);
+  store.confirmAnswers({ ...destination, session: "other" }, [text]);
+  assert.equal(store.pendingAnswers.getSnapshot().length, 1);
+  store.confirmAnswers(destination, [text]);
+  finish();
+  await sent;
+  assert.deepEqual(store.pendingAnswers.getSnapshot(), []);
+
+  // If the previous turn finished, the answer can start a new turn.
+  await store.sendAnswer(destination, text, async () => ({
+    ok: true,
+    turnId: "new",
+  }));
+  await store.sendAnswer(destination, text, duplicate);
+  const [pending] = store.pendingAnswers.getSnapshot();
+  assert.equal(pending.status, "awaiting_confirmation");
+  assert.equal(pending.turnId, "new");
 });
 
 test("reopening waits for pending destination writes, including after a failed write", async () => {

@@ -41,9 +41,19 @@ export function Transcript({
 }) {
   const last = view?.turns.at(-1);
   const pending = !!outgoing || view?.running || last?.status === "inProgress";
+  const assistant = usePluginRegistry()!.assistant;
+  const answers = useReadable(assistant.pendingAnswers);
+  const pendingAnswers = useMemo(
+    () =>
+      answers.filter(
+        (answer) =>
+          answer.homeId === view?.homeId && answer.session === view.session,
+      ),
+    [answers, view?.homeId, view?.session],
+  );
   const messages = useMemo(
-    () => pendingMessages(view, outgoing),
-    [view, outgoing],
+    () => [...pendingAnswers, ...pendingMessages(view, outgoing)],
+    [view, outgoing, pendingAnswers],
   );
 
   // Only replace the structured suffix of a completed reply. In particular,
@@ -130,6 +140,11 @@ export function Transcript({
             }
             projectPath={view?.cwd}
             {...sessionProps}
+            onMessageHistoryChange={
+              view && pendingAnswers.length
+                ? (_, history) => assistant.confirmAnswers(view, history)
+                : undefined
+            }
             pendingUserMessages={messages}
             turnActive={!chat && pending}
             presentMessage={presentMessage}

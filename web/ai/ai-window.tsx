@@ -509,7 +509,9 @@ function AiChat({
         launch={launch}
         outgoing={outgoing}
         sessionProps={{
-          ...(view ? sessionActions(view, mutate, refresh) : {}),
+          ...(view
+            ? sessionActions(view, mutate, refresh, registry.assistant)
+            : {}),
           ref: search.view,
           railCollapsedByDefault: header.railCollapsedByDefault,
           conversationSearchOpen: search.open,

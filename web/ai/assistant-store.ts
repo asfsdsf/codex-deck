@@ -1,3 +1,7 @@
+import type { SendCodexMessageResponse } from "@codex-deck/api";
+import type { AiSessionView } from "../../plugin-sdk";
+import { parseAsyncQuestionReply } from "../async-question-reply";
+import type { PendingUserMessage } from "../pending-user-messages";
 import { ValueStore } from "../plugin-host/store";
 import {
   assistantKey,
@@ -11,6 +15,9 @@ type ReviewState =
   | { status: "applying" }
   | { status: "applied" | "failed"; message: string };
 
+type Destination = Pick<AiSessionView, "homeId" | "session">;
+type PendingAnswer = PendingUserMessage & Destination;
+
 /** Ephemeral state for one plugin registry. Session bindings live on the host. */
 export class AssistantStore extends ValueStore<AiLaunch | null> {
   private readonly guards = new Set<AiNavigationGuard>();
@@ -22,6 +29,7 @@ export class AssistantStore extends ValueStore<AiLaunch | null> {
   readonly reviews = new ValueStore<ReadonlyMap<string, ReviewState>>(
     new Map(),
   );
+  readonly pendingAnswers = new ValueStore<readonly PendingAnswer[]>([]);
 
   constructor() {
     super(null);
@@ -34,6 +42,76 @@ export class AssistantStore extends ValueStore<AiLaunch | null> {
       current.trigger === launch.trigger &&
       assistantKey(current) === assistantKey(launch);
     this.set(same ? null : launch);
+  }
+
+  /** A steer is acknowledged before it appears in the conversation. Keep it
+   * across assistant refreshes and reopens, even if the stream wins the race. */
+  async sendAnswer(
+    { homeId, session }: Destination,
+    text: string,
+    send: () => Promise<SendCodexMessageResponse>,
+  ) {
+    // One submission contains all the answers for a single tool call.
+    const pendingId = parseAsyncQuestionReply(text)?.[0].questionItemId;
+    if (!pendingId) throw new Error("Missing question ID.");
+    const answers = this.pendingAnswers;
+    if (
+      answers
+        .getSnapshot()
+        .some(
+          (entry) =>
+            entry.homeId === homeId &&
+            entry.session === session &&
+            entry.pendingId === pendingId,
+        )
+    )
+      return;
+    const pending: PendingAnswer = {
+      homeId,
+      session,
+      pendingId,
+      text,
+      images: [],
+      status: "sending",
+    };
+    answers.update((entries) => [...entries, pending]);
+    try {
+      const { steered, turnId } = await send();
+      answers.update((entries) =>
+        entries.map((entry) =>
+          entry === pending
+            ? {
+                ...entry,
+                status: "awaiting_confirmation",
+                steered,
+                turnId: steered ? null : turnId,
+              }
+            : entry,
+        ),
+      );
+    } catch (error) {
+      answers.update((entries) => entries.filter((entry) => entry !== pending));
+      throw error;
+    }
+  }
+
+  confirmAnswers({ homeId, session }: Destination, history: string[]) {
+    const confirmed = new Set(
+      history.flatMap(
+        (text) =>
+          parseAsyncQuestionReply(text)?.map((reply) => reply.questionItemId) ??
+          [],
+      ),
+    );
+    this.pendingAnswers.update((entries) => {
+      const remaining = entries.filter(
+        (entry) =>
+          entry.homeId !== homeId ||
+          entry.session !== session ||
+          !confirmed.has(entry.pendingId),
+      );
+      return remaining.length === entries.length ? entries : remaining;
+    });
   }
 
   /** Rapid changes and immediate reopens see writes in click order. No

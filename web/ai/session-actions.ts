@@ -26,6 +26,7 @@ import {
   sharedQueueItemIdFromPendingId,
 } from "../shared-message-queue";
 import { isNonSteerableTurnError } from "../running-turn-send";
+import type { AssistantStore } from "./assistant-store";
 
 export type SendAction = "send" | "queue" | "interrupt";
 
@@ -108,6 +109,7 @@ export function sessionActions(
   view: AiSessionView,
   mutate: (work: () => Promise<void>) => Promise<boolean>,
   refresh: () => void,
+  assistant: AssistantStore,
 ): Partial<ComponentProps<typeof SessionView>> {
   const { session: key, homeId, kind } = view;
   if (kind === "chat") return {};
@@ -150,17 +152,19 @@ export function sessionActions(
     });
   return {
     onAnswerAsyncQuestion: (_, text) =>
-      mutate(async () => {
-        await sendCodexMessage(
-          key,
-          {
-            text,
-            steerActiveTurn: true,
-            expectedTurnId: view.activeTurnId || undefined,
-          },
-          homeId,
-        );
-      }),
+      mutate(() =>
+        assistant.sendAnswer(view, text, () =>
+          sendCodexMessage(
+            key,
+            {
+              text,
+              steerActiveTurn: true,
+              expectedTurnId: view.activeTurnId || undefined,
+            },
+            homeId,
+          ),
+        ),
+      ),
     onForceSendPendingUserMessage: (_, pending) =>
       queueAction(pending, async (id) => {
         if (view.running) await interrupt(view);

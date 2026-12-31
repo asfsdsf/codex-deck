@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { installPluginPackage, pluginPackage } from "./helpers/plugin-packages";
 import { CodexDeckPage } from "./pages/codex-deck-page";
+import { responseItemRawLine } from "../unit/test-utils";
 
 const assistantMessages =
   '.deck-ai-log [data-message-kind="assistant"] [data-search-message]';
@@ -1119,6 +1120,105 @@ test("agent home reads the preset before the first user message and can jump to 
   await expect(
     page.locator("main").getByText("Next request", { exact: true }).first(),
   ).toBeVisible();
+});
+
+test("assistant keeps async answers pending until their own replies reach the transcript", async ({
+  app,
+  page,
+}) => {
+  const session = app.sessions.beta;
+  const questions = [
+    { title: "Where should we deploy?", options: ["Staging", "Production"] },
+    { title: "Any release notes?" },
+  ];
+  await appendFile(
+    join(app.rootDir, "sessions", `${session}.jsonl`),
+    questions
+      .flatMap((question, index) => [
+        responseItemRawLine({
+          type: "function_call",
+          call_id: `ask-${index}`,
+          name: "request_user_input_async",
+          arguments: JSON.stringify({ questions: [question] }),
+        }),
+        responseItemRawLine({
+          type: "function_call_output",
+          call_id: `ask-${index}`,
+          output: '{"accepted":true}',
+        }),
+      ])
+      .join("\n") + "\n",
+  );
+  await page.route("**/api/plugins/services/ai/get*", (route) =>
+    route.fulfill({
+      json: {
+        done: true,
+        result: {
+          session,
+          homeId: "main",
+          kind: "codex",
+          cwd: app.projects.beta,
+          running: true,
+          activeTurnId: "deploy",
+          turns: [],
+        },
+      },
+    }),
+  );
+  const replies: string[] = [];
+  await page.route(`**/api/codex/threads/${session}/messages*`, (route) => {
+    const body = route.request().postDataJSON();
+    expect(body.steerActiveTurn).toBe(true);
+    expect(body.expectedTurnId).toBe("deploy");
+    replies.push(body.text);
+    if (replies.length === 2)
+      return route.fulfill({ status: 500, json: { error: "Send failed" } });
+    // A steer can be accepted well before Codex writes the user message.
+    return route.fulfill({
+      json: { ok: true, turnId: "deploy", steered: true },
+    });
+  });
+  const icon = await openFiles(page, app.baseURL);
+  await icon.click();
+  const panel = page.getByRole("dialog", { name: "Files assistant" });
+  const choice = panel.getByRole("button", { name: "Staging", exact: true });
+  const answer = panel.getByRole("textbox", { name: questions[1].title });
+  const submit = panel.getByRole("button", { name: "Submit answers" });
+  const steering = panel.getByText(/Steering — submitted/);
+  const reply = panel.getByRole("paragraph").filter({
+    hasText: /^Include migration instructions\.$/,
+  });
+  await choice.click();
+  await expect(steering).toHaveCount(1);
+  await expect(choice).toBeDisabled();
+  await answer.fill("Include migration instructions.");
+  await submit.click();
+  await expect(panel.getByText(/Could not send your answer/)).toBeVisible();
+  await expect(answer).toHaveValue("Include migration instructions.");
+  await expect(choice).toBeDisabled();
+  await submit.click();
+  await expect(steering).toHaveCount(2);
+  await expect(reply).toHaveCount(1);
+  await expect(answer).toBeDisabled();
+  expect(replies).toHaveLength(3);
+  expect(replies[2]).toBe(replies[1]);
+
+  await panel.getByRole("button", { name: "Close assistant" }).click();
+  await icon.click();
+  await expect(steering).toHaveCount(2);
+  await app.appendSessionMessage("beta", "user", "Unrelated follow-up");
+  await expect(panel.getByText("Unrelated follow-up")).toBeVisible();
+  await expect(steering).toHaveCount(2);
+  await app.appendSessionMessage("beta", "user", replies[2]);
+  await expect(steering).toHaveCount(1);
+  await expect(choice).toBeDisabled();
+  await expect(answer).toBeDisabled();
+  await app.appendSessionMessage("beta", "user", replies[0]);
+  await expect(steering).toHaveCount(0);
+  await expect(choice).toBeDisabled();
+  await expect(answer).toHaveValue("Include migration instructions.");
+  await expect(reply).toHaveCount(1);
+  expect(replies).toHaveLength(3);
 });
 
 test("a second Codex home starts one native session with the preset and opens it in that home", async ({
