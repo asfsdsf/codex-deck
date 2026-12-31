@@ -667,13 +667,182 @@ async function addMockAgentHome(
           type: "custom",
           command: process.execPath,
           args: [mockAgentEntry],
-          env: { MOCK_ACP_HOME: homeDir },
+          path: homeDir,
+          homeEnv: "MOCK_ACP_HOME",
         },
       ],
     },
   });
   return call;
 }
+
+test("the assistant shares session setup and keeps its chosen checkout after the first send", async ({
+  page,
+  request,
+  app,
+}, testInfo) => {
+  const project = app.projects.beta;
+  await mkdir(join(project, "src"));
+  await prepareProject(project);
+  const agentDir = join(app.rootDir, "mock-agent-home");
+  await mkdir(agentDir);
+  const call = await addMockAgentHome(request, app.baseURL, agentDir);
+  // ACP advertises the model and effort lists when opening a session.
+  await call("newSession", { agentId: "demo", cwd: app.projects.alpha });
+  await writeFile(
+    join(agentDir, "config.json"),
+    JSON.stringify({ model: "fast", effort: "low" }),
+  );
+  const config = await request.put(
+    app.baseURL + "/api/plugins/codex-deck.agent-config/config",
+    {
+      data: {
+        config: {
+          custom: {
+            demo: {
+              homeEnv: "MOCK_ACP_HOME",
+              file: "config.json",
+              model: "model",
+              effort: "effort",
+            },
+          },
+        },
+      },
+    },
+  );
+  expect(config.ok(), await config.text()).toBeTruthy();
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+  const icon = page.getByRole("button", {
+    name: "Ask AI about Conversation",
+    exact: true,
+  });
+  await icon.press("Enter");
+  const panel = page.getByRole("dialog", { name: "Conversation assistant" });
+  const setup = panel.getByRole("region", { name: "New session setup" });
+  const destination = panel.getByLabel("AI destination");
+  const input = panel.getByLabel("Message assistant");
+  await expect(
+    setup.getByRole("heading", { name: "New session" }),
+  ).toBeVisible();
+  await expect(
+    setup.getByRole("button", { name: "Choose project" }),
+  ).toHaveAttribute("title", app.projects.alpha);
+  await destination.selectOption("agent:demo");
+  await setup.getByRole("button", { name: "Choose project" }).click();
+  const projectPicker = page.getByRole("dialog", { name: "Choose project" });
+  await projectPicker.getByRole("combobox").fill(project);
+  await projectPicker.getByRole("button", { name: "Use project" }).click();
+  await input.fill("Check the release branch");
+  await setup.getByRole("button", { name: "Worktree", exact: true }).click();
+  await expect(setup.getByLabel("Include uncommitted changes")).toBeChecked();
+  await setup.getByRole("button", { name: "Starting branch: main" }).click();
+  await page.getByRole("option", { name: /release\/preview/ }).click();
+  await expect(setup.getByLabel("Include uncommitted changes")).toHaveCount(0);
+  await destination.selectOption("main");
+  await expect(input).toHaveValue("");
+  await expect(
+    setup.getByRole("button", { name: "Choose project" }),
+  ).toHaveAttribute("title", app.projects.alpha);
+  await destination.selectOption("agent:demo");
+  await expect(
+    setup.getByRole("button", { name: "Starting branch: release/preview" }),
+  ).toBeVisible();
+  await expect(input).toHaveValue("Check the release branch");
+  expect(
+    git(project, "worktree", "list", "--porcelain").match(/^worktree /gm),
+  ).toHaveLength(1);
+  const defaults = setup.getByRole("region", { name: "Agent defaults" });
+  await expect(defaults.getByRole("status")).toHaveText("Home config");
+  const controls = panel.locator(".composer-toolbar");
+  const model = controls.locator('button[aria-haspopup="listbox"]').first();
+  const effort = controls.locator('button[aria-haspopup="listbox"]').nth(1);
+  await expect(model).toHaveText("Fast");
+  await expect(effort).toHaveText("low");
+  await model.click();
+  const chooseModel = panel.getByRole("textbox", {
+    name: "Model",
+    exact: true,
+  });
+  await chooseModel.fill("smart");
+  await chooseModel.press("Enter");
+  await effort.click();
+  const chooseEffort = panel.getByRole("textbox", {
+    name: "Reasoning effort",
+    exact: true,
+  });
+  await chooseEffort.fill("high");
+  await chooseEffort.press("Enter");
+  await expect(defaults.getByRole("status")).toContainText("this session only");
+  await panel.screenshot({ path: testInfo.outputPath("assistant-setup.png") });
+
+  const sent = page.waitForResponse((response) =>
+    response.url().includes("/services/ai/send"),
+  );
+  await input.press("Enter");
+  const first = await sent;
+  expect(first.ok(), await first.text()).toBeTruthy();
+  const { result } = await first.json();
+  expect(result.cwd).not.toBe(project);
+  const stored = JSON.parse(
+    await readFile(join(agentDir, "sessions.json"), "utf8"),
+  );
+  expect(stored).toHaveLength(2);
+  expect(stored.at(-1)).toMatchObject({
+    model: "smart",
+    effort: "high",
+    cwd: result.cwd,
+  });
+  expect(git(result.cwd, "rev-parse", "HEAD")).toBe(
+    git(project, "rev-parse", "release/preview"),
+  );
+  expect(git(project, "branch", "--show-current")).toBe("main");
+  await expect(setup).toHaveCount(0);
+  const canvas = panel.getByRole("region", { name: "Message canvas" });
+  await expect(
+    canvas
+      .locator('[data-message-kind="assistant"]')
+      .getByText("Check the release branch", { exact: true }),
+  ).toBeVisible();
+  await expect(panel.locator(".deck-ai-folder")).toHaveAttribute(
+    "title",
+    result.cwd,
+  );
+  await panel.getByRole("button", { name: "Search this conversation" }).click();
+  const search = panel.getByRole("searchbox", { name: "Search conversation" });
+  await search.fill("release branch");
+  await expect(
+    panel.getByRole("button", { name: "Next search result" }),
+  ).toBeEnabled();
+  await search.press("Escape");
+  await expect(search).toBeHidden();
+  await input.fill("Still here?");
+  await input.press("Enter");
+  await expect(
+    canvas.getByText("Echo: Still here?", { exact: true }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Close assistant" }).click();
+  await icon.press("Enter");
+  await expect(
+    canvas.getByText("Echo: Still here?", { exact: true }),
+  ).toBeVisible();
+  await expect(panel.locator(".deck-ai-folder")).toHaveAttribute(
+    "title",
+    result.cwd,
+  );
+  expect(
+    git(project, "worktree", "list", "--porcelain").match(/^worktree /gm),
+  ).toHaveLength(2);
+  await panel.getByRole("button", { name: "Unbind session" }).click();
+  await panel.getByRole("button", { name: "Unbind", exact: true }).click();
+  await expect(
+    setup.getByRole("button", { name: "Choose project" }),
+  ).toHaveAttribute("title", app.projects.alpha);
+  await expect(
+    setup.getByRole("button", { name: "Local", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+});
 
 for (const theme of ["dark", "light"] as const) {
   test(`Agent home New session canvas chooses branch/worktree and supports /worktree in ${theme} mode`, async ({

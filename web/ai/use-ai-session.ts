@@ -84,7 +84,7 @@ export function useAiSession(
           next?.running ||
           next?.waiting ||
           next?.codexQueue?.items.length ||
-          (next && !next.turns.length && !next.error)
+          (next && !next.turns.length && !next.error && !next.needsPreset)
         )
           interval = launch.context.connection === "remote" ? 2000 : 900;
       } catch (error) {
@@ -170,6 +170,7 @@ export function useAiSession(
     options: AiComposerOptions,
     action: SendAction = "send",
     sourceContext?: AiSourceContext,
+    cwd = launch.context.cwd,
   ) =>
     mutate(async () => {
       const route = resolveComposerSendRoute({
@@ -263,6 +264,7 @@ export function useAiSession(
         ...(sourceContext ? { sourceContext } : {}),
         requestId:
           previous?.text === text &&
+          previous.cwd === (view ? undefined : cwd) &&
           JSON.stringify(previous.composer) === JSON.stringify(composer) &&
           JSON.stringify(previous.sourceContext) ===
             JSON.stringify(sourceContext) &&
@@ -270,7 +272,7 @@ export function useAiSession(
             ? previous.requestId
             : newIdempotencyKey(),
         expectedSession,
-        ...(!view ? { cwd: launch.context.cwd, preset } : {}),
+        ...(!view ? { cwd, preset } : view.needsPreset ? { preset } : {}),
       };
       const result = await registry.callService<AiReceipt>({
         service: "ai",
@@ -314,6 +316,7 @@ export function useAiSession(
     outgoing,
     error,
     loadError,
+    setError,
     send,
     unbind,
     mutate,

@@ -1,9 +1,5 @@
-import {
-  MessageComposer,
-  CodexComposerCard,
-  VoiceSessionBar,
-  VoiceSettings,
-} from "../shell-parts";
+import { CodexSessionComposer } from "../components/session-composer";
+import { VoiceSessionBar, VoiceSettings } from "../shell-parts";
 import { useEffect, useRef, useState } from "react";
 import type {
   CodexCollaborationModeOption,
@@ -232,10 +228,9 @@ export function CodexAssistantComposer({
           )}
         </>
       )}
-      <CodexComposerCard
+      <CodexSessionComposer
         defaultExpanded
         ref={card}
-        sessionId={sessionId}
         plan={{
           available: hasPlanMode,
           plan: selectedModeKey === "plan",
@@ -296,60 +291,57 @@ export function CodexAssistantComposer({
                 tokenUsage: null,
               }
         }
-        renderComposer={(layout) => (
-          <MessageComposer
-            {...composer}
-            {...layout}
-            isSendingLocked={composer.isSendingLocked || applying}
-            audioInput={composerAudioInput(
-              models,
-              selectedModelId,
-              selectedModeOption?.model,
-            )}
-            slashCommands={[
-              { name: "/model", description: "Choose a model" },
-              ...(hasPlanMode
-                ? [{ name: "/plan", description: "Toggle Plan mode" }]
-                : []),
-              ...(availablePermissions?.options.length
-                ? [
-                    {
-                      name: "/permissions",
-                      description: "Choose a permission profile",
-                    },
-                  ]
-                : []),
-              ...(sessionId
-                ? [
-                    { name: "/mention", description: "Mention a file" },
-                    { name: "/open", description: "Open the full session" },
-                  ]
-                : []),
-              ...(sessionId && sameHome
-                ? [
-                    {
-                      name: "/voice",
-                      description: "Start or stop a voice conversation",
-                    },
-                  ]
-                : []),
-            ]}
-            onRunSlashCommand={async (name) => {
-              if (name === "/plan") {
-                setPlan((value) => !value);
-                return true;
-              }
-              if (name === "/voice") return toggleVoice();
-              if (name === "/open") {
-                onJump();
-                return true;
-              }
-              return card.current?.openControl(name.slice(1)) ?? false;
-            }}
-            onSendMessage={submit}
-            onInterruptAndSend={(message) => submit(message, "interrupt")}
-          />
-        )}
+        input={{
+          ...composer,
+          isSendingLocked: composer.isSendingLocked || applying,
+          audioInput: composerAudioInput(
+            models,
+            selectedModelId,
+            selectedModeOption?.model,
+          ),
+          slashCommands: [
+            { name: "/model", description: "Choose a model" },
+            ...(hasPlanMode
+              ? [{ name: "/plan", description: "Toggle Plan mode" }]
+              : []),
+            ...(availablePermissions?.options.length
+              ? [
+                  {
+                    name: "/permissions",
+                    description: "Choose a permission profile",
+                  },
+                ]
+              : []),
+            ...(sessionId || cwd
+              ? [{ name: "/mention", description: "Mention a file" }]
+              : []),
+            ...(sessionId
+              ? [{ name: "/open", description: "Open the full session" }]
+              : []),
+            ...(sessionId && sameHome
+              ? [
+                  {
+                    name: "/voice",
+                    description: "Start or stop a voice conversation",
+                  },
+                ]
+              : []),
+          ],
+          onRunSlashCommand: async (name) => {
+            if (name === "/plan") {
+              setPlan((value) => !value);
+              return true;
+            }
+            if (name === "/voice") return toggleVoice();
+            if (name === "/open") {
+              onJump();
+              return true;
+            }
+            return card.current?.openControl(name.slice(1)) ?? false;
+          },
+          onSendMessage: submit,
+          onInterruptAndSend: (message) => submit(message, "interrupt"),
+        }}
       />
     </>
   );

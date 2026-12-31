@@ -12,6 +12,8 @@ Provides the floating AI assistant window (`app.assistant`) and the plugin notif
 ## What it does
 
 - Renders `AiWindowHost` (`web/ai/ai-window.tsx`) in a draggable, resizable floating window (`WindowFrame`) with destination switching across Codex homes, ACP agent homes, and chat providers.
+- Uses the workspace's `SessionPage` (`web/components/session-page.tsx`) and composer components (`web/components/session-composer.tsx`) for both drafts and bound sessions. Make shared layout, search, and toolbar changes there. The floating window supplies the destination, suggestions, optional recent turns, and reviewed actions.
+- Codex and agent destinations show the regular project, branch, and worktree picker. The first send creates the selected checkout. Changing destinations preserves each draft's text and project selection. Chat providers use their normal project-free composer.
 - Binds durable assistant sessions per `(caller, assistant key, destination)` via the core `ai` service, supports unbinding/starting fresh, jumping to the full session, searching the transcript, and optionally sharing up to 3 recent turns (`bridge` service `turns` method).
 - Renders `PluginToastHost` (`web/plugin-host/toasts.tsx`) for `info`, `success`, `warning`, and `error` toasts emitted by plugins (`ctx.notify.toast` / `ctx.ui.toast`) or the host, with hover/focus timer pause.
 
@@ -20,7 +22,7 @@ Provides the floating AI assistant window (`app.assistant`) and the plugin notif
 - **Registered components** (`ctx.components` in `builtin-plugins/assistant/client.tsx`):
   - `app.assistant` — `AiWindowHost` (`web/ai/ai-window.tsx`)
   - `app.toasts` — `PluginToastHost` (`web/plugin-host/toasts.tsx`)
-- **Runtime services used**: calls core `ai` service (`destination`, `get`, etc.) and `bridge` service (`turns`) on the client; reads `ToastStore` from the plugin registry.
+- **Runtime services used**: calls core `ai` service (`destination`, `get`, etc.) and `bridge` service (`list`, `turns`) on the client; reads `ToastStore` from the plugin registry.
 - **Server routes**: None (no backend in `builtin-plugins/server.ts`).
 - **Provided/injected services**: None declared on the plugin manifest.
 

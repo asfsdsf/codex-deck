@@ -2879,10 +2879,15 @@ export function approveCodexAutoReviewDenial(
   );
 }
 
-export async function getSessionBranches(cwd: string) {
+export async function getSessionBranches(cwd: string, homeId?: string) {
   const result = await requestJson<{
     repository: import("@codex-deck/api").SessionBranches | null;
-  }>(`/api/codex/worktrees/branches?cwd=${encodeURIComponent(cwd)}`);
+  }>(
+    pinCodexHomeToApiUrl(
+      `/api/codex/worktrees/branches?cwd=${encodeURIComponent(cwd)}`,
+      homeId,
+    ),
+  );
   return result.repository;
 }
 

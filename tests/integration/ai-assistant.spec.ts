@@ -1222,11 +1222,41 @@ test("a second Codex home starts one native session with the preset and opens it
     expect(
       (await request.post(url, { data: { revision, content } })).ok(),
     ).toBeTruthy();
+    const project = app.projects.alpha;
+    for (const command of [
+      ["init", "-q", "-b", "main"],
+      ["add", "."],
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "initial",
+      ],
+    ]) {
+      expect(spawnSync("git", command, { cwd: project }).status).toBe(0);
+    }
     const icon = await openFiles(page, app.baseURL);
     await icon.click();
     const panel = page.getByRole("dialog", { name: "Files assistant" });
+    const branchRead = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === "/api/codex/worktrees/branches" &&
+        url.searchParams.get("codexHome") === "work"
+      );
+    });
     await panel.getByLabel("AI destination").selectOption("work");
-    await expect(panel.getByText(/Your first message/)).toBeVisible();
+    expect(new URL((await branchRead).url()).searchParams.get("cwd")).toBe(
+      project,
+    );
+    const setup = panel.getByRole("region", { name: "New session setup" });
+    await setup.getByRole("button", { name: "Worktree", exact: true }).click();
+    await expect(
+      setup.getByRole("button", { name: "Starting branch: main" }),
+    ).toBeVisible();
     await dragBy(page, panel.locator('[data-ai-resize="w"]'), 170, 0);
     await expect(
       panel.getByRole("button", { name: "Attach image" }),
@@ -1298,6 +1328,15 @@ test("a second Codex home starts one native session with the preset and opens it
         // automatic use of the same AI service.
         threadId = ref.session;
         expect(threadId).toBeTruthy();
+        expect(ref.cwd).not.toBe(project);
+        expect(
+          await readFile(join(ref.cwd, "src", "main.ts"), "utf8"),
+        ).toContain("launchChecklist");
+        await expect(setup).toHaveCount(0);
+        await expect(panel.locator(".deck-ai-folder")).toHaveAttribute(
+          "title",
+          ref.cwd,
+        );
         const settings = await plugin("services/turn-notes/saveSettings", {
           params: { limit: 10, summaryHomeId: chat.id },
         });

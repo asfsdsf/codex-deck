@@ -1,10 +1,7 @@
 import {
-  MessageComposer,
+  type MessageComposer,
   SessionHeader,
-  SessionSearchBar,
-  SessionView,
   NewSessionPopover,
-  ConversationCanvas,
   FullscreenToggleButton,
   ThemeToggleButton,
   NativeDialog,
@@ -30,19 +27,11 @@ import LeftPane from "../left-pane/left-pane";
 import SessionList, { type SessionListItem } from "../sessions/session-list";
 import type { SessionListActivity } from "../../web/home-activity";
 import type { SessionStatusOrigin } from "../sessions/types";
-import {
-  type SessionSearchStatus,
-  type SessionViewHandle,
-} from "../../web/components/session-view";
+import { useConversationSearch } from "../../web/app/use-conversation-search";
 import { type SessionHeaderProps } from "../../web/components/session-header";
-import {
-  composerShellClass,
-  type MessageComposerSubmitPayload,
-} from "../../web/components/message-composer";
+import { type MessageComposerSubmitPayload } from "../../web/components/message-composer";
 
 import { copyTextToClipboard } from "../../web/clipboard";
-import type { AgentDraftControls, AgentDraftSelection } from "../../plugin-sdk";
-import { DeckSlot } from "../../web/plugin-host/slot";
 import { getSessionBranches } from "../../web/api";
 import { useNewSessionCheckout } from "../../web/hooks/use-new-session-checkout";
 import { usePageVisibility } from "../../web/hooks/use-page-visibility";
@@ -51,22 +40,23 @@ import {
   newSessionDraft,
   type NewSessionDraft,
 } from "../../web/new-session-checkout";
-import NewSessionCanvas from "../../web/components/new-session-canvas";
-import { AgentsStore } from "./store";
 import {
-  ComposerCard,
-  type ComposerCardHandle,
-} from "../../web/components/composer-card";
+  ConversationSearch,
+  SessionPage,
+} from "../../web/components/session-page";
+import {
+  ComposerFooter,
+  AgentSessionComposer,
+} from "../../web/components/session-composer";
+import { AgentsStore } from "./store";
+import { type ComposerCardHandle } from "../../web/components/composer-card";
 import {
   imageOf,
   agentPendingMessages,
   agentSlashCommands,
   type AgentSlashCommand,
 } from "./controls";
-import {
-  agentDraftToolbarControls,
-  useAgentComposer,
-} from "./use-agent-composer";
+import { useAgentDraft, useAgentComposer } from "./use-agent-composer";
 import { usePinnedListIds } from "../../web/hooks/use-pinned-list-ids";
 import type { WorkspacePlugins } from "../../web/components/workspace-plugins";
 import { playSessionSettleChime } from "../../web/session-settle-chime";
@@ -355,25 +345,11 @@ export function AgentWorkspace({
   const [stopping, setStopping] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<SessionSearchStatus>({
-    totalMatches: 0,
-    activeMatchIndex: null,
-  });
+  const search = useConversationSearch(open?.key ?? null);
   const activeDraft = open ? null : sessionDraft;
   const draftWorkspace = useNewSessionCheckout(activeDraft, origin.id);
   const draftStarting = useRef(false);
-  const draftChoice = useRef<AgentDraftSelection | null>(null);
-  const [draftControls, setDraftControls] = useState<AgentDraftControls | null>(
-    null,
-  );
-  const draftNumber = useRef(0);
-  const setDraftChoice = useCallback((choice: AgentDraftSelection | null) => {
-    draftChoice.current = choice
-      ? { model: choice.model, effort: choice.effort }
-      : null;
-  }, []);
+  const agentDraft = useAgentDraft(agentId, activeDraft, creating);
   const startedFromDraft = useRef<{ key: string; composerKey: string } | null>(
     null,
   );
@@ -381,11 +357,6 @@ export function AgentWorkspace({
   useEffect(() => {
     if (open) setSessionDraft(null);
   }, [open]);
-  const sessionView = useRef<SessionViewHandle>(null);
-  const searchInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (searchOpen) searchInput.current?.focus();
-  }, [searchOpen]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
@@ -553,8 +524,7 @@ export function AgentWorkspace({
 
   function reset() {
     if (leftPane.isMobilePhone) leftPane.onCollapse();
-    setSearchOpen(false);
-    setQuery("");
+    search.close();
     onViewModeChange(false);
   }
 
@@ -575,9 +545,7 @@ export function AgentWorkspace({
     setWorktreeDialog(null);
     reset();
     store.closeView();
-    draftChoice.current = null;
-    setDraftControls(null);
-    draftNumber.current += 1;
+    agentDraft.reset();
     setSessionDraft(newSessionDraft(cwd));
     return true;
   }
@@ -636,7 +604,7 @@ export function AgentWorkspace({
       draftStarting.current = true;
       setSending(true);
       try {
-        const selection = draftChoice.current;
+        const selection = agentDraft.selection.current;
         const created = await startDraftSession(draftWorkspace.checkout);
         if (!created) return false;
         if (selection && !(await store.configureDraft(created, selection)))
@@ -1119,7 +1087,7 @@ export function AgentWorkspace({
                   projectName: projectName(open.cwd),
                   timestamp: Date.now(),
                 }}
-                conversationSearchOpen={searchOpen}
+                conversationSearchOpen={search.open}
                 onCopyProjectPath={(path) => {
                   const trimmed = path.trim();
                   if (!trimmed) return;
@@ -1131,9 +1099,7 @@ export function AgentWorkspace({
                       ),
                     );
                 }}
-                onToggleConversationSearch={() =>
-                  setSearchOpen((value) => !value)
-                }
+                onToggleConversationSearch={search.toggle}
               />
             ) : (
               <>
@@ -1147,20 +1113,9 @@ export function AgentWorkspace({
             )}
             {expandRightPane}
           </div>
-          {open && searchOpen && (
+          {open && search.open && (
             <div className="pt-2">
-              <SessionSearchBar
-                query={query}
-                status={status}
-                inputRef={searchInput}
-                onChangeQuery={setQuery}
-                onClose={() => setSearchOpen(false)}
-                onNavigate={(direction) =>
-                  sessionView.current?.navigateConversationSearchMatch(
-                    direction,
-                  )
-                }
-              />
+              <ConversationSearch search={search} />
             </div>
           )}
         </div>
@@ -1326,126 +1281,100 @@ export function AgentWorkspace({
         <div className="flex-1 overflow-hidden">
           {open || activeDraft ? (
             <div className="h-full flex flex-col">
-              <ConversationCanvas
+              <SessionPage
+                search={search}
                 viewMode={viewMode}
                 onViewModeChange={onViewModeChange}
-              >
-                {activeDraft && (
-                  <NewSessionCanvas
-                    draft={activeDraft}
-                    onChange={(next) => {
+                draft={
+                  activeDraft && {
+                    draft: activeDraft,
+                    onChange: (next) => {
                       setSessionDraft(next);
                       store.clearError();
-                    }}
-                    projects={projects}
-                    workspace={draftWorkspace}
-                    busy={creating}
-                  >
-                    <DeckSlot
-                      key={agentId + "/" + draftNumber.current}
-                      name="agent.draft"
-                      props={{
-                        agentId,
-                        cwd: activeDraft.cwd,
-                        busy: creating,
-                        setSelection: setDraftChoice,
-                        setControls: setDraftControls,
-                      }}
-                    />
-                  </NewSessionCanvas>
-                )}
-                {open &&
-                  (view ? (
-                    <SessionView
-                      key={open.key + ":" + view.epoch}
-                      ref={sessionView}
-                      sessionId={open.key}
-                      suppliedMessages={view.messages}
-                      suppliedTotalMessages={view.totalMessages}
-                      suppliedApprovalRequests={view.permissions}
-                      onRespondSuppliedApproval={respondApproval}
-                      projectPath={open.cwd}
-                      pendingUserMessages={pendingUserMessages}
-                      onForceSendPendingUserMessage={
-                        handleForceSendPendingUserMessage
+                    },
+                    projects,
+                    workspace: draftWorkspace,
+                    busy: creating,
+                    children: agentDraft.slot,
+                  }
+                }
+                sessionKey={
+                  open && view ? open.key + ":" + view.epoch : undefined
+                }
+                session={
+                  open && view
+                    ? {
+                        sessionId: open.key,
+                        suppliedMessages: view.messages,
+                        suppliedTotalMessages: view.totalMessages,
+                        suppliedApprovalRequests: view.permissions,
+                        onRespondSuppliedApproval: respondApproval,
+                        projectPath: open.cwd,
+                        pendingUserMessages,
+                        onForceSendPendingUserMessage:
+                          handleForceSendPendingUserMessage,
+                        onCancelPendingUserMessage:
+                          handleCancelPendingUserMessage,
+                        onEditPendingUserMessage: handleEditPendingUserMessage,
+                        onMovePendingUserMessage: handleMovePendingUserMessage,
+                        turnActive: running,
+                        railCollapsedByDefault: header.railCollapsedByDefault,
+                        onMessageHistoryChange,
+                        onFilePathLinkClick,
                       }
-                      onCancelPendingUserMessage={
-                        handleCancelPendingUserMessage
-                      }
-                      onEditPendingUserMessage={handleEditPendingUserMessage}
-                      onMovePendingUserMessage={handleMovePendingUserMessage}
-                      turnActive={running}
-                      railCollapsedByDefault={header.railCollapsedByDefault}
-                      conversationSearchOpen={searchOpen}
-                      conversationSearchQuery={query}
-                      onMessageHistoryChange={onMessageHistoryChange}
-                      onFilePathLinkClick={onFilePathLinkClick}
-                      onConversationSearchStatusChange={setStatus}
-                    />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-zinc-500">
-                      Loading...
-                    </div>
-                  ))}
-              </ConversationCanvas>
-
-              <div className={composerShellClass}>
-                <div className="composer-card relative mx-auto w-full max-w-(--app-conversation-max-width)">
-                  <ComposerCard
+                    : null
+                }
+                empty={
+                  <div className="flex h-full items-center justify-center text-zinc-500">
+                    Loading...
+                  </div>
+                }
+              >
+                <ComposerFooter>
+                  <AgentSessionComposer
+                    name={name}
                     ref={toolbarCard}
-                    sessionId={open?.key ?? null}
                     plan={plan}
-                    controls={
-                      activeDraft
-                        ? agentDraftToolbarControls(draftControls, creating)
-                        : toolbarControls
-                    }
+                    controls={agentDraft.controls ?? toolbarControls}
                     meter={meter}
-                    renderComposer={(layout) => (
-                      <MessageComposer
-                        {...composerSize}
-                        {...layout}
-                        imageInput={
-                          open ? !!view?.images : !!snapshot.connection?.images
+                    input={{
+                      ...composerSize,
+                      imageInput: open
+                        ? !!view?.images
+                        : !!snapshot.connection?.images,
+                      sessionId: open?.key ?? null,
+                      draftResetKey:
+                        activeDraft?.composerKey ?? open?.sessionId,
+                      adoptDraftKey:
+                        open && startedFromDraft.current?.key === open.key
+                          ? startedFromDraft.current.composerKey
+                          : undefined,
+                      draftCwd: activeDraft?.cwd,
+                      history: open ? history : [],
+                      slashCommands: activeDraft
+                        ? draftSlashCommands
+                        : slashCommands,
+                      isGeneratingForSelectedSession: running,
+                      isSendingLocked: activeDraft ? creating : !live,
+                      sendingMessage: sending || (!!activeDraft && creating),
+                      stoppingTurn: stopping,
+                      onSendMessage: send,
+                      onQueueMessage: queueMessage,
+                      onInterruptAndSend: interruptAndSend,
+                      onRunSlashCommand: runSlashCommand,
+                      onStopConversation: async () => {
+                        if (!open) return;
+                        setStopping(true);
+                        try {
+                          await store.cancel();
+                        } finally {
+                          setStopping(false);
                         }
-                        skillSelector={false}
-                        placeholder={`Ask ${name} anything...`}
-                        sessionId={open?.key ?? null}
-                        draftResetKey={
-                          activeDraft?.composerKey ?? open?.sessionId
-                        }
-                        adoptDraftKey={
-                          open && startedFromDraft.current?.key === open.key
-                            ? startedFromDraft.current.composerKey
-                            : undefined
-                        }
-                        draftCwd={activeDraft?.cwd}
-                        history={open ? history : []}
-                        slashCommands={
-                          activeDraft ? draftSlashCommands : slashCommands
-                        }
-                        isGeneratingForSelectedSession={running}
-                        isSendingLocked={activeDraft ? creating : !live}
-                        sendingMessage={sending || (!!activeDraft && creating)}
-                        stoppingTurn={stopping}
-                        onSendMessage={send}
-                        onQueueMessage={queueMessage}
-                        onInterruptAndSend={interruptAndSend}
-                        onRunSlashCommand={runSlashCommand}
-                        onStopConversation={async () => {
-                          if (!open) return;
-                          setStopping(true);
-                          try {
-                            await store.cancel();
-                          } finally {
-                            setStopping(false);
-                          }
-                        }}
-                      />
-                    )}
+                      },
+                    }}
                   />
-                </div>
-              </div>
+                </ComposerFooter>
+              </SessionPage>
             </div>
           ) : (
             <div className="flex h-full items-center justify-center text-zinc-600">

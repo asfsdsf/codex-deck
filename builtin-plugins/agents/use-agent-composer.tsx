@@ -1,5 +1,10 @@
-import { useMemo, useRef } from "react";
-import type { AgentDraftControls } from "../../plugin-sdk";
+import { useCallback, useMemo, useRef, useState } from "react";
+import type {
+  AgentDraftControls,
+  AgentDraftSelection,
+  DeckContext,
+} from "../../plugin-sdk";
+import { DeckSlot } from "../../web/plugin-host/slot";
 import type { CodexModelOption } from "@codex-deck/api";
 import type { ToolbarControl } from "../../web/components/composer-card";
 import type {
@@ -42,6 +47,40 @@ function modelChoicesOf(
   return controls.modelOption
     ? controls.modelOption.options
     : (view?.models.available ?? []);
+}
+
+/** The same plugin slot owns pre-session choices in both agent surfaces. */
+export function useAgentDraft(
+  agentId: string,
+  draft: { cwd: string } | null,
+  busy: boolean,
+  context?: DeckContext,
+) {
+  const selection = useRef<AgentDraftSelection | null>(null);
+  const [controls, setControls] = useState<AgentDraftControls | null>(null);
+  const number = useRef(0);
+  const setSelection = useCallback((choice: AgentDraftSelection | null) => {
+    selection.current = choice
+      ? { model: choice.model, effort: choice.effort }
+      : null;
+  }, []);
+  return {
+    selection,
+    reset() {
+      selection.current = null;
+      setControls(null);
+      number.current++;
+    },
+    controls: draft ? agentDraftToolbarControls(controls, busy) : null,
+    slot: draft && (
+      <DeckSlot
+        key={agentId + "/" + number.current}
+        name="agent.draft"
+        context={context}
+        props={{ agentId, cwd: draft.cwd, busy, setSelection, setControls }}
+      />
+    ),
+  };
 }
 
 export function agentDraftToolbarControls(

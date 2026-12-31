@@ -1,4 +1,4 @@
-import { OperationalNotices, SessionSearchBar } from "../shell-parts";
+import { OperationalNotices } from "../shell-parts";
 import {
   useEffect,
   useMemo,
@@ -23,7 +23,6 @@ import {
 import type { CodexHomeDescriptor } from "@codex-deck/api";
 import type { AiComposerOptions, BridgeTurn } from "../../plugin-sdk";
 import {
-  composerShellClass,
   type MessageComposerHandle,
   type MessageComposerSubmitPayload,
 } from "../components/message-composer";
@@ -37,7 +36,9 @@ import {
 } from "../components/session-header";
 import { sessionActions, type SendAction } from "./session-actions";
 import { AiComposer } from "./ai-composer";
-import { Transcript } from "./ai-transcript";
+import { ConversationSearch, SessionPage } from "../components/session-page";
+import { useAssistantTranscript } from "./ai-transcript";
+import { useAiDraft, type AssistantDraft } from "./use-ai-draft";
 import { getSystemContext } from "../api";
 import { createPluginApi } from "../deck-plugins-api";
 import type { PluginClientRegistry } from "../plugin-host/registry";
@@ -108,7 +109,7 @@ function AiWindow({
         : { ...launch, context: currentContext },
     [launch, currentContext],
   );
-  const [drafts] = useState(() => new Map<string, { current: string }>());
+  const [drafts] = useState(() => new Map<string, AssistantDraft>());
   const close = () => registry.assistant.set(null);
 
   return (
@@ -181,7 +182,7 @@ function AiChat({
   launch: AiLaunch;
   homes: CodexHomeDescriptor[];
   homeId: string;
-  drafts: Map<string, { current: string }>;
+  drafts: Map<string, AssistantDraft>;
   onChoose(id: string): void;
   onRememberDestination(id: string): void;
   onClose(): void;
@@ -198,6 +199,7 @@ function AiChat({
     outgoing,
     error,
     loadError,
+    setError,
     send,
     unbind,
     mutate,
@@ -252,7 +254,25 @@ function AiChat({
     !!loadError ||
     !!view?.error ||
     loadingRecent;
-  const cwd = launch.context.cwd;
+  const { draft, projects, workspace, agent, onChange } = useAiDraft(
+    home,
+    launch.context,
+    view,
+    draftBuffer,
+    busy,
+  );
+  const cwd = view?.cwd ?? draft?.cwd ?? launch.context.cwd;
+  const transcript = useAssistantTranscript({
+    view,
+    chat: home?.kind === "llm",
+    actions,
+    launch,
+    outgoing,
+    sessionProps: {
+      ...(view ? sessionActions(view, mutate, refresh) : {}),
+      railCollapsedByDefault: header.railCollapsedByDefault,
+    },
+  });
   useEffect(() => {
     drafts.set(homeId, draftBuffer);
     if (!launch.context.mobile) input.current?.focus();
@@ -272,12 +292,26 @@ function AiChat({
   ) => {
     if (locked || (!message.text.trim() && !message.images.length))
       return false;
+    // Settings and home assistants without a project use the server's
+    // isolated assistant workspace until a project is explicitly chosen.
+    if (draft?.cwd && workspace.error) {
+      setError(workspace.error);
+      return false;
+    }
     const ok = await send(
       { ...message, text: message.text.trim() },
       assistantPreset(launch, actions, recent, docBaseUrl, sourceHome?.label),
-      options,
+      {
+        ...options,
+        ...(draft && workspace.checkout && { checkout: workspace.checkout }),
+        ...(draft &&
+          agent.selection.current && {
+            agentSelection: agent.selection.current,
+          }),
+      },
       action,
       sourceContext,
+      cwd || null,
     );
     if (ok) {
       onRememberDestination(homeId);
@@ -323,17 +357,49 @@ function AiChat({
     }
   }
 
+  const welcome =
+    view === undefined ? (
+      <p role="status">
+        {!unavailable && !loadError && "Loading conversation…"}
+      </p>
+    ) : (
+      <div
+        className={
+          draft ? "deck-ai-empty deck-ai-setup-hints" : "deck-ai-empty"
+        }
+      >
+        {!draft && (
+          <>
+            <AiIcon size={30} />
+            <h3>Ask about {launch.title}</h3>
+          </>
+        )}
+        <p>
+          {view === null
+            ? "Your first message starts a session with " + home?.label + "."
+            : "Open the session for its full history."}
+        </p>
+        {!view &&
+          (launch.suggestions ?? ["How do I get started?"])
+            .slice(0, 3)
+            .map((value, index) => (
+              <button
+                type="button"
+                key={index}
+                onClick={() => input.current?.replaceDraft(value)}
+              >
+                {value}
+              </button>
+            ))}
+      </div>
+    );
+
   return (
     <div
       className="contents"
-      data-conversation-view-mode={viewMode && view ? "" : undefined}
+      data-conversation-view-mode={viewMode ? "" : undefined}
       onKeyDown={(event) => {
-        if (
-          viewMode &&
-          view &&
-          event.key === "Escape" &&
-          !event.defaultPrevented
-        ) {
+        if (viewMode && event.key === "Escape" && !event.defaultPrevented) {
           event.preventDefault();
           setViewMode(false);
         }
@@ -457,14 +523,7 @@ function AiChat({
       </header>
       {search.open && (
         <div className="shrink-0 px-3 py-2">
-          <SessionSearchBar
-            query={search.query}
-            status={search.status}
-            inputRef={search.input}
-            onChangeQuery={search.change}
-            onClose={search.close}
-            onNavigate={search.navigate}
-          />
+          <ConversationSearch search={search} />
         </div>
       )}
       {detach && view && (
@@ -502,88 +561,81 @@ function AiChat({
           </p>
         </div>
       )}
-      <Transcript
-        view={view}
-        chat={home?.kind === "llm"}
-        actions={actions}
-        launch={launch}
-        outgoing={outgoing}
-        sessionProps={{
-          ...(view ? sessionActions(view, mutate, refresh) : {}),
-          ref: search.view,
-          railCollapsedByDefault: header.railCollapsedByDefault,
-          conversationSearchOpen: search.open,
-          conversationSearchQuery: search.query,
-          onConversationSearchStatusChange: search.setStatus,
-        }}
-        onJump={openSession}
-        viewMode={viewMode && !!view}
+      {view?.hasEarlier && view.kind !== "codex" && (
+        <button type="button" className="deck-ai-waiting" onClick={openSession}>
+          Open session for earlier messages <ArrowUpRight size={15} />
+        </button>
+      )}
+      <SessionPage
+        search={search}
+        log={{ label: "Assistant conversation", className: "deck-ai-log" }}
+        embeddedHomeId={homeId}
+        viewMode={viewMode}
         onViewModeChange={setViewMode}
+        session={draft ? null : transcript.session}
+        draft={
+          draft && {
+            draft,
+            projects,
+            workspace,
+            busy,
+            defaultProjectHint:
+              "Choose a project or use the assistant’s own workspace.",
+            onChange(next) {
+              setError("");
+              onChange(next);
+            },
+            children: (
+              <>
+                {agent.slot}
+                {welcome}
+              </>
+            ),
+          }
+        }
+        empty={<div className="deck-ai-welcome">{welcome}</div>}
       >
-        {view === undefined ? (
-          <p role="status">
-            {!unavailable && !loadError && "Loading conversation…"}
-          </p>
-        ) : (
-          <div className="deck-ai-empty">
-            <AiIcon size={30} />
-            <h3>Ask about {launch.title}</h3>
-            <p>
-              {view === null
-                ? "Your first message starts a session with " +
-                  home?.label +
-                  "."
-                : "Open the session for its full history."}
-            </p>
-            {!view &&
-              (launch.suggestions ?? ["How do I get started?"])
-                .slice(0, 3)
-                .map((value, index) => (
-                  <button
-                    type="button"
-                    key={index}
-                    onClick={() => input.current?.replaceDraft(value)}
-                  >
-                    {value}
-                  </button>
-                ))}
+        {transcript.error && (
+          <div role="alert" className="deck-ai-error">
+            {transcript.error}
           </div>
         )}
-      </Transcript>
-      {unavailable || loadError || error || view?.error || recentError ? (
-        <div role="alert" className="deck-ai-error">
-          <span>
-            {unavailable || loadError || error || view?.error || recentError}
-          </span>
-          {(loadError || view?.error) && (
-            <button
-              type="button"
-              aria-label="Retry loading conversation"
-              onClick={refresh}
-            >
-              <RotateCw size={15} />
-            </button>
-          )}
-        </div>
-      ) : null}
-      <div className={composerShellClass}>
-        {view === null &&
-          launch.id === "conversation" &&
-          launch.context.threadId && (
-            <label className="deck-ai-recent">
-              <input
-                type="checkbox"
-                checked={!!recent || loadingRecent}
-                disabled={loadingRecent || busy}
-                onChange={() => void includeRecent()}
-              />
-              {loadingRecent
-                ? "Reading recent messages…"
-                : "Include up to 3 recent turns"}
-            </label>
-          )}
+        {unavailable || loadError || error || view?.error || recentError ? (
+          <div role="alert" className="deck-ai-error">
+            <span>
+              {unavailable || loadError || error || view?.error || recentError}
+            </span>
+            {(loadError || view?.error) && (
+              <button
+                type="button"
+                aria-label="Retry loading conversation"
+                onClick={refresh}
+              >
+                <RotateCw size={15} />
+              </button>
+            )}
+          </div>
+        ) : null}
         {home && (
           <AiComposer
+            draftControls={agent.controls}
+            beforeCard={
+              (view === null || view?.needsPreset) &&
+              launch.id === "conversation" &&
+              launch.context.threadId && (
+                <label className="deck-ai-recent">
+                  <input
+                    type="checkbox"
+                    checked={!!recent || loadingRecent}
+                    disabled={loadingRecent || busy}
+                    onChange={() => void includeRecent()}
+                  />
+                  {loadingRecent
+                    ? "Reading recent messages…"
+                    : "Include up to 3 recent turns"}
+                </label>
+              )
+            }
             home={home}
             view={view}
             cwd={cwd}
@@ -596,7 +648,7 @@ function AiChat({
             onJump={openSession}
           />
         )}
-      </div>
+      </SessionPage>
     </div>
   );
 }

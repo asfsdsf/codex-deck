@@ -14,7 +14,12 @@ export function useNewSessionCheckout(
   const load = useCallback(async () => {
     if (!cwd) return null;
     try {
-      return { cwd, homeId, repo: await getSessionBranches(cwd), error: "" };
+      return {
+        cwd,
+        homeId,
+        repo: await getSessionBranches(cwd, homeId),
+        error: "",
+      };
     } catch (reason) {
       return {
         cwd,

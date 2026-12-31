@@ -1,3 +1,5 @@
+import { parseSessionCheckout } from "../../codex-worktree-git";
+import { CodexWorkspaceError } from "../../codex-working-directory";
 import { isChatImage } from "../../llm-messages";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -105,6 +107,38 @@ function readComposer(
     permissionKey,
     attachments,
   } = options;
+  let checkout: AiComposerOptions["checkout"];
+  if (options.checkout !== undefined) {
+    if (kind === "chat")
+      throw new PluginError(
+        "invalid-input",
+        "Chat providers have no checkout.",
+      );
+    try {
+      checkout = parseSessionCheckout(options.checkout);
+    } catch (error) {
+      if (error instanceof CodexWorkspaceError)
+        throw new PluginError("invalid-input", error.message);
+      throw error;
+    }
+  }
+  let agentSelection: AiComposerOptions["agentSelection"];
+  if (options.agentSelection !== undefined) {
+    if (kind !== "agent")
+      throw new PluginError(
+        "invalid-input",
+        "Choose an agent home for agent settings.",
+      );
+    const choice = record(options.agentSelection, "agentSelection");
+    agentSelection = {};
+    if (choice.model !== undefined)
+      agentSelection.model = identifier(choice.model, "agentSelection.model");
+    if (choice.effort !== undefined)
+      agentSelection.effort =
+        choice.effort === ""
+          ? ""
+          : identifier(choice.effort, "agentSelection.effort");
+  }
   if (model !== undefined) identifier(model, "model");
   if (effort !== undefined) identifier(effort, "effort");
   if (kind === "agent" && (model || effort))
@@ -152,6 +186,8 @@ function readComposer(
     collaborationMode,
     permissionKey,
     attachments,
+    checkout,
+    agentSelection,
   };
 }
 
@@ -303,6 +339,7 @@ export class CoreAi {
         ...(binding.sourceContext
           ? { sourceContext: binding.sourceContext }
           : {}),
+        ...(!binding.requests.length && { needsPreset: true }),
         hasEarlier,
         error: binding.requests.at(-1)?.pending ? uncertain : null,
       };
@@ -329,6 +366,11 @@ export class CoreAi {
     const { storage, lock, homeId } = this.address(caller, input);
     const requestId = identifier(input.requestId, "requestId", 128);
     const composer = readComposer(caller, homeId, input.composer);
+    if (composer?.checkout && !input.cwd)
+      throw new PluginError(
+        "invalid-input",
+        "Choose a project before checking out a branch.",
+      );
     const composerHash = composer && sha256(JSON.stringify(composer));
     const sourceContext = readSourceContext(input.sourceContext);
     const sourceContextHash =
@@ -381,7 +423,7 @@ export class CoreAi {
         )
           throw changed();
         let preset: string | undefined;
-        if (!existing) {
+        if (!existing?.requests.length) {
           if (
             typeof input.preset !== "string" ||
             !input.preset.trim() ||
@@ -395,6 +437,11 @@ export class CoreAi {
         }
         let turnIndex = 0;
         if (existing) {
+          if (composer?.checkout || composer?.agentSelection)
+            throw new PluginError(
+              "conflict",
+              "Session setup is only available before the first message.",
+            );
           if (composer?.permissionKey)
             throw new PluginError(
               "conflict",
@@ -432,15 +479,27 @@ export class CoreAi {
             : text;
         const sentTextHash = sha256(sentText.trim());
         const previousSourceContext = existing?.sourceContext;
-        const binding: Binding = existing ?? {
-          ref: await this.native.create(
+        let binding = existing;
+        if (!binding) {
+          const { setupError, ...ref } = await this.native.create(
             caller,
             homeId,
             input.cwd,
-            composer?.permissionKey,
-          ),
-          requests: [],
-        };
+            composer,
+          );
+          binding = { ref, requests: [] };
+          if (setupError) {
+            // ACP may reject a model after it has created the session and
+            // worktree. Keep both, so a retry uses the live controls.
+            await this.ctx.storage.set(storage, binding);
+            this.notify(caller, ref);
+            throw new PluginError(
+              "invalid-input",
+              setupError +
+                " Your message was not sent. Check the session controls and send again.",
+            );
+          }
+        }
         const request: Submission = {
           requestId,
           textHash,
@@ -488,7 +547,8 @@ export class CoreAi {
           ) {
             binding.requests.pop();
             binding.sourceContext = previousSourceContext;
-            if (existing) await this.ctx.storage.set(storage, binding);
+            if (existing || composer?.checkout)
+              await this.ctx.storage.set(storage, binding);
             else {
               await this.ctx.storage.delete(storage);
               await this.native.forget(caller, binding.ref);

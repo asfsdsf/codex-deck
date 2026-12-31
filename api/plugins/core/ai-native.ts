@@ -93,8 +93,8 @@ export class AiNative {
     caller: PluginCaller,
     homeId: string,
     directory: unknown,
-    permissionKey?: string,
-  ): Promise<NativeSession> {
+    { checkout, agentSelection, permissionKey }: AiComposerOptions = {},
+  ): Promise<NativeSession & { setupError?: string }> {
     const kind = homeKind(homeId);
     const home = (await this.destinations(kind)).find(
       (item) => item.id === homeId,
@@ -127,8 +127,11 @@ export class AiNative {
       );
     if (kind === "agent") {
       const agent = this.deps.ai?.agent ?? unavailable("The agent");
-      const session = await agent.create(homeId.slice("agent:".length), cwd);
-      return { kind, homeId, session, cwd };
+      const created = await agent.create(homeId.slice("agent:".length), cwd, {
+        checkout,
+        agentSelection,
+      });
+      return { kind, homeId, ...created };
     }
     if (caller.kind === "plugin") {
       const owned = await this.codexSessions.ensure(caller.pluginId, {
@@ -155,8 +158,7 @@ export class AiNative {
     return {
       kind,
       homeId,
-      session: await codex.create(cwd, permissionKey),
-      cwd,
+      ...(await codex.create(cwd, { permissionKey, checkout })),
     };
   }
 
