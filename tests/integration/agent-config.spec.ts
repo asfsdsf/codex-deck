@@ -1,26 +1,32 @@
-import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "./helpers/codex-deck-fixture";
-import {
-  installPluginPackage,
-  pluginSnapshot,
-} from "./helpers/plugin-packages";
 
-const directory = join(process.cwd(), "plugins/agent-config");
-const files: Record<string, string> = {};
-
-// Build the optional package once per file, including in fully parallel runs.
-test.describe.configure({ mode: "default" });
-test.beforeAll(async () => {
-  execFileSync(process.execPath, [join(directory, "build.mjs")]);
-  for (const name of ["plugin.json", "client.mjs", "server.mjs"]) {
-    files[name] = await readFile(join(directory, name), "utf8");
-  }
+// A fresh Deck home ships this feature enabled, without installing a package.
+test.beforeEach(async ({ app, request }) => {
+  await expect
+    .poll(async () => {
+      const response = await request.get(app.baseURL + "/api/plugins");
+      const data = await response.json();
+      return data.plugins.find(
+        (item: { info: { id: string } }) =>
+          item.info.id === "codex-deck.agent-config",
+      );
+    })
+    .toMatchObject({
+      info: { source: "builtin" },
+      enabled: true,
+      state: { kind: "active" },
+    });
+  expect(
+    existsSync(
+      join(app.rootDir, "codex-deck", "plugins", "codex-deck.agent-config"),
+    ),
+  ).toBe(false);
 });
 
-test("a main-home install isolates two Kimi homes, concurrent saves and a moved folder without starting ACP", async ({
+test("the built-in isolates two Kimi homes, concurrent saves and a moved folder without starting ACP", async ({
   app,
   request,
 }) => {
@@ -32,7 +38,6 @@ test("a main-home install isolates two Kimi homes, concurrent saves and a moved 
     await mkdir(dir);
     await writeFile(join(dir, "config.toml"), original);
   }
-  await installPluginPackage(request, app.baseURL, files, "home");
   const post = (method: string, params: unknown) =>
     request.post(app.baseURL + "/api/plugins/services/" + method, {
       data: { params },
@@ -58,8 +63,8 @@ test("a main-home install isolates two Kimi homes, concurrent saves and a moved 
     });
   await move(selected);
   const origin = "agent:primary";
-  const initial = await call("agent-config/inspect", { origin });
-  const second = await call("agent-config/inspect", {
+  const initial = await call("codex-deck.agent-config/inspect", { origin });
+  const second = await call("codex-deck.agent-config/inspect", {
     origin: "agent:secondary",
   });
   expect(initial).toMatchObject({
@@ -70,24 +75,31 @@ test("a main-home install isolates two Kimi homes, concurrent saves and a moved 
   expect(second.path).toBe(join(other, "config.toml"));
   expect(second.version).not.toBe(initial.version);
   const save = (version: string, model: string) =>
-    post("agent-config/save", { origin, version, changes: { model } });
+    post("codex-deck.agent-config/save", {
+      origin,
+      version,
+      changes: { model },
+    });
   expect((await save(second.version, "wrong-home")).status()).toBe(409);
   const attempts = await Promise.all([
     save(initial.version, "one"),
     save(initial.version, "two"),
   ]);
   expect(attempts.map((result) => result.status()).sort()).toEqual([200, 409]);
-  const saved = await call("agent-config/inspect", { origin });
+  const saved = await call("codex-deck.agent-config/inspect", { origin });
   expect(saved.model).toBe(attempts[0].ok() ? "one" : "two");
   // Point the same ID at the other folder while the old editor is open.
   await move(other);
   expect((await save(saved.version, "stale")).status()).toBe(409);
   expect(
     (
-      await post("agent-config/readFile", { origin, version: saved.version })
+      await post("codex-deck.agent-config/readFile", {
+        origin,
+        version: saved.version,
+      })
     ).status(),
   ).toBe(409);
-  expect((await call("agent-config/inspect", { origin })).path).toBe(
+  expect((await call("codex-deck.agent-config/inspect", { origin })).path).toBe(
     second.path,
   );
   expect(await readFile(second.path, "utf8")).toBe(original);
@@ -134,7 +146,6 @@ test("model-specific effort follows untouched defaults and preserves deliberate 
       homes: [{ id: "kiro", type: "kiro", env: { KIRO_HOME: selected } }],
     },
   });
-  await installPluginPackage(request, app.baseURL, files, "home");
   // This editor test needs no installed Kiro binary or ACP process.
   await page.route("**/api/codex-homes", async (route) => {
     const response = await route.fetch();
@@ -178,7 +189,7 @@ test("model-specific effort follows untouched defaults and preserves deliberate 
   expect(JSON.parse(await readFile(file, "utf8"))).toEqual(initial);
   const saveRequest = page.waitForRequest(
     (req) =>
-      new URL(req.url()).pathname.endsWith("/agent-config/save") &&
+      new URL(req.url()).pathname.endsWith("/codex-deck.agent-config/save") &&
       req.method() === "POST",
   );
   await editor.getByRole("button", { name: "Save changes" }).click();
@@ -257,14 +268,8 @@ for (const theme of ["dark", "light"] as const) {
           ],
         },
       });
-      await installPluginPackage(
-        request,
-        app.baseURL,
-        files,
-        theme === "light" ? "global" : "home",
-      );
       const config = await request.put(
-        app.baseURL + "/api/plugins/agent-config/config",
+        app.baseURL + "/api/plugins/codex-deck.agent-config/config",
         {
           data: {
             config: {
@@ -281,13 +286,7 @@ for (const theme of ["dark", "light"] as const) {
         },
       );
       expect(config.ok(), await config.text()).toBeTruthy();
-      await expect
-        .poll(
-          async () =>
-            (await pluginSnapshot(request, app.baseURL, "agent-config"))?.state,
-        )
-        .toMatchObject({ kind: "active" });
-      const info = await call("agent-config", "inspect", { origin });
+      const info = await call("codex-deck.agent-config", "inspect", { origin });
       expect(info).toMatchObject({ path: file, model: "fast", effort: "low" });
       expect(JSON.stringify(info)).not.toContain(initial.key);
       expect(existsSync(started)).toBe(false);
@@ -419,8 +418,10 @@ for (const theme of ["dark", "light"] as const) {
         expect(JSON.parse(await readFile(file, "utf8"))).toEqual(saved);
         await raw.fill(JSON.stringify({ ...saved, extra: true }));
         await editor.getByRole("button", { name: "Review changes" }).click();
-        const secondClient = await call("agent-config", "inspect", { origin });
-        await call("agent-config", "save", {
+        const secondClient = await call("codex-deck.agent-config", "inspect", {
+          origin,
+        });
+        await call("codex-deck.agent-config", "save", {
           origin,
           version: secondClient.version,
           changes: { model: "smart" },

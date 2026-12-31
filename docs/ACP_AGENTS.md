@@ -79,8 +79,8 @@ read agent-specific variables. Deck rejects attempts to set `HOME`,
 
 ## Preview and edit agent defaults
 
-The optional [Agent config package](../plugins/agent-config/README.md)
-installs in the main Codex home. Open **New session** in an agent home to
+The [Agent config built-in](../builtin-plugins/agent-config/README.md)
+(`codex-deck.agent-config`) ships enabled with Deck. Open **New session** in an agent home to
 see the model and reasoning effort available before `session/new`. The
 preview reads the selected home’s native settings and recognized launch
 variables. A running process can also supply choices from its last new
@@ -96,7 +96,7 @@ in that session.
 Check the absolute path before saving. Only the selected native file is
 edited. Any other process using the same file may see the change, and some
 agents only read it on restart. A changed home or file requires reloading
-the editor. See [file selection and custom mappings](../plugins/agent-config/CONFIG.md).
+the editor. See [file selection and custom mappings](../builtin-plugins/agent-config/CONFIG.md).
 
 ## Where agent homes appear
 

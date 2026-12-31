@@ -47,11 +47,10 @@ workspaces, the left and right panes, Terminal, Workflow, Files, Git, Tasks,
 Skills, Hooks, Process, configuration diagnostics, retained warnings,
 performance, notifications, workflow notifications, Daybreak, experimental
 settings, transcript export, recaps, turn changes, usage, translation, memory
-insights, and computer and browser use. Built-ins and installed packages use
+insights, agent configuration, and computer and browser use. Built-ins and installed packages use
 the same server context and the
 same client context. A built-in differs only
-in where its code comes from (bundled with Codex Deck), in its client pieces
-(React components instead of mountables), and in being allowed to provide
+in where its code comes from (bundled with Codex Deck) and in being allowed to provide
 services under any name. The conversation view, the composer, the home picker,
 Settings and the dialogs are built-ins too. Those, the
 assistant window, the agent and chat workspaces, Core, the plugin manager and Sessions are required; every other built-in can be disabled per

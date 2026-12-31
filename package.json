@@ -61,7 +61,6 @@
     "build:extension": "pnpm exec tsc -p browser-extension/tsconfig.json && node browser-extension/build.mjs",
     "build:computer-use": "node scripts/build-computer-use.mjs",
     "build:packages": "./scripts/build-packages.sh",
-    "build:agent-config": "pnpm --dir plugins/agent-config build",
     "prebuild:server": "pnpm build:wire",
     "typecheck:surface": "node scripts/typecheck-refactor-surface.mjs",
     "typecheck:web": "pnpm exec tsc --noEmit -p web/tsconfig.json",
@@ -97,6 +96,7 @@
     "fzstd": "^0.1.1",
     "highlight.js": "^11.11.1",
     "hono": "^4.7.8",
+    "jsonc-parser": "^3.3.1",
     "katex": "^0.18.6",
     "lucide-react": "^0.562.0",
     "mdast-util-from-markdown": "^2.0.3",
@@ -112,11 +112,13 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "shiki": "^4.0.2",
+    "smol-toml": "^1.9.1",
     "socket.io-client": "^4.8.1",
     "typescript": "^5.7.3",
     "undici": "^7.30.1",
     "web-push": "^3.6.7",
-    "ws": "^8.21.3"
+    "ws": "^8.21.3",
+    "yaml": "^2.8.3"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",

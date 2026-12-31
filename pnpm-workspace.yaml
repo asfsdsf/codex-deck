@@ -1,7 +1,6 @@
 packages:
   - "server"
   - "wire"
-  - "plugins/agent-config"
 
 onlyBuiltDependencies:
   - "node-pty"

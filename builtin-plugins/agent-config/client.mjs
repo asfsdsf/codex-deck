@@ -228,7 +228,7 @@ function mountDraft(ctx, el, props) {
       ui.problem.textContent = error.message;
     }
   }
-  ui.edit.onclick = () => ctx.navigate.settings("agent-config");
+  ui.edit.onclick = () => ctx.navigate.settings("codex-deck.agent-config");
   ui.apply.onclick = () =>
     choose({
       ...(info.model && info.modelSource !== "acp" && { model: info.model }),
@@ -568,7 +568,7 @@ export default {
       description:
         "Edit this agent home’s configuration and new session defaults",
       requiresSession: false,
-      run: () => ctx.navigate.settings("agent-config"),
+      run: () => ctx.navigate.settings("codex-deck.agent-config"),
     });
   },
 };

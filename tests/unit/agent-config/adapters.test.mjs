@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fixture } from "./support.mjs";
-import { parseNative } from "../src/formats.mjs";
+import { parseNative } from "../../../builtin-plugins/agent-config/src/formats.mjs";
 
 const profile = "profiles/acp/cordis.patch.yml";
 const shared = "cordis.patch.yml";

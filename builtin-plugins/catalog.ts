@@ -1,5 +1,6 @@
 import { parsePluginManifest } from "../api/plugins/manifest";
 import { agentsPlugin } from "./agents/manifest";
+import { agentConfigPlugin } from "./agent-config/manifest";
 import {
   builtinDependencyProblems,
   linkBuiltinDependencies,
@@ -56,6 +57,7 @@ export const DECK_BUILTIN_PLUGINS: BuiltinPluginMeta[] = [
   computerUsePlugin,
   browserUsePlugin,
   agentsPlugin,
+  agentConfigPlugin,
   dshAdditionPlugin,
   spritecubbyPlugin,
 ];

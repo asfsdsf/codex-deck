@@ -5,6 +5,7 @@ import type { CodexFacadeService } from "../api/plugins/core/types";
 import { notificationsServer } from "./notifications/server";
 import { deepSearchServer } from "./deep-search/server";
 import { agentsServer } from "./agents/server";
+import agentConfigServer from "./agent-config/src/server.mjs";
 import type { AgentDescriptor } from "./agents/types";
 import { browserUseServer } from "./browser-use/server";
 import { computerUseServer } from "./computer-use/server";
@@ -140,6 +141,7 @@ export function builtinServerDefinitions(
       mainProxy: options.mainProxy,
     }),
     "codex-deck.dsh-addition": dshAdditionServer(),
+    "codex-deck.agent-config": agentConfigServer,
     "codex-deck.spritecubby": spritecubbyServer({
       drive: options.codexDrive,
       deckUrl: options.deckUrl ?? (() => null),

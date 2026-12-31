@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdir, link, readdir, rename, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
-import { readFileAt, replace } from "../src/files.mjs";
-import { parseConfig } from "../src/targets.mjs";
+import {
+  readFileAt,
+  replace,
+} from "../../../builtin-plugins/agent-config/src/files.mjs";
+import { parseConfig } from "../../../builtin-plugins/agent-config/src/targets.mjs";
 import { fixture } from "./support.mjs";
 
 const file = "settings.json";

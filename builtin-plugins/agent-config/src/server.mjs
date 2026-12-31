@@ -121,7 +121,7 @@ function review(state, params) {
 
 export default {
   inject: ["codex-deck.agents", "bridge"],
-  provides: ["agent-config"],
+  provides: ["codex-deck.agent-config"],
   config: { parse: parseConfig },
   apply(ctx) {
     const agents = ctx.use("codex-deck.agents");
@@ -203,7 +203,7 @@ export default {
         return result;
       },
     };
-    ctx.provide("agent-config", service, {
+    ctx.provide("codex-deck.agent-config", service, {
       expose: ["inspect", "readFile", "save"],
     });
   },

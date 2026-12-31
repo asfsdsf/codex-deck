@@ -47,6 +47,7 @@ export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.memory": () => import("./memory/client"),
   "codex-deck.computer-use": () => import("./computer-use/client"),
   "codex-deck.browser-use": () => import("./browser-use/client"),
+  "codex-deck.agent-config": () => import("./agent-config/client.mjs"),
   "codex-deck.spritecubby": () => import("./spritecubby/client"),
 };
 

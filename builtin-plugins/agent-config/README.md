@@ -1,17 +1,12 @@
-# Agent config
+# Agent config (`codex-deck.agent-config`)
 
-Agent config is an optional Codex Deck package for ACP agent homes. It adds a model and reasoning preview to **New session** and a native file editor to **Settings → Current agent home → Agent config**. It requires the **Agents** built-in version 1.1.0 or later.
+Agent config is a built-in plugin for ACP agent homes. It ships enabled with Codex Deck and depends on the **Agents** built-in. It adds a model and reasoning preview to **New session** and a native file editor to **Settings → Current agent home → Agent config**.
 
-## Install
+## Availability
 
-From the Deck checkout, run `pnpm install` and `pnpm build` to build the updated host. Restart Deck with that build. Build the plugin separately and install it in the **main Codex home** that serves agent homes. Supply the same main directory you use to start Deck.
+The server and client are included in the normal `pnpm build`. Updating Deck includes this plugin automatically. No package import, archive or separate installation is needed.
 
-```sh
-pnpm build:agent-config
-node dist/index.js plugin add ./plugins/agent-config --dir "/absolute/path/to/main-codex-home"
-```
-
-Or choose **Plugins → Import from npm, Git or path** in that main home and select the built package directory. Make sure **Works in → Agent homes** is enabled. To transfer a self-contained archive to a different Deck machine, run `pnpm --dir plugins/agent-config pack` and import the resulting .tgz. All parsers are bundled. Installing the package does not change any native settings.
+It appears as **Agent config** in **Plugins**, where it can be disabled. It serves agent homes through the main Deck process. Opening a preview or editor does not change native settings.
 
 ## Use
 
@@ -26,9 +21,9 @@ See [Configuration](CONFIG.md) for file locations, custom commands, and write sa
 ## Development
 
 ```sh
-pnpm --dir plugins/agent-config test
-pnpm build:agent-config
+node --test tests/unit/agent-config/*.test.mjs
+pnpm build
 pnpm exec playwright test tests/integration/agent-config.spec.ts
 ```
 
-Run the browser tests from a built Deck checkout. They install the package under a temporary Deck home and use a mock ACP subprocess. The generated server.mjs includes the parser licenses and is rebuilt by the pack command.
+The native tests also run as part of `pnpm test`. Browser tests start a fresh temporary Deck home and verify the built-in is enabled without installing anything. A mock ACP subprocess covers draft choices and first-message delivery.

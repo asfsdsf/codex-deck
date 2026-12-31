@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseNative, patchNative } from "../src/formats.mjs";
+import {
+  parseNative,
+  patchNative,
+} from "../../../builtin-plugins/agent-config/src/formats.mjs";
 import { fixture } from "./support.mjs";
 
 for (const [format, invalid, valid] of [

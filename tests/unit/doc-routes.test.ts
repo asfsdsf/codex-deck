@@ -335,13 +335,13 @@ test("/doc/plugins/:id/config explains configuration without leaking raw config 
   assert.match(readme.text, /Configure `columns` and `autoSync` in settings\./);
 });
 
-test("all 46 built-in plugins serve README.md and CONFIG.md via /doc", async (t) => {
+test("all 47 built-in plugins serve README.md and CONFIG.md via /doc", async (t) => {
   const { getDoc } = await setupDocApp(t);
   const ids = [
     "codex-deck.core",
     ...DECK_BUILTIN_PLUGINS.map((meta) => meta.manifest.id),
   ];
-  assert.equal(ids.length, 46);
+  assert.equal(ids.length, 47);
   for (const id of ids) {
     const [readme, cfg] = await Promise.all([
       getDoc(`/doc/plugins/${id}/readme`),

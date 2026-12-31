@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import plugin from "../src/server.mjs";
+import plugin from "../../../builtin-plugins/agent-config/src/server.mjs";
 
 // Every test uses a private launch environment. No inherited credentials or
 // live agent directories can supply paths or defaults to these fixtures.
@@ -59,7 +59,7 @@ export async function fixture(t, type, options = {}) {
       };
     },
     provide(name, value, { expose }) {
-      assert.equal(name, "agent-config");
+      assert.equal(name, "codex-deck.agent-config");
       assert.deepEqual(expose, ["inspect", "readFile", "save"]);
       service = value;
     },
