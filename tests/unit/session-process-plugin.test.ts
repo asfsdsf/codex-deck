@@ -374,10 +374,10 @@ test("Stop ends the running turn, unsubscribes and waits for the unload", async 
     assert.deepEqual(client.heldThreadSnapshot(), []);
     assert.deepEqual(
       calls.map((call) => call.method),
-      ["thread/resume", "turn/interrupt", "thread/unsubscribe"],
+      ["thread/read", "thread/resume", "turn/interrupt", "thread/unsubscribe"],
     );
-    assert.deepEqual(calls[1]?.params, { threadId: "t1", turnId: "turn-1" });
-    assert.deepEqual(calls[2]?.params, { threadId: "t1" });
+    assert.deepEqual(calls[2]?.params, { threadId: "t1", turnId: "turn-1" });
+    assert.deepEqual(calls[3]?.params, { threadId: "t1" });
   } finally {
     detach();
     await client.close();

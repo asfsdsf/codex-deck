@@ -38,6 +38,7 @@ import {
 } from "./conversation-edit-records";
 import {
   CODEX_DECK_TOOL_NAMESPACE,
+  CODEX_TUI_MCP_NAMESPACE,
   qualifyCodexDeckToolName,
 } from "./codex-dynamic-tool-names";
 
@@ -1649,7 +1650,8 @@ function parseToolUseFromPayload(
   // distinctly (e.g. "codex_deck.read_thread"); other namespaces are unchanged.
   const name =
     payloadType === "function_call" &&
-    payload.namespace === CODEX_DECK_TOOL_NAMESPACE
+    (payload.namespace === CODEX_DECK_TOOL_NAMESPACE ||
+      payload.namespace === CODEX_TUI_MCP_NAMESPACE)
       ? qualifyCodexDeckToolName(baseName)
       : baseName;
 

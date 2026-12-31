@@ -14,6 +14,9 @@ const TOOL_LABELS: Record<string, string> = {
   create_thread: "Create task",
   send_message_to_thread: "Message task",
   fork_thread: "Fork task",
+  create_worktree: "Create worktree",
+  get_worktree_creation_status: "Check worktree",
+  list_worktrees: "List worktrees",
 };
 
 type JsonRecord = Record<string, unknown>;

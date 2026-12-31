@@ -1704,6 +1704,26 @@ export class CodexDeckDynamicToolHost {
   }
 
   /**
+   * Execute a tool call outside the dynamic `item/tool/call` path, used by the
+   * MCP transport that mirrors the Codex TUI's task tools.
+   */
+  public executeTool(
+    params: DynamicToolCallParams,
+  ): Promise<DynamicToolCallResponse> {
+    const generation = this.generation;
+    return executeCodexDeckDynamicTool(this.rpc, params, {
+      now: this.now,
+      isCancelled: () => generation !== this.generation,
+      subscribeThreadStatus: (listener) => {
+        this.statusListeners.add(listener);
+        return () => {
+          this.statusListeners.delete(listener);
+        };
+      },
+    });
+  }
+
+  /**
    * Handle an `item/tool/call` server request. The reply is sent exactly once
    * via `respond`; duplicate deliveries of the same request id are ignored, and
    * replies for a request owned by a previous app-server process are dropped.

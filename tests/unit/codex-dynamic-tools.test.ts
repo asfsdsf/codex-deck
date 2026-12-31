@@ -896,7 +896,7 @@ test("app-server client answers item/tool/call over stdin exactly once", async (
   (client as unknown as { process: unknown }).process = null;
 });
 
-test("conversation parser qualifies codex_deck tool calls only", () => {
+test("conversation parser qualifies codex_deck and codex_tui MCP tool calls", () => {
   const lines = [
     {
       type: "response_item",
@@ -914,6 +914,24 @@ test("conversation parser qualifies codex_deck tool calls only", () => {
         type: "function_call_output",
         call_id: "call_deck",
         output: '{"threads":[]}',
+      },
+    },
+    {
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "list_worktrees",
+        namespace: "mcp__codex_tui",
+        arguments: "{}",
+        call_id: "call_mcp",
+      },
+    },
+    {
+      type: "response_item",
+      payload: {
+        type: "function_call_output",
+        call_id: "call_mcp",
+        output: '{"data":[],"nextCursor":null}',
       },
     },
     {
@@ -943,9 +961,17 @@ test("conversation parser qualifies codex_deck tool calls only", () => {
   const clockUse = blocks.find(
     (block) => block.type === "tool_use" && block.id === "call_clock",
   );
+  const mcpUse = blocks.find(
+    (block) => block.type === "tool_use" && block.id === "call_mcp",
+  );
+  const mcpResult = blocks.find(
+    (block) => block.type === "tool_result" && block.tool_use_id === "call_mcp",
+  );
   assert.equal(deckUse?.name, "codex_deck.list_threads");
   assert.deepEqual(deckUse?.input, { limit: 2 });
   assert.equal(deckResult?.name, "codex_deck.list_threads");
+  assert.equal(mcpUse?.name, "codex_deck.list_worktrees");
+  assert.equal(mcpResult?.name, "codex_deck.list_worktrees");
   assert.equal(clockUse?.name, "sleep");
 });
 

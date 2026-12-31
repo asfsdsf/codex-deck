@@ -2,6 +2,8 @@
 // The backend host lives in api/codex-dynamic-tools.ts.
 
 export const CODEX_DECK_TOOL_NAMESPACE = "codex_deck";
+export const CODEX_TUI_MCP_SERVER_NAME = "codex_tui";
+export const CODEX_TUI_MCP_NAMESPACE = `mcp__${CODEX_TUI_MCP_SERVER_NAME}`;
 
 const QUALIFIED_PREFIX = `${CODEX_DECK_TOOL_NAMESPACE}.`;
 

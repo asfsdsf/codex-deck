@@ -71,6 +71,7 @@ test(
     const client = new __TEST_ONLY__.CodexAppServerClient({
       sharedSocketPath: socketPath,
       env: { CODEX_HOME: directory },
+      clientVersion: "0.180.0",
     });
     t.after(async () => {
       await client.close();
@@ -157,7 +158,8 @@ test(
         }
         if (message.method !== "initialize") assert.equal(initialized, true);
         if (message.method === "initialize") {
-          assert.equal(message.params.clientInfo.name, "codex-deck");
+          assert.equal(message.params.clientInfo.name, "codex-tui");
+          assert.equal(message.params.clientInfo.version, "0.180.0");
           assert.equal(
             message.params.capabilities.mcpServerOpenaiFormElicitation,
             true,
@@ -206,6 +208,7 @@ test(
     await new Promise<void>((resolve) => server.listen(socketPath, resolve));
     const client = new __TEST_ONLY__.CodexAppServerClient({
       env: { CODEX_HOME: directory },
+      clientVersion: "0.180.0",
     });
     t.after(async () => {
       await client.close();
@@ -648,6 +651,90 @@ test(
     assert.deepEqual(await client.listLoadedThreadIds(), ["dedicated-thread"]);
     assert.equal(sharedConnections, 1);
     assert.equal(starts, 1);
+  },
+);
+
+test(
+  "shared daemon initialized by another client is replaced by a dedicated app-server",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const directory = mkdtempSync("/tmp/deck-shared-identity-");
+    const socketPath = join(directory, "control.sock");
+    const server = createServer();
+    const sockets = new WebSocketServer({ server });
+    let sharedConnections = 0;
+    sockets.on("connection", (socket) => {
+      sharedConnections += 1;
+      socket.on("message", (data) => {
+        const message = JSON.parse(data.toString());
+        if (message.id === undefined) return;
+        const result =
+          message.method === "initialize"
+            ? {
+                userAgent:
+                  "codex-deck/0.180.0 (Mac OS 27.0.0; arm64) xterm-256color (codex-tui; 0.180.0)",
+                codexHome: directory,
+              }
+            : {};
+        socket.send(JSON.stringify({ id: message.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const client = new __TEST_ONLY__.CodexAppServerClient({
+      sharedSocketPath: socketPath,
+      env: { CODEX_HOME: directory },
+      clientVersion: "0.180.0",
+    });
+    t.after(async () => {
+      await client.close();
+      for (const socket of sockets.clients) socket.terminate();
+      await new Promise<void>((resolve) => sockets.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(directory, { recursive: true, force: true });
+    });
+
+    let starts = 0;
+    const internals = client as unknown as {
+      sharedSocket: unknown;
+      process: unknown;
+      ensureStarted: () => void;
+      requestRaw: (
+        method: string,
+        params: unknown,
+        timeoutMs: number,
+      ) => Promise<unknown>;
+    };
+    const requestRaw = internals.requestRaw.bind(client);
+    internals.ensureStarted = () => {
+      starts += 1;
+      internals.process = {
+        stdin: {
+          write: (_data: string, callback?: () => void) => callback?.(),
+        },
+        kill() {},
+      };
+    };
+    internals.requestRaw = async (method, params, timeoutMs) => {
+      if (!internals.sharedSocket) {
+        if (method === "initialize") {
+          return {
+            userAgent:
+              "codex-tui/0.180.0 (Mac OS 27.0.0; arm64) xterm-256color (codex-tui; 0.180.0)",
+            codexHome: directory,
+          };
+        }
+        if (method === "thread/loaded/list") {
+          return { data: ["dedicated-thread"] };
+        }
+        return {};
+      }
+      return requestRaw(method, params, timeoutMs);
+    };
+
+    assert.deepEqual(await client.listLoadedThreadIds(), ["dedicated-thread"]);
+    assert.equal(sharedConnections, 1);
+    assert.equal(starts, 1);
+    assert.equal(internals.sharedSocket, null);
   },
 );
 

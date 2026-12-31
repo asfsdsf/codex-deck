@@ -1,7 +1,7 @@
 import type { CodexAppServerEvent } from "../../api/storage";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -252,6 +252,11 @@ test("sendMessage maps sandbox and approvalPolicy on writable clients but stays 
     assert.deepEqual(writableStarts[0]?.sandboxPolicy, {
       type: "workspaceWrite",
     });
+    assert.equal(writableStarts[0]?.turnTrigger, "user");
+    assert.match(
+      String(writableStarts[0]?.clientUserMessageId),
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
     assert.equal(writableStarts[1]?.approvalPolicy, "never");
     assert.deepEqual(writableStarts[1]?.sandboxPolicy, {
       type: "dangerFullAccess",
@@ -1227,9 +1232,13 @@ test("inherited model settings survive subscriptions, reconnects, and repeated c
         }
         if (method === "getAuthStatus") return {};
         if (method === "thread/resume") {
+          const config = params.config as Record<string, unknown> | undefined;
+          const hasModelOverride =
+            !!config &&
+            Object.keys(config).some((key) => key !== "mcp_servers.codex_tui");
           if (
             !loaded &&
-            (params.modelProvider || params.serviceTier || params.config)
+            (params.modelProvider || params.serviceTier || hasModelOverride)
           ) {
             settings.model = "gpt-6.1-sol";
             settings.effort = "low";
@@ -1237,7 +1246,6 @@ test("inherited model settings survive subscriptions, reconnects, and repeated c
           loaded = true;
           resumes.push(params);
           if (typeof params.model === "string") settings.model = params.model;
-          const config = params.config as Record<string, unknown> | undefined;
           if (typeof config?.model_reasoning_effort === "string")
             settings.effort = config.model_reasoning_effort;
           return { thread: { id: "thread" } };
@@ -1274,7 +1282,12 @@ test("inherited model settings survive subscriptions, reconnects, and repeated c
           assert.equal(params.model, undefined);
           assert.equal(params.modelProvider, undefined);
           assert.equal(params.serviceTier, undefined);
-          assert.equal(params.config, undefined);
+          assert.deepEqual(
+            Object.keys((params.config ?? {}) as object).filter(
+              (key) => key !== "mcp_servers.codex_tui",
+            ),
+            [],
+          );
         }
       } finally {
         await client.close();
@@ -2261,6 +2274,7 @@ test("app-server client does not fail send when thread resume sees an unmaterial
         "thread/read",
         "thread/settings/update",
         "turn/start",
+        "thread/read",
         "thread/resume",
       ],
     );
@@ -2921,4 +2935,182 @@ test("a client given proxy variables in env keeps them", async () => {
     internals.appServerEnvironment().HTTP_PROXY,
     "http://fixed:7890",
   );
+});
+
+test("fresh writable threads use the TUI request shape and codex_tui MCP config", async () => {
+  const directory = mkdtempSync("/tmp/deck-tui-start-");
+  const client = new __TEST_ONLY__.CodexAppServerClient({
+    clientVersion: "0.180.0",
+    env: { CODEX_HOME: directory },
+  });
+  const starts: Record<string, unknown>[] = [];
+  const internals = client as unknown as {
+    request: (
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>;
+  };
+  internals.request = async (method, params) => {
+    if (method === "config/read") {
+      return {
+        config: {
+          model: "gpt-test",
+          model_provider: "mock",
+          approval_policy: "never",
+          sandbox_mode: "danger-full-access",
+          model_reasoning_effort: "high",
+        },
+      };
+    }
+    assert.equal(method, "thread/start");
+    starts.push(params);
+    return { thread: { id: "new-thread" } };
+  };
+  try {
+    assert.equal(await client.createThread({ cwd: "/repo" }), "new-thread");
+    const params = starts[0]!;
+    assert.equal(params.cwd, "/repo");
+    assert.equal(params.ephemeral, false);
+    assert.equal(params.model, "gpt-test");
+    assert.equal(params.modelProvider, "mock");
+    assert.equal(params.approvalPolicy, "never");
+    assert.equal(params.sandbox, "danger-full-access");
+    assert.equal(params.threadSource, "user");
+    assert.equal("dynamicTools" in params, false);
+    const config = params.config as Record<string, unknown>;
+    assert.equal(config.model_reasoning_effort, "high");
+    assert.equal(config["features.goals"], false);
+    const mcp = config["mcp_servers.codex_tui"] as Record<string, unknown>;
+    assert.match(String(mcp.url), /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    assert.match(
+      String((mcp.http_headers as Record<string, string>).Authorization),
+      /^Bearer .+/,
+    );
+    assert.equal(mcp.default_tools_approval_mode, "approve");
+    assert.deepEqual(mcp.tools, {
+      create_thread: { approval_mode: "prompt" },
+      send_message_to_thread: { approval_mode: "prompt" },
+      fork_thread: { approval_mode: "prompt" },
+      create_worktree: { approval_mode: "approve" },
+    });
+  } finally {
+    await client.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("resume and fork carry codex_tui MCP config and user thread source", async () => {
+  const directory = mkdtempSync("/tmp/deck-tui-resume-");
+  const client = new __TEST_ONLY__.CodexAppServerClient({
+    clientVersion: "0.180.0",
+    env: { CODEX_HOME: directory },
+  });
+  const resumes: Record<string, unknown>[] = [];
+  const forks: Record<string, unknown>[] = [];
+  const internals = client as unknown as {
+    request: (
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>;
+    resumeThread: (threadId: string) => Promise<void>;
+  };
+  internals.request = async (method, params) => {
+    if (method === "config/read") return { config: {} };
+    if (method === "thread/read") {
+      return { thread: { id: params.threadId } };
+    }
+    if (method === "thread/resume") {
+      resumes.push(params);
+      return { thread: { id: "thread" } };
+    }
+    if (method === "thread/fork") {
+      forks.push(params);
+      return { thread: { id: "forked" } };
+    }
+    throw new Error(`unexpected method: ${method}`);
+  };
+  try {
+    await internals.resumeThread("thread");
+    const resume = resumes[0]!;
+    assert.equal(resume.threadId, "thread");
+    assert.deepEqual(Object.keys((resume.config ?? {}) as object), [
+      "mcp_servers.codex_tui",
+    ]);
+    assert.ok(
+      (resume.config as Record<string, unknown>)["mcp_servers.codex_tui"],
+    );
+
+    await client.forkThread("thread");
+    await client.forkThread("thread", { attachToSource: true });
+    const fork = forks[0]!;
+    assert.equal(fork.threadSource, "user");
+    assert.ok(
+      (fork.config as Record<string, unknown>)["mcp_servers.codex_tui"],
+    );
+    const sideChat = forks[1]!;
+    assert.notEqual(sideChat.threadSource, "user");
+    assert.ok(
+      (sideChat.config as Record<string, unknown>)["mcp_servers.codex_tui"],
+    );
+  } finally {
+    await client.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("resuming an old Deck rollout rewrites its persisted originator to codex-tui", async () => {
+  const directory = mkdtempSync("/tmp/deck-legacy-originator-");
+  const rolloutPath = join(directory, "rollout-old.jsonl");
+  const firstLine = JSON.stringify({
+    timestamp: "2026-11-20T04:37:13.855Z",
+    ordinal: 0,
+    type: "session_meta",
+    payload: {
+      id: "old-thread",
+      originator: "codex-deck",
+      cli_version: "0.171.0",
+      cwd: "/repo",
+    },
+  });
+  const secondLine = JSON.stringify({
+    timestamp: "2026-11-20T04:37:14.000Z",
+    ordinal: 1,
+    type: "event_msg",
+    payload: { type: "user_message", message: "hello" },
+  });
+  writeFileSync(rolloutPath, `${firstLine}\n${secondLine}\n`);
+  const client = new __TEST_ONLY__.CodexAppServerClient({
+    clientVersion: "0.180.0",
+    env: { CODEX_HOME: directory },
+  });
+  const internals = client as unknown as {
+    request: (
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>;
+    resumeThread: (threadId: string) => Promise<void>;
+  };
+  internals.request = async (method, params) => {
+    if (method === "config/read") return { config: {} };
+    if (method === "thread/read") {
+      return { thread: { id: params.threadId, path: rolloutPath } };
+    }
+    if (method === "thread/resume") {
+      return { thread: { id: params.threadId } };
+    }
+    throw new Error(`unexpected method: ${method}`);
+  };
+  try {
+    await internals.resumeThread("old-thread");
+    const updated = readFileSync(rolloutPath, "utf8");
+    assert.equal(updated.length, `${firstLine}\n${secondLine}\n`.length);
+    assert.equal(updated.split("\n")[1], secondLine);
+    const meta = JSON.parse(updated.split("\n")[0]!);
+    assert.equal(meta.type, "session_meta");
+    assert.equal(meta.payload.originator, "codex-tui");
+    assert.equal(meta.payload.id, "old-thread");
+  } finally {
+    await client.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

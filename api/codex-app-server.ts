@@ -56,6 +56,8 @@ import {
 } from "./codex-native";
 import {
   WorktreeService,
+  WorktreeManager,
+  resolveWorktreeRoot,
   type WorktreeBinding,
   type CodexWorktreeList,
   type CodexWorktreeMode,
@@ -110,7 +112,14 @@ import {
 } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, extname, join, resolve } from "node:path";
 import {
@@ -140,7 +149,18 @@ import type {
   CodexPendingThreadRequests,
   CodexTurnError,
 } from "./storage";
-import { CodexDeckDynamicToolHost } from "./codex-dynamic-tools";
+import {
+  CODEX_DECK_TOOL_NAMESPACE,
+  CodexDeckDynamicToolHost,
+  failureResponse,
+  type DynamicToolCallResponse,
+} from "./codex-dynamic-tools";
+import {
+  CODEX_TUI_MCP_SERVER_NAME,
+  startCodexTuiMcpServer,
+  type CodexTuiMcpServer,
+  type CodexTuiMcpToolCall,
+} from "./codex-tui-mcp";
 import {
   buildHookStateBatchWriteInput,
   parseHooksListResult,
@@ -692,6 +712,8 @@ interface ActiveCodexConfig {
   modelProvider: string | null;
   reasoningEffort: CodexReasoningEffort | null;
   serviceTier: CodexServiceTier | null;
+  approvalPolicy: string | null;
+  sandboxMode: string | null;
   providerBaseUrl: string | null;
   mcpServerNames?: string[];
 }
@@ -1023,6 +1045,8 @@ interface CodexAppServerClientOptions {
   env?: NodeJS.ProcessEnv;
   requestTimeoutMs?: number;
   userAgent?: string;
+  /** Client version reported to app-server; defaults to `codex --version`. */
+  clientVersion?: string;
   /** null disables discovery; a path overrides the selected home's socket. */
   sharedSocketPath?: string | null;
   /**
@@ -1043,6 +1067,22 @@ export class CodexAppServerClient {
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly requestTimeoutMs: number;
   private readonly userAgent: string;
+  private readonly configuredClientVersion: string | null;
+  private serverUserAgent: string | null = null;
+  private codexTuiMcpServer: CodexTuiMcpServer | null = null;
+  private codexTuiMcpStart: Promise<CodexTuiMcpServer | null> | null = null;
+  private codexTuiMcpGeneration = 0;
+  private readonly codexTuiWorktreeOperations = new Map<
+    string,
+    {
+      threadId: string;
+      startedAt: number;
+      settled: boolean;
+      value?: Record<string, unknown>;
+      error?: string;
+    }
+  >();
+  private readonly rolloutOriginatorChecked = new Set<string>();
   private readonly sharedSocketPath: string | null | undefined;
   private readonly readProxy: (() => CodexDeckProxyConfig | undefined) | null;
   private readonly readOnly: boolean;
@@ -1146,6 +1186,10 @@ export class CodexAppServerClient {
     this.requestTimeoutMs =
       options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.userAgent = options.userAgent ?? "codex-deck/0.2.4";
+    this.configuredClientVersion =
+      typeof options.clientVersion === "string" && options.clientVersion.trim()
+        ? options.clientVersion.trim()
+        : null;
     this.sharedSocketPath = options.sharedSocketPath;
     this.readProxy = options.proxy ?? null;
     this.onHomeActivityChanged = options.onHomeActivityChanged;
@@ -1853,7 +1897,8 @@ export class CodexAppServerClient {
     const url = buildProviderModelsUrl(baseUrl, providerConfig.queryParams);
     const headers = new Headers({
       Accept: "application/json",
-      "User-Agent": this.userAgent,
+      "User-Agent": this.serverUserAgent ?? this.userAgent,
+      originator: "codex-tui",
       ...providerConfig.headers,
     });
     for (const [headerName, envName] of Object.entries(
@@ -2288,6 +2333,426 @@ export class CodexAppServerClient {
     await this.request("memory/reset", {});
   }
 
+  private async resolveClientVersion(): Promise<string> {
+    if (this.configuredClientVersion) return this.configuredClientVersion;
+    const detected = await detectCodexCliVersion(
+      this.executablePath,
+      this.env,
+      this.cwd,
+    );
+    // Keep the old fallback if the CLI cannot be probed (for example a test
+    // double); normal installs always match the codex binary version.
+    return detected ?? "0.2.4";
+  }
+
+  private async ensureCodexTuiMcpServer(): Promise<CodexTuiMcpServer | null> {
+    if (!this.dynamicTools.isEnabled) return null;
+    if (this.codexTuiMcpServer) return this.codexTuiMcpServer;
+    if (this.codexTuiMcpStart) return this.codexTuiMcpStart;
+    const generation = this.codexTuiMcpGeneration;
+    const start = startCodexTuiMcpServer({
+      executeTool: (call) => this.executeCodexTuiMcpTool(call),
+    })
+      .then((server) => {
+        if (generation !== this.codexTuiMcpGeneration) {
+          void server.close();
+          return null;
+        }
+        this.codexTuiMcpServer = server;
+        return server;
+      })
+      .catch((error) => {
+        console.warn(
+          `[codex-deck] failed to start codex_tui MCP server: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        if (generation === this.codexTuiMcpGeneration) {
+          this.codexTuiMcpStart = null;
+        }
+        return null;
+      });
+    this.codexTuiMcpStart = start;
+    return start;
+  }
+
+  private async closeCodexTuiMcpServer(): Promise<void> {
+    this.codexTuiMcpGeneration += 1;
+    const pending = this.codexTuiMcpStart;
+    const server = this.codexTuiMcpServer;
+    this.codexTuiMcpStart = null;
+    this.codexTuiMcpServer = null;
+    if (server) await server.close().catch(() => {});
+    if (pending) {
+      const started = await pending.catch(() => null);
+      if (started && started !== server) {
+        await started.close().catch(() => {});
+      }
+    }
+  }
+
+  private applyCodexTuiMcpConfig(
+    params: Record<string, unknown>,
+    server: CodexTuiMcpServer,
+  ): void {
+    params.config = {
+      ...(asRecord(params.config) ?? {}),
+      [`mcp_servers.${CODEX_TUI_MCP_SERVER_NAME}`]: server.serverConfig,
+    };
+  }
+
+  private async executeCodexTuiMcpTool(
+    call: CodexTuiMcpToolCall,
+  ): Promise<DynamicToolCallResponse> {
+    try {
+      if (
+        call.tool === "create_worktree" ||
+        call.tool === "get_worktree_creation_status" ||
+        call.tool === "list_worktrees"
+      ) {
+        return await this.executeCodexTuiWorktreeTool(call);
+      }
+      if (
+        call.tool === "create_thread" ||
+        call.tool === "send_message_to_thread" ||
+        call.tool === "fork_thread"
+      ) {
+        return await this.executeCodexTuiDelegationTool(call);
+      }
+      return await this.dynamicTools.executeTool({
+        threadId: call.threadId,
+        turnId: call.turnId,
+        callId: call.callId,
+        namespace: CODEX_DECK_TOOL_NAMESPACE,
+        tool: call.tool,
+        arguments: call.arguments,
+      });
+    } catch (error) {
+      return failureResponse(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  private async executeCodexTuiDelegationTool(
+    call: CodexTuiMcpToolCall,
+  ): Promise<DynamicToolCallResponse> {
+    const args = call.arguments;
+    try {
+      if (call.tool === "create_thread") {
+        const prompt = validateCodexTuiPrompt(args.prompt, 1_000);
+        const delegated = codexDelegationPrompt(call.threadId, prompt);
+        validateCodexTuiPrompt(delegated, 1_256);
+        const model =
+          typeof args.model === "string" && args.model.trim()
+            ? args.model.trim()
+            : null;
+        if (
+          args.model !== undefined &&
+          (typeof args.model !== "string" || !args.model.trim())
+        ) {
+          throw new Error("model must not be empty");
+        }
+        if (
+          args.title !== undefined &&
+          (typeof args.title !== "string" || !args.title.trim())
+        ) {
+          throw new Error("title must not be empty");
+        }
+        const read = await this.request("thread/read", {
+          threadId: call.threadId,
+          includeTurns: false,
+        });
+        const source = asRecord(asRecord(read)?.thread);
+        if (!source) {
+          throw new Error("Invalid thread/read response from codex app-server");
+        }
+        if (source.ephemeral === true) {
+          throw new Error(
+            "ephemeral tasks cannot create inspectable background tasks",
+          );
+        }
+        const cwd = asTrimmedString(source.cwd);
+        if (!cwd) throw new Error("Source thread has no working directory");
+        const threadId = await this.createThread({ cwd, model });
+        if (typeof args.title === "string") {
+          await this.setThreadName(threadId, args.title.trim()).catch(() => {});
+        }
+        await this.sendMessage({ threadId, text: delegated });
+        return codexTuiToolSuccess({ threadId });
+      }
+      if (call.tool === "send_message_to_thread") {
+        const threadId = args.threadId;
+        if (typeof threadId !== "string" || !threadId.trim()) {
+          throw new Error("threadId must not be empty");
+        }
+        const prompt = validateCodexTuiPrompt(args.prompt, 1_000);
+        const delegated = codexDelegationPrompt(call.threadId, prompt);
+        validateCodexTuiPrompt(delegated, 1_256);
+        if (
+          args.model !== undefined &&
+          (typeof args.model !== "string" || !args.model.trim())
+        ) {
+          throw new Error("model must not be empty");
+        }
+        await this.sendMessage({
+          threadId: threadId.trim(),
+          text: delegated,
+          ...(typeof args.model === "string"
+            ? { model: args.model.trim() }
+            : {}),
+        });
+        return codexTuiToolSuccess({ threadId: threadId.trim() });
+      }
+      const threadId =
+        typeof args.threadId === "string" && args.threadId.trim()
+          ? args.threadId.trim()
+          : call.threadId;
+      const forked = await this.forkThread(threadId);
+      return codexTuiToolSuccess({
+        environment: { type: "same-directory" },
+        sourceThreadId: threadId,
+        threadId: forked.threadId,
+        continuation:
+          "The fork contains completed history only. If the source thread was running, the active turn and unfinished response are not in the child. Send a follow-up message to threadId only if the task requires work to continue there.",
+      });
+    } catch (error) {
+      return failureResponse(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  private async executeCodexTuiWorktreeTool(
+    call: CodexTuiMcpToolCall,
+  ): Promise<DynamicToolCallResponse> {
+    const args = call.arguments;
+    let result: { value?: Record<string, unknown>; error?: string };
+    try {
+      if (call.tool === "get_worktree_creation_status") {
+        const operationId = args.operationId;
+        if (typeof operationId !== "string" || !operationId.trim()) {
+          throw new Error("operationId must not be empty");
+        }
+        if (Buffer.byteLength(operationId, "utf8") > 128) {
+          throw new Error("operationId is too long");
+        }
+        const operation = this.codexTuiWorktreeOperations.get(operationId);
+        if (!operation || operation.threadId !== call.threadId) {
+          throw new Error(
+            "Unknown operation. Inspect this task's worktree attachments before creating another checkout.",
+          );
+        }
+        if (!operation.settled) {
+          result = { value: { type: "pending", operationId } };
+        } else if (operation.error) {
+          result = { error: operation.error };
+        } else {
+          result = { value: operation.value ?? {} };
+        }
+      } else if (call.tool === "list_worktrees") {
+        const cursor =
+          typeof args.cursor === "string" && args.cursor.trim()
+            ? args.cursor.trim()
+            : null;
+        if (cursor && Buffer.byteLength(cursor, "utf8") > 512) {
+          throw new Error("cursor is too long");
+        }
+        const page = asRecord(
+          await this.request("thread/attachment/list", {
+            threadId: call.threadId,
+            ...(cursor ? { cursor } : {}),
+            limit: 100,
+          }),
+        );
+        const entries = Array.isArray(page?.data) ? page.data : [];
+        const data = entries.flatMap((raw) => {
+          const item = asRecord(raw);
+          if (!item) return [];
+          const type = asTrimmedString(item.attachmentType);
+          if (type !== "worktree" && type !== "archived_worktree") return [];
+          const payload =
+            type === "archived_worktree"
+              ? asRecord(asRecord(item.payload)?.worktree)
+              : asRecord(item.payload);
+          let entry: Record<string, unknown> = {
+            id: item.id ?? null,
+            type,
+            root: payload?.root ?? null,
+            workspaceRoot: payload?.workspaceRoot ?? null,
+            sourceCwd: payload?.sourceCwd ?? null,
+          };
+          if (Buffer.byteLength(JSON.stringify(entry), "utf8") > 650) {
+            entry = {
+              id: item.id ?? null,
+              type,
+              truncated: true,
+              message:
+                "Inspect this attachment in the worktree browser for its full paths.",
+            };
+          }
+          return [entry];
+        });
+        result = {
+          value: {
+            data,
+            nextCursor: asTrimmedString(page?.nextCursor),
+          },
+        };
+      } else {
+        if (args.allowAsync !== true) {
+          throw new Error(
+            "Use allowAsync: true and a revision of at most 128 bytes",
+          );
+        }
+        const ref =
+          typeof args.ref === "string" && args.ref.trim()
+            ? args.ref.trim()
+            : undefined;
+        if (args.ref !== undefined && typeof args.ref !== "string") {
+          throw new Error("ref must be a string");
+        }
+        if (ref && Buffer.byteLength(ref, "utf8") > 128) {
+          throw new Error(
+            "Use allowAsync: true and a revision of at most 128 bytes",
+          );
+        }
+        const now = Date.now();
+        for (const [id, operation] of this.codexTuiWorktreeOperations) {
+          if (
+            (operation.settled && now - operation.startedAt > 3_600_000) ||
+            this.codexTuiWorktreeOperations.size > 64
+          ) {
+            this.codexTuiWorktreeOperations.delete(id);
+          }
+        }
+        const read = await this.request("thread/read", {
+          threadId: call.threadId,
+          includeTurns: false,
+        });
+        const thread = asRecord(asRecord(read)?.thread);
+        if (!thread) {
+          throw new Error("Invalid thread/read response from codex app-server");
+        }
+        if (thread.ephemeral === true) {
+          throw new Error(
+            "Side conversations cannot retain worktree attachments. Request a new worktree in the main conversation.",
+          );
+        }
+        const sourceCwd = asTrimmedString(thread.cwd);
+        if (!sourceCwd)
+          throw new Error("Source thread has no working directory");
+        const operationId = randomUUID();
+        const operation = {
+          threadId: call.threadId,
+          startedAt: now,
+          settled: false,
+        } as {
+          threadId: string;
+          startedAt: number;
+          settled: boolean;
+          value?: Record<string, unknown>;
+          error?: string;
+        };
+        this.codexTuiWorktreeOperations.set(operationId, operation);
+        void this.createCodexTuiWorktree(call.threadId, sourceCwd, ref)
+          .then((value) => {
+            operation.settled = true;
+            operation.value = value;
+          })
+          .catch((error) => {
+            operation.settled = true;
+            operation.error =
+              error instanceof Error ? error.message : String(error);
+          });
+        result = {
+          value: {
+            type: "pending",
+            operationId,
+            message:
+              "Creation is running. Poll status; do not repeat creation. Work on independent tasks while waiting.",
+          },
+        };
+      }
+    } catch (error) {
+      result = {
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (result.error) {
+      return {
+        contentItems: [
+          { type: "inputText", text: JSON.stringify({ error: result.error }) },
+        ],
+        success: false,
+      };
+    }
+    const text = JSON.stringify(result.value ?? {});
+    if (Buffer.byteLength(text, "utf8") > 999) {
+      return {
+        contentItems: [
+          {
+            type: "inputText",
+            text: "Worktree result exceeds the display limit. Use the worktree browser to inspect retained checkouts; do not repeat creation.",
+          },
+        ],
+        success: false,
+      };
+    }
+    return {
+      contentItems: [{ type: "inputText", text }],
+      success: true,
+    };
+  }
+
+  private async createCodexTuiWorktree(
+    threadId: string,
+    sourceCwd: string,
+    ref: string | undefined,
+  ): Promise<Record<string, unknown>> {
+    const configRead = await this.request("config/read", {
+      includeLayers: false,
+      cwd: sourceCwd,
+    });
+    const desktop = asRecord(asRecord(asRecord(configRead)?.config)?.desktop);
+    const codexHome = this.env?.CODEX_HOME || getCodexDir();
+    const manager = new WorktreeManager(
+      resolveWorktreeRoot(codexHome, desktop),
+    );
+    const checkout = await manager.create(
+      sourceCwd,
+      ref ? { mode: "worktree", ref, includeChanges: false } : undefined,
+    );
+    const payload = {
+      root: checkout.root,
+      workspaceRoot: checkout.cwd,
+      sourceCwd: checkout.sourceCwd,
+    };
+    try {
+      await manager.bindThread(checkout.root, threadId);
+    } catch {
+      // The registration below is authoritative for the app-server store.
+    }
+    let registrationFailed = false;
+    try {
+      await this.request("thread/attachment/add", {
+        threadId,
+        attachmentType: "worktree",
+        identityKey: checkout.root,
+        payload,
+      });
+    } catch {
+      registrationFailed = true;
+    }
+    return {
+      type: registrationFailed ? "registrationFailed" : "created",
+      worktree: payload,
+      message: registrationFailed
+        ? "Checkout retained; registration failed. Do not create a duplicate. Inspect the worktree browser to recover."
+        : "Keep the task cwd. Use the returned workspaceRoot explicitly and request filesystem permissions if needed.",
+    };
+  }
+
   private async writeConfigValue(
     keyPath: string,
     value: boolean,
@@ -2350,20 +2815,35 @@ export class CodexAppServerClient {
     if (typeof input.baseInstructions === "string" && input.baseInstructions) {
       params.baseInstructions = input.baseInstructions;
     }
+    let mcpServer: CodexTuiMcpServer | null = null;
     if (!readOnly) {
       if (input.developerInstructions)
         params.developerInstructions = input.developerInstructions;
-      if (input.approvalPolicy) params.approvalPolicy = input.approvalPolicy;
-      if (input.sandbox) params.sandbox = input.sandbox;
+      const approvalPolicy =
+        input.approvalPolicy ?? activeConfig.approvalPolicy;
+      if (approvalPolicy) params.approvalPolicy = approvalPolicy;
+      const sandbox = input.sandbox ?? activeConfig.sandboxMode;
+      if (sandbox) params.sandbox = sandbox;
+      params.threadSource = "user";
+      params.config = {
+        ...(asRecord(params.config) ?? {}),
+        // A fresh TUI chat opts out of goal tools (LaunchOverrides::disable_goals).
+        "features.goals": false,
+      };
+      mcpServer = await this.ensureCodexTuiMcpServer();
+      if (mcpServer) this.applyCodexTuiMcpConfig(params, mcpServer);
     }
 
-    const result = readOnly
-      ? await this.request("thread/start", params)
-      : await this.dynamicTools.requestThreadStart(
-          params,
-          { cwd, mcpServerNames: activeConfig.mcpServerNames },
-          (startParams) => this.request("thread/start", startParams),
-        );
+    let result: unknown;
+    if (readOnly || mcpServer || !this.dynamicTools.isEnabled) {
+      result = await this.request("thread/start", params);
+    } else {
+      result = await this.dynamicTools.requestThreadStart(
+        params,
+        { cwd, mcpServerNames: activeConfig.mcpServerNames },
+        (startParams) => this.request("thread/start", startParams),
+      );
+    }
     const summary = extractThreadSummaryFromResult(result);
     this.newlyStartedThreads.set(summary.threadId, {});
     return summary;
@@ -2493,7 +2973,7 @@ export class CodexAppServerClient {
     if (!normalizedThreadId) {
       throw new Error("threadId is required");
     }
-    const params = {
+    const params: Record<string, unknown> = {
       threadId: normalizedThreadId,
       persistExtendedHistory: true,
       ...(options.cwd ? { cwd: options.cwd, deferGoalContinuation: true } : {}),
@@ -2505,8 +2985,13 @@ export class CodexAppServerClient {
             excludeTurns: true,
             threadSource: ATTACHED_SIDE_CHAT_SOURCE,
           }
-        : {}),
+        : { threadSource: "user" }),
     };
+    if (!this.readOnly) {
+      await this.ensureLegacyDeckRolloutOriginator(normalizedThreadId);
+      const mcpServer = await this.ensureCodexTuiMcpServer();
+      if (mcpServer) this.applyCodexTuiMcpConfig(params, mcpServer);
+    }
 
     // A truncated fork or a side chat may not contain the turn that carried
     // this thread's context, so the fork attaches it again on its next turn.
@@ -3004,6 +3489,9 @@ export class CodexAppServerClient {
       threadId: normalizedThreadId,
       persistExtendedHistory: true,
     };
+    if (!this.readOnly) {
+      await this.ensureLegacyDeckRolloutOriginator(normalizedThreadId);
+    }
     const activeConfig = await this.readActiveConfig();
     await this.reloadProviderIfChanged(activeConfig);
     const resumeResult = await this.request("thread/resume", resumeParams);
@@ -3602,6 +4090,10 @@ export class CodexAppServerClient {
           : { type: item.type, url: item.url },
       ),
       attachments: [],
+      // TUI-compatible turn attribution: app-server uses these for
+      // x-codex-turn-metadata (turn_trigger/workspace_kind) as well.
+      clientUserMessageId: randomUUID(),
+      turnTrigger: "user",
     };
 
     if (typeof input.cwd === "string" && input.cwd.trim()) {
@@ -4679,6 +5171,29 @@ export class CodexAppServerClient {
     );
   }
 
+  /**
+   * Rollouts written by older Deck versions persist `originator: codex-deck`.
+   * Codex prefers a resumed thread's persisted originator over the client's
+   * `codex-tui` initialize identity, so migrate the session meta before the
+   * app-server loads or forks the thread.
+   */
+  private async ensureLegacyDeckRolloutOriginator(
+    threadId: string,
+  ): Promise<void> {
+    if (this.readOnly || this.rolloutOriginatorChecked.has(threadId)) return;
+    this.rolloutOriginatorChecked.add(threadId);
+    try {
+      const result = await this.request("thread/read", {
+        threadId,
+        includeTurns: false,
+      });
+      const path = asTrimmedString(asRecord(asRecord(result)?.thread)?.path);
+      if (path) await patchLegacyDeckRolloutOriginator(path);
+    } catch {
+      this.rolloutOriginatorChecked.delete(threadId);
+    }
+  }
+
   private async resumeThread(
     threadId: string,
     activeConfig?: ActiveCodexConfig,
@@ -4695,6 +5210,11 @@ export class CodexAppServerClient {
     if (!inheritModelSettings)
       this.applyActiveConfigToResumeParams(params, config);
     if (this.readOnly) this.applyReadOnlyThreadParams(params, config);
+    if (!this.readOnly) {
+      await this.ensureLegacyDeckRolloutOriginator(threadId);
+      const mcpServer = await this.ensureCodexTuiMcpServer();
+      if (mcpServer) this.applyCodexTuiMcpConfig(params, mcpServer);
+    }
     await this.request("thread/resume", params);
     this.clearThreadStateCache(threadId);
   }
@@ -4965,6 +5485,9 @@ export class CodexAppServerClient {
     this.connectedProxyKey = null;
     this.initialized = false;
     this.initializeInFlight = null;
+    this.serverUserAgent = null;
+    this.rolloutOriginatorChecked.clear();
+    await this.closeCodexTuiMcpServer();
     this.clearHeldThreads();
     this.onHomeActivityChanged?.();
   }
@@ -5382,12 +5905,21 @@ export class CodexAppServerClient {
     // instead of incorrectly treating the new file as already loaded.
     const authFileFingerprint = this.readAuthFileFingerprint();
     const proxyEnvironment = this.proxyEnvironment();
+    const inheritedTerm =
+      this.env?.TERM?.trim() || process.env.TERM?.trim() || "";
+    // The app-server uses the terminal identity in its User-Agent. A daemon
+    // service often has no terminal or TERM=dumb, unlike an interactive TUI.
+    const terminalEnvironment =
+      inheritedTerm && inheritedTerm.toLowerCase() !== "dumb"
+        ? {}
+        : { TERM: "xterm-256color" };
     const child = spawn(spawnSpec.command, spawnSpec.args, {
       cwd: this.cwd,
       env: {
         ...process.env,
         ...this.env,
         ...proxyEnvironment,
+        ...terminalEnvironment,
         CODEX_USER_AGENT: this.userAgent,
         CODEX_CLIENT_ID: `codex-deck-${randomUUID()}`,
       },
@@ -5460,7 +5992,14 @@ export class CodexAppServerClient {
       if (socketPath) {
         try {
           await this.connectSharedAppServer(socketPath);
-          if (!(await this.sharedAppServerHasCurrentAuth())) {
+          const hasTuiIdentity = await this.sharedAppServerHasTuiIdentity();
+          if (!hasTuiIdentity) {
+            console.warn(
+              "[codex-deck] shared codex app-server was initialized by a different client; starting a dedicated app-server",
+            );
+            await this.close();
+            this.sharedAppServerDisabled = true;
+          } else if (!(await this.sharedAppServerHasCurrentAuth())) {
             console.warn(
               "[codex-deck] shared codex app-server has stale auth; starting a dedicated app-server",
             );
@@ -5557,6 +6096,21 @@ export class CodexAppServerClient {
     }
   }
 
+  private async sharedAppServerHasTuiIdentity(): Promise<boolean> {
+    try {
+      await this.ensureInitialized();
+    } catch {
+      return false;
+    }
+    // The managed daemon keeps the originator of its first initiating client
+    // for the whole process. A daemon first opened by an older Deck (or
+    // another client) would keep sending that originator despite our
+    // `codex-tui` initialize request, so prefer a dedicated app-server.
+    return (
+      !this.serverUserAgent || this.serverUserAgent.startsWith("codex-tui/")
+    );
+  }
+
   private async ensureInitialized(): Promise<void> {
     if (this.initialized) {
       return;
@@ -5567,12 +6121,15 @@ export class CodexAppServerClient {
     }
 
     this.initializeInFlight = (async () => {
+      const clientVersion = await this.resolveClientVersion();
       const result = await this.requestRaw(
         "initialize",
         {
           clientInfo: {
-            name: "codex-deck",
-            version: "0.2.4",
+            // Mirror the official interactive client so originator/User-Agent
+            // and response metadata match a direct `codex` TUI session.
+            name: "codex-tui",
+            version: clientVersion,
           },
           capabilities: {
             experimentalApi: true,
@@ -5592,6 +6149,8 @@ export class CodexAppServerClient {
           "Invalid initialize response from codex app-server",
         );
       }
+      this.serverUserAgent =
+        asTrimmedString(asRecord(result)?.userAgent) ?? null;
 
       await this.writeMessage({ method: "initialized", params: {} });
       this.initialized = true;
@@ -8039,6 +8598,8 @@ function extractActiveConfigFromConfigReadResult(
       : {}),
     reasoningEffort: toReasoningEffort(config.model_reasoning_effort),
     serviceTier: toServiceTier(config.model_service_tier),
+    approvalPolicy: asTrimmedString(config.approval_policy),
+    sandboxMode: asTrimmedString(config.sandbox_mode),
     providerBaseUrl: extractProviderBaseUrlFromConfigReadResult(
       result,
       modelProvider,
@@ -8419,6 +8980,156 @@ function toCollaborationModePayload(
   }
 
   return payload;
+}
+
+const codexCliVersionCache = new Map<string, Promise<string | null>>();
+
+function parseCodexCliVersion(output: string): string | null {
+  const labeled = output.match(
+    /(?:codex-cli|codex)\s+(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/i,
+  );
+  if (labeled?.[1]) return labeled[1];
+  const generic = output.match(/\b(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/);
+  return generic?.[1] ?? null;
+}
+
+function codexTuiToolSuccess(
+  value: Record<string, unknown>,
+): DynamicToolCallResponse {
+  return {
+    contentItems: [{ type: "inputText", text: JSON.stringify(value) }],
+    success: true,
+  };
+}
+
+function validateCodexTuiPrompt(value: unknown, maxBytes: number): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("prompt must not be empty");
+  }
+  if (Buffer.byteLength(value, "utf8") > maxBytes) {
+    throw new Error("prompt exceeded the maximum context budget");
+  }
+  return value;
+}
+
+function codexDelegationPrompt(sourceThreadId: string, prompt: string): string {
+  const escape = (text: string) =>
+    text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<codex_delegation>\n  <source_thread_id>${escape(sourceThreadId)}</source_thread_id>\n  <input>${escape(prompt)}</input>\n</codex_delegation>`;
+}
+
+/**
+ * Rewrite only the leading `originator` value of a legacy rollout. The same
+ * byte length keeps the file size and later offsets unchanged.
+ */
+async function patchLegacyDeckRolloutOriginator(
+  filePath: string,
+): Promise<void> {
+  const handle = await open(filePath, "r+").catch(() => null);
+  if (!handle) return;
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let offset = 0;
+    const maxFirstLineBytes = 8 * 1024 * 1024;
+    while (total < maxFirstLineBytes) {
+      const chunk = Buffer.alloc(16 * 1024);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset);
+      if (bytesRead === 0) break;
+      const slice = chunk.subarray(0, bytesRead);
+      const newline = slice.indexOf(0x0a);
+      if (newline >= 0) {
+        chunks.push(slice.subarray(0, newline));
+        total += newline;
+        break;
+      }
+      chunks.push(slice);
+      total += bytesRead;
+      offset += bytesRead;
+    }
+    if (total === 0) return;
+    const lineBuffer = Buffer.concat(chunks, total);
+    const line = lineBuffer.toString("utf8");
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const payload = asRecord(asRecord(record)?.payload);
+    if (
+      asTrimmedString(asRecord(record)?.type) !== "session_meta" ||
+      asTrimmedString(payload?.originator) !== "codex-deck"
+    ) {
+      return;
+    }
+    const match = /("originator"\s*:\s*)"codex-deck"/.exec(line);
+    if (!match) return;
+    const matched = match[0];
+    const replacement = `${match[1]}"codex-tui"`.padEnd(matched.length, " ");
+    const replacementBuffer = Buffer.from(replacement, "utf8");
+    if (replacementBuffer.length !== Buffer.byteLength(matched, "utf8")) {
+      return;
+    }
+    const matchOffset = Buffer.byteLength(line.slice(0, match.index), "utf8");
+    await handle.write(
+      replacementBuffer,
+      0,
+      replacementBuffer.length,
+      matchOffset,
+    );
+  } finally {
+    await handle.close();
+  }
+}
+
+function detectCodexCliVersion(
+  executablePath: string,
+  env: NodeJS.ProcessEnv | undefined,
+  cwd: string | undefined,
+): Promise<string | null> {
+  const cached = codexCliVersionCache.get(executablePath);
+  if (cached) return cached;
+  const detection = new Promise<string | null>((resolve) => {
+    let output = "";
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    let child: ReturnType<typeof spawn> | null = null;
+    try {
+      child = spawn(executablePath, ["--version"], {
+        cwd,
+        env: { ...process.env, ...env },
+        shell: process.platform === "win32",
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+    timer = setTimeout(() => {
+      child?.kill();
+      finish(parseCodexCliVersion(output));
+    }, 5_000);
+    const collect = (chunk: Buffer | string) => {
+      if (output.length < 4_096) output += chunk.toString();
+    };
+    child.stdout?.on("data", collect);
+    child.stderr?.on("data", collect);
+    child.once("error", () => finish(parseCodexCliVersion(output)));
+    child.once("close", () => finish(parseCodexCliVersion(output)));
+  });
+  codexCliVersionCache.set(executablePath, detection);
+  void detection.then((version) => {
+    if (!version) codexCliVersionCache.delete(executablePath);
+  });
+  return detection;
 }
 
 function resolveCodexExecutablePath(): string {

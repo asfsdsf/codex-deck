@@ -162,6 +162,7 @@ test("fork boundaries are exclusive, trimmed turn IDs", () => {
 test("forkThread forwards one turn boundary to thread/fork", async () => {
   const calls: Record<string, unknown>[] = [];
   const { client } = mockClient(async (method, params) => {
+    if (method === "thread/read") return { thread: { id: "source" } };
     assert.equal(method, "thread/fork");
     calls.push(params);
     return { thread: { id: "fork", cwd: "/repo", status: { type: "idle" } } };
@@ -549,7 +550,7 @@ test("side chats request native attachment only from a supported paginated sourc
           assert.equal(params.excludeTurns, attached ? true : undefined);
           assert.equal(
             params.threadSource,
-            attached ? "tui_side_chat" : undefined,
+            attached ? "tui_side_chat" : "user",
           );
           return {
             thread: {
@@ -577,7 +578,7 @@ test("side chats request native attachment only from a supported paginated sourc
     assert.equal(result.attachedToThreadId, attached ? "parent" : undefined);
     assert.deepEqual(
       calls.map((call) => call.method),
-      ["thread/read", "thread/fork", "thread/inject_items"],
+      ["thread/read", "thread/read", "thread/fork", "thread/inject_items"],
     );
   }
 });
