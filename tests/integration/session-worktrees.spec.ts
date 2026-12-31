@@ -676,6 +676,82 @@ async function addMockAgentHome(
   return call;
 }
 
+test("workspace and assistant drafts share the project picker and guard dirty branch switches independently", async ({
+  page,
+  app,
+}) => {
+  await prepareProject(app.projects.alpha);
+  await page.emulateMedia({ colorScheme: "light" });
+  const ui = new CodexDeckPage(page);
+  const requests: string[] = [];
+  await page.route(
+    /\/api\/(codex\/threads|plugins\/services\/ai\/send)(\?|$)/,
+    (route) => {
+      requests.push(route.request().url());
+      return route.abort();
+    },
+  );
+  await ui.goto(app.baseURL);
+  await ui.selectSession(alpha);
+
+  const workspace = page.locator(".pane-main");
+  const assistant = page.getByRole("dialog", {
+    name: "Conversation assistant",
+  });
+  await workspace
+    .getByRole("button", { name: "Ask AI about Conversation" })
+    .press("Enter");
+  await expect(
+    assistant.getByRole("region", { name: "New session setup" }),
+  ).toBeVisible();
+
+  // Run the same interaction against each page, with separate unsent text.
+  for (const pane of [assistant, workspace]) {
+    if (pane === workspace)
+      await page
+        .getByRole("button", { name: "New session", exact: true })
+        .first()
+        .click();
+    const setup = pane.getByRole("region", { name: "New session setup" });
+    const input = pane.locator(".composer-card textarea").first();
+    const project = setup.getByRole("button", { name: "Choose project" });
+    await expect(project).toHaveAttribute("title", app.projects.alpha);
+    await project.click();
+    const picker = page.getByRole("dialog", { name: "Choose project" });
+    await expect(
+      picker.getByRole("option", { name: /project-beta/ }),
+    ).toBeVisible();
+    await picker.getByRole("combobox").press("Escape");
+    await expect(picker).toBeHidden();
+
+    const text = pane === assistant ? "Assistant draft" : "Workspace draft";
+    await input.fill(text);
+    await setup.getByRole("button", { name: "Local branch: main" }).click();
+    await page.getByRole("option", { name: /release\/preview/ }).click();
+    await expect(
+      setup.getByText(/This folder has local changes/),
+    ).toBeVisible();
+    await input.press("Enter");
+    await expect(input).toHaveValue(text);
+    await setup.getByRole("button", { name: "Worktree", exact: true }).click();
+    await expect(
+      setup.getByRole("button", { name: "Starting branch: release/preview" }),
+    ).toBeVisible();
+    await expect(setup.getByText(/This folder has local changes/)).toHaveCount(
+      0,
+    );
+    if (pane === assistant)
+      await assistant.getByRole("button", { name: "Close assistant" }).click();
+  }
+  expect(requests).toEqual([]);
+  expect(git(app.projects.alpha, "branch", "--show-current")).toBe("main");
+  expect(
+    git(app.projects.alpha, "worktree", "list", "--porcelain").match(
+      /^worktree /gm,
+    ),
+  ).toHaveLength(1);
+});
+
 test("the assistant shares session setup and keeps its chosen checkout after the first send", async ({
   page,
   request,
@@ -818,6 +894,17 @@ test("the assistant shares session setup and keeps its chosen checkout after the
   await search.press("Escape");
   await expect(search).toBeHidden();
   await input.fill("Still here?");
+  // Reading mode should only hide the assistant composer, preserving its draft.
+  await canvas
+    .locator('[data-message-kind="assistant"]')
+    .getByText("Check the release branch", { exact: true })
+    .dblclick();
+  await expect(input).toBeHidden();
+  await expect(
+    page.locator(".pane-main .composer-card textarea").first(),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(input).toHaveValue("Still here?");
   await input.press("Enter");
   await expect(
     canvas.getByText("Echo: Still here?", { exact: true }),

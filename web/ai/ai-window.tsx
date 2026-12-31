@@ -21,7 +21,11 @@ import {
   Bot,
 } from "lucide-react";
 import type { CodexHomeDescriptor } from "@codex-deck/api";
-import type { AiComposerOptions, BridgeTurn } from "../../plugin-sdk";
+import type {
+  AiComposerOptions,
+  BridgeTurn,
+  DeckContext,
+} from "../../plugin-sdk";
 import {
   type MessageComposerHandle,
   type MessageComposerSubmitPayload,
@@ -30,8 +34,7 @@ import { parseSessionKey } from "../../builtin-plugins/agents/types";
 import { useConversationSearch } from "../app/use-conversation-search";
 import { usePageFullscreen } from "../hooks/use-page-fullscreen";
 import {
-  ConversationMenu,
-  ConversationSearchButton,
+  CompactConversationActions,
   type ConversationActions,
 } from "../components/session-header";
 import { sessionActions, type SendAction } from "./session-actions";
@@ -40,6 +43,8 @@ import { ConversationSearch, SessionPage } from "../components/session-page";
 import { useAssistantTranscript } from "./ai-transcript";
 import { useAiDraft, type AssistantDraft } from "./use-ai-draft";
 import { getSystemContext } from "../api";
+import { apiCodexHomeId } from "../codex-home-scope";
+import { EmbeddedDeckContext } from "../plugin-host/react";
 import { createPluginApi } from "../deck-plugins-api";
 import type { PluginClientRegistry } from "../plugin-host/registry";
 import { AiIcon } from "./ai-button";
@@ -148,6 +153,7 @@ function AiWindow({
           key={homeId}
           registry={registry}
           launch={currentLaunch}
+          liveDeckContext={liveDeckContext}
           homes={homes}
           homeId={homeId}
           drafts={drafts}
@@ -167,6 +173,7 @@ const groups = [
 ] as const;
 
 function AiChat({
+  liveDeckContext,
   header,
   registry,
   launch,
@@ -180,6 +187,7 @@ function AiChat({
   header: ConversationActions;
   registry: PluginClientRegistry;
   launch: AiLaunch;
+  liveDeckContext: DeckContext;
   homes: CodexHomeDescriptor[];
   homeId: string;
   drafts: Map<string, AssistantDraft>;
@@ -256,12 +264,25 @@ function AiChat({
     loadingRecent;
   const { draft, projects, workspace, agent, onChange } = useAiDraft(
     home,
-    launch.context,
+    launch.context.cwd,
     view,
     draftBuffer,
     busy,
   );
   const cwd = view?.cwd ?? draft?.cwd ?? launch.context.cwd;
+  const destinationContext = useMemo<DeckContext>(
+    () => ({
+      ...liveDeckContext,
+      homeId: apiCodexHomeId(homeId),
+      origin: homeId,
+      homeKind: home?.kind === "llm" ? "chat" : (home?.kind ?? "codex"),
+      threadId: view?.session ?? null,
+      cwd: home?.kind === "llm" ? null : cwd || null,
+      workflowKey: null,
+      model: null,
+    }),
+    [liveDeckContext, homeId, home?.kind, view?.session, cwd],
+  );
   const transcript = useAssistantTranscript({
     view,
     chat: home?.kind === "llm",
@@ -394,7 +415,7 @@ function AiChat({
       </div>
     );
 
-  return (
+  const content = (
     <div
       className="contents"
       data-conversation-view-mode={viewMode ? "" : undefined}
@@ -496,12 +517,10 @@ function AiChat({
             >
               <Link2Off size={16} />
             </button>
-            <ConversationSearchButton
+            <CompactConversationActions
+              {...header}
               conversationSearchOpen={search.open}
               onToggleConversationSearch={search.toggle}
-            />
-            <ConversationMenu
-              {...header}
               session={{
                 id: displayId ?? view.session,
                 display: launch.title,
@@ -521,11 +540,7 @@ function AiChat({
           <X size={17} />
         </button>
       </header>
-      {search.open && (
-        <div className="shrink-0 px-3 py-2">
-          <ConversationSearch search={search} />
-        </div>
-      )}
+      <ConversationSearch search={search} className="shrink-0 px-3 py-2" />
       {detach && view && (
         <div className="deck-ai-confirm">
           <p>
@@ -650,5 +665,10 @@ function AiChat({
         )}
       </SessionPage>
     </div>
+  );
+  return (
+    <EmbeddedDeckContext.Provider value={destinationContext}>
+      {content}
+    </EmbeddedDeckContext.Provider>
   );
 }

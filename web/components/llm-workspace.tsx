@@ -1,5 +1,5 @@
 import { ConversationSearch, SessionPage } from "./session-page";
-import { ComposerFooter, ChatSessionComposer } from "./session-composer";
+import { ChatSessionComposer } from "./session-composer";
 import { type MessageComposer, SessionHeader } from "../shell-parts";
 import {
   useEffect,
@@ -456,7 +456,7 @@ export function LlmWorkspace({
               : null
           }
         >
-          <ComposerFooter
+          <ChatSessionComposer
             waitingForReply={!!pending}
             beforeCard={
               sendError && (
@@ -468,28 +468,26 @@ export function LlmWorkspace({
                 </p>
               )
             }
-          >
-            <ChatSessionComposer
-              inputKey={id}
-              input={{
-                ...composerSize,
-                draftKind: "conversation",
-                draftResetKey: isDraft ? "new" : id,
-                history: conversation?.turns.map((turn) => turn.user) ?? [],
-                inputDisabled: !isDraft && !conversation,
-                isSendingLocked: !!pending || (!isDraft && !conversation),
-                isGeneratingForSelectedSession: false,
-                sendingMessage: sending,
-                stoppingTurn: false,
-                onSendMessage: send,
-              }}
-              provider={provider}
-              model={model}
-              effort={effort}
-              onModel={setModel}
-              onEffort={setEffort}
-            />
-          </ComposerFooter>
+            inputKey={id}
+            input={{
+              ...composerSize,
+              sessionId: isDraft ? null : `${provider.id}/${id}`,
+              draftKind: "conversation",
+              draftResetKey: isDraft ? "new" : id,
+              history: conversation?.turns.map((turn) => turn.user) ?? [],
+              inputDisabled: !isDraft && !conversation,
+              isSendingLocked: !!pending || (!isDraft && !conversation),
+              isGeneratingForSelectedSession: false,
+              sendingMessage: sending,
+              stoppingTurn: false,
+              onSendMessage: send,
+            }}
+            provider={provider}
+            model={model}
+            effort={effort}
+            onModel={setModel}
+            onEffort={setEffort}
+          />
         </SessionPage>
       </main>
     </>

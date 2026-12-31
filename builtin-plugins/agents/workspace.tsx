@@ -44,10 +44,7 @@ import {
   ConversationSearch,
   SessionPage,
 } from "../../web/components/session-page";
-import {
-  ComposerFooter,
-  AgentSessionComposer,
-} from "../../web/components/session-composer";
+import { AgentSessionComposer } from "../../web/components/session-composer";
 import { AgentsStore } from "./store";
 import { type ComposerCardHandle } from "../../web/components/composer-card";
 import {
@@ -1330,50 +1327,47 @@ export function AgentWorkspace({
                   </div>
                 }
               >
-                <ComposerFooter>
-                  <AgentSessionComposer
-                    name={name}
-                    ref={toolbarCard}
-                    plan={plan}
-                    controls={agentDraft.controls ?? toolbarControls}
-                    meter={meter}
-                    input={{
-                      ...composerSize,
-                      imageInput: open
-                        ? !!view?.images
-                        : !!snapshot.connection?.images,
-                      sessionId: open?.key ?? null,
-                      draftResetKey:
-                        activeDraft?.composerKey ?? open?.sessionId,
-                      adoptDraftKey:
-                        open && startedFromDraft.current?.key === open.key
-                          ? startedFromDraft.current.composerKey
-                          : undefined,
-                      draftCwd: activeDraft?.cwd,
-                      history: open ? history : [],
-                      slashCommands: activeDraft
-                        ? draftSlashCommands
-                        : slashCommands,
-                      isGeneratingForSelectedSession: running,
-                      isSendingLocked: activeDraft ? creating : !live,
-                      sendingMessage: sending || (!!activeDraft && creating),
-                      stoppingTurn: stopping,
-                      onSendMessage: send,
-                      onQueueMessage: queueMessage,
-                      onInterruptAndSend: interruptAndSend,
-                      onRunSlashCommand: runSlashCommand,
-                      onStopConversation: async () => {
-                        if (!open) return;
-                        setStopping(true);
-                        try {
-                          await store.cancel();
-                        } finally {
-                          setStopping(false);
-                        }
-                      },
-                    }}
-                  />
-                </ComposerFooter>
+                <AgentSessionComposer
+                  name={name}
+                  ref={toolbarCard}
+                  plan={plan}
+                  controls={agentDraft.controls ?? toolbarControls}
+                  meter={meter}
+                  input={{
+                    ...composerSize,
+                    imageInput: open
+                      ? !!view?.images
+                      : !!snapshot.connection?.images,
+                    sessionId: open?.key ?? null,
+                    draftResetKey: activeDraft?.composerKey ?? open?.sessionId,
+                    adoptDraftKey:
+                      open && startedFromDraft.current?.key === open.key
+                        ? startedFromDraft.current.composerKey
+                        : undefined,
+                    draftCwd: activeDraft?.cwd,
+                    history: open ? history : [],
+                    slashCommands: activeDraft
+                      ? draftSlashCommands
+                      : slashCommands,
+                    isGeneratingForSelectedSession: running,
+                    isSendingLocked: activeDraft ? creating : !live,
+                    sendingMessage: sending || (!!activeDraft && creating),
+                    stoppingTurn: stopping,
+                    onSendMessage: send,
+                    onQueueMessage: queueMessage,
+                    onInterruptAndSend: interruptAndSend,
+                    onRunSlashCommand: runSlashCommand,
+                    onStopConversation: async () => {
+                      if (!open) return;
+                      setStopping(true);
+                      try {
+                        await store.cancel();
+                      } finally {
+                        setStopping(false);
+                      }
+                    },
+                  }}
+                />
               </SessionPage>
             </div>
           ) : (

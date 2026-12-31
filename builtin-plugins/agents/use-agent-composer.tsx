@@ -1,9 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import type {
-  AgentDraftControls,
-  AgentDraftSelection,
-  DeckContext,
-} from "../../plugin-sdk";
+import type { AgentDraftControls, AgentDraftSelection } from "../../plugin-sdk";
 import { DeckSlot } from "../../web/plugin-host/slot";
 import type { CodexModelOption } from "@codex-deck/api";
 import type { ToolbarControl } from "../../web/components/composer-card";
@@ -54,7 +50,6 @@ export function useAgentDraft(
   agentId: string,
   draft: { cwd: string } | null,
   busy: boolean,
-  context?: DeckContext,
 ) {
   const selection = useRef<AgentDraftSelection | null>(null);
   const [controls, setControls] = useState<AgentDraftControls | null>(null);
@@ -76,7 +71,6 @@ export function useAgentDraft(
       <DeckSlot
         key={agentId + "/" + number.current}
         name="agent.draft"
-        context={context}
         props={{ agentId, cwd: draft.cwd, busy, setSelection, setControls }}
       />
     ),

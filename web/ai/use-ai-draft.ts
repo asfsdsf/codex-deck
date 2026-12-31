@@ -1,10 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CodexHomeDescriptor } from "@codex-deck/api";
-import type {
-  AiSessionView,
-  BridgeSessionSummary,
-  DeckContext,
-} from "../../plugin-sdk";
+import type { AiSessionView, BridgeSessionSummary } from "../../plugin-sdk";
 import { useAgentDraft } from "../../builtin-plugins/agents/use-agent-composer";
 import { apiCodexHomeId } from "../codex-home-scope";
 import { createPluginApi } from "../deck-plugins-api";
@@ -21,7 +17,7 @@ export interface AssistantDraft {
  * Each destination keeps its own choice alongside its unsent text. */
 export function useAiDraft(
   home: CodexHomeDescriptor | undefined,
-  context: DeckContext,
+  defaultCwd: string | null,
   view: AiSessionView | null | undefined,
   buffer: AssistantDraft,
   busy: boolean,
@@ -30,22 +26,12 @@ export function useAiDraft(
   const [projects, setProjects] = useState<string[]>([]);
   const homeId = home?.id ?? "";
   const active = view === null && home?.available && home.kind !== "llm";
-  const draft = active ? (choice ?? newSessionDraft(context.cwd ?? "")) : null;
+  const draft = active ? (choice ?? newSessionDraft(defaultCwd ?? "")) : null;
   const workspace = useNewSessionCheckout(draft, homeId);
   const agent = useAgentDraft(
     home?.agentId ?? "",
     home?.kind === "agent" ? draft : null,
     busy,
-    {
-      ...context,
-      homeId: apiCodexHomeId(homeId),
-      origin: homeId,
-      homeKind: "agent",
-      threadId: null,
-      cwd: draft?.cwd || null,
-      workflowKey: null,
-      model: null,
-    },
   );
 
   useEffect(() => {

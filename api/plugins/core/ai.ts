@@ -488,11 +488,12 @@ export class CoreAi {
             composer,
           );
           binding = { ref, requests: [] };
-          if (setupError) {
-            // ACP may reject a model after it has created the session and
-            // worktree. Keep both, so a retry uses the live controls.
+          // The checkout already exists. If the runtime rejects a setting or
+          // stops during creation, retry in this session via its live controls.
+          if (setupError || (signal.aborted && composer?.checkout)) {
             await this.ctx.storage.set(storage, binding);
             this.notify(caller, ref);
+            canceledIfAborted(signal);
             throw new PluginError(
               "invalid-input",
               setupError +

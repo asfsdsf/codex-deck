@@ -6,18 +6,16 @@ import { composerShellClass } from "./message-composer";
 
 type Input = ComponentProps<typeof MessageComposer>;
 
-export function ComposerFooter({
-  beforeCard,
-  waitingForReply,
-  children,
-}: {
+interface FooterProps {
   beforeCard?: ReactNode;
-  waitingForReply?: boolean;
   children: ReactNode;
-}) {
+}
+
+/** Each destination owns its complete footer in both the workspace and
+ * assistant. Hosts supply state, callbacks and optional notices. */
+function ComposerFooter({ beforeCard, children }: FooterProps) {
   return (
     <div className={composerShellClass}>
-      {waitingForReply && <LlmReplyStatus />}
       {beforeCard}
       <div className="composer-card relative mx-auto w-full max-w-(--app-conversation-max-width)">
         {children}
@@ -28,64 +26,85 @@ export function ComposerFooter({
 
 export function CodexSessionComposer({
   input,
+  beforeCard,
+  notices,
   ...card
 }: Omit<
   ComponentProps<typeof CodexComposerCard>,
   "renderComposer" | "sessionId"
 > & {
   input: Input;
+  beforeCard?: ReactNode;
+  notices?: ReactNode;
 }) {
   return (
-    <CodexComposerCard
-      {...card}
-      sessionId={input.sessionId}
-      renderComposer={(layout) => <MessageComposer {...input} {...layout} />}
-    />
+    <ComposerFooter beforeCard={beforeCard}>
+      {notices}
+      <CodexComposerCard
+        {...card}
+        sessionId={input.sessionId}
+        renderComposer={(layout) => <MessageComposer {...input} {...layout} />}
+      />
+    </ComposerFooter>
   );
 }
 
 export function AgentSessionComposer({
   name,
   input,
+  beforeCard,
   ...card
 }: Omit<ComponentProps<typeof ComposerCard>, "renderComposer" | "sessionId"> & {
   name: string;
   input: Input;
+  beforeCard?: ReactNode;
 }) {
   return (
-    <ComposerCard
-      {...card}
-      sessionId={input.sessionId}
-      renderComposer={(layout) => (
-        <MessageComposer
-          {...input}
-          {...layout}
-          skillSelector={false}
-          placeholder={`Ask ${name} anything...`}
-        />
-      )}
-    />
+    <ComposerFooter beforeCard={beforeCard}>
+      <ComposerCard
+        {...card}
+        sessionId={input.sessionId}
+        renderComposer={(layout) => (
+          <MessageComposer
+            {...input}
+            {...layout}
+            skillSelector={false}
+            placeholder={`Ask ${name} anything...`}
+          />
+        )}
+      />
+    </ComposerFooter>
   );
 }
 
 export function ChatSessionComposer({
   input,
   inputKey,
+  waitingForReply,
+  beforeCard,
   ...toolbar
 }: Omit<ComponentProps<typeof LlmComposerToolbar>, "disabled"> & {
-  input: Omit<Input, "sessionId" | "slashCommands">;
+  input: Omit<Input, "slashCommands">;
   inputKey?: string;
+  waitingForReply: boolean;
+  beforeCard?: ReactNode;
 }) {
   return (
-    <>
+    <ComposerFooter
+      beforeCard={
+        <>
+          {waitingForReply && <LlmReplyStatus />}
+          {beforeCard}
+        </>
+      }
+    >
       <MessageComposer
         key={inputKey}
         {...input}
         providerChat
-        sessionId={null}
         slashCommands={[]}
       />
       <LlmComposerToolbar {...toolbar} disabled={input.sendingMessage} />
-    </>
+    </ComposerFooter>
   );
 }

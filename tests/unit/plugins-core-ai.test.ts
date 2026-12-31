@@ -384,46 +384,58 @@ test("assistant forwards agent draft overrides only on creation, including provi
   );
 });
 
-test("a rejected agent setting retains the empty checkout and applies the preset once on retry", async (t) => {
-  const { browser, deps, root, sends } = await fixture(t);
-  const homeId = "agent:other";
-  const agent = deps.ai!.agent!;
-  const create = agent.create;
-  let creations = 0;
-  agent.create = async (...args) => {
-    creations++;
-    return { ...(await create(...args)), setupError: "Model unavailable." };
-  };
-  await assert.rejects(
-    browser.send({
+for (const homeId of ["main", "agent:other"]) {
+  test(`a rejected setting in ${homeId} keeps the checkout and applies the preset once on retry`, async (t) => {
+    const { browser, deps, root, sends } = await fixture(t);
+    let creations = 0;
+    const setupError = "Setting unavailable.";
+    const { codex, agent } = deps.ai!;
+    const createCodex = codex.create;
+    const createAgent = agent!.create;
+    codex.create = async (...args) => {
+      creations++;
+      return { ...(await createCodex(...args)), setupError };
+    };
+    agent!.create = async (...args) => {
+      creations++;
+      return { ...(await createAgent(...args)), setupError };
+    };
+    await assert.rejects(
+      browser.send({
+        ...first,
+        cwd: root,
+        homeId,
+        composer: {
+          ...(homeId === "main"
+            ? { permissionKey: "read" }
+            : { agentSelection: { model: "missing" } }),
+          checkout: { mode: "worktree", ref: "HEAD", includeChanges: false },
+        },
+      }),
+      /Setting unavailable.*message was not sent/,
+    );
+    assert.equal(sends.length, 0);
+    const view = await browser.get({ ...first, homeId });
+    assert.ok(view?.needsPreset);
+    const retry = {
       ...first,
-      cwd: root,
+      requestId: "retry",
+      expectedSession: view.session,
       homeId,
-      composer: {
-        agentSelection: { model: "missing" },
-        checkout: { mode: "worktree", ref: "HEAD", includeChanges: false },
-      },
-    }),
-    /Model unavailable/,
-  );
-  assert.equal(sends.length, 0);
-  const view = await browser.get({ ...first, homeId });
-  assert.ok(view?.needsPreset);
-  const retry = {
-    ...first,
-    requestId: "retry",
-    expectedSession: view.session,
-    homeId,
-  };
-  await browser.send(retry);
-  await browser.send({ ...retry, requestId: "next" });
-  assert.equal(creations, 1);
-  assert.deepEqual(
-    sends.map((send) => send.preset),
-    [first.preset, undefined],
-  );
-  assert.equal((await browser.get(retry))?.needsPreset, undefined);
-});
+    };
+    await assert.rejects(browser.send({ ...retry, preset: undefined }), {
+      code: "invalid-input",
+    });
+    await browser.send(retry);
+    await browser.send({ ...retry, requestId: "next" });
+    assert.equal(creations, 1);
+    assert.deepEqual(
+      sends.map((send) => send.preset),
+      [first.preset, undefined],
+    );
+    assert.equal((await browser.get(retry))?.needsPreset, undefined);
+  });
+}
 
 test("one preset per binding, switching homes and reopening recover native history", async (t) => {
   const { browser, sends, root, boot, events } = await fixture(t);

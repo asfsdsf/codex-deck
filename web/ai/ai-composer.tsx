@@ -20,7 +20,6 @@ import type {
 import {
   AgentSessionComposer,
   ChatSessionComposer,
-  ComposerFooter,
 } from "../components/session-composer";
 import {
   type MessageComposerHandle,
@@ -51,6 +50,7 @@ interface ComposerProps {
 export interface NativeComposerProps {
   home: CodexHomeDescriptor;
   view?: AiSessionView | null;
+  beforeCard?: ReactNode;
   composer: Omit<
     ComponentProps<typeof MessageComposer>,
     "onSendMessage" | "slashCommands"
@@ -138,46 +138,48 @@ export function AiComposer({
     home,
     view,
     composer,
+    beforeCard: (
+      <>
+        {beforeCard}
+        {error && (
+          <div role="alert" className="deck-ai-error">
+            {error}
+          </div>
+        )}
+      </>
+    ),
     onError: setError,
     onSend: (message, options, action) => {
       setError("");
       return onSend(message, options, action);
     },
   };
-  return (
-    <ComposerFooter
-      waitingForReply={view?.kind === "chat" && view.running}
-      beforeCard={
-        <>
-          {beforeCard}
-          {error && (
-            <div role="alert" className="deck-ai-error">
-              {error}
-            </div>
-          )}
-        </>
-      }
-    >
-      {home.kind === "llm" ? (
-        <ChatComposer {...props} />
-      ) : home.kind === "agent" ? (
-        <AgentComposer
-          {...props}
-          draftControls={draftControls}
-          onRefresh={onRefresh}
-        />
-      ) : (
-        <CodexAssistantComposer {...props} cwd={cwd} onJump={onJump} />
-      )}
-    </ComposerFooter>
+  return home.kind === "llm" ? (
+    <ChatComposer {...props} />
+  ) : home.kind === "agent" ? (
+    <AgentComposer
+      {...props}
+      draftControls={draftControls}
+      onRefresh={onRefresh}
+    />
+  ) : (
+    <CodexAssistantComposer {...props} cwd={cwd} onJump={onJump} />
   );
 }
 
-function ChatComposer({ home, composer, onSend }: NativeComposerProps) {
+function ChatComposer({
+  home,
+  view,
+  beforeCard,
+  composer,
+  onSend,
+}: NativeComposerProps) {
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   return (
     <ChatSessionComposer
+      beforeCard={beforeCard}
+      waitingForReply={!!view?.running}
       input={{
         ...composer,
         onSendMessage: (message) =>
@@ -196,6 +198,7 @@ function ChatComposer({ home, composer, onSend }: NativeComposerProps) {
 }
 
 function AgentComposer({
+  beforeCard,
   home,
   view,
   composer,
@@ -237,6 +240,7 @@ function AgentComposer({
   ]);
   return (
     <AgentSessionComposer
+      beforeCard={beforeCard}
       name={home.label}
       defaultExpanded
       ref={card}

@@ -137,10 +137,7 @@ import {
 import { publishCodexRuntimeEvent } from "../codex-runtime-events";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
 import { ConversationSearch, SessionPage } from "../components/session-page";
-import {
-  ComposerFooter,
-  CodexSessionComposer,
-} from "../components/session-composer";
+import { CodexSessionComposer } from "../components/session-composer";
 import { useNewSessionCheckout } from "../hooks/use-new-session-checkout";
 import { newSessionDraft, type NewSessionDraft } from "../new-session-checkout";
 import { useThreadWriter } from "../hooks/use-thread-writer";
@@ -12244,7 +12241,7 @@ export default function CodexDeckApp() {
     } | null;
     audioInput?: { unavailableReason: string | null };
   }) => (
-    <ComposerFooter
+    <CodexSessionComposer
       beforeCard={
         <VoiceSessionBar
           threadId={input.sessionId}
@@ -12260,87 +12257,88 @@ export default function CodexDeckApp() {
           onOpenThread={handleSelectSession}
         />
       }
-    >
-      {input.heldElsewhere && !input.composerDisabledReason ? (
-        <HeldElsewhereNotice {...input.heldElsewhere} />
-      ) : null}
-      {(() => {
-        const hookWait = getPluginHookWaitForSession(input.sessionId);
-        return hookWait && !input.composerDisabledReason ? (
-          <PluginHookWaitingBanner {...hookWait} variant="composer" />
-        ) : null;
-      })()}
-      {ideContext.enabled && !input.composerDisabledReason ? (
-        <IdeContextIndicator
-          summary={ideContext.summary}
-          checking={ideContext.checking}
-          onRefresh={() => void ideContext.refresh()}
-          onDisable={ideContext.disable}
-        />
-      ) : null}
-      <CodexSessionComposer
-        ref={composerCardRef}
-        disabledReason={input.composerDisabledReason}
-        plan={{
-          available: hasPlanMode,
-          plan: isPlanModeEnabled,
-          custom: isCustomModeEnabled,
-          title: modeToggleTitle,
-          onToggle: handleTogglePlanMode,
-        }}
-        models={models}
-        selectedModelId={selectedModelId}
-        effectiveModelId={effectiveModelId}
-        onModel={setSelectedModelId}
-        fetchingModels={fetchingModels}
-        onRefresh={handleFetchModels}
-        selectedEffort={selectedEffort}
-        effectiveReasoningEffort={effectiveReasoningEffort}
-        onEffort={setSelectedEffort}
-        serviceTier={selectedServiceTier}
-        onServiceTier={setSelectedServiceTier}
-        permissions={composerPermissions}
-        applyingPermissions={applyingComposerPermissions}
-        onPermission={handleSelectComposerPermission}
-        onError={setInteractionError}
-        meter={{
-          contextLeftPercent,
-          usedTokens: contextUsedTokens,
-          modelContextWindow: contextModelWindow,
-          tokenUsage: statusTokenUsage,
-        }}
-        input={{
-          sessionId: input.sessionId,
-          draftKind: centerView,
-          draftResetKey: input.draftResetKey,
-          adoptDraftKey: input.adoptDraftKey,
-          draftCwd: activeDraft?.cwd,
-          history: input.history,
-          slashCommands: input.slashCommands,
-          isGeneratingForSelectedSession: input.isGeneratingForSession,
-          isSendingLocked: input.isSendingLocked || !!input.heldElsewhere,
-          inputDisabled: !!input.heldElsewhere || composerWaitingForPlugins,
-          sendingMessage: input.sendingMessage,
-          stoppingTurn: input.stoppingTurn,
-          idlePrimaryActionLabel: input.idlePrimaryActionLabel,
-          idlePrimaryActionBusy: input.idlePrimaryActionBusy,
-          idlePrimaryActionBusyLabel: input.idlePrimaryActionBusyLabel,
-          allowIdlePrimaryActionWithoutContent:
-            input.allowIdlePrimaryActionWithoutContent,
-          idlePrimaryActionOnlyWithoutContent:
-            input.idlePrimaryActionOnlyWithoutContent,
-          onIdlePrimaryAction: input.onIdlePrimaryAction,
-          messageBoxHeight,
-          onResizeMessageBoxStart: handleResizeMessageBoxStart,
-          onSendMessage: input.onSendMessage,
-          onQueueMessage: input.onQueueMessage,
-          onInterruptAndSend: input.onInterruptAndSend,
-          onRunSlashCommand: input.onRunSlashCommand,
-          onStopConversation: input.onStopConversation,
-          audioInput: input.audioInput,
-        }}
-      />
-    </ComposerFooter>
+      notices={
+        <>
+          {input.heldElsewhere && !input.composerDisabledReason ? (
+            <HeldElsewhereNotice {...input.heldElsewhere} />
+          ) : null}
+          {(() => {
+            const hookWait = getPluginHookWaitForSession(input.sessionId);
+            return hookWait && !input.composerDisabledReason ? (
+              <PluginHookWaitingBanner {...hookWait} variant="composer" />
+            ) : null;
+          })()}
+          {ideContext.enabled && !input.composerDisabledReason ? (
+            <IdeContextIndicator
+              summary={ideContext.summary}
+              checking={ideContext.checking}
+              onRefresh={() => void ideContext.refresh()}
+              onDisable={ideContext.disable}
+            />
+          ) : null}
+        </>
+      }
+      ref={composerCardRef}
+      disabledReason={input.composerDisabledReason}
+      plan={{
+        available: hasPlanMode,
+        plan: isPlanModeEnabled,
+        custom: isCustomModeEnabled,
+        title: modeToggleTitle,
+        onToggle: handleTogglePlanMode,
+      }}
+      models={models}
+      selectedModelId={selectedModelId}
+      effectiveModelId={effectiveModelId}
+      onModel={setSelectedModelId}
+      fetchingModels={fetchingModels}
+      onRefresh={handleFetchModels}
+      selectedEffort={selectedEffort}
+      effectiveReasoningEffort={effectiveReasoningEffort}
+      onEffort={setSelectedEffort}
+      serviceTier={selectedServiceTier}
+      onServiceTier={setSelectedServiceTier}
+      permissions={composerPermissions}
+      applyingPermissions={applyingComposerPermissions}
+      onPermission={handleSelectComposerPermission}
+      onError={setInteractionError}
+      meter={{
+        contextLeftPercent,
+        usedTokens: contextUsedTokens,
+        modelContextWindow: contextModelWindow,
+        tokenUsage: statusTokenUsage,
+      }}
+      input={{
+        sessionId: input.sessionId,
+        draftKind: centerView,
+        draftResetKey: input.draftResetKey,
+        adoptDraftKey: input.adoptDraftKey,
+        draftCwd: activeDraft?.cwd,
+        history: input.history,
+        slashCommands: input.slashCommands,
+        isGeneratingForSelectedSession: input.isGeneratingForSession,
+        isSendingLocked: input.isSendingLocked || !!input.heldElsewhere,
+        inputDisabled: !!input.heldElsewhere || composerWaitingForPlugins,
+        sendingMessage: input.sendingMessage,
+        stoppingTurn: input.stoppingTurn,
+        idlePrimaryActionLabel: input.idlePrimaryActionLabel,
+        idlePrimaryActionBusy: input.idlePrimaryActionBusy,
+        idlePrimaryActionBusyLabel: input.idlePrimaryActionBusyLabel,
+        allowIdlePrimaryActionWithoutContent:
+          input.allowIdlePrimaryActionWithoutContent,
+        idlePrimaryActionOnlyWithoutContent:
+          input.idlePrimaryActionOnlyWithoutContent,
+        onIdlePrimaryAction: input.onIdlePrimaryAction,
+        messageBoxHeight,
+        onResizeMessageBoxStart: handleResizeMessageBoxStart,
+        onSendMessage: input.onSendMessage,
+        onQueueMessage: input.onQueueMessage,
+        onInterruptAndSend: input.onInterruptAndSend,
+        onRunSlashCommand: input.onRunSlashCommand,
+        onStopConversation: input.onStopConversation,
+        audioInput: input.audioInput,
+      }}
+    />
   );
 
   const showActivity = (show: ActivityFilter) => {
@@ -13189,10 +13187,8 @@ export default function CodexDeckApp() {
             )}
             {expandRightPane}
           </div>
-          {centerView === "session" && selectedSessionData && search.open && (
-            <div className="pt-2">
-              <ConversationSearch search={search} />
-            </div>
+          {centerView === "session" && selectedSessionData && (
+            <ConversationSearch search={search} className="pt-2" />
           )}
         </div>
 

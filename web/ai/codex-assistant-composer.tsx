@@ -39,6 +39,7 @@ export function CodexAssistantComposer({
   home,
   view,
   composer,
+  beforeCard,
   cwd,
   onSend,
   onError,
@@ -205,144 +206,147 @@ export function CodexAssistantComposer({
   const availablePermissions =
     permissions?.settings.threadId === (sessionId ?? "") ? permissions : null;
   return (
-    <>
-      {sameHome && sessionId && (
+    <CodexSessionComposer
+      beforeCard={
         <>
-          <VoiceSessionBar
-            threadId={sessionId}
-            working={!!view?.running}
-            onStartVoice={() => void toggleVoice()}
-            onOpenSettings={() => setVoiceSettings((open) => !open)}
-          />
-          {voiceSettings && (
-            <div className="max-h-[36cqh] overflow-auto px-3 py-2">
-              <button
-                type="button"
-                className="mb-1 text-xs"
-                onClick={() => setVoiceSettings(false)}
-              >
-                Close voice settings
-              </button>
-              <VoiceSettings threadId={sessionId} />
-            </div>
+          {beforeCard}
+          {sameHome && sessionId && (
+            <>
+              <VoiceSessionBar
+                threadId={sessionId}
+                working={!!view?.running}
+                onStartVoice={() => void toggleVoice()}
+                onOpenSettings={() => setVoiceSettings((open) => !open)}
+              />
+              {voiceSettings && (
+                <div className="max-h-[36cqh] overflow-auto px-3 py-2">
+                  <button
+                    type="button"
+                    className="mb-1 text-xs"
+                    onClick={() => setVoiceSettings(false)}
+                  >
+                    Close voice settings
+                  </button>
+                  <VoiceSettings threadId={sessionId} />
+                </div>
+              )}
+            </>
           )}
         </>
-      )}
-      <CodexSessionComposer
-        defaultExpanded
-        ref={card}
-        plan={{
-          available: hasPlanMode,
-          plan: selectedModeKey === "plan",
-          custom: false,
-          title: hasPlanMode
-            ? "Toggle Plan mode"
-            : "Plan mode is unavailable for this session",
-          onToggle: () => setPlan((current) => !current),
-        }}
-        models={models}
-        selectedModelId={selectedModelId}
-        effectiveModelId={effectiveModelId}
-        onModel={setModel}
-        fetchingModels={fetching}
-        onRefresh={refreshModels}
-        selectedEffort={selectedEffort}
-        effectiveReasoningEffort={effectiveReasoningEffort}
-        onEffort={setEffort}
-        serviceTier={serviceTier}
-        onServiceTier={setTier}
-        permissions={availablePermissions}
-        applyingPermissions={applying}
-        onPermission={async (selection, key) => {
-          if (!sessionId) {
-            setPermissionKey(key);
-            setPermissions(
-              (snapshot) =>
-                snapshot && {
-                  ...snapshot,
-                  options: snapshot.options.map((option) => ({
-                    ...option,
-                    isCurrent: option.key === key,
-                  })),
-                },
-            );
-            return;
-          }
-          setApplying(true);
-          onError("");
-          try {
-            setPermissions(
-              await setCodexPermissions(sessionId, selection, homeId),
-            );
-          } catch (cause) {
-            onError(messageOf(cause));
-          } finally {
-            setApplying(false);
-          }
-        }}
-        onError={onError}
-        meter={
-          context?.sessionId === sessionId
-            ? context
-            : {
-                contextLeftPercent: null,
-                usedTokens: null,
-                modelContextWindow: null,
-                tokenUsage: null,
-              }
+      }
+      defaultExpanded
+      ref={card}
+      plan={{
+        available: hasPlanMode,
+        plan: selectedModeKey === "plan",
+        custom: false,
+        title: hasPlanMode
+          ? "Toggle Plan mode"
+          : "Plan mode is unavailable for this session",
+        onToggle: () => setPlan((current) => !current),
+      }}
+      models={models}
+      selectedModelId={selectedModelId}
+      effectiveModelId={effectiveModelId}
+      onModel={setModel}
+      fetchingModels={fetching}
+      onRefresh={refreshModels}
+      selectedEffort={selectedEffort}
+      effectiveReasoningEffort={effectiveReasoningEffort}
+      onEffort={setEffort}
+      serviceTier={serviceTier}
+      onServiceTier={setTier}
+      permissions={availablePermissions}
+      applyingPermissions={applying}
+      onPermission={async (selection, key) => {
+        if (!sessionId) {
+          setPermissionKey(key);
+          setPermissions(
+            (snapshot) =>
+              snapshot && {
+                ...snapshot,
+                options: snapshot.options.map((option) => ({
+                  ...option,
+                  isCurrent: option.key === key,
+                })),
+              },
+          );
+          return;
         }
-        input={{
-          ...composer,
-          isSendingLocked: composer.isSendingLocked || applying,
-          audioInput: composerAudioInput(
-            models,
-            selectedModelId,
-            selectedModeOption?.model,
-          ),
-          slashCommands: [
-            { name: "/model", description: "Choose a model" },
-            ...(hasPlanMode
-              ? [{ name: "/plan", description: "Toggle Plan mode" }]
-              : []),
-            ...(availablePermissions?.options.length
-              ? [
-                  {
-                    name: "/permissions",
-                    description: "Choose a permission profile",
-                  },
-                ]
-              : []),
-            ...(sessionId || cwd
-              ? [{ name: "/mention", description: "Mention a file" }]
-              : []),
-            ...(sessionId
-              ? [{ name: "/open", description: "Open the full session" }]
-              : []),
-            ...(sessionId && sameHome
-              ? [
-                  {
-                    name: "/voice",
-                    description: "Start or stop a voice conversation",
-                  },
-                ]
-              : []),
-          ],
-          onRunSlashCommand: async (name) => {
-            if (name === "/plan") {
-              setPlan((value) => !value);
-              return true;
+        setApplying(true);
+        onError("");
+        try {
+          setPermissions(
+            await setCodexPermissions(sessionId, selection, homeId),
+          );
+        } catch (cause) {
+          onError(messageOf(cause));
+        } finally {
+          setApplying(false);
+        }
+      }}
+      onError={onError}
+      meter={
+        context?.sessionId === sessionId
+          ? context
+          : {
+              contextLeftPercent: null,
+              usedTokens: null,
+              modelContextWindow: null,
+              tokenUsage: null,
             }
-            if (name === "/voice") return toggleVoice();
-            if (name === "/open") {
-              onJump();
-              return true;
-            }
-            return card.current?.openControl(name.slice(1)) ?? false;
-          },
-          onSendMessage: submit,
-          onInterruptAndSend: (message) => submit(message, "interrupt"),
-        }}
-      />
-    </>
+      }
+      input={{
+        ...composer,
+        isSendingLocked: composer.isSendingLocked || applying,
+        audioInput: composerAudioInput(
+          models,
+          selectedModelId,
+          selectedModeOption?.model,
+        ),
+        slashCommands: [
+          { name: "/model", description: "Choose a model" },
+          ...(hasPlanMode
+            ? [{ name: "/plan", description: "Toggle Plan mode" }]
+            : []),
+          ...(availablePermissions?.options.length
+            ? [
+                {
+                  name: "/permissions",
+                  description: "Choose a permission profile",
+                },
+              ]
+            : []),
+          ...(sessionId || cwd
+            ? [{ name: "/mention", description: "Mention a file" }]
+            : []),
+          ...(sessionId
+            ? [{ name: "/open", description: "Open the full session" }]
+            : []),
+          ...(sessionId && sameHome
+            ? [
+                {
+                  name: "/voice",
+                  description: "Start or stop a voice conversation",
+                },
+              ]
+            : []),
+        ],
+        onRunSlashCommand: async (name) => {
+          if (name === "/plan") {
+            setPlan((value) => !value);
+            return true;
+          }
+          if (name === "/voice") return toggleVoice();
+          if (name === "/open") {
+            onJump();
+            return true;
+          }
+          return card.current?.openControl(name.slice(1)) ?? false;
+        },
+        onSendMessage: submit,
+        onInterruptAndSend: (message) => submit(message, "interrupt"),
+      }}
+    />
   );
 }

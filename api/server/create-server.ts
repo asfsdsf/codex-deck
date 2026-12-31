@@ -2606,12 +2606,22 @@ export function createServer(options: ServerOptions) {
           } else {
             session = await client.createThread({ cwd });
           }
-          if (option)
-            await client.applyPermissions!(session, {
-              profileId: option.profileId,
-              approvalPolicy: option.approvalPolicy,
-              approvalsReviewer: option.approvalsReviewer,
-            });
+          if (option) {
+            try {
+              await client.applyPermissions!(session, {
+                profileId: option.profileId,
+                approvalPolicy: option.approvalPolicy,
+                approvalsReviewer: option.approvalsReviewer,
+              });
+            } catch (error) {
+              return {
+                session,
+                cwd,
+                setupError:
+                  "Could not apply permissions. " + toErrorMessage(error),
+              };
+            }
+          }
           return { session, cwd };
         },
         send: async (threadId, text, preset, composer) => {

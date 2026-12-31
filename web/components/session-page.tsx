@@ -9,9 +9,15 @@ import NewSessionCanvas from "./new-session-canvas";
 
 type Search = ReturnType<typeof useConversationSearch>;
 
-export function ConversationSearch({ search }: { search: Search }) {
+export function ConversationSearch({
+  search,
+  className,
+}: {
+  search: Search;
+  className?: string;
+}) {
   if (!search.open) return null;
-  return (
+  const bar = (
     <SessionSearchBar
       query={search.query}
       status={search.status}
@@ -21,6 +27,7 @@ export function ConversationSearch({ search }: { search: Search }) {
       onNavigate={search.navigate}
     />
   );
+  return className ? <div className={className}>{bar}</div> : bar;
 }
 
 interface SessionPageProps extends Omit<

@@ -122,13 +122,20 @@ export interface AiService {
   ): Promise<AiReceipt & { text: string }>;
 }
 
+interface CreatedAiSession {
+  session: string;
+  cwd: string;
+  /** The session exists, but applying the requested settings failed. */
+  setupError?: string;
+}
+
 /** Native operations owned by the app. No plugin or HTTP caller chooses a thread to drive. */
 export interface CoreAiDeps {
   codex: {
     create(
       cwd: string,
       options: Pick<AiComposerOptions, "permissionKey" | "checkout">,
-    ): Promise<{ session: string; cwd: string }>;
+    ): Promise<CreatedAiSession>;
     send(
       threadId: string,
       text: string,
@@ -142,7 +149,7 @@ export interface CoreAiDeps {
       agentId: string,
       cwd: string,
       options: Pick<AiComposerOptions, "checkout" | "agentSelection">,
-    ): Promise<{ session: string; cwd: string; setupError?: string }>;
+    ): Promise<CreatedAiSession>;
     read(
       key: string,
       cwd: string,
