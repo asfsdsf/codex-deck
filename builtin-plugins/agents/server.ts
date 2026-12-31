@@ -21,11 +21,13 @@ import {
   AGENTS_PLUGIN_ID,
   AGENT_SESSION_CHANGED_EVENT,
   AGENT_SESSIONS_CHANGED_EVENT,
+  AGENT_SETTINGS_CHANGED_EVENT,
   AGENT_STATUS_CHANGED_EVENT,
   agentOriginId,
   parseAgentsSettings,
   parseSessionKey,
   type AgentConnectionInfo,
+  type AgentConfigHome,
   type AgentDescriptor,
   type AgentHistoryResult,
   type AgentRunStatus,
@@ -268,6 +270,14 @@ export function agentsServer(
         async homes(): Promise<AgentDescriptor[]> {
           return runtime.describeAgents();
         },
+        // Server-only. Serialize native config edits with moves and removals,
+        // including those from another Deck process using the same main home.
+        withConfigHome<T>(
+          agentId: string,
+          work: (read: () => Promise<AgentConfigHome>) => Promise<T>,
+        ): Promise<T> {
+          return store.lock(() => work(() => runtime.configHome(agentId)));
+        },
         async sessionCwd(key: string): Promise<string | undefined> {
           return typeof key === "string" ? runtime.sessionCwd(key) : undefined;
         },
@@ -315,6 +325,8 @@ export function agentsServer(
           }
           await store.write(settings);
           await runtime.settingsChanged();
+          // Invalidate previews in all open tabs without publishing paths or env.
+          ctx.emit(AGENT_SETTINGS_CHANGED_EVENT, {}, { client: true });
           return state();
         },
         connect(params: Params): Promise<AgentConnectionInfo> {

@@ -69,10 +69,34 @@ A type has one only when the agent has its own variable for it:
 | Kimi Code        | `KIMI_CODE_HOME`    | `~/.kimi-code`    |
 | DeepSeek harness | `DSH_HOME`          | `~/.dsh`          |
 
-An empty directory is the agent's default home (the variable as Codex
-Deck's own environment has it). Other types have no directory field: they
-always use their own folder. Codex Deck never sets `HOME` (or `USERPROFILE`)
-for an agent; settings that try are refused.
+An explicit directory takes precedence over the home variable in
+**Current agent home › Environment**, then the variable inherited by the
+Deck process, then the catalog default. The folder picker expands a leading
+`~/`. Use absolute paths in environment variables since Deck passes those
+values to the command verbatim. Agents without a directory field may still
+read agent-specific variables. Deck rejects attempts to set `HOME`,
+`USERPROFILE`, `HOMEDRIVE` or `HOMEPATH` for an agent.
+
+## Preview and edit agent defaults
+
+The optional [Agent config package](../plugins/agent-config/README.md)
+installs in the main Codex home. Open **New session** in an agent home to
+see the model and reasoning effort available before `session/new`. The
+preview reads the selected home’s native settings and recognized launch
+variables. A running process can also supply choices from its last new
+session. The agent chooses any unknown defaults. A project, policy or
+cached process can change the values it actually starts with.
+
+Pick an override for this draft or leave both fields alone. Deck checks
+explicit choices against the new session before sending the first prompt.
+If the agent rejects a choice, the composer retains the message for retry
+in that session.
+
+**Edit defaults** opens **Settings › Current agent home › Agent config**.
+Check the absolute path before saving. Only the selected native file is
+edited. Any other process using the same file may see the change, and some
+agents only read it on restart. A changed home or file requires reloading
+the editor. See [file selection and custom mappings](../plugins/agent-config/CONFIG.md).
 
 ## Where agent homes appear
 
@@ -157,9 +181,10 @@ for an agent; settings that try are refused.
   commands) and images are offered only to agents that take them
   (`imageInput`). Clicking **New**, the collapsed rail `+`, **New session
   here**, or `/new` opens the blank new-session canvas (`NewSessionCanvas`)
-  to pick a project, local branch, or Git worktree; the checkout and ACP
-  session are created on first send (with a plain composer on the draft
-  until `session/new` returns the session's controls). Managed worktrees
+  to pick a project, local branch, or Git worktree. The checkout and ACP
+  session are created on first send. Plugins can contribute controls to
+  the [`agent.draft` slot](DECK_PLUGINS.md) until `session/new` returns
+  the agent's own controls. Managed worktrees
   live per agent home under `<main home>/codex-deck/agents/<id>/worktrees`
   with `agent-session.json` owner records. The slash palette lists the
   agent's commands and skills (`available_commands_update`, given a leading
@@ -225,6 +250,19 @@ writes (`<main home>/codex-deck/global/plugin-data/codex-deck.agents/`).
   no partial load.
 
 ## Agent additions
+
+Agents 1.1.0 provides a server-only `withConfigHome(agentId, work)` method
+for plugins that read or edit native settings. Use the bare home ID for
+`agentId`. The callback receives an async `read()` function under the same
+`agents.lock` used by home moves and removals. Each call returns fresh
+launch metadata (`AgentConfigHome` in `builtin-plugins/agents/types.ts`),
+including `homePath`, `homeEnv`, `env(name)`, `userHome`, `revision` and
+the last new session’s initial model and effort choices in a matching
+live process. Reading never starts ACP. A null `homePath` means there is no
+verified absolute home variable or catalog default. Check the relevant
+agent’s path rules and re-read before writing. Keep the callback short,
+keep environment data on the server, and request confirmation outside
+the lock. Clients can refresh on `codex-deck.agents/settings-changed`.
 
 ACP leaves gaps some agents never fill, and the plugins that know such an
 agent fill them. The Agents built-in is the base; an **addition** is what

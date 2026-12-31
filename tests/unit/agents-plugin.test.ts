@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createTestHarness } from "../../api/plugins/testing";
@@ -21,6 +21,7 @@ import type {
 import { AGENT_CATALOG } from "../../builtin-plugins/agents/catalog";
 import {
   AgentsRuntime,
+  agentLaunchEnvironment,
   agentProxyEnvironment,
 } from "../../builtin-plugins/agents/runtime";
 import type { CodexDeckProxyConfig } from "../../api/config";
@@ -35,6 +36,7 @@ import type {
 import { mergeMessages, mergeView } from "../../builtin-plugins/agents/store";
 import {
   agentSlashCommands,
+  applyDraftSelection,
   choiceLabel,
   closedChoiceLabel,
   modeLabel,
@@ -78,6 +80,135 @@ function textOf(message: ConversationMessage | undefined): string {
 }
 
 describe("Agents settings", () => {
+  test("a Windows launch and its preview resolve the same folder across environment spellings", () => {
+    const root = tmpdir();
+    const custom = {
+      id: "agent",
+      type: "custom",
+      command: "demo",
+      homeEnv: "Demo_Home",
+      env: { demo_HOME: join(root, "environment") },
+    };
+    for (const path of ["", join(root, "explicit")]) {
+      const [spec] = agentLaunchSpecs(
+        parseAgentsSettings({ homes: [{ ...custom, path }] }),
+      );
+      const launch = agentLaunchEnvironment(
+        spec!,
+        { DEMO_HOME: join(root, "inherited") },
+        "win32",
+      );
+      const expected = path || custom.env.demo_HOME;
+      assert.equal(launch.dataHome, expected);
+      assert.equal(launch.read("demo_home"), expected);
+      assert.equal(launch.env.DEMO_HOME, expected);
+      assert.deepEqual(
+        Object.keys(launch.env).filter(
+          (key) => key.toUpperCase() === "DEMO_HOME",
+        ),
+        ["DEMO_HOME"],
+      );
+    }
+  });
+
+  test("config reads use the launch home without starting ACP or guessing an ambiguous path", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "deck-config-homes-"));
+    const inherited = join(root, "inherited");
+    const explicit = join(root, "chosen");
+    const variable = "DECK_TEST_AGENT_HOME";
+    const before = process.env[variable];
+    process.env[variable] = inherited;
+    const base = {
+      type: "custom",
+      command: "/no/such/agent",
+      homeEnv: variable,
+    };
+    const settings = parseAgentsSettings({
+      homes: [
+        { ...base, id: "path", path: explicit, env: { [variable]: root } },
+        { ...base, id: "env", env: { [variable]: root } },
+        { ...base, id: "inherited" },
+        { ...base, id: "tilde", path: "~/agent-data" },
+        ...["", "relative", "~/not-expanded", " /tmp", "/tmp "].map(
+          (value, i) => ({
+            id: "invalid-" + i,
+            type: "claude",
+            env: { CLAUDE_CONFIG_DIR: value },
+          }),
+        ),
+        { id: "default", type: "gemini" },
+      ],
+    });
+    const runtime = new AgentsRuntime({ settings: async () => settings });
+    t.after(() => {
+      runtime.dispose();
+      if (before === undefined) delete process.env[variable];
+      else process.env[variable] = before;
+      rmSync(root, { recursive: true, force: true });
+    });
+    for (const [id, folder] of [
+      ["path", explicit],
+      ["env", root],
+      ["inherited", inherited],
+      ["tilde", join(homedir(), "agent-data")],
+    ] as const) {
+      const home = await runtime.configHome(id);
+      assert.equal(home.homePath, folder);
+      assert.equal(home.env(variable), folder);
+      assert.equal(home.initial, null);
+      assert.equal(runtime.runStatus(id).state, "down");
+    }
+    for (let i = 0; i < 5; i++)
+      assert.equal((await runtime.configHome("invalid-" + i)).homePath, null);
+    if (process.env.GEMINI_CLI_HOME === undefined)
+      assert.equal((await runtime.configHome("default")).homePath, homedir());
+    await assert.rejects(runtime.configHome("missing"), /no agent home/);
+  });
+
+  test("only a matching live process contributes initial choices, independent of later session edits", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "deck-initial-options-"));
+    const started = join(root, "started.json");
+    const settings = parseAgentsSettings({
+      homes: [
+        {
+          id: "a",
+          type: "custom",
+          command: process.execPath,
+          args: [MOCK_AGENT],
+          path: root,
+          homeEnv: "MOCK_ACP_HOME",
+          env: { MOCK_ACP_ENV_FILE: started },
+        },
+      ],
+    });
+    const runtime = new AgentsRuntime({ settings: async () => settings });
+    t.after(() => {
+      runtime.dispose();
+      rmSync(root, { recursive: true, force: true });
+    });
+    assert.equal((await runtime.configHome("a")).initial, null);
+    assert.equal(existsSync(started), false);
+    const session = await runtime.newSession("a", root);
+    await runtime.setConfigOption(session.key, "model", "smart");
+    const initial = (await runtime.configHome("a")).initial;
+    assert.deepEqual(initial, {
+      current: "fast",
+      models: [
+        { id: "fast", name: "Fast" },
+        { id: "smart", name: "Smart" },
+      ],
+      effort: "medium",
+      efforts: ["low", "medium", "high"],
+    });
+    initial!.models.pop();
+    assert.equal((await runtime.configHome("a")).initial?.models.length, 2);
+    settings.homes[0]!.path = join(root, "other");
+    assert.equal((await runtime.configHome("a")).initial, null);
+    settings.homes[0]!.path = root;
+    settings.homes[0]!.env.OTHER = "changed";
+    assert.equal((await runtime.configHome("a")).initial, null);
+  });
+
   test("the catalog leaves Codex to Codex Deck's own integration", () => {
     assert.ok(!AGENT_CATALOG.some((agent) => /codex/i.test(agent.id)));
     assert.ok(
@@ -2049,6 +2180,18 @@ describe("Agents service", () => {
       harness.callExposed(AGENTS_PLUGIN_ID, "origins"),
       /does not expose/,
     );
+    await assert.rejects(
+      harness.callExposed(AGENTS_PLUGIN_ID, "withConfigHome"),
+      /does not expose/,
+    );
+    const agents = harness.service<AgentsServerService>(AGENTS_PLUGIN_ID);
+    assert.equal(
+      await agents.withConfigHome!(
+        "mock-work",
+        async (read) => (await read()).homePath,
+      ),
+      home,
+    );
 
     const locked = (await harness.callExposed(
       AGENTS_PLUGIN_ID,
@@ -2374,6 +2517,81 @@ describe("composer controls", () => {
     } as unknown as AgentSessionView;
   }
   const choice = (id: string, name = id) => ({ id, name, description: null });
+
+  test("draft applies model before checking the model-specific effort, including provider default", async () => {
+    const offered = (model: string, effort: string) =>
+      viewWith({
+        configOptions: [
+          {
+            id: "route",
+            name: "Model",
+            description: null,
+            type: "select",
+            category: "model",
+            value: model,
+            options: [choice("a"), choice("b")],
+          },
+          {
+            id: "reasoning-" + model,
+            name: "Level",
+            description: null,
+            type: "select",
+            category: "thought_level",
+            value: effort,
+            options:
+              model === "a" ? [choice("low")] : [choice("high"), choice("")],
+          },
+        ],
+      });
+    const calls: unknown[] = [];
+    const view = await applyDraftSelection(
+      offered("a", "low"),
+      { model: "b", effort: "" },
+      async (method, params) => {
+        calls.push([method, params]);
+        return offered("b", calls.length === 1 ? "high" : "");
+      },
+    );
+    assert.deepEqual(calls, [
+      ["setConfigOption", { configId: "route", value: "b" }],
+      ["setConfigOption", { configId: "reasoning-b", value: "" }],
+    ]);
+    await applyDraftSelection(view, { model: "b", effort: "" }, async () =>
+      assert.fail("already selected"),
+    );
+    await assert.rejects(
+      applyDraftSelection(view, { effort: "low" }, async () => assert.fail()),
+      /unavailable/,
+    );
+    await assert.rejects(
+      applyDraftSelection(view, { model: "missing" }, async () =>
+        assert.fail(),
+      ),
+      /unavailable/,
+    );
+    await assert.rejects(
+      applyDraftSelection(view, { model: "a" }, async () => view),
+      /did not confirm/,
+    );
+    await assert.rejects(
+      applyDraftSelection(view, { effort: "high" }, async () => view),
+      /did not confirm/,
+    );
+  });
+
+  test("draft respects the legacy ACP model list", async () => {
+    const legacy = (current: string) =>
+      viewWith({ models: { current, available: [choice("a"), choice("b")] } });
+    await applyDraftSelection(
+      legacy("a"),
+      { model: "b" },
+      async (method, params) => {
+        assert.equal(method, "setModel");
+        assert.deepEqual(params, { modelId: "b" });
+        return legacy("b");
+      },
+    );
+  });
 
   test("the Plan pill finds the plan and default modes, the pickers their options", () => {
     const controls = sessionControls(

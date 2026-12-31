@@ -116,6 +116,11 @@ export type {
   WorkspaceFileContent,
   WorkspaceListing,
 } from "../builtin-plugins/panes/service-types";
+/* Server-side contracts for additions to the Agents built-in. */
+export type {
+  AgentConfigHome,
+  AgentsServerService,
+} from "../builtin-plugins/agents/types";
 /* The Turn changes built-in's service. */
 export type {
   TurnChangesDiff,
@@ -298,6 +303,21 @@ export interface DeckSlotPropsMap {
   "composer.toolbar.left": ComposerToolbarSlotProps;
   /** Right side of the composer bottom toolbar (next to context usage meter). */
   "composer.toolbar.right": ComposerToolbarSlotProps;
+  /** On an agent home's blank canvas, before ACP creates the session. */
+  "agent.draft": {
+    agentId: string;
+    cwd: string;
+    busy: boolean;
+    /** Only explicit overrides. Pass null to let the agent choose. */
+    setSelection(selection: AgentDraftSelection | null): void;
+  };
+}
+
+/** Opaque ACP choice IDs, checked against session/new before the first prompt. */
+export interface AgentDraftSelection {
+  model?: string;
+  /** An empty string can be an agent's provider-default effort. */
+  effort?: string;
 }
 
 /** Props of the `conversation.header.leading` and `conversation.header.actions` slots. */
@@ -749,6 +769,8 @@ export interface LayoutRegistration<P = LayoutProps> extends PieceOptions {
 
 export interface SettingsRegistration extends PieceOptions {
   ai?: AiPreset;
+  /** Only on agent pages, under Current agent home. */
+  scope?: "agent";
   /** Defaults to the plugin id; `ctx.navigate.settings(id)` opens it. */
   id?: string;
   title: string;

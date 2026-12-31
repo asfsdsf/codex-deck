@@ -29,6 +29,7 @@ export const AGENTS_PLUGIN_ID = "codex-deck.agents";
 export const AGENT_SESSION_CHANGED_EVENT = `${AGENTS_PLUGIN_ID}/session-changed`;
 export const AGENT_SESSIONS_CHANGED_EVENT = `${AGENTS_PLUGIN_ID}/sessions-changed`;
 export const AGENT_STATUS_CHANGED_EVENT = `${AGENTS_PLUGIN_ID}/status-changed`;
+export const AGENT_SETTINGS_CHANGED_EVENT = `${AGENTS_PLUGIN_ID}/settings-changed`;
 /** The type of an agent home whose command the user gives. */
 export const CUSTOM_AGENT_TYPE = "custom";
 
@@ -118,6 +119,30 @@ export interface AgentsState {
   settings: AgentsSettings;
   /** Every agent home, in settings order. */
   agents: AgentDescriptor[];
+}
+
+/** Server-only context for additions that read an agent's native settings. */
+export interface AgentConfigHome {
+  id: string;
+  label: string;
+  type: string;
+  typeName: string;
+  homeEnv: string | null;
+  /** Effective absolute directory, including the launch environment and default. */
+  homePath: string | null;
+  /** OS home for agents which keep fixed paths under the user directory. */
+  userHome: string;
+  /** Identity of the agent command, home and explicit environment. */
+  revision: string;
+  /** Look up a config variable as the child process sees it. */
+  env(name: string): string | undefined;
+  /** The most recent session/new response in this process, before user changes. */
+  initial: {
+    current: string | null;
+    models: Pick<AgentChoice, "id" | "name">[];
+    effort: string | null;
+    efforts: string[];
+  } | null;
 }
 
 /**
@@ -475,6 +500,11 @@ export interface AgentsServerService {
    * home keeps another app's sessions (SpriteCubby's office agents).
    */
   homes(): Promise<AgentDescriptor[]>;
+  /** Read and recheck settings under the home store lock, without starting ACP. */
+  withConfigHome?<T>(
+    agentId: string,
+    work: (read: () => Promise<AgentConfigHome>) => Promise<T>,
+  ): Promise<T>;
   /**
    * The project folder of an agent session (`<home>/<session>` key) that is
    * open or was listed; undefined for any other ID.

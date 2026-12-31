@@ -41,6 +41,8 @@ import {
 } from "../../web/components/message-composer";
 
 import { copyTextToClipboard } from "../../web/clipboard";
+import type { AgentDraftSelection } from "../../plugin-sdk";
+import { DeckSlot } from "../../web/plugin-host/slot";
 import { getSessionBranches } from "../../web/api";
 import { useNewSessionCheckout } from "../../web/hooks/use-new-session-checkout";
 import { usePageVisibility } from "../../web/hooks/use-page-visibility";
@@ -359,6 +361,13 @@ export function AgentWorkspace({
   const activeDraft = open ? null : sessionDraft;
   const draftWorkspace = useNewSessionCheckout(activeDraft, origin.id);
   const draftStarting = useRef(false);
+  const draftChoice = useRef<AgentDraftSelection | null>(null);
+  const draftNumber = useRef(0);
+  const setDraftChoice = useCallback((choice: AgentDraftSelection | null) => {
+    draftChoice.current = choice
+      ? { model: choice.model, effort: choice.effort }
+      : null;
+  }, []);
   const startedFromDraft = useRef<{ key: string; composerKey: string } | null>(
     null,
   );
@@ -560,6 +569,8 @@ export function AgentWorkspace({
     setWorktreeDialog(null);
     reset();
     store.closeView();
+    draftChoice.current = null;
+    draftNumber.current += 1;
     setSessionDraft(newSessionDraft(cwd));
     return true;
   }
@@ -570,14 +581,19 @@ export function AgentWorkspace({
     if (!activeDraft || creating) return null;
     setCreating(true);
     try {
-      const created = await store.newSession(activeDraft.cwd, checkout);
+      const created = await store.newSession(
+        activeDraft.cwd,
+        checkout,
+        ({ key }) => {
+          startedFromDraft.current = {
+            key,
+            composerKey: activeDraft.composerKey,
+          };
+        },
+      );
       if (!created) return null;
       setNewCwd(activeDraft.cwd);
       writeLastCwd(agentId, activeDraft.cwd);
-      startedFromDraft.current = {
-        key: created.key,
-        composerKey: activeDraft.composerKey,
-      };
       setProjectFilter((current) =>
         projectFilterShowing(current, created.cwd, created.worktreeParent),
       );
@@ -613,8 +629,11 @@ export function AgentWorkspace({
       draftStarting.current = true;
       setSending(true);
       try {
+        const selection = draftChoice.current;
         const created = await startDraftSession(draftWorkspace.checkout);
         if (!created) return false;
+        if (selection && !(await store.configureDraft(created, selection)))
+          return false;
         const result =
           how === "steer"
             ? await store.steer(text, attached)
@@ -1314,7 +1333,18 @@ export function AgentWorkspace({
                     projects={projects}
                     workspace={draftWorkspace}
                     busy={creating}
-                  />
+                  >
+                    <DeckSlot
+                      key={agentId + "/" + draftNumber.current}
+                      name="agent.draft"
+                      props={{
+                        agentId,
+                        cwd: activeDraft.cwd,
+                        busy: creating,
+                        setSelection: setDraftChoice,
+                      }}
+                    />
+                  </NewSessionCanvas>
                 )}
                 {open &&
                   (view ? (

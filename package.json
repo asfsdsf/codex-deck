@@ -61,6 +61,7 @@
     "build:extension": "pnpm exec tsc -p browser-extension/tsconfig.json && node browser-extension/build.mjs",
     "build:computer-use": "node scripts/build-computer-use.mjs",
     "build:packages": "./scripts/build-packages.sh",
+    "build:agent-config": "pnpm --dir plugins/agent-config build",
     "prebuild:server": "pnpm build:wire",
     "typecheck:surface": "node scripts/typecheck-refactor-surface.mjs",
     "typecheck:web": "pnpm exec tsc --noEmit -p web/tsconfig.json",

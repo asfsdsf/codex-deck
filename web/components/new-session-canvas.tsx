@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronDown,
@@ -195,12 +195,14 @@ export default function NewSessionCanvas({
   projects,
   workspace,
   busy,
+  children,
 }: {
   draft: NewSessionDraft;
   onChange: (draft: NewSessionDraft) => void;
   projects: readonly string[];
   workspace: ReturnType<typeof useNewSessionCheckout>;
   busy: boolean;
+  children?: ReactNode;
 }) {
   const [path, setPath] = useState("");
   const { repository: repo, loading, refresh, error, loadError } = workspace;
@@ -345,6 +347,7 @@ export default function NewSessionCanvas({
             </label>
           )}
         </div>
+        {children}
       </section>
     </div>
   );

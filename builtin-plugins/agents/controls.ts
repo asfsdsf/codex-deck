@@ -1,8 +1,10 @@
 import type { PendingUserMessage } from "../../web/pending-user-messages";
+import type { AgentDraftSelection } from "../../plugin-sdk";
 import type {
   AgentCommand,
   AgentConfigOption,
   AgentComposerState,
+  AgentSessionView,
 } from "./types";
 
 const EFFORT_OPTION_ID =
@@ -148,6 +150,49 @@ export function sessionControls(view: AgentComposerState | null) {
     canAutoApprove: !hasFullAccess,
     autoApprove: view?.autoApprove ?? false,
   };
+}
+
+/** Apply only explicit choices. A model switch can replace the effort list. */
+export async function applyDraftSelection(
+  view: AgentSessionView,
+  selection: AgentDraftSelection,
+  change: (
+    method: "setConfigOption" | "setModel",
+    params: Record<string, string>,
+  ) => Promise<AgentSessionView>,
+): Promise<AgentSessionView> {
+  const { model, effort } = selection;
+  const currentModel = () =>
+    sessionControls(view).modelOption?.value ?? view.models.current;
+  if (model !== undefined && model !== currentModel()) {
+    const option = sessionControls(view).modelOption;
+    const choices = option?.options ?? view.models.available;
+    if (!choices.some((choice) => choice.id === model))
+      throw new Error("The selected model is unavailable for this session.");
+    view = option
+      ? await change("setConfigOption", { configId: option.id, value: model })
+      : await change("setModel", { modelId: model });
+    if (currentModel() !== model)
+      throw new Error("The agent did not confirm the selected model.");
+  }
+  if (effort !== undefined) {
+    const option = sessionControls(view).effortOption;
+    if (!option || !option.options.some((choice) => choice.id === effort))
+      throw new Error(
+        "The selected reasoning effort is unavailable for this model.",
+      );
+    if (option.value !== effort)
+      view = await change("setConfigOption", {
+        configId: option.id,
+        value: effort,
+      });
+    if (
+      sessionControls(view).effortOption?.value !== effort ||
+      (model !== undefined && currentModel() !== model)
+    )
+      throw new Error("The agent did not confirm the selected settings.");
+  }
+  return view;
 }
 
 /** A slash command of the composer palette (names start with "/"). */

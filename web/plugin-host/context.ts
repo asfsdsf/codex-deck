@@ -568,6 +568,9 @@ export function createClientContext(
             ...assistantOf(registration.ai),
             key: id,
             id,
+            ...(registration.scope === "agent"
+              ? { scope: "agent" as const }
+              : {}),
             title: requireText(registration.title, "settings title"),
             description: optionalText(
               registration.description,

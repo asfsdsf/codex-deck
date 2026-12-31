@@ -1,0 +1,17 @@
+{
+  "id": "agent-config",
+  "uuid": "480d9b22-55ee-4ee6-a32b-475d3866298d",
+  "name": "Agent config",
+  "version": "1.0.0",
+  "description": "See model and reasoning defaults before starting an ACP session, choose settings for one draft, and edit the selected agent home's native configuration.",
+  "homes": ["agent"],
+  "dependencies": [
+    {
+      "uuid": "71b7a99a-117e-4446-9a2a-6454eb4b6826",
+      "name": "Agents",
+      "version": ">=1.1.0"
+    }
+  ],
+  "server": "server.mjs",
+  "client": "client.mjs"
+}

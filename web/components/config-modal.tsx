@@ -29,7 +29,12 @@ import {
   useAssistantNavigationGuard,
   pluginPreset,
 } from "../ai/ai-button";
-import { useDeckContext, useSettingsPages } from "../plugin-host/react";
+import {
+  filterEntriesForHomeKind,
+  useDeckContext,
+  usePluginClients,
+  useSettingsPages,
+} from "../plugin-host/react";
 import { resolvePluginIcon } from "../plugins/plugin-icon";
 import ProcessRefreshSettings from "./process-refresh-settings";
 import AppearanceSettings, {
@@ -338,7 +343,8 @@ export default function ConfigModal(props: ConfigModalProps) {
     pluginPageOnOpen = null,
     currentCodexHome = null,
   } = props;
-  const pluginPages = useSettingsPages();
+  const pages = useSettingsPages();
+  const clients = usePluginClients();
   const deckContext = useDeckContext();
   const [addingProvider, setAddingProvider] = useState(false);
   const editor = useCodexDeckConfigEditor({ open, addHomeOnOpen, onApplied });
@@ -357,6 +363,14 @@ export default function ConfigModal(props: ConfigModalProps) {
       ? currentCodexHome
       : null;
   const originHome = providerHome ?? agentHome;
+  const agentPages = agentHome
+    ? filterEntriesForHomeKind(
+        pages.filter((page) => page.scope === "agent"),
+        clients,
+        "agent",
+      )
+    : [];
+  const pluginPages = [...pages.filter((page) => !page.scope), ...agentPages];
   const homeEditor = useCodexHomeConfigEditor({
     open,
     homeId: homeHasOverrides ? (currentCodexHome?.id ?? null) : null,
@@ -374,7 +388,10 @@ export default function ConfigModal(props: ConfigModalProps) {
   const mainSections = [
     ...SECTIONS,
     ...pluginPages
-      .filter((page) => !homeHasOverrides || page.source !== "package")
+      .filter(
+        (page) =>
+          !page.scope && (!homeHasOverrides || page.source !== "package"),
+      )
       .map(toPluginSection),
   ];
   const homeSections: typeof SECTIONS = providerHome
@@ -384,6 +401,7 @@ export default function ConfigModal(props: ConfigModalProps) {
           { id: "agent-general", label: "General", icon: ServerCog },
           { id: "agent-proxy", label: "Proxy", icon: Network },
           { id: "agent-env", label: "Environment", icon: SlidersHorizontal },
+          ...agentPages.map(toPluginSection),
         ]
       : homeHasOverrides
         ? [
@@ -398,6 +416,7 @@ export default function ConfigModal(props: ConfigModalProps) {
   const [mainSection, setMainSection] = useState<ConfigSection>("general");
   const [homeSection, setHomeSection] =
     useState<ConfigSection>("home-translation");
+  const currentSectionRef = useRef<HTMLButtonElement>(null);
   const activeSection: ConfigSection =
     scope === "main"
       ? mainSection
@@ -406,6 +425,13 @@ export default function ConfigModal(props: ConfigModalProps) {
         : homeSections[0]!.id;
   const setActiveSection = (section: ConfigSection) =>
     scope === "main" ? setMainSection(section) : setHomeSection(section);
+  useEffect(() => {
+    if (open)
+      currentSectionRef.current?.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+      });
+  }, [open, activeSection]);
   const usesHomeEditor = scope === "home" && !originHome;
   const usesOwnSave = scope === "home" && !!originHome;
   const homeOverrideSection =
@@ -607,7 +633,10 @@ export default function ConfigModal(props: ConfigModalProps) {
     const pageOnOpen = pluginPagesRef.current.find(
       (page) => page.id === pluginPageOnOpen,
     );
-    if (pageOnOpen?.source === "package" && homeHasOverridesRef.current) {
+    if (
+      pageOnOpen?.scope === "agent" ||
+      (pageOnOpen?.source === "package" && homeHasOverridesRef.current)
+    ) {
       setSettingsScope("home");
       setHomeSection(`plugin:${pageOnOpen.id}`);
     } else {
@@ -962,6 +991,7 @@ export default function ConfigModal(props: ConfigModalProps) {
               return (
                 <button
                   key={section.id}
+                  ref={selected ? currentSectionRef : undefined}
                   type="button"
                   onClick={() => requestSection(section.id)}
                   aria-current={selected ? "page" : undefined}

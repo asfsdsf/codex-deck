@@ -17,14 +17,16 @@ Run external coding agents over the Agent Client Protocol (ACP) alongside Codex 
 - Tracks per-home process state (`up`, `starting`, `opening`, `failing`, `down`), stops idle agent processes after `idleMinutes`, and restarts homes using Main proxy when proxy settings change (once idle).
 - Surfaces live session state, message queues/steering, permission approvals, slash commands, and model/mode/config pickers.
 - Provides a server-side `extend(extension, options)` hook (`AgentExtension`: `loadHistory`, `describeSessions`, `describeSession`, `labelChoices`) used by additions such as `codex-deck.dsh-addition`.
-- Emits `codex-deck.agents/session-changed`, `codex-deck.agents/sessions-changed`, `codex-deck.agents/status-changed` to browsers and `codex-deck.agents/turn-ended` server-side.
+- Offers the `agent.draft` slot before session creation. Deck checks any explicit model and effort choices against ACP before submitting the first message.
+- Supplies `withConfigHome(agentId, work)` to server plugins for resolving native settings under the agent home lock without starting ACP. See [Agent additions](../../docs/ACP_AGENTS.md#agent-additions).
+- Emits `codex-deck.agents/session-changed`, `codex-deck.agents/sessions-changed`, `codex-deck.agents/status-changed` and `codex-deck.agents/settings-changed` to browsers and `codex-deck.agents/turn-ended` server-side.
 
 ## UI & Server Surfaces
 
 - **Client UI**: `hasClient: false` (UI is rendered directly by `codex-deck.workspace-views` (`app.agent-workspace`) and Settings → **Codex homes** / **Current agent home**).
 - **Provided service**: `codex-deck.agents`
   - Browser-exposed methods (via `POST /api/plugins/services/codex-deck.agents/<method>`): `state`, `saveSettings`, `connect`, `status`, `authenticate`, `listSessions`, `newSession`, `openSession`, `listWorktrees`, `startWorktree`, `removeWorktree`, `watch`, `history`, `watchSessions`, `prompt`, `steer`, `cancel`, `respondPermission`, `setMode`, `setModel`, `setConfigOption`, `setAutoApprove`, `closeSession`, `stopIdleSessions`, `cancelQueued`, `editQueued`, `moveQueued`, `sendQueuedNow`.
-  - Server-only methods: `origins`, `homeActivity`, `homes`, `sessionCwd`, `sessionMessages`, `sessionMedia`, `knownSessions`, `sessionState`, `assistantHistory`, `promptAssistant`, `extend`.
+  - Server-only methods include `origins`, `homeActivity`, `homes`, `withConfigHome`, `sessionCwd`, `sessionMessages`, `sessionMedia`, `knownSessions`, `sessionState`, `assistantHistory`, `promptAssistant` and `extend`.
 - **Plugin HTTP routes** (`/api/plugins/codex-deck.agents/routes/*`): None.
 
 ## AI Assistant Guidance

@@ -4,6 +4,8 @@ import type {
   SessionCheckout,
 } from "../../api/storage";
 import { MAIN_CODEX_HOME_ID } from "../../web/codex-home-scope";
+import type { AgentDraftSelection } from "../../plugin-sdk";
+import { applyDraftSelection } from "./controls";
 import { createPluginApi } from "../../web/deck-plugins-api";
 import {
   getTransportConnection,
@@ -637,6 +639,7 @@ export class AgentsStore {
   async newSession(
     cwd: string,
     checkout?: SessionCheckout,
+    beforeShow?: (view: AgentSessionView) => void,
   ): Promise<AgentSessionView | null> {
     try {
       const result = await askForSession("newSession", {
@@ -648,11 +651,51 @@ export class AgentsStore {
         await this.askSignIn(result.error);
         return null;
       }
+      // The external store can render immediately. Let the composer adopt
+      // the draft before the first render with the new session key.
+      beforeShow?.(result);
       this.show(result);
       return result;
     } catch (error) {
       this.set({ actionError: message(error) });
       return null;
+    }
+  }
+
+  /** Keep the new session and the user's message if ACP rejects an override. */
+  async configureDraft(
+    created: AgentSessionView,
+    selection: AgentDraftSelection,
+  ): Promise<boolean> {
+    const current = () =>
+      this.active &&
+      this.snapshot.open?.key === created.key &&
+      this.snapshot.open.view?.epoch === created.epoch &&
+      !this.snapshot.open.stopped;
+    try {
+      await applyDraftSelection(created, selection, async (method, params) => {
+        if (!current()) throw new Error("The open session changed.");
+        const updated = await callAgents<AgentSessionView>(method, {
+          key: created.key,
+          ...params,
+        });
+        if (
+          !current() ||
+          updated.key !== created.key ||
+          updated.epoch !== created.epoch
+        )
+          throw new Error("The open session changed.");
+        this.applyView(created.key, updated);
+        return updated;
+      });
+      return current();
+    } catch (error) {
+      if (current())
+        this.reportError(
+          message(error) +
+            " Your message was not sent. Check the session controls and send again.",
+        );
+      return false;
     }
   }
 

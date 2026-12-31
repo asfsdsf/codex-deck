@@ -23,6 +23,8 @@
 | `idleMinutes`                  | `integer` (`0`–`10080`)                  | `10` (`DEFAULT_AGENT_IDLE_MINUTES`) | Minutes of inactivity before stopping the agent process (`0` keeps it running).                                                                                                         |
 | `proxyMode` / `proxyUrl`       | `"main" \| "custom" \| "off"` / `string` | `"main"` / Unset                    | Proxy passed to the agent process (`proxyUrl` is kept only for `"custom"`).                                                                                                             |
 
+The folder in `path` wins over the agent home variable in `env`. An unset variable inherits the environment of the Deck process, then the agent uses its own default. Use absolute paths for environment variables. Only the folder field expands a leading `~/`. Native agent settings remain separate from `agent.json`.
+
 ### Declarative `plugins.patch.jsonc` targets
 
 - `plugins["codex-deck.agents"].enabled`: `boolean`

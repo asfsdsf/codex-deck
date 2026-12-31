@@ -16,7 +16,7 @@ export const agentsPlugin: BuiltinPluginMeta = {
     id: AGENTS_PLUGIN_ID,
     uuid: "71b7a99a-117e-4446-9a2a-6454eb4b6826",
     name: "Agents",
-    version: "1.0.0",
+    version: "1.1.0",
     description:
       "Run other coding agents (Claude Code, Gemini CLI, Antigravity CLI, OpenCode and more) over the Agent Client Protocol, with a home per agent where the agent supports one. Sessions and their history stay in each agent's own store.",
     author: "Codex Deck",

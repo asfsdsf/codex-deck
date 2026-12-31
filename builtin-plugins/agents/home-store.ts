@@ -33,7 +33,8 @@ export class AgentHomeStore {
     private readonly warn: (message: string) => void = () => {},
   ) {}
 
-  private lock<T>(work: () => Promise<T>): Promise<T> {
+  /** Keep a home from being moved or removed during an addition's file edit. */
+  lock<T>(work: () => Promise<T>): Promise<T> {
     return withDirectoryLock(join(dirname(this.dir), "agents.lock"), work);
   }
 

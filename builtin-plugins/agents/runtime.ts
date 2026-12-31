@@ -13,7 +13,7 @@
  * process stops. Every browser watching a session sees the same state, and
  * a permission request is answered by whichever browser answers first.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath, rmdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute } from "node:path";
@@ -48,6 +48,7 @@ import type {
   StopIdleResult,
 } from "../../api/storage";
 import { AcpConnection, AcpError } from "./acp-connection";
+import { sessionControls } from "./controls";
 import {
   ACP_ERRORS,
   ACP_PROTOCOL_VERSION,
@@ -91,6 +92,7 @@ import {
   parseSessionKey,
   sessionKey,
   type AgentConfigOption,
+  type AgentConfigHome,
   type AgentConnectionInfo,
   type AgentDescriptor,
   type AgentHistoryWindow,
@@ -217,8 +219,55 @@ const STEER_ACCEPT_MS = 1_500;
 const WAKE_DELAY_MS = 60;
 const MAX_BUFFERED_UPDATES = 500;
 
+/** The same environment for additions and the subprocess, even before launch. */
+export function agentLaunchEnvironment(
+  spec: AgentLaunchSpec,
+  extra: NodeJS.ProcessEnv,
+  platform = process.platform,
+) {
+  const homePath = spec.homePath ? expandHome(spec.homePath) : null;
+  const folder = spec.homeEnv && homePath ? { [spec.homeEnv]: homePath } : {};
+  // Windows spawn keeps the first spelling of a case-insensitive variable.
+  // Merge each layer under one spelling so the most specific value wins.
+  const windows = platform === "win32";
+  const env: NodeJS.ProcessEnv = windows
+    ? Object.fromEntries(
+        [process.env, extra, spec.env, folder].flatMap((layer) =>
+          Object.entries(layer).map(([key, value]) => [
+            key.toUpperCase(),
+            value,
+          ]),
+        ),
+      )
+    : { ...process.env, ...extra, ...spec.env, ...folder };
+  const read = (name: string) => env[windows ? name.toUpperCase() : name];
+  // Only the folder picker and catalog defaults support tilde expansion.
+  // Environment values go to spawn verbatim. An ambiguous value must not
+  // redirect a settings reader to the default home.
+  const directory = spec.homeEnv
+    ? (read(spec.homeEnv) ?? expandHome(spec.defaultHome ?? ""))
+    : "";
+  const dataHome =
+    directory === directory.trim() && isAbsolute(directory) ? directory : null;
+  const configKey = createHash("sha256")
+    .update(
+      JSON.stringify([
+        spec.type,
+        spec.command,
+        spec.args,
+        spec.env,
+        spec.homeEnv,
+        homePath,
+        dataHome,
+      ]),
+    )
+    .digest("hex");
+  return { env, read, dataHome, configKey };
+}
+
 interface Launch {
   agentId: string;
+  configKey: string;
   name: string;
   /** The home's type: a catalog id, or `custom`. */
   type: string;
@@ -783,6 +832,7 @@ class LiveSession {
 }
 
 class AgentProcess {
+  initial: AgentConfigHome["initial"] = null;
   connection: AcpConnection | null = null;
   info: AcpInitializeResponse | null = null;
   lastUsed = Date.now();
@@ -1069,7 +1119,7 @@ export class AgentsRuntime {
     });
   }
 
-  private async resolveLaunch(agentId: string): Promise<Launch> {
+  private async launchSpec(agentId: string): Promise<AgentLaunchSpec> {
     const settings = await this.options.settings();
     const spec = agentLaunchSpecs(settings).find((item) => item.id === agentId);
     if (!spec)
@@ -1077,11 +1127,39 @@ export class AgentsRuntime {
         "not-found",
         `There is no agent home "${agentId}".`,
       );
-    let homePath: string | null = null;
+    return spec;
+  }
+
+  /** No command lookup, ACP request or idle timer reset for a settings read. */
+  async configHome(agentId: string): Promise<AgentConfigHome> {
+    const spec = await this.launchSpec(agentId);
+    const { dataHome, read, configKey } = agentLaunchEnvironment(spec, {
+      PATH: agentPath(),
+      ...agentProxyEnvironment(spec, this.options.mainProxy?.()),
+    });
+    const agent = this.processes.get(agentId);
+    return {
+      id: spec.id,
+      label: spec.label,
+      type: spec.type,
+      typeName: spec.typeName,
+      homeEnv: spec.homeEnv,
+      homePath: dataHome,
+      userHome: homedir(),
+      revision: configKey,
+      env: read,
+      initial:
+        agent?.running && !agent.stale && agent.launch.configKey === configKey
+          ? structuredClone(agent.initial)
+          : null,
+    };
+  }
+
+  private async resolveLaunch(agentId: string): Promise<Launch> {
+    const spec = await this.launchSpec(agentId);
     if (spec.homeEnv && spec.homePath) {
       const problem = folderProblem(spec.homePath);
       if (problem) throw invalid(`${spec.label}: ${problem}`);
-      homePath = expandHome(spec.homePath);
     }
     const path = agentPath();
     const command = resolveCommand(spec.command, path);
@@ -1090,37 +1168,24 @@ export class AgentsRuntime {
         `${spec.command} is not installed (not found on PATH).${spec.install ? ` ${spec.install}` : ""}`,
       );
     const proxyEnv = agentProxyEnvironment(spec, this.options.mainProxy?.());
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
+    const { env, dataHome, configKey } = agentLaunchEnvironment(spec, {
       PATH: path,
       ...proxyEnv,
-      ...spec.env,
-    };
-    if (spec.homeEnv && homePath) env[spec.homeEnv] = homePath;
-    const homeValue = spec.homeEnv ? env[spec.homeEnv]?.trim() : undefined;
-    const dataHome = spec.homeEnv
-      ? homeValue
-        ? expandHome(homeValue)
-        : spec.defaultHome
-          ? expandHome(spec.defaultHome)
-          : null
-      : null;
+    });
     return {
       agentId,
       name: spec.label,
       type: spec.type,
       homeEnv: spec.homeEnv,
-      dataHome: dataHome && isAbsolute(dataHome) ? dataHome : null,
+      dataHome,
+      configKey,
       authMethod: spec.authMethod,
       command,
       args: spec.args,
       env,
       fingerprint: JSON.stringify([
         command,
-        spec.args,
-        spec.env,
-        spec.homeEnv,
-        homePath,
+        configKey,
         // Undefined (dropped) variables still differ from none.
         Object.entries(proxyEnv),
       ]),
@@ -1802,6 +1867,17 @@ export class AgentsRuntime {
     const view: AgentSessionView = {
       ...session.view(-1, agent.images, agent.audio),
       ...(resolvedParent ? { worktreeParent: resolvedParent } : {}),
+    };
+    // Keep only the offered controls, never the prompt, transcript or a
+    // selection made later in this session. They expire with the process.
+    const { modelOption, effortOption } = sessionControls(view);
+    agent.initial = {
+      current: modelOption ? String(modelOption.value) : view.models.current,
+      models: (modelOption?.options ?? view.models.available).map(
+        ({ id, name }) => ({ id, name }),
+      ),
+      effort: effortOption ? String(effortOption.value) : null,
+      efforts: effortOption?.options.map(({ id }) => id) ?? [],
     };
     return { session, view };
   }

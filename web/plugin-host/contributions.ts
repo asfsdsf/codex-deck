@@ -81,6 +81,7 @@ export interface PluginLayoutEntry extends PluginEntryBase {
 
 export interface PluginSettingsEntry extends PluginEntryBase {
   ai?: AiPreset;
+  scope?: "agent";
   id: string;
   title: string;
   description: string | null;
