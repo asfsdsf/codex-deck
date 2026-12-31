@@ -608,7 +608,7 @@
 
 /* Geometry and tokens adapted from DeepSeek Harness's sidebar, dockkit and
    document preview. Kept local so conversation and other panes retain their UI. */
-.pane-right {
+:is(.pane-right, .right-pane-theme) {
   --right-pane-primary: #f8faff;
   --right-pane-secondary: #a5aab3;
   --right-pane-tertiary: #8b9099;
@@ -644,7 +644,7 @@
   border-left: 0.5px solid var(--right-pane-hairline);
 }
 
-[data-theme="light"] .pane-right {
+[data-theme="light"] :is(.pane-right, .right-pane-theme) {
   --right-pane-primary: #0f1115;
   --right-pane-secondary: #61666b;
   --right-pane-tertiary: #81858c;
@@ -1406,10 +1406,10 @@
 }
 
 /* dsh-better-sidebar's SCM groups and document toolbar (MIT, see deepseek/). */
-.pane-right {
+:is(.pane-right, .right-pane-theme) {
   --right-pane-rule: #ffffff0f;
 }
-[data-theme="light"] .pane-right {
+[data-theme="light"] :is(.pane-right, .right-pane-theme) {
   --right-pane-rule: #0000000a;
 }
 .right-pane__page-toolbar,
@@ -1436,7 +1436,7 @@
   background: var(--right-pane-hairline);
 }
 
-.pane-right {
+:is(.pane-right, .right-pane-theme) {
   --right-pane-surface: #151517;
   --right-pane-card: #232324;
   --right-pane-primary: #f9fafb;
@@ -1445,7 +1445,7 @@
   --right-pane-code: #1b1b1c;
   --right-pane-active: #2b2b2d;
 }
-[data-theme="light"] .pane-right {
+[data-theme="light"] :is(.pane-right, .right-pane-theme) {
   --right-pane-surface: #fff;
   --right-pane-card: #fff;
   --right-pane-primary: #0f1115;
@@ -1926,7 +1926,7 @@
 
 /* Git page: Source Control, commit graph and preview pane adapted from
    dsh-better-sidebar (MIT, see deepseek/LICENSE.better-sidebar). */
-.pane-right {
+:is(.pane-right, .right-pane-theme) {
   --right-pane-git-blue: #5084f0;
   --right-pane-git-green: #1cb785;
   --right-pane-git-amber: #ffb02e;
@@ -1934,7 +1934,7 @@
   --right-pane-git-mono:
     "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 }
-[data-theme="light"] .pane-right {
+[data-theme="light"] :is(.pane-right, .right-pane-theme) {
   --right-pane-git-blue: #3a6fd8;
   --right-pane-git-green: #0f9466;
   --right-pane-git-amber: #c46f00;

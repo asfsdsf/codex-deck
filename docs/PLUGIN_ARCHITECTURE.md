@@ -318,9 +318,10 @@ hub. `ai/changed` carries only the destination ID, session key and removal
 flag. `bridge/turn-ended`, resync and visible polling refresh the transcript.
 The window uses the same plugin calls over local and remote transports.
 
-The workspace and floating assistant both render `SessionPage` in
-`web/components/session-page.tsx`. Change the shared page layout and
-conversation search there. `NewSessionCanvas` owns project and branch
+The workspace and floating assistant both use `web/components/session-page.tsx`.
+`SessionFrame` places the session toolbar and footer around the page.
+`SessionPage` renders the shared canvas and completed-turn slots.
+Change the layout and conversation search there. `NewSessionCanvas` owns project and branch
 selection for Codex and agent drafts. Both call `useNewSessionCheckout`
 and agents use `useAgentDraft` for pre-session settings. On the first
 send the destination creates the requested checkout. Its resolved folder

@@ -1,4 +1,13 @@
-import type { ComponentProps, ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useMemo,
+  type ComponentProps,
+  type HTMLAttributes,
+  type ReactNode,
+} from "react";
+import type { TurnEndAnchor } from "../turn-end-anchors";
+import { DeckSlot } from "../plugin-host/slot";
 import type { useConversationSearch } from "../app/use-conversation-search";
 import {
   ConversationCanvas,
@@ -8,6 +17,27 @@ import {
 import NewSessionCanvas from "./new-session-canvas";
 
 type Search = ReturnType<typeof useConversationSearch>;
+
+/** The main pane and floating dialog inherit separate session contexts.
+ * Notices and pane overlays stay ahead of the plugin toolbar in both. */
+export function SessionFrame({
+  as: Container = "main",
+  beforeToolbar,
+  children,
+  ...props
+}: HTMLAttributes<HTMLElement> & {
+  as?: "main" | "div";
+  beforeToolbar?: ReactNode;
+}) {
+  return (
+    <Container {...props}>
+      {beforeToolbar}
+      <DeckSlot name="session.toolbar" />
+      {children}
+      <DeckSlot name="session.footer" />
+    </Container>
+  );
+}
 
 export function ConversationSearch({
   search,
@@ -29,6 +59,18 @@ export function ConversationSearch({
   );
   return className ? <div className={className}>{bar}</div> : bar;
 }
+
+const TurnEndSlot = memo(function TurnEndSlot({
+  threadId,
+  turnId,
+  status,
+}: { threadId: string } & TurnEndAnchor) {
+  const props = useMemo(
+    () => ({ threadId, turnId, status }),
+    [threadId, turnId, status],
+  );
+  return <DeckSlot name="session.turn-end" props={props} />;
+});
 
 interface SessionPageProps extends Omit<
   ComponentProps<typeof ConversationCanvas>,
@@ -58,11 +100,18 @@ export function SessionPage({
   children,
   ...canvas
 }: SessionPageProps) {
+  const threadId = session?.sessionId;
+  const renderTurnEnd = useCallback(
+    (turn: TurnEndAnchor) =>
+      threadId ? <TurnEndSlot threadId={threadId} {...turn} /> : null,
+    [threadId],
+  );
   const content = (
     <ConversationCanvas {...canvas}>
       {session ? (
         <SessionView
           key={sessionKey ?? session.sessionId}
+          renderTurnEnd={renderTurnEnd}
           {...session}
           ref={search.view}
           conversationSearchOpen={search.open}

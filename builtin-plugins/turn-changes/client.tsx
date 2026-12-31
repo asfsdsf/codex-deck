@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { FileDiff } from "lucide-react";
 import type {
   ClientModule,
@@ -6,9 +6,11 @@ import type {
   IconProps,
   SlotProps,
 } from "../../plugin-sdk";
+import { useConversationHome } from "../../web/components/conversation-canvas";
+import { createPluginApi } from "../../web/deck-plugins-api";
 import { shellPiece } from "../client-types";
 import { createSelectionStore, createTurnChangesStore } from "./store";
-import type { TurnChangesSummary } from "./types";
+import { TURN_CHANGES_PLUGIN_ID, type TurnChangesSummary } from "./types";
 
 const TurnChangesCard = lazy(() => import("./turn-changes-card"));
 const TurnChangesPane = lazy(() => import("./turn-changes-pane"));
@@ -26,16 +28,44 @@ function ChangesIcon({ size, className }: IconProps) {
  */
 const client: ClientModule = {
   apply(ctx) {
-    const store = createTurnChangesStore(async (threadId, turnIds) => {
-      const result = await ctx.server.call<{ turns: TurnChangesSummary[] }>(
-        "turns",
-        { threadId, turnIds },
-      );
-      return result.turns;
-    });
+    // A floating conversation can belong to a different Codex runtime.
+    // Batch its summaries by home and never reuse another home's cached turns.
+    const sources = new Map<string, ReturnType<typeof changesForHome>>();
+    function changesForHome(homeId: string) {
+      const api =
+        homeId === ctx.context.get().homeId ? null : createPluginApi(homeId);
+      function call<T>(method: string, params: unknown) {
+        return api
+          ? api.callService<T>(TURN_CHANGES_PLUGIN_ID, method, params, {
+              pluginId: TURN_CHANGES_PLUGIN_ID,
+            })
+          : ctx.server.call<T>(method, params);
+      }
+      const store = createTurnChangesStore(async (threadId, turnIds) => {
+        const result = await call<{ turns: TurnChangesSummary[] }>("turns", {
+          threadId,
+          turnIds,
+        });
+        return result.turns;
+      });
+      return { call, store };
+    }
+    function source(homeId: string) {
+      let value = sources.get(homeId);
+      if (!value) {
+        value = changesForHome(homeId);
+        sources.set(homeId, value);
+      }
+      return value;
+    }
     const selection = createSelectionStore();
-    void ctx.effect(() => () => store.dispose());
-    ctx.events.onResync(() => store.clear());
+    void ctx.effect(() => () => {
+      for (const { store } of sources.values()) store.dispose();
+      sources.clear();
+    });
+    ctx.events.onResync(() => {
+      for (const { store } of sources.values()) store.clear();
+    });
 
     const show = (
       threadId: string,
@@ -46,16 +76,53 @@ const client: ClientModule = {
       ctx.navigate.pane("right", PANE_ID);
     };
 
-    function TurnEndPiece({ threadId, turnId }: SlotProps<"session.turn-end">) {
+    function TurnEndPiece({
+      context,
+      threadId,
+      turnId,
+    }: SlotProps<"session.turn-end">) {
+      const embedded = useConversationHome();
+      const { call, store } = source(context.homeId);
+      const [preview, setPreview] = useState<typeof selection | null>(null);
       return (
-        <Suspense fallback={null}>
-          <TurnChangesCard
-            threadId={threadId}
-            turnId={turnId}
-            store={store}
-            onOpen={(turn, path) => show(threadId, turn, path)}
-          />
-        </Suspense>
+        <>
+          <Suspense fallback={null}>
+            <TurnChangesCard
+              threadId={threadId}
+              turnId={turnId}
+              store={store}
+              onOpen={(turn, path) => {
+                if (!embedded) return show(threadId, turn, path);
+                // The right pane belongs to the conversation behind the assistant.
+                const next = preview ?? createSelectionStore();
+                next.set({ threadId, turnId: turn, path });
+                setPreview(next);
+              }}
+            />
+          </Suspense>
+          {preview && (
+            <section
+              className="right-pane-theme mt-2 flex h-[42cqh] min-h-40 flex-col overflow-hidden rounded-xl border border-[var(--deck-border)]"
+              aria-label="Turn changes"
+            >
+              <button
+                type="button"
+                className="self-end rounded px-3 py-2 text-xs hover:bg-[var(--right-pane-hover)]"
+                onClick={() => setPreview(null)}
+              >
+                Close changes
+              </button>
+              <Suspense fallback={null}>
+                <TurnChangesPane
+                  context={context}
+                  active
+                  call={call}
+                  selection={preview}
+                />
+              </Suspense>
+            </section>
+          )}
+        </>
       );
     }
 

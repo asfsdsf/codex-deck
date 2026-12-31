@@ -7,7 +7,11 @@ import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { installPluginPackage, pluginPackage } from "./helpers/plugin-packages";
 import { CodexDeckPage } from "./pages/codex-deck-page";
-import { responseItemRawLine } from "../unit/test-utils";
+import {
+  eventMsgLine,
+  responseItemMessageLine,
+  responseItemRawLine,
+} from "../unit/test-utils";
 
 const assistantMessages =
   '.deck-ai-log [data-message-kind="assistant"] [data-search-message]';
@@ -239,7 +243,7 @@ test("the title bar remembers a provider without sending and chat uses the nativ
   }
 });
 
-test("composer plugins follow the assistant destination and see the same session when opened in chat", async ({
+test("session and composer plugins follow the assistant destination and see the same session when opened in chat", async ({
   page,
   app,
   request,
@@ -257,7 +261,7 @@ test("composer plugins follow the assistant destination and see the same session
         },
         {
           "client.mjs": `export default { apply(ctx) {
-            for (const slot of ["composer.dock", "composer.toolbar.left"]) {
+            for (const slot of ["session.toolbar", "session.footer", "composer.dock", "composer.toolbar.left"]) {
               ctx.slots.register(slot, {
                 id: "target",
                 component: { mount(el, props) {
@@ -285,6 +289,19 @@ test("composer plugins follow the assistant destination and see the same session
     await icon.click();
     const panel = page.getByRole("dialog", { name: "Files assistant" });
     const dock = panel.locator("[data-target-slot='composer.dock']");
+    const sessionSlots = ["session.toolbar", "session.footer"];
+    for (const slot of sessionSlots) {
+      const marker = `[data-target-slot="${slot}"]`;
+      await expect(page.locator(".pane-main " + marker)).toHaveAttribute(
+        "data-thread",
+        app.sessions.alpha,
+      );
+      await expect(panel.locator(marker)).toHaveAttribute("data-thread", "");
+      await expect(panel.locator(marker)).toHaveAttribute(
+        "data-folder",
+        app.projects.alpha,
+      );
+    }
     await expect(dock).toHaveAttribute("data-thread", "");
     await expect(dock).toHaveAttribute("data-folder", app.projects.alpha);
     await panel.getByLabel("AI destination").selectOption(chat.id);
@@ -304,11 +321,21 @@ test("composer plugins follow the assistant destination and see the same session
       await expect(marker).toHaveAttribute("data-session", id!);
       await expect(marker).toHaveAttribute("data-thread", id!);
     }
+    for (const slot of sessionSlots) {
+      const marker = panel.locator(`[data-target-slot="${slot}"]`);
+      await expect(marker).toHaveAttribute("data-origin", chat.id);
+      await expect(marker).toHaveAttribute("data-thread", id!);
+    }
     await expect(main).toHaveAttribute("data-thread", app.sessions.alpha);
     await panel.getByRole("button", { name: "Open session" }).click();
     await expect(main).toHaveAttribute("data-session", id!);
     await expect(main).toHaveAttribute("data-thread", id!);
     await expect(main).toHaveAttribute("data-origin", chat.id);
+    for (const slot of sessionSlots) {
+      const marker = page.locator(`.pane-main [data-target-slot="${slot}"]`);
+      await expect(marker).toHaveAttribute("data-thread", id!);
+      await expect(marker).toHaveAttribute("data-origin", chat.id);
+    }
   } finally {
     chat.close();
   }
@@ -1210,6 +1237,69 @@ test("agent home reads the preset before the first user message and can jump to 
   ).toBeVisible();
 });
 
+test("the same completed turn shows its changes in the assistant and workspace", async ({
+  app,
+  page,
+}) => {
+  const session = app.sessions.beta;
+  const cwd = app.projects.beta;
+  const turn = "update-notes";
+  await appendFile(
+    join(app.rootDir, "sessions", `${session}.jsonl`),
+    [
+      eventMsgLine({ type: "task_started", turn_id: turn }),
+      responseItemMessageLine("user", "Add the migration notes"),
+      eventMsgLine({
+        type: "item_completed",
+        thread_id: session,
+        turn_id: turn,
+        item: {
+          type: "FileChange",
+          id: "fc-notes",
+          status: "completed",
+          changes: {
+            [join(cwd, "docs", "migration.md")]: {
+              type: "add",
+              content: "Check staging first.\n",
+            },
+          },
+        },
+      }),
+      responseItemMessageLine("assistant", "Added the notes."),
+      eventMsgLine({ type: "task_complete", turn_id: turn }),
+    ].join("\n") + "\n",
+  );
+  await page.route("**/api/plugins/services/ai/get*", (route) =>
+    route.fulfill({
+      json: {
+        done: true,
+        result: { session, homeId: "main", kind: "codex", cwd, turns: [] },
+      },
+    }),
+  );
+  const icon = await openFiles(page, app.baseURL);
+  await icon.click();
+  const panel = page.getByRole("dialog", { name: "Files assistant" });
+  const file = { name: "Show changes in docs/migration.md" };
+  const editor = page.locator(".pane-main");
+  await panel.getByRole("button", file).click();
+  const diff = panel.locator("[data-turn-changes-pane]");
+  await expect(diff).toContainText("Check staging first.");
+  await expect(editor.getByRole("button", file)).toHaveCount(0);
+  await expect(
+    page
+      .locator(".pane-right")
+      .getByRole("treeitem", { name: "src", exact: true }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Close changes" }).click();
+  await expect(diff).toHaveCount(0);
+  await panel.getByRole("button", { name: "Open session" }).click();
+  await editor.getByRole("button", file).click();
+  await expect(
+    page.locator(".pane-right [data-turn-changes-pane]"),
+  ).toContainText("Check staging first.");
+});
+
 test("assistant keeps async answers pending until their own replies reach the transcript", async ({
   app,
   page,
@@ -1495,6 +1585,17 @@ test("a second Codex home starts one native session with the preset and opens it
       request.post(app.baseURL + "/api/plugins/" + path + "?codexHome=work", {
         data: params,
       });
+    // File summaries for completed turns must use the assistant home, too.
+    const summaryHomes: (string | null)[] = [];
+    page.on("response", (response) => {
+      const url = new URL(response.url());
+      if (
+        url.pathname ===
+          "/api/plugins/services/codex-deck.turn-changes/turns" &&
+        response.ok()
+      )
+        summaryHomes.push(url.searchParams.get("codexHome"));
+    });
     let threadId = "";
     for (const i of [1, 2]) {
       const snapshot = page.waitForResponse(
@@ -1548,6 +1649,8 @@ test("a second Codex home starts one native session with the preset and opens it
     expect(chat.received).toHaveLength(1);
     expect(chat.received[0][0].role).toBe("system");
     expect(chat.received[0][1].content).toContain("Native answer 2");
+    await expect.poll(() => summaryHomes.length).toBeGreaterThan(0);
+    expect(new Set(summaryHomes)).toEqual(new Set(["work"]));
     expect(inputs).toHaveLength(2);
     expect(inputs[0]).toContain("input_image");
     await panel

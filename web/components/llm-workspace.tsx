@@ -1,4 +1,4 @@
-import { ConversationSearch, SessionPage } from "./session-page";
+import { ConversationSearch, SessionFrame, SessionPage } from "./session-page";
 import { ChatSessionComposer } from "./session-composer";
 import { type MessageComposer, SessionHeader } from "../shell-parts";
 import {
@@ -373,8 +373,10 @@ export function LlmWorkspace({
           />
         </nav>
       </LeftPane>
-      <main className="pane-main relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {plugins?.overlay}
+      <SessionFrame
+        className="pane-main relative flex min-h-0 min-w-0 flex-1 flex-col"
+        beforeToolbar={plugins?.overlay}
+      >
         <header
           data-conversation-chrome
           className="pane-header-center border-b border-zinc-800 px-3 py-2"
@@ -489,7 +491,7 @@ export function LlmWorkspace({
             onEffort={setEffort}
           />
         </SessionPage>
-      </main>
+      </SessionFrame>
     </>
   );
 }

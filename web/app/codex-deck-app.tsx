@@ -102,8 +102,7 @@ import {
 } from "../shell-parts";
 import type { AgentActivityEntry } from "../../builtin-plugins/dialogs/agents";
 import type { TokenUsageSummary } from "../../builtin-plugins/dialogs/session-status";
-import type { DeckContext, PluginHomeKind } from "../../plugin-sdk";
-import type { TurnEndAnchor } from "../turn-end-anchors";
+import type { PluginHomeKind } from "../../plugin-sdk";
 import type { Readable } from "../plugin-host/store";
 import { AiButton, pluginPreset } from "../ai/ai-button";
 import { createPluginHost } from "../plugin-host";
@@ -136,7 +135,11 @@ import {
 } from "../components/organization-dialog";
 import { publishCodexRuntimeEvent } from "../codex-runtime-events";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
-import { ConversationSearch, SessionPage } from "../components/session-page";
+import {
+  ConversationSearch,
+  SessionFrame,
+  SessionPage,
+} from "../components/session-page";
 import { CodexSessionComposer } from "../components/session-composer";
 import { useNewSessionCheckout } from "../hooks/use-new-session-checkout";
 import { newSessionDraft, type NewSessionDraft } from "../new-session-checkout";
@@ -149,7 +152,6 @@ import {
 import { serviceTierOverride } from "../../api/service-tiers";
 import {
   lazy,
-  memo,
   Suspense,
   useState,
   useEffect,
@@ -576,23 +578,6 @@ function shellComponent<P>(
     ? (entry.component as ComponentType<P>)
     : null;
 }
-
-/** The `session.turn-end` slot of one ended turn in the conversation. */
-const TurnEndSlot = memo(function TurnEndSlot({
-  context,
-  threadId,
-  turnId,
-  status,
-}: {
-  context: DeckContext;
-  threadId: string;
-} & TurnEndAnchor) {
-  const props = useMemo(
-    () => ({ threadId, turnId, status }),
-    [threadId, turnId, status],
-  );
-  return <DeckSlot name="session.turn-end" context={context} props={props} />;
-});
 
 function PanelLoading() {
   return (
@@ -1799,18 +1784,6 @@ export default function CodexDeckApp() {
     if (pluginSnapshotLoaded) finishPerformanceStartup();
   }, [pluginSnapshotLoaded]);
   const deckContext = useDeckContext(pluginRegistry);
-  const renderTurnEnd = useCallback(
-    (turn: TurnEndAnchor) =>
-      deckContext && selectedSession ? (
-        <TurnEndSlot
-          context={deckContext}
-          threadId={selectedSession}
-          turnId={turn.turnId}
-          status={turn.status}
-        />
-      ) : null,
-    [deckContext, selectedSession],
-  );
   const pluginDisplayName = useCallback(
     (pluginId: string) => pluginRegistry?.pluginName(pluginId) ?? pluginId,
     [pluginRegistry],
@@ -13096,22 +13069,23 @@ export default function CodexDeckApp() {
         </LeftPane>
       )}
 
-      <main
+      <SessionFrame
         className="pane-main relative flex-1 overflow-hidden bg-zinc-950 flex flex-col"
         data-plugin-main={pluginMainEntry ? "" : undefined}
+        beforeToolbar={
+          <>
+            {/* A left pane's center view covers the conversation, which stays
+                laid out underneath (hidden by CSS) and keeps its scroll. */}
+            {pluginMainPanes}
+            {apiReady && (
+              <OperationalNotices
+                key={`${selectedCodexHomeId}:${activeComposerSessionId}`}
+                threadId={activeComposerSessionId}
+              />
+            )}
+          </>
+        }
       >
-        {/* A left pane's center view covers the conversation, which stays
-            laid out underneath (hidden by CSS) and keeps its scroll. */}
-        {pluginMainPanes}
-        {apiReady && (
-          <OperationalNotices
-            key={`${selectedCodexHomeId}:${activeComposerSessionId}`}
-            threadId={activeComposerSessionId}
-          />
-        )}
-        {deckContext && (
-          <DeckSlot name="session.toolbar" context={deckContext} />
-        )}
         <div
           className="pane-header-center border-b border-zinc-800/60 px-4 py-2"
           data-ai-surface=""
@@ -13954,7 +13928,6 @@ export default function CodexDeckApp() {
                         onRejectAiTerminalStep: handleRejectAiTerminalStep,
                         turnActionsRunning: isGeneratingForSelectedSession,
                         onTurnAction: handleTurnAction,
-                        renderTurnEnd,
                         paused: Boolean(pluginMainEntry),
                       }
                     : null
@@ -14022,10 +13995,7 @@ export default function CodexDeckApp() {
             <EmptyConversation />
           )}
         </div>
-        {deckContext && (
-          <DeckSlot name="session.footer" context={deckContext} />
-        )}
-      </main>
+      </SessionFrame>
     </>
   );
   const rightPackageContext = deckContext && {

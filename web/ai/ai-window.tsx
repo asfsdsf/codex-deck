@@ -39,7 +39,11 @@ import {
 } from "../components/session-header";
 import { sessionActions, type SendAction } from "./session-actions";
 import { AiComposer } from "./ai-composer";
-import { ConversationSearch, SessionPage } from "../components/session-page";
+import {
+  ConversationSearch,
+  SessionFrame,
+  SessionPage,
+} from "../components/session-page";
 import { useAssistantTranscript } from "./ai-transcript";
 import { useAiDraft, type AssistantDraft } from "./use-ai-draft";
 import { getSystemContext } from "../api";
@@ -418,7 +422,8 @@ function AiChat({
     );
 
   const content = (
-    <div
+    <SessionFrame
+      as="div"
       className="contents"
       data-conversation-view-mode={viewMode ? "" : undefined}
       onKeyDown={(event) => {
@@ -427,14 +432,16 @@ function AiChat({
           setViewMode(false);
         }
       }}
+      beforeToolbar={
+        view?.kind === "codex" && (
+          <OperationalNotices
+            key={view.session}
+            threadId={view.session}
+            homeId={homeId}
+          />
+        )
+      }
     >
-      {view?.kind === "codex" && (
-        <OperationalNotices
-          key={view.session}
-          threadId={view.session}
-          homeId={homeId}
-        />
-      )}
       <header className="deck-ai-heading">
         <span className="deck-ai-mark">
           <AiIcon size={19} />
@@ -666,7 +673,7 @@ function AiChat({
           />
         )}
       </SessionPage>
-    </div>
+    </SessionFrame>
   );
   return (
     <EmbeddedDeckContext.Provider value={destinationContext}>

@@ -42,6 +42,7 @@ import {
 } from "../../web/new-session-checkout";
 import {
   ConversationSearch,
+  SessionFrame,
   SessionPage,
 } from "../../web/components/session-page";
 import { AgentSessionComposer } from "../../web/components/session-composer";
@@ -1070,8 +1071,10 @@ export function AgentWorkspace({
           )}
         </div>
       </LeftPane>
-      <main className="pane-main relative flex-1 overflow-hidden bg-zinc-950 flex flex-col">
-        {plugins?.overlay}
+      <SessionFrame
+        className="pane-main relative flex-1 overflow-hidden bg-zinc-950 flex flex-col"
+        beforeToolbar={plugins?.overlay}
+      >
         <div className="pane-header-center border-b border-zinc-800/60 px-4 py-2">
           <div className="flex min-h-[34px] items-center gap-3">
             {open ? (
@@ -1383,7 +1386,7 @@ export function AgentWorkspace({
             </div>
           )}
         </div>
-      </main>
+      </SessionFrame>
     </>
   );
 }

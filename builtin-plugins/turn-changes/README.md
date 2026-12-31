@@ -13,6 +13,7 @@ Tracks files changed per conversation turn and lets users inspect each turn's di
 
 - Renders a compact summary card (`TurnChangesCard`) at the end of each turn that modified files, showing file paths, `New` / `Deleted` / `Renamed` tags, and per-file `+`/`−` line counts (collapsing lists over 7 files behind `Show N more`).
 - Clicking a file or `View changes` opens the `Changes` right pane (`TurnChangesPane`), selects that turn in the turn picker, and scrolls/highlights the clicked file's diff (`data-diff-file`).
+- In the floating assistant, the same diff opens below the card. The assistant uses its destination home for both the summary and diff, leaving the workspace’s right pane in place.
 - Incrementally parses Codex rollout records (`FileChange` items, falling back to `apply_patch` tool calls for older rollouts) for up to 16 cached Codex threads, or reconstructs turn diffs from `bridge` messages for agent sessions.
 - Retries unfinished turns briefly in the browser store (`1.5s`, `3s`, `6s`, `12s`) until the rollout records turn completion, and clears cached summaries on `ctx.events.onResync`.
 
