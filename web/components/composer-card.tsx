@@ -273,28 +273,34 @@ export const ComposerCard = forwardRef<
         className={`composer-toolbar px-2 pb-2 pt-1 ${disabledReason ? "" : "pr-[calc(var(--composer-actions-width,6.5rem)+1rem)]"}`}
       >
         <div ref={widthRef} className="relative">
+          {/* Measure the full row without widening a narrow conversation. */}
           <div
-            ref={measureRef}
             aria-hidden="true"
-            className="pointer-events-none invisible absolute left-0 top-0 flex items-center gap-1 whitespace-nowrap"
+            className="pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden"
           >
-            <button
-              type="button"
-              disabled
-              tabIndex={-1}
-              className={`h-7 px-2.5 text-xs rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${planClass}`}
+            <div
+              ref={measureRef}
+              inert
+              className="flex w-max items-center gap-1 whitespace-nowrap"
             >
-              {planLabel}
-            </button>
-            {controls.map((control) => (
-              <span
-                key={control.key}
-                className={CODEX_VALUE_PICKER_MEASURE_CLASS}
+              <button
+                type="button"
+                disabled
+                tabIndex={-1}
+                className={`h-7 px-2.5 text-xs rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${planClass}`}
               >
-                {control.label}
-              </span>
-            ))}
-            {meter && <ContextUsageMeter {...meter} measureOnly />}
+                {planLabel}
+              </button>
+              {controls.map((control) => (
+                <span
+                  key={control.key}
+                  className={CODEX_VALUE_PICKER_MEASURE_CLASS}
+                >
+                  {control.label}
+                </span>
+              ))}
+              {meter && <ContextUsageMeter {...meter} measureOnly />}
+            </div>
           </div>
 
           {toolbarCompact ? (

@@ -1291,8 +1291,19 @@ test("the same completed turn shows its changes in the assistant and workspace",
       .locator(".pane-right")
       .getByRole("treeitem", { name: "src", exact: true }),
   ).toBeVisible();
+  const desktop = page.viewportSize()!;
+  const input = panel.getByLabel("Message assistant");
+  await input.fill("Keep this draft");
+  await page.setViewportSize({ width: 360, height: 680 });
+  await expect(input).toBeInViewport({ ratio: 1 });
+  await expect(diff).toContainText("Check staging first.");
+  await expect
+    .poll(() => panel.evaluate((el) => el.scrollWidth - el.clientWidth))
+    .toBe(0);
   await panel.getByRole("button", { name: "Close changes" }).click();
   await expect(diff).toHaveCount(0);
+  await page.setViewportSize(desktop);
+  await expect(input).toHaveValue("Keep this draft");
   await panel.getByRole("button", { name: "Open session" }).click();
   await editor.getByRole("button", file).click();
   await expect(
