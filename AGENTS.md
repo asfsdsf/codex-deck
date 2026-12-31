@@ -1,6 +1,7 @@
 # CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Before creating or modifying a custom Codex Deck plugin, read and follow the local `AGENTS_custom.md` in the repository root if present.
 
 ## Project Overview
 
