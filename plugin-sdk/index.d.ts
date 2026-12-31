@@ -310,6 +310,7 @@ export interface DeckSlotPropsMap {
     busy: boolean;
     /** Only explicit overrides. Pass null to let the agent choose. */
     setSelection(selection: AgentDraftSelection | null): void;
+    setControls(controls: AgentDraftControls | null): void;
   };
 }
 
@@ -318,6 +319,15 @@ export interface AgentDraftSelection {
   model?: string;
   /** An empty string can be an agent's provider-default effort. */
   effort?: string;
+}
+
+export interface AgentDraftControls {
+  model: string | null;
+  effort: string | null;
+  models: { id: string; name: string }[];
+  efforts: string[];
+  selection: AgentDraftSelection;
+  onChange(selection: AgentDraftSelection): void;
 }
 
 /** Props of the `conversation.header.leading` and `conversation.header.actions` slots. */

@@ -222,6 +222,108 @@ test("model-specific effort follows untouched defaults and preserves deliberate 
   });
 });
 
+test("DeepSeek ACP defaults appear in the normal composer toolbar before session creation", async ({
+  app,
+  page,
+  request,
+}) => {
+  const root = await realpath(app.rootDir);
+  const selected = join(root, "dsh-selected");
+  const other = join(root, "dsh-ignored");
+  await mkdir(join(selected, "profiles", "acp"), { recursive: true });
+  await mkdir(other);
+  const file = join(selected, "profiles", "acp", "cordis.patch.yml");
+  const patch = `- id: llm-pi-ai
+  config:
+    providers:
+      one:
+        reasoning: max
+        models:
+          - id: same
+            reasoningEfforts: {low: low, high: high, max: max}
+      two:
+        reasoning: high
+        models:
+          - id: same
+            reasoningEfforts: {low: low, high: high, max: max}
+- id: agent-default-model
+  config: {provider: one, model: interactive-only}
+- id: acp
+  config: {provider: two, model: same}
+`;
+  await writeFile(file, patch);
+  const saved = await request.post(
+    app.baseURL + "/api/plugins/services/codex-deck.agents/saveSettings",
+    {
+      data: {
+        params: {
+          settings: {
+            homes: [
+              {
+                id: "native",
+                label: "Native ACP",
+                type: "custom",
+                command: process.execPath,
+                args: [join(process.cwd(), "tests/helpers/mock-acp-agent.mjs")],
+                path: selected,
+                homeEnv: "DSH_HOME",
+                env: { DSH_HOME: other, MOCK_ACP_HOME: selected },
+              },
+            ],
+          },
+        },
+      },
+    },
+  );
+  expect(saved.ok(), await saved.text()).toBeTruthy();
+  await page.addInitScript(
+    (cwd) =>
+      localStorage.setItem(
+        "codex-deck.agents.last-cwd",
+        JSON.stringify({ native: cwd }),
+      ),
+    app.projects.alpha,
+  );
+  let createdSessions = 0;
+  page.on("request", (pending) => {
+    if (pending.url().endsWith("/codex-deck.agents/newSession"))
+      createdSessions += 1;
+  });
+  await page.goto(app.baseURL + "/#agent:native", {
+    waitUntil: "domcontentloaded",
+  });
+  await page
+    .getByRole("button", { name: "New session", exact: true })
+    .first()
+    .click();
+  const toolbar = page.locator(".composer-card");
+  const model = toolbar.getByRole("button", {
+    name: "same (two)",
+    exact: true,
+  });
+  const effort = toolbar.getByRole("button", { name: "high", exact: true });
+  await expect(model).toBeVisible();
+  await expect(effort).toBeVisible();
+  await expect(
+    page.getByRole("combobox", { name: /Model|Reasoning effort/ }),
+  ).toHaveCount(0);
+  const composer = page.getByPlaceholder("Ask Native ACP anything...");
+  expect((await model.boundingBox())!.y).toBeGreaterThan(
+    (await composer.boundingBox())!.y,
+  );
+  await model.click();
+  await page
+    .getByRole("listbox", { name: "Model", exact: true })
+    .getByRole("option", { name: "same (one)", exact: true })
+    .click();
+  await expect(
+    toolbar.getByRole("button", { name: "max", exact: true }),
+  ).toBeVisible();
+  expect(createdSessions).toBe(0);
+  expect(existsSync(join(selected, "sessions.json"))).toBe(false);
+  expect(await readFile(file, "utf8")).toBe(patch);
+});
+
 for (const theme of ["dark", "light"] as const) {
   test(
     "Agent config previews a custom home, edits it, and applies draft choices in " +
@@ -310,14 +412,35 @@ for (const theme of ["dark", "light"] as const) {
       await newSession.click();
       await expect(composer).toBeVisible();
       const draft = page.getByRole("region", { name: "Agent defaults" });
-      const model = draft.getByRole("combobox", { name: "Model" });
-      const effort = draft.getByRole("combobox", { name: "Reasoning effort" });
+      const toolbar = page.locator(".composer-card");
+      const model = toolbar.locator('button[aria-haspopup="listbox"]').nth(0);
+      const effort = toolbar.locator('button[aria-haspopup="listbox"]').nth(1);
+      const revealControls = async () => {
+        await expect(async () => {
+          const show = toolbar.getByRole("button", { name: "Show controls" });
+          if (await show.isVisible()) await show.click();
+          await expect(model).toBeVisible({ timeout: 500 });
+        }).toPass({ timeout: 5000 });
+      };
+      const choose = async (
+        picker: "Model" | "Reasoning effort",
+        value: string,
+      ) => {
+        await revealControls();
+        await (picker === "Model" ? model : effort).click();
+        const input = page.getByRole("textbox", { name: picker, exact: true });
+        await input.fill(value);
+        await input.press("Enter");
+        await revealControls();
+      };
       await expect(draft.getByRole("status")).toHaveText("Home config");
-      await expect(model.locator("option:checked")).toHaveText("fast");
-      const manual = draft.getByLabel("ACP model ID");
-      await expect(manual).toBeHidden();
+      await expect(draft.getByRole("combobox")).toHaveCount(0);
+      await expect(model).toHaveText("fast");
       await expect(model).toBeVisible();
-      await expect(effort.locator("option:checked")).toHaveText("low");
+      await expect(effort).toHaveText("low");
+      expect((await model.boundingBox())!.y).toBeGreaterThan(
+        (await composer.boundingBox())!.y,
+      );
       expect(existsSync(sessions)).toBe(false);
       // The mock ignores config.json. An untouched preview leaves ACP in charge.
       await composer.fill("First message");
@@ -333,8 +456,13 @@ for (const theme of ["dark", "light"] as const) {
           name: "Collapse left pane",
         });
         if (await collapse.isVisible()) await collapse.click();
+        const showControls = toolbar.getByRole("button", {
+          name: "Show controls",
+        });
+        if (await showControls.isVisible()) await showControls.click();
       }
       await newSession.click();
+      await revealControls();
       await expect(draft.getByRole("status")).toHaveText("Home config");
       await draft.getByRole("button", { name: "Use shown defaults" }).click();
       await expect(draft.getByRole("status")).toContainText(
@@ -359,12 +487,12 @@ for (const theme of ["dark", "light"] as const) {
       expect(await readFile(join(other, "config.json"), "utf8")).toBe("{}");
       await page.getByRole("button", { name: "Close settings" }).click();
       await expect(composer).toHaveValue("Check new settings");
-      await expect(effort.locator("option:checked")).toHaveText("medium");
+      await expect(effort).toHaveText("medium");
       await expect(
         draft.getByRole("button", { name: "Use shown defaults" }),
       ).toBeHidden();
-      await model.selectOption("smart");
-      await effort.selectOption({ label: "high" });
+      await choose("Model", "smart");
+      await choose("Reasoning effort", "high");
       await page.screenshot({ path: testInfo.outputPath("draft.png") });
       await composer.press("Enter");
       await expect(composer).toHaveValue("");
@@ -381,14 +509,10 @@ for (const theme of ["dark", "light"] as const) {
       expect(existsSync(join(other, "sessions.json"))).toBe(false);
       // A new draft starts clean, even when it uses the same project.
       await newSession.click();
-      await expect(model.locator("option:checked")).toHaveText("Fast");
-      await draft.getByRole("button", { name: "Enter IDs" }).click();
-      await expect(model).toBeHidden();
-      await expect(manual).toBeVisible();
-      await manual.fill("missing-model");
-      await draft.getByRole("button", { name: "Show choices" }).click();
-      await expect(manual).toBeHidden();
-      await expect(model.locator("option:checked")).toHaveText("missing-model");
+      await revealControls();
+      await expect(model).toHaveText("Fast");
+      await choose("Model", "missing-model");
+      await expect(model).toHaveText("missing-model");
       await composer.fill("Keep this text");
       await composer.press("Enter");
       await expect(

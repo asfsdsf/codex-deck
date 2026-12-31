@@ -1369,12 +1369,18 @@ Every registration with a `component` also takes
 | `composer.actions`            | Action button group beside Voice, Image and Translate in the composer (automatically moves into the narrow-screen overflow controls). Same props as `composer.dock`.                                                                                                                                                                |
 | `composer.toolbar.left`       | Left side of the composer bottom toolbar beside Plan / Model / Effort pickers (Codex, agent and chat composers). Pieces also receive `{ sessionId, disabled, compact }`.                                                                                                                                                            |
 | `composer.toolbar.right`      | Right side of the composer bottom toolbar beside the context usage meter. Same props as `composer.toolbar.left`.                                                                                                                                                                                                                    |
-| `agent.draft`                 | On the blank [agent session](ACP_AGENTS.md) canvas, below checkout options. Pieces receive `{ agentId, cwd, busy, setSelection }`.                                                                                                                                                                                                  |
+| `agent.draft`                 | On the blank [agent session](ACP_AGENTS.md) canvas, below checkout options. Pieces receive `{ agentId, cwd, busy, setSelection, setControls }`.                                                                                                                                                                                     |
 
 A draft piece can call `setSelection({ model?, effort? })` with explicit
 ACP choice IDs for the first send. Pass `null` to clear them, including on
 disposal. An empty effort ID can select a provider default. Disable edits
-while `busy`. After `session/new` Deck checks the model, applies it if
+while `busy`. Use `setControls({ model, effort, models, efforts, selection, onChange })`
+to supply the existing composer toolbar's model and effort pickers. `model` and
+`effort` are the displayed IDs or `null` when unknown. `models` contains
+`{ id, name }` choices and `efforts` contains effort IDs. `selection` contains
+the explicit overrides. When a picker changes, `onChange` receives the next
+selection. Publish the new controls and call `setSelection` to retain it. Pass
+`null` to `setControls` on disposal. After `session/new` Deck checks the model, applies it if
 needed, then checks the resulting effort choices. A rejected override keeps
 the new session open and the first prompt unsent. See also the server-only
 [agent home lookup](ACP_AGENTS.md#agent-additions).

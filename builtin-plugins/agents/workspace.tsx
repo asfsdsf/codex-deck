@@ -41,7 +41,7 @@ import {
 } from "../../web/components/message-composer";
 
 import { copyTextToClipboard } from "../../web/clipboard";
-import type { AgentDraftSelection } from "../../plugin-sdk";
+import type { AgentDraftControls, AgentDraftSelection } from "../../plugin-sdk";
 import { DeckSlot } from "../../web/plugin-host/slot";
 import { getSessionBranches } from "../../web/api";
 import { useNewSessionCheckout } from "../../web/hooks/use-new-session-checkout";
@@ -63,7 +63,10 @@ import {
   agentSlashCommands,
   type AgentSlashCommand,
 } from "./controls";
-import { useAgentComposer } from "./use-agent-composer";
+import {
+  agentDraftToolbarControls,
+  useAgentComposer,
+} from "./use-agent-composer";
 import { usePinnedListIds } from "../../web/hooks/use-pinned-list-ids";
 import type { WorkspacePlugins } from "../../web/components/workspace-plugins";
 import { playSessionSettleChime } from "../../web/session-settle-chime";
@@ -362,6 +365,9 @@ export function AgentWorkspace({
   const draftWorkspace = useNewSessionCheckout(activeDraft, origin.id);
   const draftStarting = useRef(false);
   const draftChoice = useRef<AgentDraftSelection | null>(null);
+  const [draftControls, setDraftControls] = useState<AgentDraftControls | null>(
+    null,
+  );
   const draftNumber = useRef(0);
   const setDraftChoice = useCallback((choice: AgentDraftSelection | null) => {
     draftChoice.current = choice
@@ -570,6 +576,7 @@ export function AgentWorkspace({
     reset();
     store.closeView();
     draftChoice.current = null;
+    setDraftControls(null);
     draftNumber.current += 1;
     setSessionDraft(newSessionDraft(cwd));
     return true;
@@ -1342,6 +1349,7 @@ export function AgentWorkspace({
                         cwd: activeDraft.cwd,
                         busy: creating,
                         setSelection: setDraftChoice,
+                        setControls: setDraftControls,
                       }}
                     />
                   </NewSessionCanvas>
@@ -1387,7 +1395,11 @@ export function AgentWorkspace({
                     ref={toolbarCard}
                     sessionId={open?.key ?? null}
                     plan={plan}
-                    controls={toolbarControls}
+                    controls={
+                      activeDraft
+                        ? agentDraftToolbarControls(draftControls, creating)
+                        : toolbarControls
+                    }
                     meter={meter}
                     renderComposer={(layout) => (
                       <MessageComposer

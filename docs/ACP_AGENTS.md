@@ -82,6 +82,9 @@ read agent-specific variables. Deck rejects attempts to set `HOME`,
 The [Agent config built-in](../builtin-plugins/agent-config/README.md)
 (`codex-deck.agent-config`) ships enabled with Deck. Open **New session** in an agent home to
 see the model and reasoning effort available before `session/new`. The
+pickers use the normal composer toolbar below the message input. Each native
+adapter resolves its own config structure and effort settings. DeepSeek's
+ACP launch selection takes precedence over its interactive default model. The
 preview reads the selected home’s native settings and recognized launch
 variables. A running process can also supply choices from its last new
 session. The agent chooses any unknown defaults. A project, policy or

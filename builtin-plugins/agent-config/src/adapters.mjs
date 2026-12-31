@@ -220,6 +220,26 @@ export function dshIndex(rows, id) {
   );
 }
 
+export function dshSelectionId(layers) {
+  const config = dshConfig(layers, "acp");
+  return text(config.provider) || text(config.model)
+    ? "acp"
+    : "agent-default-model";
+}
+
+function dshConfig(layers, id) {
+  let config = {};
+  for (const layer of layers) {
+    for (const row of Array.isArray(layer?.insert) ? layer.insert : [layer]) {
+      if (row?.id !== id || (row.name && row.name !== "@deepseek-ai/dsh-" + id))
+        continue;
+      if (row.disabled) config = {};
+      else if (record(row.config)) config = { ...config, ...row.config };
+    }
+  }
+  return config;
+}
+
 // DeepSeek also accepts routes inserted individually into the profile.
 // A later patch with just the entry ID can update or disable one of them.
 function deepseekRoutes(layers) {
@@ -242,12 +262,13 @@ function deepseekRoutes(layers) {
 }
 
 function deepseek(rows, layers) {
-  const index = dshIndex(rows, "agent-default-model");
+  const selectionId = dshSelectionId(layers);
+  const index = dshIndex(rows, selectionId);
   if (index >= 0 && !record(rows[index].config))
     throw problem(
       "The DeepSeek default model config must be a mapping. Use the file editor.",
     );
-  const config = rows[index]?.config ?? {};
+  const config = dshConfig(layers, selectionId);
   const provider = text(config.provider);
   const model = text(config.model);
   const models = [];
@@ -289,9 +310,11 @@ function deepseek(rows, layers) {
     provider,
     current,
     models,
-    hasEffort: true,
-    effortSetting: text(config.reasoningEffort),
-    effort: text(config.reasoningEffort) ?? choice?.defaultEffort,
+    hasEffort: selectionId !== "acp",
+    effortSetting: selectionId === "acp" ? null : text(config.reasoningEffort),
+    effort:
+      (selectionId === "acp" ? null : text(config.reasoningEffort)) ??
+      choice?.defaultEffort,
     efforts: choice?.efforts ?? [],
     edit(change) {
       const next = { ...config, ...change };
@@ -316,7 +339,7 @@ function deepseek(rows, layers) {
         else delete next.reasoningEffort;
       }
       if (index < 0)
-        return [[[rows.length], { id: "agent-default-model", config: next }]];
+        return [[[rows.length], { id: selectionId, config: next }]];
       return Object.entries(change).map(([key, value]) => [
         [index, "config", key === "effort" ? "reasoningEffort" : key],
         value,

@@ -10,6 +10,29 @@ import {
 import { absolute, exists, problem, readFileAt } from "./files.mjs";
 import { record } from "./formats.mjs";
 
+export function nativeHome(home, config) {
+  if (home.type !== "custom" || Object.hasOwn(config.custom, home.id))
+    return home;
+  const adapters = {
+    CLAUDE_CONFIG_DIR: "claude",
+    GEMINI_CLI_HOME: "gemini",
+    GEMINI_HOME: "agy",
+    KIMI_CODE_HOME: "kimi",
+    DSH_HOME: "dsh",
+    QWEN_HOME: "qwen",
+    COPILOT_HOME: "copilot",
+    CURSOR_CONFIG_DIR: "cursor",
+    KIRO_HOME: "kiro",
+    VIBE_HOME: "vibe",
+    HERMES_HOME: "hermes",
+    QODER_CONFIG_DIR: "qoder",
+    CODEBUDDY_CONFIG_DIR: "codebuddy",
+  };
+  return Object.hasOwn(adapters, home.homeEnv)
+    ? { ...home, type: adapters[home.homeEnv] }
+    : home;
+}
+
 // Extra adapters are opt-in for custom commands. Neither the file name nor
 // field paths ever come from the browser's read/write requests.
 export function parseConfig(input = {}) {

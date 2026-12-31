@@ -28,13 +28,13 @@ The Agents service resolves the selected home ID on the Deck machine. The folder
 
 Home variables shown in the table use the agent's standard user location when unset. `XDG_CONFIG_HOME` defaults to `~/.config`. The plugin only edits the selected home file. It leaves workspace settings, other profiles and separate credential stores alone.
 
-- For DeepSeek, a home-level override affects every profile using it. Select the provider and model separately when editing a default. The draft accepts an ACP ID in the form `["provider","model"]`. Model suggestions include providers declared in the patch and individual provider entries added with `insert`.
+- For DeepSeek, the ACP profile's `acp.config.provider` and `acp.config.model` select the launch model when present. Otherwise the preview reads `agent-default-model`. The profile root, profile patch and shared home patch are composed in order. The editor updates the selected entry, and the version check includes all three files. ACP reasoning defaults come from the selected provider's configuration. The ACP plugin has no persistent effort field, so its effort picker applies to the new session only. A home-level override affects every profile using it. Select the provider and model separately when editing a default. The draft accepts an ACP ID in the form `["provider","model"]`. Model suggestions include providers declared in the patch and individual provider entries added with `insert`.
 - For Claude Code, a file-level `env` pin applies across models. The editor uses `env.CLAUDE_CODE_EFFORT_LEVEL` for `max`. For other levels it updates an existing pin or uses the selected model's setting when available.
 - Clearing effort removes an override where supported. When Kimi, DeepSeek or Droid inherits an effort from model metadata, the draft shows the effective value and the editor leaves the override blank.
 
 ## Custom commands
 
-Custom ACP commands start with ACP-only discovery. To opt in to native editing, give that home a dedicated home variable and directory in Agents. In **Plugins → Agent config → Configuration** set the plugin's JSON configuration, keyed by the exact agent home ID. For a home named `work` whose command reads `$WORK_HOME/config.json`, use this shape.
+Custom ACP commands with a recognized native home variable, such as `CLAUDE_CONFIG_DIR` or `KIMI_CODE_HOME`, use that agent's adapter in the selected directory. Other custom commands start with ACP-only discovery. To opt in to native editing, give that home a dedicated home variable and directory in Agents. In **Plugins → Agent config → Configuration** set the plugin's JSON configuration, keyed by the exact agent home ID. An explicit mapping takes precedence over adapter detection. For a home named `work` whose command reads `$WORK_HOME/config.json`, use this shape.
 
 ```json
 {

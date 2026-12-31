@@ -1,5 +1,5 @@
 import { extname } from "node:path";
-import { dshIndex, nativeSettings } from "./adapters.mjs";
+import { dshIndex, dshSelectionId, nativeSettings } from "./adapters.mjs";
 import {
   checkSize,
   conflict,
@@ -10,7 +10,7 @@ import {
 } from "./files.mjs";
 import { parseNative, patchNative, record } from "./formats.mjs";
 import { launchPins, preview } from "./preview.mjs";
-import { locate, parseConfig } from "./targets.mjs";
+import { locate, nativeHome, parseConfig } from "./targets.mjs";
 
 function formatOf(home, file) {
   const extension = extname(file).slice(1);
@@ -23,6 +23,7 @@ function inputOf(file, format, dsh) {
 }
 
 async function snapshot(home, config) {
+  home = nativeHome(home, config);
   const target = await locate(home, config);
   const origin = "agent:" + home.id;
   const info = {
@@ -39,17 +40,27 @@ async function snapshot(home, config) {
   });
   let file = profile;
   const shared = dsh ? await readFileAt(target.root, "cordis.patch.yml") : null;
+  const base = dsh
+    ? await readFileAt(target.root, "profiles/acp/cordis.yml", {
+        optionalFolder: true,
+      })
+    : null;
   let parsed, native, issue;
   try {
     parsed = parseNative(inputOf(profile, format, dsh), format, dsh);
-    let layers;
+    let layers = dsh
+      ? [
+          ...parseNative(inputOf(base, format, true), format, true).data,
+          ...parsed.data,
+        ]
+      : undefined;
     if (shared) {
       // If a layer is malformed the full-file editor must open exactly
       // that layer for repair, never an otherwise valid sibling.
       file = shared;
       const top = parseNative(inputOf(shared, format, true), format, true);
-      layers = [...parsed.data, ...top.data];
-      if (dshIndex(top.data, "agent-default-model") >= 0) parsed = top;
+      layers = [...layers, ...top.data];
+      if (dshIndex(top.data, dshSelectionId(layers)) >= 0) parsed = top;
       else file = profile;
     }
     native = nativeSettings(home, target, parsed.data, layers);
@@ -74,6 +85,7 @@ async function snapshot(home, config) {
     pins,
     profile?.revision,
     shared?.revision,
+    base?.revision,
   );
   return {
     file,

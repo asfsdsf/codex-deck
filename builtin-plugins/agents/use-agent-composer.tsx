@@ -1,4 +1,5 @@
 import { useMemo, useRef } from "react";
+import type { AgentDraftControls } from "../../plugin-sdk";
 import type { CodexModelOption } from "@codex-deck/api";
 import type { ToolbarControl } from "../../web/components/composer-card";
 import type {
@@ -41,6 +42,65 @@ function modelChoicesOf(
   return controls.modelOption
     ? controls.modelOption.options
     : (view?.models.available ?? []);
+}
+
+export function agentDraftToolbarControls(
+  draft: AgentDraftControls | null,
+  busy: boolean,
+): ToolbarControl[] {
+  if (!draft) return [];
+  const modelLabel =
+    draft.models.find((model) => model.id === draft.model)?.name ??
+    draft.model ??
+    "Select model";
+  const controls: ToolbarControl[] = [
+    {
+      key: "model",
+      label: modelLabel,
+      render: (ref) => (
+        <ModelPicker
+          ref={ref}
+          noDefaultOption
+          tone="strong"
+          disabled={busy}
+          value={draft.model ?? ""}
+          defaultLabel={modelLabel}
+          models={asModels(
+            draft.models.map((model) => ({ ...model, description: null })),
+          )}
+          onChange={(model) => draft.onChange(model ? { model } : {})}
+        />
+      ),
+    },
+  ];
+  if (draft.effort !== null || draft.efforts.length) {
+    const label =
+      draft.effort === ""
+        ? "Provider default"
+        : (draft.effort ?? "Select effort");
+    controls.push({
+      key: "effort",
+      label,
+      render: (ref) => (
+        <CodexValuePicker
+          ref={ref}
+          noDefaultOption
+          tone="muted"
+          disabled={busy}
+          value={draft.effort ?? ""}
+          defaultLabel={label}
+          options={draft.efforts.map((effort) => ({
+            value: effort,
+            label: effort || "Provider default",
+          }))}
+          inputAriaLabel="Reasoning effort"
+          inputPlaceholder="Search or enter a reasoning mode"
+          onChange={(effort) => draft.onChange({ ...draft.selection, effort })}
+        />
+      ),
+    });
+  }
+  return controls;
 }
 
 /** Use only the agent's advertised capabilities, in either conversation surface. */

@@ -36,19 +36,7 @@ const styles = `
 
 const draft = `
 <section class="config draft" aria-label="Agent defaults">
-  <header><h3>For this session</h3><button class="link" id="edit">Edit defaults</button></header>
-  <div class="pair" id="pickers" hidden>
-    <label>Model<select id="model"></select></label>
-    <label>Reasoning effort<select id="effort"></select></label>
-  </div>
-  <div id="manual" hidden>
-    <div class="pair">
-      <label>ACP model ID<input id="modelId" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-      <label>Effort ID<input id="effortId" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-    </div>
-    <p class="hint">Leave blank to use the agent’s choice. Deck checks these IDs before sending your message.</p>
-  </div>
-  <header><p class="hint" id="source" role="status">Reading defaults…</p><div class="actions"><button class="link" hidden id="enter">Enter IDs</button><button class="link" hidden id="reset">Reset</button></div></header>
+  <header><p class="hint" id="source" role="status">Reading defaults…</p><div class="actions"><button class="link" id="edit">Edit defaults</button><button class="link" hidden id="reset">Reset</button></div></header>
   <header class="subtle" id="different" hidden><p class="hint">The last new session started with different settings.</p><button class="link" id="apply">Use shown defaults</button></header>
   <p id="problem" role="alert"></p>
 </section>`;
@@ -128,65 +116,25 @@ function mountDraft(ctx, el, props) {
   const origin = "agent:" + props.agentId;
   let read,
     info,
-    selection = {},
-    manual = false;
+    selection = {};
   const chosen = () => Object.keys(selection).length > 0;
-  function updateEffort() {
-    const id = selection.model ?? info.model;
-    const row = info.models.find((model) => model.id === id);
-    const fallback = selection.model ? row?.defaultEffort : info.effort;
-    const options = row?.efforts ?? info.efforts;
-    ui.effort.replaceChildren(new Option(fallback || "Auto", ""));
-    for (const value of options) {
-      if (value !== fallback || selection.model || selection.effort === value)
-        ui.effort.add(new Option(value || "Provider default", "pick:" + value));
-    }
-    if (selection.effort !== undefined) {
-      if (!options.includes(selection.effort))
-        ui.effort.add(
-          new Option(
-            selection.effort || "Provider default",
-            "pick:" + selection.effort,
-          ),
-        );
-      ui.effort.value = "pick:" + selection.effort;
-    }
-    ui.effort.disabled = props.busy || !ui.effort.options[1];
-  }
   function draw() {
     if (!info) return;
-    const current = info.models.find((row) => row.id === info.model);
-    ui.model.replaceChildren(
-      new Option(current?.name ?? info.model ?? "Agent default", ""),
-    );
-    for (const row of info.models) {
-      if (row.id !== info.model || selection.model === row.id)
-        ui.model.add(new Option(row.name, row.id));
-    }
-    if (
-      selection.model &&
-      !info.models.some((row) => row.id === selection.model)
-    )
-      ui.model.add(new Option(selection.model, selection.model));
-    ui.model.value = selection.model ?? "";
-    ui.model.title = selection.model ?? info.model ?? "Agent default";
-    ui.model.disabled = props.busy || !ui.model.options[1];
-    updateEffort();
-    ui.pickers.hidden = manual;
-    ui.manual.hidden = !manual;
-    ui.modelId.placeholder = info.model || "Agent default";
-    ui.effortId.placeholder = selection.model ? "Auto" : info.effort || "Auto";
-    ui.enter.hidden = false;
-    ui.enter.textContent = manual ? "Show choices" : "Enter IDs";
-    ui.reset.hidden = !chosen() && !manual;
-    ui.different.hidden = manual || chosen() || !info.differsFromLast;
-    ui.reset.disabled =
-      ui.apply.disabled =
-      ui.enter.disabled =
-      ui.edit.disabled =
-      ui.modelId.disabled =
-      ui.effortId.disabled =
-        props.busy;
+    const model = selection.model ?? info.model;
+    const row = info.models.find((item) => item.id === model);
+    props.setControls({
+      model,
+      effort:
+        selection.effort ??
+        (selection.model ? (row?.defaultEffort ?? null) : info.effort),
+      models: info.models,
+      efforts: row?.efforts ?? info.efforts,
+      selection,
+      onChange: choose,
+    });
+    ui.reset.hidden = !chosen();
+    ui.different.hidden = chosen() || !info.differsFromLast;
+    ui.reset.disabled = ui.apply.disabled = ui.edit.disabled = props.busy;
     ui.source.textContent = chosen()
       ? "Applies to this session only."
       : source(info);
@@ -218,12 +166,8 @@ function mountDraft(ctx, el, props) {
       if (signal.aborted) return;
       info = null;
       reset();
-      ui.pickers.hidden =
-        ui.different.hidden =
-        ui.manual.hidden =
-        ui.enter.hidden =
-        ui.reset.hidden =
-          true;
+      props.setControls(null);
+      ui.different.hidden = ui.reset.hidden = true;
       ui.source.textContent = "The agent will choose its defaults.";
       ui.problem.textContent = error.message;
     }
@@ -235,34 +179,10 @@ function mountDraft(ctx, el, props) {
       ...(info.effort !== null &&
         info.effortSource !== "acp" && { effort: info.effort }),
     });
-  ui.model.onchange = () =>
-    choose(ui.model.value ? { model: ui.model.value } : {});
-  ui.effort.onchange = () => {
-    const next = { ...selection };
-    if (ui.effort.value) next.effort = ui.effort.value.slice(5);
-    else delete next.effort;
-    choose(next);
-  };
   function reset() {
-    manual = false;
-    ui.modelId.value = ui.effortId.value = "";
     choose({});
   }
   ui.reset.onclick = reset;
-  ui.enter.onclick = () => {
-    manual = !manual;
-    if (manual) {
-      ui.modelId.value = selection.model ?? "";
-      ui.effortId.value = selection.effort ?? "";
-    }
-    draw();
-    if (manual) ui.modelId.focus();
-  };
-  ui.modelId.oninput = ui.effortId.oninput = () => {
-    const model = ui.modelId.value.trim();
-    const effort = ui.effortId.value.trim();
-    choose({ ...(model && { model }), ...(effort && { effort }) });
-  };
   const unsubscribe = subscribe(ctx, () => origin, refresh);
   void refresh();
   return {
@@ -279,6 +199,7 @@ function mountDraft(ctx, el, props) {
       read?.abort();
       unsubscribe();
       props.setSelection(null);
+      props.setControls(null);
       el.replaceChildren();
     },
   };

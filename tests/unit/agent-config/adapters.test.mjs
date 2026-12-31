@@ -80,6 +80,84 @@ test("DeepSeek uses only the acp profile and reads the last shared override", as
   await assert.rejects(f.save(saved, { effort: "high" }), /Reload/);
 });
 
+test("DeepSeek previews the ACP launch selection and provider effort before a session exists", async (t) => {
+  const f = await fixture(t, "dsh");
+  const base = "profiles/acp/cordis.yml";
+  await f.write(
+    base,
+    "- insert:\n    - id: acp\n      name: '@deepseek-ai/dsh-acp'\n      config: {provider: one, model: same}\n",
+  );
+  await f.write(
+    profile,
+    routes +
+      defaultModel("one") +
+      "- id: acp\n  config: {provider: two, model: same}\n",
+  );
+  const elsewhere = await f.write(
+    "profiles/web/cordis.patch.yml",
+    defaultModel("web"),
+  );
+  const info = await f.inspect();
+  assert.equal(info.model, '["two","same"]');
+  assert.equal(info.effort, "high");
+  assert.deepEqual(info.efforts, ["medium", "high"]);
+  assert.deepEqual(info.fields, { provider: "two", model: "same" });
+  assert.equal(info.modelSource, "file");
+  const saved = await f.save(info, { provider: "one" });
+  assert.equal(saved.model, '["one","same"]');
+  const rows = parseNative(await f.read(profile), "yaml", true).data;
+  assert.equal(rows.find((row) => row.id === "acp").config.provider, "one");
+  assert.equal(
+    rows.find((row) => row.id === "agent-default-model").config.provider,
+    "one",
+  );
+  assert.equal(await readFile(elsewhere, "utf8"), defaultModel("web"));
+  await f.write(base, "- id: acp\n  config: {provider: two, model: another}\n");
+  await assert.rejects(f.save(saved, { model: "stale" }), /Reload/);
+});
+
+test("DeepSeek composes a shared ACP override independently from the interactive default", async (t) => {
+  const f = await fixture(t, "dsh");
+  await f.write(
+    profile,
+    routes + "- id: acp\n  config: {provider: one, model: same}\n",
+  );
+  const sharedPath = await f.write(
+    shared,
+    defaultModel("web") + "- id: acp\n  config: {provider: two}\n",
+  );
+  const info = await f.inspect();
+  assert.equal(info.model, '["two","same"]');
+  assert.equal(info.effort, "high");
+  assert.equal(info.path, sharedPath);
+  await f.save(info, { model: "other" });
+  const rows = parseNative(await f.read(shared), "yaml", true).data;
+  assert.equal(rows[0].config.provider, "web");
+  assert.deepEqual(rows[1].config, { provider: "two", model: "other" });
+});
+
+test("custom Claude launchers use their selected native home without a custom field mapping", async (t) => {
+  const f = await fixture(t, "custom", { homeEnv: "CLAUDE_CONFIG_DIR" });
+  await f.write(
+    "settings.json",
+    JSON.stringify({
+      model: "claude-opus-5-5",
+      modelSettings: { "claude-opus-5-5": { effortLevel: "xhigh" } },
+    }),
+  );
+  const otherFile = await f.write(
+    "settings.json",
+    '{"model":"other"}',
+    f.other,
+  );
+  const info = await f.inspect();
+  assert.equal(info.path, join(f.folder, "settings.json"));
+  assert.equal(info.model, "claude-opus-5-5");
+  assert.equal(info.effort, "xhigh");
+  await f.save(info, { effort: "high" });
+  assert.equal(await readFile(otherFile, "utf8"), '{"model":"other"}');
+});
+
 test("DeepSeek reads inserted providers, empty off values and explicit reasoning opt-outs", async (t) => {
   const f = await fixture(t, "dsh");
   await f.write(profile, routes + defaultModel("one"));

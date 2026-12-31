@@ -17,7 +17,7 @@ Run external coding agents over the Agent Client Protocol (ACP) alongside Codex 
 - Tracks per-home process state (`up`, `starting`, `opening`, `failing`, `down`), stops idle agent processes after `idleMinutes`, and restarts homes using Main proxy when proxy settings change (once idle).
 - Surfaces live session state, message queues/steering, permission approvals, slash commands, and model/mode/config pickers.
 - Provides a server-side `extend(extension, options)` hook (`AgentExtension`: `loadHistory`, `describeSessions`, `describeSession`, `labelChoices`) used by additions such as `codex-deck.dsh-addition`.
-- Offers the `agent.draft` slot before session creation. Deck checks any explicit model and effort choices against ACP before submitting the first message.
+- Offers the `agent.draft` slot before session creation. Its `setControls` callback supplies the regular composer toolbar's model and effort pickers. Deck checks any explicit model and effort choices against ACP before submitting the first message.
 - The default-enabled [Agent config built-in](../agent-config/README.md) uses this slot to preview native defaults and provides an editor under **Current agent home**.
 - Supplies `withConfigHome(agentId, work)` to server plugins for resolving native settings under the agent home lock without starting ACP. See [Agent additions](../../docs/ACP_AGENTS.md#agent-additions).
 - Emits `codex-deck.agents/session-changed`, `codex-deck.agents/sessions-changed`, `codex-deck.agents/status-changed` and `codex-deck.agents/settings-changed` to browsers and `codex-deck.agents/turn-ended` server-side.
