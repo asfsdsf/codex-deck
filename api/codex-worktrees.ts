@@ -130,7 +130,10 @@ export function resolveWorktreeRoot(
 }
 
 export class WorktreeManager {
-  public constructor(public readonly root: string) {}
+  public constructor(
+    public readonly root: string,
+    private readonly ownerFilename = OWNER_FILENAME,
+  ) {}
 
   public async create(
     sourceCwdInput: string,
@@ -344,7 +347,7 @@ export class WorktreeManager {
   private async ownerPath(checkout: string): Promise<string> {
     return resolve(
       checkout,
-      await gitText(checkout, ["rev-parse", "--git-path", OWNER_FILENAME]),
+      await gitText(checkout, ["rev-parse", "--git-path", this.ownerFilename]),
     );
   }
 
@@ -490,7 +493,10 @@ export interface WorktreeFlowDeps {
 export const WORKTREE_BUSY_MESSAGE =
   "Creating a worktree requires an idle primary session without queued input.";
 
-function retained(checkout: CodexManagedWorktree, reason: string): Error {
+export function retainedWorktreeError(
+  checkout: CodexManagedWorktree,
+  reason: string,
+): Error {
   return new Error(
     `${reason} A checkout was retained at ${checkout.root}; remove it with \`git worktree remove <checkout-path>\` from the source repository if it is no longer needed.`,
   );
@@ -499,6 +505,24 @@ function retained(checkout: CodexManagedWorktree, reason: string): Error {
 // Different homes and tabs can share a single working directory. Keep branch
 // validation, switching and thread/start together for that directory.
 const switchingBranches = new Set<string>();
+
+export async function withLocalBranchSwitchLock<T>(
+  cwd: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const root = pathKey(await repositoryRoot(cwd));
+  if (switchingBranches.has(root))
+    throw new CodexWorkspaceError(
+      "Another session is switching this project's branch. Refresh and try again.",
+      409,
+    );
+  switchingBranches.add(root);
+  try {
+    return await work();
+  } finally {
+    switchingBranches.delete(root);
+  }
+}
 
 /** Upstream `/worktree` flows with a per-source-thread creation lock. */
 export class WorktreeService {
@@ -640,7 +664,7 @@ export class WorktreeService {
       await this.checkProjectTrust(cwd);
       thread = await start(checkout);
     } catch (error) {
-      throw retained(
+      throw retainedWorktreeError(
         checkout,
         `Could not start a session in the managed worktree: ${error instanceof Error ? error.message : String(error)}.`,
       );
@@ -658,7 +682,7 @@ export class WorktreeService {
       // A malformed fork response must never archive the source thread.
       if (forkSource && thread.threadId !== forkSource)
         await this.deps.archiveThread?.(thread.threadId).catch(() => undefined);
-      throw retained(
+      throw retainedWorktreeError(
         checkout,
         `Cannot register managed worktree ownership: ${error instanceof Error ? error.message : String(error)}.`,
       );
@@ -694,21 +718,12 @@ export class WorktreeService {
         ...(developerInstructions ? { developerInstructions } : {}),
       });
     if (checkout.mode === "local") {
-      const root = pathKey(await repositoryRoot(cwd));
-      if (switchingBranches.has(root))
-        throw new CodexWorkspaceError(
-          "Another session is switching this project's branch. Refresh and try again.",
-          409,
-        );
-      switchingBranches.add(root);
-      try {
+      return withLocalBranchSwitchLock(cwd, async () => {
         await switchLocalBranch(cwd, checkout);
         this.deps.notify();
         const thread = await start(cwd);
         return { threadId: thread.threadId, cwd: thread.cwd || cwd };
-      } finally {
-        switchingBranches.delete(root);
-      }
+      });
     }
     const result = await this.createManagedSession(
       cwd,

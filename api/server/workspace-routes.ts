@@ -171,13 +171,20 @@ export function registerWorkspaceRoutes(
     }),
   );
 
-  app.get("/api/codex/worktrees/branches", (c) =>
-    run(c, async () => {
+  app.get("/api/codex/worktrees/branches", async (c) => {
+    try {
       const cwd = normalizeCwdPath(c.req.query("cwd") ?? "");
       if (!cwd) return c.json({ error: "cwd is required" }, 400);
-      return { repository: await readSessionBranches(cwd) };
-    }),
-  );
+      return c.json({ repository: await readSessionBranches(cwd) });
+    } catch (error) {
+      return c.json(
+        { error: toErrorMessage(error) },
+        error instanceof CodexWorkspaceError
+          ? error.status
+          : responseStatusForError(error),
+      );
+    }
+  });
 
   const listWorktrees = (c: Context) =>
     run(c, async (client) => {

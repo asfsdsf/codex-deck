@@ -1,6 +1,7 @@
 # Configuring Agents (`codex-deck.agents`)
 
 ## Where settings live
+
 - **No `config.toml`, plugin `/config`, or plugin secrets**: This plugin does **not** use `config.toml`, `/api/plugins/codex-deck.agents/config`, or plugin secrets.
 - **Agent home store on disk**: Global settings are saved atomically (`0600`) under `<main home>/codex-deck/agents/<id>/agent.json`, edited via **Settings → Codex homes → Agent homes**, **Settings → Current agent home**, or the `saveSettings` service method.
 - **Browser `localStorage`**:
@@ -9,19 +10,21 @@
 - **`plugins.patch.jsonc`**: Supports plugin enablement and replacement only (no plugin-registered UI contribution addresses).
 
 ## Supported Options (`AgentHomeSetting` per home)
-| Field | Type | Default | Effect |
-| --- | --- | --- | --- |
-| `id` | `string` | Required | Unique home ID (`^[A-Za-z0-9_-]{1,40}$`); picker entry is `agent:<id>`. |
-| `label` | `string` | `id` | Display name in the home picker and Settings. |
-| `type` | `string` | Required | Catalog ID (`claude`, `gemini`, `agy`, `opencode`, `qwen`, `goose`, `kimi`, `dsh`, `copilot`, `cursor`, `kiro`, `droid`, `auggie`, `codebuddy`, `qoder`, `vibe`, `hermes`) or `custom`. |
-| `path` | `string` | `""` | Absolute or `~/...` folder for the agent's home env var (empty uses agent default; disallowed if type has no `homeEnv`). |
-| `env` | `Record<string, string>` | `{}` | Extra environment variables (`HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH` are rejected). |
-| `command` / `args` / `homeEnv` | `string` / `string[]` / `string` | `""` / `[]` / `""` | Used only when `type === "custom"`; `command` is required for `custom`. |
-| `authMethod` | `string` | Unset | Last successful ACP auth method ID, re-applied on start (never a secret). |
-| `idleMinutes` | `integer` (`0`–`10080`) | `10` (`DEFAULT_AGENT_IDLE_MINUTES`) | Minutes of inactivity before stopping the agent process (`0` keeps it running). |
-| `proxyMode` / `proxyUrl` | `"main" \| "custom" \| "off"` / `string` | `"main"` / Unset | Proxy passed to the agent process (`proxyUrl` is kept only for `"custom"`). |
+
+| Field                          | Type                                     | Default                             | Effect                                                                                                                                                                                  |
+| ------------------------------ | ---------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                           | `string`                                 | Required                            | Unique home ID (`^[A-Za-z0-9_-]{1,40}$`); picker entry is `agent:<id>`.                                                                                                                 |
+| `label`                        | `string`                                 | `id`                                | Display name in the home picker and Settings.                                                                                                                                           |
+| `type`                         | `string`                                 | Required                            | Catalog ID (`claude`, `gemini`, `agy`, `opencode`, `qwen`, `goose`, `kimi`, `dsh`, `copilot`, `cursor`, `kiro`, `droid`, `auggie`, `codebuddy`, `qoder`, `vibe`, `hermes`) or `custom`. |
+| `path`                         | `string`                                 | `""`                                | Absolute or `~/...` folder for the agent's home env var (empty uses agent default; disallowed if type has no `homeEnv`).                                                                |
+| `env`                          | `Record<string, string>`                 | `{}`                                | Extra environment variables (`HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH` are rejected).                                                                                              |
+| `command` / `args` / `homeEnv` | `string` / `string[]` / `string`         | `""` / `[]` / `""`                  | Used only when `type === "custom"`; `command` is required for `custom`.                                                                                                                 |
+| `authMethod`                   | `string`                                 | Unset                               | Last successful ACP auth method ID, re-applied on start (never a secret).                                                                                                               |
+| `idleMinutes`                  | `integer` (`0`–`10080`)                  | `10` (`DEFAULT_AGENT_IDLE_MINUTES`) | Minutes of inactivity before stopping the agent process (`0` keeps it running).                                                                                                         |
+| `proxyMode` / `proxyUrl`       | `"main" \| "custom" \| "off"` / `string` | `"main"` / Unset                    | Proxy passed to the agent process (`proxyUrl` is kept only for `"custom"`).                                                                                                             |
 
 ### Declarative `plugins.patch.jsonc` targets
+
 - `plugins["codex-deck.agents"].enabled`: `boolean`
 - `plugins["codex-deck.agents"].replaceWith`: `string | null`
 
@@ -38,9 +41,10 @@
   - `connect` (`{"agentId":"<id>"}`) / `authenticate` (`{"agentId":"<id>","methodId":"<method>"}`): connect or sign in an agent home.
 - **Sessions & history**:
   - `listSessions` (`{"agentId":"<id>","cwd"?:"<path>","cursor"?:"<cursor>"}`)
-  - `newSession` (`{"agentId":"<id>","cwd":"<path>"}`) / `openSession` (`{"agentId":"<id>","sessionId":"<id>","cwd":"<path>"}`) / `closeSession` (`{"key":"agent:<id>:<sessionId>"}`)
+  - `newSession` (`{"agentId":"<id>","cwd":"<path>","checkout"?:SessionCheckout}`) / `openSession` (`{"agentId":"<id>","sessionId":"<id>","cwd":"<path>"}`) / `closeSession` (`{"key":"agent:<id>:<sessionId>"}`)
+  - `listWorktrees` (`{"agentId":"<id>","sessionId"?:"<id>","cwd"?:"<path>"}`) / `startWorktree` (`{"agentId":"<id>","sessionId":"<id>","currentCwd"?:"<path>"}`) / `removeWorktree` (`{"agentId":"<id>","sessionId"?:"<id>","root":"<path>","currentCwd"?:"<path>"}`)
   - `watch` (`{"key":"...","epoch"?:"...","revision"?:number,"version"?:number,"waitMs"?:number}`) / `history` (`{"key":"...","before"?:number}`) / `watchSessions` (`{"agentId":"<id>","revision"?:number,"waitMs"?:number}`)
-- **Session controls & turns** *(mutating — confirm with user before sending prompts, changing permissions, or closing sessions)*:
+- **Session controls & turns** _(mutating — confirm with user before sending prompts, changing permissions, or closing sessions)_:
   - `stopIdleSessions` (`{"agentId":"<id>"}`) closes idle sessions in one agent home. Sessions with work in progress, queued prompts or pending permissions stay open.
   - `prompt` / `steer` (`{"key":"...","text":"...","images"?:[{"data":"...","mimeType":"..."}]}`)
   - `cancel` (`{"key":"..."}`) / `respondPermission` (`{"key":"...","requestId":"...","optionId":"..."}`)
@@ -65,6 +69,7 @@ curl -sS -X POST "<origin>/api/plugins/services/codex-deck.agents/saveSettings" 
 ```
 
 ## Enable, Disable, and Replacement
+
 - **Can disable**: Yes (`canDisable: true`). Disabling `codex-deck.agents` removes agent homes from the picker and blocks `codex-deck.dsh-addition`.
 - **Replaceable**: Yes (`replaceable: true` — not in `PROTECTED_PLUGINS`).
 - **HTTP**:
@@ -74,6 +79,7 @@ curl -sS -X POST "<origin>/api/plugins/services/codex-deck.agents/saveSettings" 
 - **Replace / Restore**: `codex-deck plugin replace codex-deck.agents <replacementId>` / `codex-deck plugin restore codex-deck.agents`
 
 ## Verification & Safety
+
 - **AI Assistant API-first rule**: Prefer calling the documented HTTP / RPC endpoints above via `curl` (or proposing a registered `deck-action` when one exists) instead of using browser control (`codex-deck-browser` / clicking the UI); only fall back to browser automation when no API or action supports the requested operation.
 - Verify plugin enablement via `GET <origin>/api/plugins`, and verify agent homes and resolved executables via `/doc/homes/agents` or `POST <origin>/api/plugins/services/codex-deck.agents/state`.
 - Because `agent.json` `env` values may contain API keys, never print raw `agent.json` contents or ask for keys in chat; never hand-edit `plugin-registry.json`.

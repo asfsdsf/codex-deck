@@ -424,6 +424,7 @@ function createFakeAgentsService() {
       agentId: string;
       sessionId: string;
       cwd: string;
+      worktreeParent?: string;
       status: "idle" | "running" | "closed";
       autoApprove: boolean;
       mode: string;
@@ -443,6 +444,8 @@ function createFakeAgentsService() {
   const steers: unknown[] = [];
   const respondedPermissions: unknown[] = [];
   const cancelled: string[] = [];
+  const newSessionInputs: unknown[] = [];
+  const removedWorktrees: unknown[] = [];
   let seq = 0;
 
   const toView = (
@@ -452,6 +455,7 @@ function createFakeAgentsService() {
     agentId: s.agentId,
     sessionId: s.sessionId,
     cwd: s.cwd,
+    ...(s.worktreeParent ? { worktreeParent: s.worktreeParent } : {}),
     title: "Agent Session",
     status: s.status,
     error: null,
@@ -546,7 +550,8 @@ function createFakeAgentsService() {
           })),
       };
     },
-    async newSession({ agentId, cwd }) {
+    async newSession({ agentId, cwd, checkout }) {
+      newSessionInputs.push({ agentId, cwd, checkout });
       seq += 1;
       const sessionId = `ag-${seq}`;
       const key = `${agentId}/${sessionId}`;
@@ -554,7 +559,8 @@ function createFakeAgentsService() {
         key,
         agentId,
         sessionId,
-        cwd,
+        cwd: checkout?.mode === "worktree" ? join(cwd, ".wt", sessionId) : cwd,
+        ...(checkout?.mode === "worktree" ? { worktreeParent: cwd } : {}),
         status: "idle" as const,
         autoApprove: false,
         mode: "default",
@@ -566,6 +572,41 @@ function createFakeAgentsService() {
       };
       sessions.set(key, entry);
       return toView(entry);
+    },
+    async listWorktrees({ agentId, cwd }) {
+      return {
+        root: join(cwd ?? "/tmp", ".agent-worktrees", agentId),
+        sourceCwd: cwd ?? "/tmp",
+        entries: [],
+      };
+    },
+    async startWorktree({ agentId, sessionId, currentCwd }) {
+      const source = sessions.get(`${agentId}/${sessionId}`);
+      const baseCwd = source?.cwd ?? currentCwd ?? "/tmp";
+      const created = await this.newSession({
+        agentId,
+        cwd: baseCwd,
+        checkout: { mode: "worktree", ref: "HEAD", includeChanges: false },
+      });
+      if ("needsSignIn" in created) return created;
+      return {
+        mode: "new",
+        checkout: {
+          root: created.cwd,
+          cwd: created.cwd,
+          sourceRoot: baseCwd,
+          sourceCwd: baseCwd,
+          headSha: "1234567890abcdef",
+          branch: null,
+        },
+        session: created,
+        previousSessionId: sessionId,
+        warning: null,
+      };
+    },
+    async removeWorktree(input) {
+      removedWorktrees.push(input);
+      return { message: `Removed worktree at ${input.root}.` };
     },
     async openSession({ agentId, sessionId, cwd }) {
       const key = `${agentId}/${sessionId}`;
@@ -741,6 +782,8 @@ function createFakeAgentsService() {
     steers,
     respondedPermissions,
     cancelled,
+    newSessionInputs,
+    removedWorktrees,
   };
 }
 
@@ -1210,6 +1253,93 @@ test("unified /api/v1 session API supports Codex & Agent lifecycle, send modes, 
     assert.equal(agentCreated.session.composer.modes.current, "yolo");
 
     const encodedAgentKey = encodeURIComponent(agentKey);
+    // Agent session creation with checkout + worktree endpoints + /worktree slash command
+    const createAgentCheckoutRes = await app.request(
+      "http://localhost/api/v1/sessions",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          homeId: "agent:agy",
+          cwd: workDir,
+          checkout: {
+            mode: "worktree",
+            ref: "refs/heads/main",
+            includeChanges: false,
+          },
+        }),
+      },
+    );
+    assert.equal(createAgentCheckoutRes.status, 201);
+    assert.deepEqual(
+      (agents.newSessionInputs.at(-1) as { checkout?: unknown })?.checkout,
+      { mode: "worktree", ref: "refs/heads/main", includeChanges: false },
+    );
+
+    const listAgentWt = await app.request(
+      `http://localhost/api/v1/sessions/${encodedAgentKey}/worktrees`,
+    );
+    assert.equal(listAgentWt.status, 200);
+    const listAgentWtBody = (await listAgentWt.json()) as {
+      entries: unknown[];
+    };
+    assert.deepEqual(listAgentWtBody.entries, []);
+
+    const forkAgentWt = await app.request(
+      `http://localhost/api/v1/sessions/${encodedAgentKey}/worktrees`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "fork" }),
+      },
+    );
+    assert.equal(forkAgentWt.status, 400);
+
+    const startAgentWt = await app.request(
+      `http://localhost/api/v1/sessions/${encodedAgentKey}/worktrees`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "new" }),
+      },
+    );
+    assert.equal(startAgentWt.status, 200);
+    const startAgentWtBody = (await startAgentWt.json()) as {
+      mode: string;
+      checkout: { root: string };
+    };
+    assert.equal(startAgentWtBody.mode, "new");
+
+    const delAgentWt = await app.request(
+      `http://localhost/api/v1/sessions/${encodedAgentKey}/worktrees`,
+      {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ root: startAgentWtBody.checkout.root }),
+      },
+    );
+    assert.equal(delAgentWt.status, 200);
+    assert.equal(agents.removedWorktrees.length, 1);
+
+    const agentWtSlash = await app.request(
+      `http://localhost/api/v1/sessions/${encodedAgentKey}/commands`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command: "/worktree list" }),
+      },
+    );
+    assert.equal(agentWtSlash.status, 200);
+    const agentWtSlashBad = await app.request(
+      `http://localhost/api/v1/sessions/${encodedAgentKey}/commands`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command: "/worktree fork" }),
+      },
+    );
+    assert.equal(agentWtSlashBad.status, 400);
+
     const agentSend = await app.request(
       `http://localhost/api/v1/sessions/${encodedAgentKey}/messages`,
       {

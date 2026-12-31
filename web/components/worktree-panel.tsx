@@ -8,6 +8,7 @@ import {
 } from "react";
 import type {
   CodexWorktreeEntry,
+  CodexWorktreeList,
   CodexWorktreeMode,
   CodexWorktreeStartResult,
 } from "@codex-deck/api";
@@ -117,17 +118,21 @@ function usePicker(view: string, back?: () => void) {
 function WorktreeBrowser({
   threadId,
   cwd,
+  loadWorktrees,
+  removeWorktree,
   onResume,
   onBack,
 }: {
   threadId: string | null;
   cwd: string | null;
+  loadWorktrees?: () => Promise<CodexWorktreeList>;
+  removeWorktree?: (root: string) => Promise<{ message: string }>;
   onResume: (threadId: string, cwd: string) => void;
   onBack: () => void;
 }) {
   const load = useCallback(
-    () => getCodexWorktrees(threadId, cwd),
-    [threadId, cwd],
+    () => (loadWorktrees ? loadWorktrees() : getCodexWorktrees(threadId, cwd)),
+    [loadWorktrees, threadId, cwd],
   );
   const { data, loading, error, refresh } = useNativeSnapshot(
     "worktrees",
@@ -177,7 +182,9 @@ function WorktreeBrowser({
     if (busy) return;
     setBusy(true);
     try {
-      const result = await removeCodexWorktree(threadId, entry.root, cwd);
+      const result = removeWorktree
+        ? await removeWorktree(entry.root)
+        : await removeCodexWorktree(threadId, entry.root, cwd);
       setMessage(result.message);
       setSelectedRoot(null);
       refresh();
@@ -397,14 +404,22 @@ function WorktreeBrowser({
 export default function WorktreePanel({
   threadId,
   cwd,
+  allowFork = true,
+  loadWorktrees,
+  startWorktree,
+  removeWorktree,
   onStarted,
   onStartEmpty,
   onResume,
 }: {
   threadId: string | null;
   cwd: string | null;
+  allowFork?: boolean;
+  loadWorktrees?: () => Promise<CodexWorktreeList>;
+  startWorktree?: (mode: CodexWorktreeMode) => Promise<void>;
+  removeWorktree?: (root: string) => Promise<{ message: string }>;
   onStartEmpty: () => Promise<void>;
-  onStarted: (result: CodexWorktreeStartResult) => void;
+  onStarted?: (result: CodexWorktreeStartResult) => void;
   onResume: (threadId: string, cwd: string) => void;
 }) {
   const [view, setView] = useState<"menu" | "browse">("menu");
@@ -418,19 +433,25 @@ export default function WorktreePanel({
       mounted.current = false;
     };
   }, []);
+  const menu = allowFork ? MENU : MENU.filter((item) => item.mode !== "fork");
   const start = async (mode: CodexWorktreeMode) => {
     if (creating) return;
     setCreating(mode);
     setError("");
     try {
       if (threadId) {
-        const result = await startCodexWorktree(threadId, mode, cwd);
-        if (mounted.current) onStarted(result);
+        if (startWorktree) {
+          await startWorktree(mode);
+        } else {
+          const result = await startCodexWorktree(threadId, mode, cwd);
+          if (mounted.current) onStarted?.(result);
+        }
       } else await onStartEmpty();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      if (mounted.current)
+        setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setCreating(null);
+      if (mounted.current) setCreating(null);
     }
   };
   if (view === "browse")
@@ -438,6 +459,8 @@ export default function WorktreePanel({
       <WorktreeBrowser
         threadId={threadId}
         cwd={cwd}
+        loadWorktrees={loadWorktrees}
+        removeWorktree={removeWorktree}
         onResume={onResume}
         onBack={() => setView("menu")}
       />
@@ -448,7 +471,7 @@ export default function WorktreePanel({
         A new worktree starts at the current commit. Uncommitted changes stay in
         this folder.
       </p>
-      {MENU.map((item, index) => (
+      {menu.map((item, index) => (
         <button
           data-choice
           data-dialog-initial-focus={index === 0 || undefined}

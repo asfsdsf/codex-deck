@@ -14,16 +14,35 @@
  * a permission request is answered by whichever browser answers first.
  */
 import { randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, rmdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import type { CodexDeckProxyConfig } from "../../api/config";
-import { resolveGitWorktreeParents } from "../../api/git-worktree-parent";
+import {
+  clearGitWorktreeParentCache,
+  resolveGitWorktreeParent,
+  resolveGitWorktreeParents,
+} from "../../api/git-worktree-parent";
+import {
+  runGit,
+  switchLocalBranch,
+  type SessionCheckout,
+} from "../../api/codex-worktree-git";
+import {
+  retainedWorktreeError,
+  withLocalBranchSwitchLock,
+  WORKTREE_BUSY_MESSAGE,
+  WorktreeManager,
+} from "../../api/codex-worktrees";
+import { CodexWorkspaceError } from "../../api/codex-working-directory";
 import { emptyHomeActivity } from "../../api/home-activity";
 import { codexProxyEnvironment } from "../../api/codex-proxy";
+import { isPathWithinDirectory, pathKey } from "../../api/path-utils";
 import { PluginError } from "../../api/plugins/errors";
 import type { CoreSessionSnapshot } from "../../api/plugins/core/types";
 import type {
+  CodexWorktreeEntry,
+  CodexWorktreeList,
   ConversationMessage,
   HomeActivity,
   StopIdleResult,
@@ -85,6 +104,7 @@ import {
   type AgentComposerState,
   type AgentSessionView,
   type AgentSessionsWatch,
+  type AgentWorktreeStartResult,
   type AgentLaunchSpec,
   type AgentsSettings,
   DEFAULT_AGENT_IDLE_MINUTES,
@@ -126,6 +146,8 @@ export interface AgentsRuntimeOptions {
   onSessionsChanged?: (event: AgentSessionsChangedEvent) => void;
   /** An agent home's run status changed. */
   onRunStatusChanged?: (status: AgentRunStatus) => void;
+  /** Managed Git worktree pool directory for one agent home. */
+  worktreeRoot?: (agentId: string) => string;
 }
 
 /** How a session's turn ended, for the session bridge. */
@@ -946,6 +968,7 @@ export class AgentsRuntime {
   private readonly processes = new Map<string, AgentProcess>();
   private readonly sessions = new Map<string, LiveSession>();
   private readonly opening = new Map<string, Promise<LiveSession>>();
+  private readonly creatingWorktrees = new Set<string>();
   /** Why each agent home's last start failed, until one works. */
   private readonly startErrors = new Map<string, string>();
   /** Sessions each agent home is creating or loading right now. */
@@ -1671,9 +1694,92 @@ export class AgentsRuntime {
     return session;
   }
 
-  async newSession(agentId: string, cwd: string): Promise<AgentSessionView> {
-    const folder = this.checkCwd(cwd);
-    const agent = await this.process(agentId);
+  private toWorkspaceError(error: unknown): never {
+    if (error instanceof PluginError) throw error;
+    if (error instanceof CodexWorkspaceError) {
+      throw new PluginError(
+        error.status === 409 ? "conflict" : "invalid-input",
+        error.message,
+      );
+    }
+    throw error;
+  }
+
+  private async worktreeManager(agentId: string): Promise<WorktreeManager> {
+    if (!this.options.worktreeRoot)
+      throw new PluginError(
+        "service-unavailable",
+        "Managed worktrees are unavailable.",
+      );
+    const settings = await this.options.settings();
+    if (!settings.homes.some((home) => home.id === agentId))
+      throw new PluginError("not-found", `Unknown agent home: ${agentId}`);
+    return new WorktreeManager(
+      this.options.worktreeRoot(agentId),
+      "agent-session.json",
+    );
+  }
+
+  private rawSessionId(agentId: string, sessionIdOrKey: string): string {
+    const trimmed = sessionIdOrKey.trim();
+    const parsed = parseSessionKey(trimmed);
+    if (parsed) {
+      if (parsed.agentId !== agentId)
+        throw invalid("That session belongs to another agent home.");
+      return parsed.sessionId;
+    }
+    return trimmed;
+  }
+
+  private resolveWorktreeSourceCwd(
+    agentId: string,
+    sessionId: string,
+    fallbackCwd?: string | null,
+  ): string {
+    const key = sessionKey(agentId, sessionId);
+    const cwd =
+      this.sessions.get(key)?.cwd ||
+      this.listed.get(key)?.cwd ||
+      fallbackCwd?.trim() ||
+      "";
+    if (!cwd)
+      throw invalid("Managed worktrees require a local Git repository.");
+    return this.checkCwd(cwd);
+  }
+
+  private resolveWorktreeBrowseCwd(
+    agentId: string,
+    sessionIdOrKey: string | null | undefined,
+    fallbackCwd?: string | null,
+  ): string {
+    if (sessionIdOrKey?.trim())
+      return this.resolveWorktreeSourceCwd(
+        agentId,
+        this.rawSessionId(agentId, sessionIdOrKey),
+        fallbackCwd,
+      );
+    if (!fallbackCwd?.trim()) throw invalid("Choose a project directory.");
+    return this.checkCwd(fallbackCwd);
+  }
+
+  private checkWorktreeIdle(key: string): void {
+    const live = this.sessions.get(key);
+    if (
+      live &&
+      (live.status === "running" ||
+        live.prompting ||
+        live.queue.length > 0 ||
+        live.steering.length > 0 ||
+        live.permissions.size > 0)
+    )
+      throw new PluginError("conflict", WORKTREE_BUSY_MESSAGE);
+  }
+
+  private async createSessionInDir(
+    agent: AgentProcess,
+    folder: string,
+    worktreeParent?: string,
+  ): Promise<{ session: LiveSession; view: AgentSessionView }> {
     const response = await this.openingSession(agent, () =>
       agent.request<AcpNewSessionResponse>(
         "session/new",
@@ -1691,7 +1797,276 @@ export class AgentsRuntime {
     await this.applySessionSupplement(session);
     session.status = "idle";
     session.changed();
-    return session.view(-1, agent.images, agent.audio);
+    const resolvedParent =
+      worktreeParent ?? (await resolveGitWorktreeParent(folder));
+    const view: AgentSessionView = {
+      ...session.view(-1, agent.images, agent.audio),
+      ...(resolvedParent ? { worktreeParent: resolvedParent } : {}),
+    };
+    return { session, view };
+  }
+
+  private async discardUnboundWorktree(
+    sourceRoot: string,
+    root: string,
+  ): Promise<void> {
+    await runGit(sourceRoot, ["worktree", "remove", "--force", root]).catch(
+      () => undefined,
+    );
+    await rmdir(dirname(root)).catch(() => undefined);
+    clearGitWorktreeParentCache();
+  }
+
+  async newSession(
+    agentId: string,
+    cwd: string,
+    checkout?: SessionCheckout,
+  ): Promise<AgentSessionView> {
+    const folder = this.checkCwd(cwd);
+    const agent = await this.process(agentId);
+    if (!checkout) {
+      const { view } = await this.createSessionInDir(agent, folder);
+      return view;
+    }
+    if (checkout.mode === "local") {
+      try {
+        return await withLocalBranchSwitchLock(folder, async () => {
+          await switchLocalBranch(folder, checkout);
+          const { view } = await this.createSessionInDir(agent, folder);
+          return view;
+        });
+      } catch (error) {
+        this.toWorkspaceError(error);
+      }
+    }
+    const manager = await this.worktreeManager(agentId);
+    let tree;
+    try {
+      tree = await manager.create(folder, checkout);
+    } catch (error) {
+      this.toWorkspaceError(error);
+    }
+    let created: { session: LiveSession; view: AgentSessionView };
+    try {
+      created = await this.createSessionInDir(agent, tree.cwd, tree.sourceRoot);
+    } catch (error) {
+      if (error instanceof PluginError && error.code === "not-permitted") {
+        await this.discardUnboundWorktree(tree.sourceRoot, tree.root);
+        throw error;
+      }
+      throw new PluginError(
+        "upstream",
+        retainedWorktreeError(
+          tree,
+          `Could not start a session in the managed worktree: ${error instanceof Error ? error.message : String(error)}.`,
+        ).message,
+      );
+    }
+    try {
+      await manager.bindThread(tree.root, created.session.sessionId);
+    } catch (error) {
+      throw new PluginError(
+        "internal",
+        retainedWorktreeError(
+          tree,
+          `Cannot register managed worktree ownership: ${error instanceof Error ? error.message : String(error)}.`,
+        ).message,
+      );
+    }
+    return created.view;
+  }
+
+  async listWorktrees(
+    agentId: string,
+    sessionIdOrKey: string | null = null,
+    fallbackCwd?: string | null,
+  ): Promise<CodexWorktreeList> {
+    const cwd = this.resolveWorktreeBrowseCwd(
+      agentId,
+      sessionIdOrKey,
+      fallbackCwd,
+    );
+    const manager = await this.worktreeManager(agentId);
+    let checkouts;
+    try {
+      checkouts = await manager.list(cwd);
+    } catch (error) {
+      this.toWorkspaceError(error);
+    }
+    const resolvedCwd = await realpath(cwd).catch(() => cwd);
+    const owners = await Promise.all(
+      checkouts.map((checkout) =>
+        manager.owner(checkout.root).catch(() => null),
+      ),
+    );
+    const missingKnown = owners.some((ownerId) => {
+      if (!ownerId) return false;
+      const key = sessionKey(agentId, ownerId);
+      return !this.sessions.has(key) && !this.listed.has(key);
+    });
+    if (missingKnown) {
+      await this.listSessions(agentId).catch(() => undefined);
+    }
+    const proc = this.processes.get(agentId);
+    const entries = await Promise.all(
+      checkouts.map(async (checkout, index): Promise<CodexWorktreeEntry> => {
+        const ownerThreadId = owners[index] ?? null;
+        let owner: CodexWorktreeEntry["owner"] = {
+          status: ownerThreadId ? "unavailable" : "none",
+          title: null,
+          updatedAt: null,
+        };
+        if (ownerThreadId) {
+          const ownerKey = sessionKey(agentId, ownerThreadId);
+          const live = this.sessions.get(ownerKey);
+          const listed = this.listed.get(ownerKey);
+          const knownTitle = this.knownTitles.get(ownerKey);
+          if (live || listed) {
+            const rawTitle =
+              (live?.title || listed?.title || knownTitle || "").trim() ||
+              "Untitled conversation";
+            const updatedAtRaw = live?.updatedAt ?? listed?.updatedAt ?? null;
+            const parsedTime = updatedAtRaw ? Date.parse(updatedAtRaw) : NaN;
+            owner = {
+              status: "resumable",
+              title:
+                [...rawTitle].length > 80
+                  ? `${[...rawTitle].slice(0, 79).join("")}…`
+                  : rawTitle,
+              updatedAt: Number.isFinite(parsedTime) ? parsedTime : null,
+            };
+          } else if (
+            proc &&
+            !proc.canList &&
+            (proc.canLoad || proc.canResume)
+          ) {
+            const rawTitle =
+              (knownTitle || "").trim() || "Untitled conversation";
+            owner = {
+              status: "resumable",
+              title:
+                [...rawTitle].length > 80
+                  ? `${[...rawTitle].slice(0, 79).join("")}…`
+                  : rawTitle,
+              updatedAt: null,
+            };
+          }
+        }
+        return {
+          ...checkout,
+          ownerThreadId,
+          owner,
+          isCurrent: isPathWithinDirectory(
+            resolvedCwd,
+            await realpath(checkout.root).catch(() => checkout.root),
+          ),
+        };
+      }),
+    );
+    return { root: manager.root, sourceCwd: cwd, entries };
+  }
+
+  async startWorktree(
+    agentId: string,
+    sessionIdOrKey: string,
+    fallbackCwd?: string | null,
+  ): Promise<AgentWorktreeStartResult> {
+    const sessionId = this.rawSessionId(agentId, sessionIdOrKey);
+    if (!sessionId) throw invalid("sessionId is required.");
+    const lockKey = sessionKey(agentId, sessionId);
+    if (this.creatingWorktrees.has(lockKey))
+      throw new PluginError("conflict", "A worktree is already being created.");
+    this.creatingWorktrees.add(lockKey);
+    try {
+      const cwd = this.resolveWorktreeSourceCwd(
+        agentId,
+        sessionId,
+        fallbackCwd,
+      );
+      this.checkWorktreeIdle(lockKey);
+      const agent = await this.process(agentId);
+      const manager = await this.worktreeManager(agentId);
+      let checkout;
+      try {
+        checkout = await manager.create(cwd);
+      } catch (error) {
+        this.toWorkspaceError(error);
+      }
+      let created: { session: LiveSession; view: AgentSessionView };
+      try {
+        const currentLive = this.sessions.get(lockKey);
+        if (currentLive && pathKey(currentLive.cwd) !== pathKey(cwd))
+          throw new Error(
+            "The source session changed while creating the worktree.",
+          );
+        this.checkWorktreeIdle(lockKey);
+        created = await this.createSessionInDir(
+          agent,
+          checkout.cwd,
+          checkout.sourceRoot,
+        );
+      } catch (error) {
+        if (error instanceof PluginError && error.code === "not-permitted") {
+          await this.discardUnboundWorktree(checkout.sourceRoot, checkout.root);
+          throw error;
+        }
+        throw new PluginError(
+          error instanceof PluginError ? error.code : "upstream",
+          retainedWorktreeError(
+            checkout,
+            `Could not start a session in the managed worktree: ${error instanceof Error ? error.message : String(error)}.`,
+          ).message,
+        );
+      }
+      try {
+        await manager.bindThread(checkout.root, created.session.sessionId);
+      } catch (error) {
+        throw new PluginError(
+          "internal",
+          retainedWorktreeError(
+            checkout,
+            `Cannot register managed worktree ownership: ${error instanceof Error ? error.message : String(error)}.`,
+          ).message,
+        );
+      }
+      return {
+        mode: "new",
+        checkout,
+        session: created.view,
+        previousSessionId: sessionId,
+        warning: null,
+      };
+    } finally {
+      this.creatingWorktrees.delete(lockKey);
+    }
+  }
+
+  async removeWorktree(
+    agentId: string,
+    sessionIdOrKey: string | null,
+    root: string,
+    fallbackCwd?: string | null,
+  ): Promise<{ message: string }> {
+    const targetRoot = root.trim();
+    if (!targetRoot) throw invalid("root is required.");
+    const cwd = this.resolveWorktreeBrowseCwd(
+      agentId,
+      sessionIdOrKey,
+      fallbackCwd,
+    );
+    const manager = await this.worktreeManager(agentId);
+    try {
+      await manager.remove(cwd, targetRoot);
+    } catch (error) {
+      this.toWorkspaceError(
+        new CodexWorkspaceError(
+          `Could not remove worktree at ${targetRoot}: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+    }
+    return {
+      message: `Removed worktree at ${targetRoot}. Thread history was kept.`,
+    };
   }
 
   async openSession(

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -10,7 +13,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { createTestHarness } from "../../api/plugins/testing";
-import type { ContentBlock, ConversationMessage } from "../../api/storage";
+import type {
+  CodexWorktreeList,
+  ContentBlock,
+  ConversationMessage,
+} from "../../api/storage";
 import { AGENT_CATALOG } from "../../builtin-plugins/agents/catalog";
 import {
   AgentsRuntime,
@@ -52,6 +59,7 @@ import {
   type AgentSessionsWatch,
   type AgentSessionView,
   type AgentWatchResult,
+  type AgentWorktreeStartResult,
   type AgentsServerService,
   type AgentsSettings,
 } from "../../builtin-plugins/agents/types";
@@ -2686,4 +2694,218 @@ test("an untitled session is not named by injected context", () => {
   transcript.addUserPrompt("<system-reminder>be careful</system-reminder>");
   transcript.addUserPrompt("fix the login page");
   assert.equal(transcript.firstUserText(), "fix the login page");
+});
+
+function gitAgentTest(cwd: string, ...args: string[]): string {
+  return execFileSync(
+    "git",
+    ["-c", "user.email=test@example.org", "-c", "user.name=Test", ...args],
+    { cwd, encoding: "utf8" },
+  ).trim();
+}
+
+test("agent homes support new-session checkout selection and /worktree management in per-agent pools", async (t) => {
+  const root = realpathSync(
+    mkdtempSync(join(tmpdir(), "codex-deck-agents-wt-")),
+  );
+  const homeA = join(root, "home-a");
+  const homeB = join(root, "home-b");
+  const repo = join(root, "repo");
+  const sub = join(repo, "pkg");
+  mkdirSync(homeA);
+  mkdirSync(homeB);
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(join(sub, "file.txt"), "initial\n");
+  gitAgentTest(repo, "init", "-q", "-b", "main");
+  gitAgentTest(repo, "config", "core.autocrlf", "false");
+  gitAgentTest(repo, "add", ".");
+  gitAgentTest(repo, "commit", "-qm", "initial");
+  gitAgentTest(repo, "branch", "feature/topic");
+  writeFileSync(join(sub, "file.txt"), "second\n");
+  gitAgentTest(repo, "commit", "-qam", "second");
+
+  const agentsDir = join(root, "agents");
+  const harness = await createTestHarness(
+    { apply() {} },
+    {
+      id: "agents-worktree-test",
+      plugins: [
+        {
+          id: AGENTS_PLUGIN_ID,
+          definition: agentsServer({ agentsDir }),
+        },
+      ],
+    },
+  );
+  t.after(async () => {
+    await harness.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await harness.callExposed(AGENTS_PLUGIN_ID, "saveSettings", {
+    settings: {
+      homes: [
+        {
+          id: "mock-a",
+          label: "Mock A",
+          type: "custom",
+          command: process.execPath,
+          args: [MOCK_AGENT],
+          homeEnv: "MOCK_ACP_HOME",
+          path: homeA,
+        },
+        {
+          id: "mock-b",
+          label: "Mock B",
+          type: "custom",
+          command: process.execPath,
+          args: [MOCK_AGENT],
+          homeEnv: "MOCK_ACP_HOME",
+          path: homeB,
+        },
+      ],
+    },
+  });
+
+  // 1. New session in a worktree from another branch preserves subfolder & parent repo.
+  const wtFeature = (await harness.callExposed(AGENTS_PLUGIN_ID, "newSession", {
+    agentId: "mock-a",
+    cwd: sub,
+    checkout: {
+      mode: "worktree",
+      ref: "refs/heads/feature/topic",
+      includeChanges: false,
+    },
+  })) as AgentSessionView;
+  assert.notEqual(wtFeature.cwd, sub);
+  assert.ok(
+    wtFeature.cwd.startsWith(join(agentsDir, "mock-a", "worktrees")),
+    `expected worktree under agent pool, got ${wtFeature.cwd}`,
+  );
+  assert.equal(wtFeature.worktreeParent, repo);
+  assert.equal(
+    readFileSync(join(wtFeature.cwd, "file.txt"), "utf8"),
+    "initial\n",
+  );
+
+  // 2. Worktree with includeChanges copies local edits without modifying source repo.
+  writeFileSync(join(sub, "file.txt"), "uncommitted edit\n");
+  writeFileSync(join(sub, "untracked.txt"), "local draft\n");
+  const wtWithChanges = (await harness.callExposed(
+    AGENTS_PLUGIN_ID,
+    "newSession",
+    {
+      agentId: "mock-a",
+      cwd: sub,
+      checkout: {
+        mode: "worktree",
+        ref: "refs/heads/main",
+        includeChanges: true,
+      },
+    },
+  )) as AgentSessionView;
+  assert.equal(
+    readFileSync(join(wtWithChanges.cwd, "file.txt"), "utf8"),
+    "uncommitted edit\n",
+  );
+  assert.equal(
+    readFileSync(join(wtWithChanges.cwd, "untracked.txt"), "utf8"),
+    "local draft\n",
+  );
+
+  // 3. Local branch switch refuses dirty repo, then succeeds on clean repo.
+  await assert.rejects(
+    harness.callExposed(AGENTS_PLUGIN_ID, "newSession", {
+      agentId: "mock-a",
+      cwd: sub,
+      checkout: {
+        mode: "local",
+        ref: "refs/heads/feature/topic",
+        expectedRef: "refs/heads/main",
+      },
+    }),
+    /Save your local changes or choose Worktree/,
+  );
+  rmSync(join(sub, "untracked.txt"));
+  gitAgentTest(repo, "checkout", "--", ".");
+  const localSwitched = (await harness.callExposed(
+    AGENTS_PLUGIN_ID,
+    "newSession",
+    {
+      agentId: "mock-a",
+      cwd: sub,
+      checkout: {
+        mode: "local",
+        ref: "refs/heads/feature/topic",
+        expectedRef: "refs/heads/main",
+      },
+    },
+  )) as AgentSessionView;
+  assert.equal(localSwitched.cwd, sub);
+  assert.equal(
+    gitAgentTest(repo, "symbolic-ref", "HEAD"),
+    "refs/heads/feature/topic",
+  );
+
+  // 4. startWorktree starts a fresh session in a new checkout from an idle session.
+  const started = (await harness.callExposed(
+    AGENTS_PLUGIN_ID,
+    "startWorktree",
+    {
+      agentId: "mock-a",
+      sessionId: localSwitched.sessionId,
+      currentCwd: sub,
+    },
+  )) as AgentWorktreeStartResult;
+  assert.equal(started.mode, "new");
+  assert.equal(started.previousSessionId, localSwitched.sessionId);
+  assert.ok(
+    started.checkout.root.startsWith(join(agentsDir, "mock-a", "worktrees")),
+  );
+  assert.equal(started.session.cwd, started.checkout.cwd);
+  assert.equal(started.session.worktreeParent, repo);
+
+  // 5. listWorktrees isolates per agent home and resolves owners + isCurrent.
+  const listA = (await harness.callExposed(AGENTS_PLUGIN_ID, "listWorktrees", {
+    agentId: "mock-a",
+    sessionId: started.session.sessionId,
+    cwd: started.session.cwd,
+  })) as CodexWorktreeList;
+  assert.equal(listA.root, join(agentsDir, "mock-a", "worktrees"));
+  assert.equal(listA.entries.length, 3);
+  assert.ok(listA.entries.every((entry) => entry.owner.status === "resumable"));
+  assert.equal(listA.entries.filter((entry) => entry.isCurrent).length, 1);
+  assert.equal(
+    listA.entries.find((entry) => entry.isCurrent)?.ownerThreadId,
+    started.session.sessionId,
+  );
+  // Another agent home sees an empty pool of its own.
+  const listB = (await harness.callExposed(AGENTS_PLUGIN_ID, "listWorktrees", {
+    agentId: "mock-b",
+    cwd: repo,
+  })) as CodexWorktreeList;
+  assert.equal(listB.root, join(agentsDir, "mock-b", "worktrees"));
+  assert.deepEqual(listB.entries, []);
+
+  // 6. removeWorktree blocks deleting the current checkout, succeeds from the main repo.
+  await assert.rejects(
+    harness.callExposed(AGENTS_PLUGIN_ID, "removeWorktree", {
+      agentId: "mock-a",
+      sessionId: started.session.sessionId,
+      root: started.checkout.root,
+      currentCwd: started.session.cwd,
+    }),
+    /switch to another checkout/,
+  );
+  const removed = (await harness.callExposed(
+    AGENTS_PLUGIN_ID,
+    "removeWorktree",
+    {
+      agentId: "mock-a",
+      cwd: repo,
+      root: started.checkout.root,
+      currentCwd: repo,
+    },
+  )) as { message: string };
+  assert.match(removed.message, /Removed worktree/);
+  assert.equal(existsSync(started.checkout.root), false);
 });

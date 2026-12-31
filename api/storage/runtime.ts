@@ -6,6 +6,7 @@ import {
 import type { SessionCheckout } from "../codex-worktree-git";
 export type { SessionCheckout, SessionBranches } from "../codex-worktree-git";
 export type {
+  CodexManagedWorktree,
   CodexWorktreeEntry,
   CodexWorktreeList,
   CodexWorktreeMode,

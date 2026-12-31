@@ -517,6 +517,7 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
       held: view.status !== "closed",
       title: view.title,
       cwd: view.cwd,
+      ...(view.worktreeParent ? { worktreeParent: view.worktreeParent } : {}),
       status:
         view.permissions.length > 0 && view.status === "running"
           ? "waiting"
@@ -1902,6 +1903,55 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
             result: formatAgentSessionState(target, updated),
           };
         }
+        case "/worktree": {
+          if (!cmd.args || cmd.args === "list") {
+            if (!agents.listWorktrees) {
+              throw new SessionApiError(
+                503,
+                "service-unavailable",
+                "Worktrees are unavailable.",
+              );
+            }
+            return {
+              ok: true,
+              command: "/worktree",
+              kind: "info",
+              result: await agents.listWorktrees({
+                agentId: view.agentId,
+                sessionId: view.sessionId,
+                cwd: view.cwd,
+              }),
+            };
+          }
+          if (cmd.args === "new") {
+            if (!agents.startWorktree) {
+              throw new SessionApiError(
+                503,
+                "service-unavailable",
+                "Worktrees are unavailable.",
+              );
+            }
+            const started = await agents.startWorktree({
+              agentId: view.agentId,
+              sessionId: view.sessionId,
+              currentCwd: view.cwd,
+            });
+            if ("needsSignIn" in started) {
+              throw new SessionApiError(403, "not-permitted", started.error);
+            }
+            return {
+              ok: true,
+              command: "/worktree",
+              kind: "action",
+              result: started,
+            };
+          }
+          throw new SessionApiError(
+            400,
+            "invalid-input",
+            "Usage: /worktree [list | new]",
+          );
+        }
         default: {
           if (forwardUnknown) {
             const res = await sendMessageToSession(
@@ -2833,10 +2883,19 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
       if (kind === "agent") {
         const agents = requireAgents();
         const agentId = homeId.slice("agent:".length);
-        const created = await agents.newSession({ agentId, cwd });
+        const checkout =
+          body.checkout !== undefined
+            ? parseSessionCheckout(body.checkout)
+            : undefined;
+        const created = await agents.newSession({
+          agentId,
+          cwd,
+          ...(checkout ? { checkout } : {}),
+        });
         if ("needsSignIn" in created) {
           throw new SessionApiError(403, "not-permitted", created.error);
         }
+        if (checkout?.mode === "worktree") clearGitWorktreeParentCache();
         const effortRaw =
           typeof body.effort === "string" && body.effort.trim()
             ? body.effort.trim()
@@ -5201,11 +5260,29 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
   app.get("/api/v1/sessions/:id/worktrees", async (c) => {
     try {
       const target = await resolveSessionTarget(c);
+      const cwd = normalizeCwdPath(c.req.query("cwd") ?? "") || null;
+      if (target.kind === "agent") {
+        const agents = requireAgents();
+        if (!agents.listWorktrees) {
+          throw new SessionApiError(
+            503,
+            "service-unavailable",
+            "Worktrees are unavailable.",
+          );
+        }
+        return c.json(
+          await agents.listWorktrees({
+            agentId: target.agentId!,
+            sessionId: target.rawAgentSessionId ?? target.sessionId,
+            cwd,
+          }),
+        );
+      }
       if (target.kind !== "codex") {
         throw new SessionApiError(
           400,
           "unsupported",
-          "Worktrees are only supported for Codex sessions.",
+          "Worktrees are only supported for Codex and agent sessions.",
         );
       }
       const client = getClient();
@@ -5216,7 +5293,6 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
           "Worktrees are unavailable.",
         );
       }
-      const cwd = normalizeCwdPath(c.req.query("cwd") ?? "") || null;
       return c.json(await client.listWorktrees(target.sessionId, cwd));
     } catch (error) {
       return sendErrorResponse(c, error);
@@ -5227,11 +5303,40 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
     try {
       const body = await readJsonRecord(c);
       const target = await resolveSessionTarget(c, body.homeId);
+      if (target.kind === "agent") {
+        if (body.mode !== "new") {
+          throw new SessionApiError(
+            400,
+            "invalid-input",
+            body.mode === "fork"
+              ? "Agent sessions only support mode 'new' for worktrees."
+              : "mode must be 'new'.",
+          );
+        }
+        const agents = requireAgents();
+        if (!agents.startWorktree) {
+          throw new SessionApiError(
+            503,
+            "service-unavailable",
+            "Worktrees are unavailable.",
+          );
+        }
+        const started = await agents.startWorktree({
+          agentId: target.agentId!,
+          sessionId: target.rawAgentSessionId ?? target.sessionId,
+          currentCwd:
+            typeof body.currentCwd === "string" ? body.currentCwd : undefined,
+        });
+        if ("needsSignIn" in started) {
+          throw new SessionApiError(403, "not-permitted", started.error);
+        }
+        return c.json(started);
+      }
       if (target.kind !== "codex") {
         throw new SessionApiError(
           400,
           "unsupported",
-          "Worktrees are only supported for Codex sessions.",
+          "Worktrees are only supported for Codex and agent sessions.",
         );
       }
       if (body.mode !== "new" && body.mode !== "fork") {
@@ -5265,15 +5370,37 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
     try {
       const body = await readJsonRecord(c);
       const target = await resolveSessionTarget(c, body.homeId);
+      if (typeof body.root !== "string" || !body.root.trim()) {
+        throw new SessionApiError(400, "invalid-input", "root is required.");
+      }
+      const currentCwd =
+        typeof body.currentCwd === "string"
+          ? normalizeCwdPath(body.currentCwd) || null
+          : null;
+      if (target.kind === "agent") {
+        const agents = requireAgents();
+        if (!agents.removeWorktree) {
+          throw new SessionApiError(
+            503,
+            "service-unavailable",
+            "Worktrees are unavailable.",
+          );
+        }
+        return c.json(
+          await agents.removeWorktree({
+            agentId: target.agentId!,
+            sessionId: target.rawAgentSessionId ?? target.sessionId,
+            root: body.root.trim(),
+            currentCwd,
+          }),
+        );
+      }
       if (target.kind !== "codex") {
         throw new SessionApiError(
           400,
           "unsupported",
-          "Worktrees are only supported for Codex sessions.",
+          "Worktrees are only supported for Codex and agent sessions.",
         );
-      }
-      if (typeof body.root !== "string" || !body.root.trim()) {
-        throw new SessionApiError(400, "invalid-input", "root is required.");
       }
       const client = getClient();
       if (!client.removeWorktree) {
@@ -5287,9 +5414,7 @@ export function registerSessionApiRoutes(app: Hono, deps: SessionApiDeps) {
         await client.removeWorktree(
           target.sessionId,
           body.root.trim(),
-          typeof body.currentCwd === "string"
-            ? normalizeCwdPath(body.currentCwd) || null
-            : null,
+          currentCwd,
         ),
       );
     } catch (error) {

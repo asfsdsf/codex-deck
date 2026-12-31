@@ -145,14 +145,23 @@ for an agent; settings that try are refused.
   lists each turn's patches from the bridge's tool calls (agents report
   edits as diffs, shown as `apply_patch`). Hooks, Skills, Process and Tasks
   read Codex's own threads or settings and stay Codex-only.
-- **Composer.** `@` mentions search the session's folder; Codex's `$skill`
+- **Composer.** `@` mentions search the session's folder (or the chosen
+  project folder on the blank new-session canvas); Codex's `$skill`
   picker is left out (`skillSelector={false}`, agents list skills as
   commands) and images are offered only to agents that take them
-  (`imageInput`). The slash palette lists the agent's commands and skills
-  (`available_commands_update`, given a leading "/" so typing filters
-  them), then Codex's page commands the agent has no command for: `/model`,
-  `/plan [prompt]`, `/collab`, `/status`, `/new`, `/pwd` and `/copy`, and
-  the plugin command `/diff` (opens Git).
+  (`imageInput`). Clicking **New**, the collapsed rail `+`, **New session
+  here**, or `/new` opens the blank new-session canvas (`NewSessionCanvas`)
+  to pick a project, local branch, or Git worktree; the checkout and ACP
+  session are created on first send (with a plain composer on the draft
+  until `session/new` returns the session's controls). Managed worktrees
+  live per agent home under `<main home>/codex-deck/agents/<id>/worktrees`
+  with `agent-session.json` owner records. The slash palette lists the
+  agent's commands and skills (`available_commands_update`, given a leading
+  "/" so typing filters them), then Codex's page commands the agent has no
+  command for: `/model`, `/plan [prompt]`, `/collab`, `/status`,
+  `/worktree` (Start new conversation and Browse worktrees; ACP has no
+  `session/fork`), `/new`, `/pwd` and `/copy`, and the plugin command
+  `/diff` (opens Git).
   Agent pickers list only the agent's choices (`choicesOnly`).
 
 ## Parity with a Codex home
@@ -174,7 +183,7 @@ itself (an app-server thread, Codex settings) or a call ACP does not have.
 | Running line, tab title, settle chime              | Yes                                                                                                                                                       | Same                                                                                                                                                                                                                       |
 | Composer                                           | History (Up/Down), slash palette, `@` files, images, translate, Steer / Queue / Interrupt & send, Stop                                                    | Same; images only for agents that take them; `$skill` picker left out (agents list skills as commands); voice input not offered (Codex audio)                                                                              |
 | Toolbar                                            | Plan, model, reasoning effort, permissions (custom values allowed), context meter, compact layout                                                         | Same, with the agent's permission option or modes (plus Full Access approved by Codex Deck when it has none) in the permissions slot, choices only; meter once the agent reports usage                                     |
-| Page slash commands                                | `/model`, `/plan`, `/collab`, `/status`, `/new`, `/pwd`, `/copy`, `/diff` and Codex-only ones                                                             | The listed ones, unless the agent has a command of that name                                                                                                                                                               |
+| Page slash commands                                | `/model`, `/plan`, `/collab`, `/status`, `/worktree`, `/new`, `/pwd`, `/copy`, `/diff` and Codex-only ones                                                | The listed ones (with `/worktree` offering new + browse, no fork), unless the agent has a command of that name                                                                                                             |
 | Right pane                                         | Files, Git (with Session tab), Hooks, Skills, Process, Tasks, Changes                                                                                     | Files, Git (with Session tab), Changes and plugins that serve agent homes (Outline); the others read Codex's threads or settings                                                                                           |
 | Settings                                           | Main settings and Current home settings                                                                                                                   | Main settings (agent homes: type, folder) and Current agent home (idle stop, environment)                                                                                                                                  |
 | Remote mode                                        | Yes                                                                                                                                                       | Same: tried with the standalone remote server (PGlite) and a CLI connected to it (sessions, Steer, Git pane, translation, idle long polls); plugin service calls name their wait (`waitMs`) so the relay allows long polls |

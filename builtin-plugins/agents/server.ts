@@ -1,4 +1,6 @@
 import { PluginError } from "../../api/plugins/errors";
+import { parseSessionCheckout } from "../../api/codex-worktree-git";
+import { CodexWorkspaceError } from "../../api/codex-working-directory";
 import type { CoreAgentSessions } from "../../api/plugins/core/types";
 import type {
   Json,
@@ -10,7 +12,11 @@ import type { AgentExtension, AgentExtendOptions } from "./extensions";
 import { AgentHomeStore } from "./home-store";
 import { AgentsRuntime } from "./runtime";
 import type { MainProxySource } from "../server";
-import type { CodexHomeDescriptor } from "../../api/storage";
+import type {
+  CodexHomeDescriptor,
+  CodexWorktreeList,
+  SessionCheckout,
+} from "../../api/storage";
 import {
   AGENTS_PLUGIN_ID,
   AGENT_SESSION_CHANGED_EVENT,
@@ -26,8 +32,10 @@ import {
   type AgentSessionList,
   type AgentSessionView,
   type AgentSessionResult,
+  type AgentSignInNeeded,
   type AgentWatchResult,
   type AgentSessionsWatch,
+  type AgentWorktreeStartResponse,
   type AgentsSettings,
   type AgentsState,
 } from "./types";
@@ -43,6 +51,9 @@ const EXPOSED = [
   "listSessions",
   "newSession",
   "openSession",
+  "listWorktrees",
+  "startWorktree",
+  "removeWorktree",
   "watch",
   "history",
   "watchSessions",
@@ -162,6 +173,7 @@ export function agentsServer(
       const readSettings = () => store.read();
       const runtime = new AgentsRuntime({
         settings: readSettings,
+        worktreeRoot: (agentId) => join(store.homeDir(agentId), "worktrees"),
         mainProxy: () => options.mainProxy?.read(),
         clientVersion: options.version,
         onManualAction: options.onManualAction,
@@ -199,9 +211,9 @@ export function agentsServer(
       });
       // A sign-in is an expected state: answered as data so every transport
       // keeps it apart from failures.
-      const signIn = async (
-        run: () => Promise<AgentSessionView>,
-      ): Promise<AgentSessionResult> => {
+      const signIn = async <T>(
+        run: () => Promise<T>,
+      ): Promise<T | AgentSignInNeeded> => {
         try {
           return await run();
         } catch (error) {
@@ -339,8 +351,22 @@ export function agentsServer(
           }
         },
         newSession(params: Params): Promise<AgentSessionResult> {
+          let checkout: SessionCheckout | undefined;
+          if (params?.checkout !== undefined) {
+            try {
+              checkout = parseSessionCheckout(params.checkout);
+            } catch (error) {
+              if (error instanceof CodexWorkspaceError)
+                throw new PluginError("invalid-input", error.message);
+              throw error;
+            }
+          }
           return signIn(() =>
-            runtime.newSession(text(params, "agentId"), text(params, "cwd")),
+            runtime.newSession(
+              text(params, "agentId"),
+              text(params, "cwd"),
+              checkout,
+            ),
           );
         },
         openSession(params: Params): Promise<AgentSessionResult> {
@@ -350,6 +376,30 @@ export function agentsServer(
               text(params, "sessionId"),
               text(params, "cwd"),
             ),
+          );
+        },
+        listWorktrees(params: Params): Promise<CodexWorktreeList> {
+          return runtime.listWorktrees(
+            text(params, "agentId"),
+            text(params, "sessionId", false) || null,
+            text(params, "cwd", false) || null,
+          );
+        },
+        startWorktree(params: Params): Promise<AgentWorktreeStartResponse> {
+          return signIn(() =>
+            runtime.startWorktree(
+              text(params, "agentId"),
+              text(params, "sessionId"),
+              text(params, "currentCwd", false) || null,
+            ),
+          );
+        },
+        removeWorktree(params: Params): Promise<{ message: string }> {
+          return runtime.removeWorktree(
+            text(params, "agentId"),
+            text(params, "sessionId", false) || null,
+            text(params, "root"),
+            text(params, "currentCwd", false) || null,
           );
         },
         async watch(

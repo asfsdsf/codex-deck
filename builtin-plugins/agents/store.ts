@@ -1,4 +1,8 @@
-import type { ConversationMessage } from "../../api/storage";
+import type {
+  CodexWorktreeList,
+  ConversationMessage,
+  SessionCheckout,
+} from "../../api/storage";
 import { MAIN_CODEX_HOME_ID } from "../../web/codex-home-scope";
 import { createPluginApi } from "../../web/deck-plugins-api";
 import {
@@ -21,6 +25,8 @@ import {
   type AgentSessionView,
   type AgentSessionsWatch,
   type AgentWatchResult,
+  type AgentWorktreeStartResponse,
+  type AgentWorktreeStartResult,
   type AgentsSettings,
   type AgentsState,
 } from "./types";
@@ -627,23 +633,78 @@ export class AgentsStore {
     }
   }
 
-  /** Start a session in a project folder; false with `actionError` set. */
-  async newSession(cwd: string): Promise<boolean> {
+  /** Start a session in a project folder; null with `actionError` set. */
+  async newSession(
+    cwd: string,
+    checkout?: SessionCheckout,
+  ): Promise<AgentSessionView | null> {
     try {
       const result = await askForSession("newSession", {
         agentId: this.agentId,
         cwd,
+        ...(checkout ? { checkout } : {}),
       });
       if ("needsSignIn" in result) {
         await this.askSignIn(result.error);
-        return false;
+        return null;
       }
       this.show(result);
-      return true;
+      return result;
     } catch (error) {
       this.set({ actionError: message(error) });
-      return false;
+      return null;
     }
+  }
+
+  async listWorktrees(
+    sessionId: string | null,
+    cwd: string | null,
+  ): Promise<CodexWorktreeList> {
+    return callAgents<CodexWorktreeList>("listWorktrees", {
+      agentId: this.agentId,
+      ...(sessionId ? { sessionId } : {}),
+      ...(cwd ? { cwd } : {}),
+    });
+  }
+
+  async startWorktree(
+    sessionId: string,
+    currentCwd: string | null,
+  ): Promise<AgentWorktreeStartResult> {
+    const asking = callAgents<AgentWorktreeStartResponse>("startWorktree", {
+      agentId: this.agentId,
+      sessionId,
+      ...(currentCwd ? { currentCwd } : {}),
+    });
+    noteAgentActivity(this.agentId);
+    void asking.then(
+      () => noteAgentActivity(this.agentId),
+      () => noteAgentActivity(this.agentId),
+    );
+    const result = await asking;
+    if ("needsSignIn" in result) {
+      await this.askSignIn(result.error);
+      throw new Error(result.error);
+    }
+    this.show(result.session);
+    return result;
+  }
+
+  async removeWorktree(
+    sessionId: string | null,
+    root: string,
+    currentCwd: string | null,
+  ): Promise<{ message: string }> {
+    return callAgents<{ message: string }>("removeWorktree", {
+      agentId: this.agentId,
+      ...(sessionId ? { sessionId } : {}),
+      root,
+      ...(currentCwd ? { currentCwd } : {}),
+    });
+  }
+
+  clearError(): void {
+    if (this.snapshot.actionError) this.set({ actionError: null });
   }
 
   async openSession(
@@ -1030,6 +1091,9 @@ export class AgentsStore {
               key: view.key,
               sessionId: view.sessionId,
               cwd: view.cwd,
+              ...(view.worktreeParent
+                ? { worktreeParent: view.worktreeParent }
+                : {}),
               title: view.title,
               updatedAt: new Date().toISOString(),
               open: true,
@@ -1275,6 +1339,9 @@ export class AgentsStore {
         if (entry.running && !current.running) finished.push(entry.key);
         const next: AgentSessionSummary = {
           ...entry,
+          ...(current.worktreeParent
+            ? { worktreeParent: current.worktreeParent }
+            : {}),
           title: current.title ?? entry.title,
           updatedAt: current.updatedAt ?? entry.updatedAt,
           open: true,
@@ -1284,6 +1351,7 @@ export class AgentsStore {
         if (
           next.title !== entry.title ||
           next.updatedAt !== entry.updatedAt ||
+          next.worktreeParent !== entry.worktreeParent ||
           next.running !== entry.running ||
           (next.waiting ?? 0) !== (entry.waiting ?? 0) ||
           !entry.open

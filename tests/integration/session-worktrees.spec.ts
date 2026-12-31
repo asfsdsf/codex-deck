@@ -642,3 +642,164 @@ for (const theme of ["dark", "light"] as const) {
     ).toHaveCount(0);
   });
 }
+
+const mockAgentEntry = join(process.cwd(), "tests/helpers/mock-acp-agent.mjs");
+
+async function addMockAgentHome(
+  request: import("@playwright/test").APIRequestContext,
+  baseURL: string,
+  homeDir: string,
+) {
+  const call = async (method: string, params: unknown) => {
+    const response = await request.post(
+      `${baseURL}/api/plugins/services/codex-deck.agents/${method}`,
+      { data: { params } },
+    );
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return (await response.json()).result;
+  };
+  await call("saveSettings", {
+    settings: {
+      homes: [
+        {
+          id: "demo",
+          label: "Demo Agent",
+          type: "custom",
+          command: process.execPath,
+          args: [mockAgentEntry],
+          env: { MOCK_ACP_HOME: homeDir },
+        },
+      ],
+    },
+  });
+  return call;
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`Agent home New session canvas chooses branch/worktree and supports /worktree in ${theme} mode`, async ({
+    page,
+    request,
+    app,
+  }, testInfo) => {
+    await page.addInitScript(
+      (value) => localStorage.setItem("codex-deck:theme:v1", value),
+      theme,
+    );
+    await prepareProject(app.projects.alpha);
+    const agentHomeDir = join(app.rootDir, "mock-agent-home");
+    await mkdir(agentHomeDir, { recursive: true });
+    const call = await addMockAgentHome(request, app.baseURL, agentHomeDir);
+    await call("newSession", { agentId: "demo", cwd: app.projects.alpha });
+
+    await page.goto(`${app.baseURL}/#agent:demo`, {
+      waitUntil: "domcontentloaded",
+    });
+    const composer = page.getByPlaceholder("Ask Demo Agent anything...");
+    await expect(composer).toBeVisible();
+
+    if (theme === "light") {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const collapse = page.getByRole("button", { name: "Collapse left pane" });
+      if (await collapse.isVisible()) await collapse.click();
+    }
+
+    await page
+      .getByRole("button", { name: "New session", exact: true })
+      .first()
+      .click();
+    const canvas = page.getByRole("region", { name: "Message canvas" });
+    await expect(
+      canvas.getByRole("heading", { name: "New session" }),
+    ).toBeVisible();
+    const worktreeBtn = canvas.getByRole("button", {
+      name: "Worktree",
+      exact: true,
+    });
+    await expect(worktreeBtn).toBeEnabled();
+    await expect(
+      canvas.getByRole("button", { name: "Local branch: main" }),
+    ).toBeVisible();
+
+    // Plain composer on draft: model picker is not shown until the first message creates the session.
+    await expect(
+      page.getByRole("button", { name: /Model|Mock Model/i }),
+    ).toHaveCount(0);
+
+    await composer.fill("Inspect this agent worktree");
+    await worktreeBtn.click();
+    const changes = canvas.getByRole("checkbox", {
+      name: "Include uncommitted changes",
+    });
+    await expect(changes).toBeChecked();
+    await page.screenshot({
+      path: testInfo.outputPath(`agent-new-session-${theme}.png`),
+    });
+
+    await canvas.getByRole("button", { name: "Starting branch: main" }).click();
+    const search = page.getByRole("combobox", { name: "Search branches" });
+    await search.fill("preview");
+    await search.press("Enter");
+    await expect(changes).toHaveCount(0);
+    await expect(
+      canvas.getByRole("button", { name: "Starting branch: release/preview" }),
+    ).toBeVisible();
+    await expect(composer).toHaveValue("Inspect this agent worktree");
+
+    // First send creates the worktree and ACP session and sends the prompt.
+    await composer.press("Enter");
+    await expect(
+      canvas.getByRole("heading", { name: "New session" }),
+    ).toHaveCount(0);
+    await expect(composer).toHaveValue("");
+    await expect(
+      canvas.getByText("Inspect this agent worktree").first(),
+    ).toBeVisible();
+
+    // /worktree dialog offers Start new conversation + Browse worktrees (no Continue current conversation / fork).
+    await composer.fill("/worktree");
+    await composer.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Worktrees" });
+    await expect(dialog).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: "Continue current conversation" }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByRole("button", { name: "Start new conversation" }),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "Browse worktrees" }).click();
+    await expect(dialog.getByText(/^Current$/)).toBeVisible();
+    await expect(
+      dialog.getByText(/^Pool: .*agents[\\/]demo[\\/]worktrees/),
+    ).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath(`agent-worktree-browse-${theme}.png`),
+    });
+    await dialog.getByRole("button", { name: "Back", exact: true }).click();
+    await dialog
+      .getByRole("button", { name: "Start new conversation" })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(/Working directory changed to:/)).toBeVisible();
+
+    // Browse again from the second worktree: the first worktree is resumable and deletable.
+    await composer.fill("/worktree");
+    await composer.press("Enter");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Browse worktrees" }).click();
+    const firstEntry = dialog.getByRole("button", {
+      name: /Inspect this agent worktree/,
+    });
+    await expect(firstEntry).toBeVisible();
+    await firstEntry.click();
+    await expect(
+      dialog.getByRole("button", { name: "Resume owner thread" }),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "Delete worktree" }).click();
+    await dialog
+      .getByRole("alertdialog", { name: "Delete this worktree?" })
+      .getByRole("button", { name: "Delete worktree" })
+      .click();
+    await expect(dialog.getByText(/Removed worktree/)).toBeVisible();
+    await expect(firstEntry).toHaveCount(0);
+  });
+}

@@ -687,3 +687,39 @@ test("copying local changes refuses a linked destination parent before creating 
   );
   assert.equal(existsSync(join(outside, "child")), false);
 });
+
+test("branches endpoint reads git state without touching the Codex app-server client", async (t) => {
+  const { repo } = await repository(t);
+  let subscribed = 0;
+  let clientRequested = 0;
+  const app = new Hono();
+  registerWorkspaceRoutes(app, {
+    subscribe: () => {
+      subscribed += 1;
+    },
+    getClient: () => {
+      clientRequested += 1;
+      throw new Error("Codex app-server should not be invoked for branches");
+    },
+  });
+  const res = await app.request(
+    `/api/codex/worktrees/branches?cwd=${encodeURIComponent(repo)}`,
+  );
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { repository: SessionBranches | null };
+  assert.equal(body.repository?.root, repo);
+  assert.equal(subscribed, 0);
+  assert.equal(clientRequested, 0);
+});
+
+test("worktree manager supports custom owner filenames for agent homes", async (t) => {
+  const { repo, base } = await repository(t);
+  const agentPool = join(base, "agents", "claude", "worktrees");
+  const agentManager = new WorktreeManager(agentPool, "agent-session.json");
+  const codexManager = new WorktreeManager(agentPool);
+  const checkout = await agentManager.create(repo);
+  await agentManager.bindThread(checkout.root, "agent-session-1");
+  assert.equal(await agentManager.owner(checkout.root), "agent-session-1");
+  // Default codex-thread.json record is separate from agent-session.json.
+  assert.equal(await codexManager.owner(checkout.root), null);
+});

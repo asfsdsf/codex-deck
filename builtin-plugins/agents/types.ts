@@ -10,8 +10,11 @@
 import type {
   CodexApprovalRequest,
   CodexHomeDescriptor,
+  CodexManagedWorktree,
+  CodexWorktreeList,
   HomeActivity,
   ConversationMessage,
+  SessionCheckout,
 } from "../../api/storage";
 import {
   normalizeProxyUrl,
@@ -222,6 +225,19 @@ export interface AgentSignInNeeded {
 /** What `newSession` and `openSession` answer. */
 export type AgentSessionResult = AgentSessionView | AgentSignInNeeded;
 
+export interface AgentWorktreeStartResult {
+  mode: "new";
+  checkout: CodexManagedWorktree;
+  session: AgentSessionView;
+  previousSessionId: string;
+  warning: string | null;
+}
+
+/** What `startWorktree` answers. */
+export type AgentWorktreeStartResponse =
+  | AgentWorktreeStartResult
+  | AgentSignInNeeded;
+
 export type AgentSessionStatus =
   | "loading"
   | "idle"
@@ -278,6 +294,8 @@ export interface AgentSessionView {
   agentId: string;
   sessionId: string;
   cwd: string;
+  /** Main repository directory when `cwd` is inside a linked Git worktree. */
+  worktreeParent?: string;
   title: string | null;
   status: AgentSessionStatus;
   error: string | null;
@@ -365,7 +383,24 @@ export interface AgentsServerService {
   newSession(input: {
     agentId: string;
     cwd: string;
+    checkout?: SessionCheckout;
   }): Promise<AgentSessionResult>;
+  listWorktrees?(input: {
+    agentId: string;
+    sessionId?: string | null;
+    cwd?: string | null;
+  }): Promise<CodexWorktreeList>;
+  startWorktree?(input: {
+    agentId: string;
+    sessionId: string;
+    currentCwd?: string | null;
+  }): Promise<AgentWorktreeStartResponse>;
+  removeWorktree?(input: {
+    agentId: string;
+    sessionId?: string | null;
+    root: string;
+    currentCwd?: string | null;
+  }): Promise<{ message: string }>;
   openSession(input: {
     agentId: string;
     sessionId: string;

@@ -7,6 +7,8 @@ import {
   ConversationCanvas,
   FullscreenToggleButton,
   ThemeToggleButton,
+  NativeDialog,
+  WorktreePanel,
 } from "../../web/shell-parts";
 import {
   useCallback,
@@ -39,7 +41,15 @@ import {
 } from "../../web/components/message-composer";
 
 import { copyTextToClipboard } from "../../web/clipboard";
+import { getSessionBranches } from "../../web/api";
+import { useNewSessionCheckout } from "../../web/hooks/use-new-session-checkout";
 import { usePageVisibility } from "../../web/hooks/use-page-visibility";
+import { projectFilterShowing } from "../../web/left-pane-list-items";
+import {
+  newSessionDraft,
+  type NewSessionDraft,
+} from "../../web/new-session-checkout";
+import NewSessionCanvas from "../../web/components/new-session-canvas";
 import { AgentsStore } from "./store";
 import {
   ComposerCard,
@@ -328,7 +338,13 @@ export function AgentWorkspace({
 
   const [newCwd, setNewCwd] = useState(() => readLastCwd(agentId));
   const [creating, setCreating] = useState(false);
-  const [promptRequested, setPromptRequested] = useState(false);
+  const [sessionDraft, setSessionDraft] = useState<NewSessionDraft | null>(
+    null,
+  );
+  const [worktreeDialog, setWorktreeDialog] = useState<{
+    sessionId: string | null;
+    cwd: string | null;
+  } | null>(null);
   const [byId, setById] = useState(false);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -340,6 +356,16 @@ export function AgentWorkspace({
     totalMatches: 0,
     activeMatchIndex: null,
   });
+  const activeDraft = open ? null : sessionDraft;
+  const draftWorkspace = useNewSessionCheckout(activeDraft, origin.id);
+  const draftStarting = useRef(false);
+  const startedFromDraft = useRef<{ key: string; composerKey: string } | null>(
+    null,
+  );
+  const worktreeCheckRequest = useRef(0);
+  useEffect(() => {
+    if (open) setSessionDraft(null);
+  }, [open]);
   const sessionView = useRef<SessionViewHandle>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -410,6 +436,10 @@ export function AgentWorkspace({
     if (!cwd && !listLoaded) return;
     handledRequest.current = openRequest.id;
     autoOpened.current = true;
+    worktreeCheckRequest.current += 1;
+    startedFromDraft.current = null;
+    setSessionDraft(null);
+    setWorktreeDialog(null);
     setById(false);
     reset();
     // The open session again: only to retry one that failed, as in the list.
@@ -428,8 +458,9 @@ export function AgentWorkspace({
     autoOpened.current = true;
     const first = sortSessionsForList(items, "activity")[0];
     const target = first && sessions.find((s) => s.sessionId === first.id);
-    if (target && !open && !creating && !byId) void store.openSession(target);
-  }, [listLoaded, items, sessions, open, creating, byId, store]);
+    if (target && !open && !activeDraft && !creating && !byId)
+      void store.openSession(target);
+  }, [listLoaded, items, sessions, open, activeDraft, creating, byId, store]);
   const toolbarCard = useRef<ComposerCardHandle>(null);
   const [showStatus, setShowStatus] = useState(false);
   // Escape closes the Status dialog, as in Codex.
@@ -512,21 +543,51 @@ export function AgentWorkspace({
     onViewModeChange(false);
   }
 
-  async function create(folder?: string): Promise<boolean> {
-    const cwd = (folder ?? newCwd).trim() || projects[0] || "";
-    if (!cwd || creating) return false;
+  function beginDraft(cwdOverride?: string): boolean {
+    const cwd =
+      cwdOverride?.trim() ||
+      projectFilter?.trim() ||
+      open?.cwd ||
+      activeDraft?.cwd ||
+      newCwd.trim() ||
+      projects[0] ||
+      "";
+    autoOpened.current = true;
+    worktreeCheckRequest.current += 1;
+    startedFromDraft.current = null;
+    setById(false);
+    setShowStatus(false);
+    setWorktreeDialog(null);
+    reset();
+    store.closeView();
+    setSessionDraft(newSessionDraft(cwd));
+    return true;
+  }
+
+  async function startDraftSession(
+    checkout = draftWorkspace.checkout,
+  ): Promise<AgentSessionView | null> {
+    if (!activeDraft || creating) return null;
     setCreating(true);
     try {
-      reset();
-      const created = await store.newSession(cwd);
-      if (created) writeLastCwd(agentId, cwd);
+      const created = await store.newSession(activeDraft.cwd, checkout);
+      if (!created) return null;
+      setNewCwd(activeDraft.cwd);
+      writeLastCwd(agentId, activeDraft.cwd);
+      startedFromDraft.current = {
+        key: created.key,
+        composerKey: activeDraft.composerKey,
+      };
+      setProjectFilter((current) =>
+        projectFilterShowing(current, created.cwd, created.worktreeParent),
+      );
+      setSessionDraft(null);
       return created;
     } finally {
       setCreating(false);
     }
   }
 
-  /** The queued message's id, null when it started now, false on failure. */
   /**
    * Send as Codex does: Enter steers a running turn (`steer`), the Queue
    * action (Tab) keeps it for after the turn (`prompt`). The queued
@@ -536,8 +597,35 @@ export function AgentWorkspace({
     { text, images }: MessageComposerSubmitPayload,
     how: "steer" | "queue",
   ): Promise<string | null | false> {
-    if (!live || sending) return false;
     const attached = images.map(imageOf).filter((image) => image !== null);
+    if (activeDraft) {
+      if (
+        draftStarting.current ||
+        creating ||
+        sending ||
+        (!text.trim() && attached.length === 0)
+      )
+        return false;
+      if (draftWorkspace.error) {
+        store.reportError(draftWorkspace.error);
+        return false;
+      }
+      draftStarting.current = true;
+      setSending(true);
+      try {
+        const created = await startDraftSession(draftWorkspace.checkout);
+        if (!created) return false;
+        const result =
+          how === "steer"
+            ? await store.steer(text, attached)
+            : await store.prompt(text, attached);
+        return result ? result.queued : false;
+      } finally {
+        draftStarting.current = false;
+        setSending(false);
+      }
+    }
+    if (!live || sending) return false;
     setSending(true);
     try {
       const result =
@@ -590,6 +678,10 @@ export function AgentWorkspace({
       name: "/status",
       description: "Show current session configuration and token usage",
     },
+    {
+      name: "/worktree",
+      description: "Manage Git worktrees for this project",
+    },
     { name: "/new", description: "Start a new chat during a conversation" },
     { name: "/pwd", description: "Show the current working directory" },
     {
@@ -602,17 +694,27 @@ export function AgentWorkspace({
       ...(supportsInlineArgs ? { supportsInlineArgs } : {}),
     })),
   ];
+  const draftSlashCommands: AgentSlashCommand[] = [
+    {
+      name: "/worktree",
+      description: "Manage Git worktrees for this project",
+    },
+    { name: "/new", description: "Start a new chat during a conversation" },
+    { name: "/pwd", description: "Show the current working directory" },
+  ];
   const { list: slashCommands, agent: agentCommandNames } = agentSlashCommands(
     view?.commands ?? [],
     pageCommands,
   );
 
   async function runSlashCommand(command: string, args: string) {
-    if (agentCommandNames.has(command))
+    if (!activeDraft && agentCommandNames.has(command))
       return live
         ? send({ text: `${command} ${args}`.trim(), images: [] })
         : false;
-    const plugin = pluginCommands.find((item) => item.name === command);
+    const plugin = !activeDraft
+      ? pluginCommands.find((item) => item.name === command)
+      : undefined;
     if (plugin) return plugin.run(args);
     switch (command) {
       case "/model":
@@ -624,15 +726,59 @@ export function AgentWorkspace({
         enterPlan();
         return args ? send({ text: args, images: [] }) : true;
       case "/status":
+        if (!open) return false;
         setShowStatus(true);
         return true;
-      case "/new":
-        return open ? create(open.cwd) : false;
-      case "/pwd":
-        if (!open) return false;
-        setNotice(`Current working directory: ${open.cwd}`);
+      case "/worktree": {
+        const sessionId = open?.sessionId ?? null;
+        const cwd = open?.cwd || activeDraft?.cwd || null;
+        if (!sessionId && !cwd) {
+          store.reportError("Choose a Git project before using /worktree.");
+          return false;
+        }
+        if (
+          sessionId &&
+          (running ||
+            (view?.queue.length ?? 0) > 0 ||
+            (view?.permissions.length ?? 0) > 0)
+        ) {
+          store.reportError(
+            "Creating a worktree requires an idle primary session without queued input.",
+          );
+          return false;
+        }
+        const requestId = ++worktreeCheckRequest.current;
+        if (cwd) {
+          try {
+            const repo =
+              (activeDraft ? draftWorkspace.repository : null) ??
+              (await getSessionBranches(cwd));
+            if (!repo)
+              throw new Error(
+                "Managed worktrees require a local Git repository.",
+              );
+          } catch (error) {
+            if (requestId === worktreeCheckRequest.current)
+              store.reportError(
+                error instanceof Error ? error.message : String(error),
+              );
+            return false;
+          }
+        }
+        if (requestId !== worktreeCheckRequest.current) return false;
+        setWorktreeDialog({ sessionId, cwd });
         return true;
+      }
+      case "/new":
+        return beginDraft(open?.cwd || activeDraft?.cwd || undefined);
+      case "/pwd": {
+        const cwd = open?.cwd || activeDraft?.cwd;
+        if (!cwd) return false;
+        setNotice(`Current working directory: ${cwd}`);
+        return true;
+      }
       case "/copy": {
+        if (!open) return false;
         const text = latestAgentText(view);
         if (!text) {
           store.reportError("No assistant message available to copy.");
@@ -729,6 +875,10 @@ export function AgentWorkspace({
           defaultCwd={newCwd || projects[0] || ""}
           onCancel={() => setById(false)}
           onOpen={(sessionId, cwd) => {
+            worktreeCheckRequest.current += 1;
+            startedFromDraft.current = null;
+            setSessionDraft(null);
+            setWorktreeDialog(null);
             setById(false);
             reset();
             void store.openSession({ sessionId, cwd });
@@ -819,11 +969,7 @@ export function AgentWorkspace({
               type="button"
               disabled={creating}
               onClick={() => {
-                if (newCwd || projects[0]) void create();
-                else {
-                  setPromptRequested(true);
-                  leftPane.onExpand();
-                }
+                beginDraft();
               }}
               className="flex h-9 w-full items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-50"
               aria-label="New session"
@@ -851,6 +997,10 @@ export function AgentWorkspace({
                   (item) => item.sessionId === sessionId,
                 );
                 if (!target) return;
+                worktreeCheckRequest.current += 1;
+                startedFromDraft.current = null;
+                setSessionDraft(null);
+                setWorktreeDialog(null);
                 reset();
                 // The open session again: only to retry one that failed.
                 if (
@@ -884,7 +1034,9 @@ export function AgentWorkspace({
               emptyLabel={
                 snapshot.connecting ? `Starting ${name}…` : "No sessions found"
               }
-              onCreateSessionInProject={(project) => void create(project)}
+              onCreateSessionInProject={(project) => {
+                beginDraft(project);
+              }}
               toolbarActions={
                 <>
                   {list && !list.supported && (
@@ -901,14 +1053,15 @@ export function AgentWorkspace({
                   )}
                   <NewSessionPopover
                     noun="session"
+                    onBeginDraft={() => {
+                      beginDraft();
+                    }}
                     cwd={newCwd}
                     placeholder={placeholder}
                     onCwdChange={setNewCwd}
-                    onCreate={(cwd) => create(cwd)}
+                    onCreate={async (cwd) => beginDraft(cwd)}
                     creating={creating}
                     projects={projects}
-                    openRequested={promptRequested}
-                    onOpenRequestHandled={() => setPromptRequested(false)}
                   />
                 </>
               }
@@ -1051,49 +1204,158 @@ export function AgentWorkspace({
           </div>
         )}
 
+        {worktreeDialog && (
+          <NativeDialog
+            title="Worktrees"
+            onClose={() => setWorktreeDialog(null)}
+          >
+            <WorktreePanel
+              key={`${origin.id}:${worktreeDialog.sessionId}`}
+              allowFork={false}
+              threadId={worktreeDialog.sessionId}
+              cwd={worktreeDialog.cwd}
+              loadWorktrees={() =>
+                store.listWorktrees(
+                  worktreeDialog.sessionId,
+                  worktreeDialog.cwd,
+                )
+              }
+              removeWorktree={(root) =>
+                store.removeWorktree(
+                  worktreeDialog.sessionId,
+                  root,
+                  worktreeDialog.cwd,
+                )
+              }
+              onStartEmpty={async () => {
+                const cwd = worktreeDialog.cwd;
+                if (!cwd)
+                  throw new Error(
+                    "Choose a Git project before creating a worktree.",
+                  );
+                const created = await store.newSession(cwd, {
+                  mode: "worktree",
+                  ref: "HEAD",
+                  includeChanges: false,
+                });
+                if (!created)
+                  throw new Error(
+                    store.getSnapshot().actionError ||
+                      store.getSnapshot().listError ||
+                      "Could not create worktree session.",
+                  );
+                setNewCwd(cwd);
+                writeLastCwd(agentId, cwd);
+                setProjectFilter((current) =>
+                  projectFilterShowing(
+                    current,
+                    created.cwd,
+                    created.worktreeParent,
+                  ),
+                );
+                setSessionDraft(null);
+                setWorktreeDialog((current) =>
+                  current === worktreeDialog ? null : current,
+                );
+                setNotice(`Working directory changed to: ${created.cwd}`);
+              }}
+              startWorktree={async () => {
+                const result = await store.startWorktree(
+                  worktreeDialog.sessionId!,
+                  worktreeDialog.cwd,
+                );
+                setNewCwd(result.checkout.sourceCwd);
+                writeLastCwd(agentId, result.checkout.sourceCwd);
+                setProjectFilter((current) =>
+                  projectFilterShowing(
+                    current,
+                    result.checkout.cwd,
+                    result.checkout.sourceRoot,
+                  ),
+                );
+                setSessionDraft(null);
+                setWorktreeDialog((current) =>
+                  current === worktreeDialog ? null : current,
+                );
+                setNotice(
+                  `Working directory changed to: ${result.checkout.cwd}`,
+                );
+              }}
+              onResume={(ownerSessionId, ownerCwd) => {
+                worktreeCheckRequest.current += 1;
+                startedFromDraft.current = null;
+                setSessionDraft(null);
+                setProjectFilter(null);
+                setWorktreeDialog(null);
+                reset();
+                void store.openSession({
+                  sessionId: ownerSessionId,
+                  cwd: ownerCwd,
+                });
+              }}
+            />
+          </NativeDialog>
+        )}
+
         <div className="flex-1 overflow-hidden">
-          {open ? (
+          {open || activeDraft ? (
             <div className="h-full flex flex-col">
               <ConversationCanvas
                 viewMode={viewMode}
                 onViewModeChange={onViewModeChange}
               >
-                {view ? (
-                  <SessionView
-                    key={open.key + ":" + view.epoch}
-                    ref={sessionView}
-                    sessionId={open.key}
-                    suppliedMessages={view.messages}
-                    suppliedTotalMessages={view.totalMessages}
-                    suppliedApprovalRequests={view.permissions}
-                    onRespondSuppliedApproval={respondApproval}
-                    projectPath={open.cwd}
-                    pendingUserMessages={pendingUserMessages}
-                    onForceSendPendingUserMessage={
-                      handleForceSendPendingUserMessage
-                    }
-                    onCancelPendingUserMessage={handleCancelPendingUserMessage}
-                    onEditPendingUserMessage={handleEditPendingUserMessage}
-                    onMovePendingUserMessage={handleMovePendingUserMessage}
-                    turnActive={running}
-                    railCollapsedByDefault={header.railCollapsedByDefault}
-                    conversationSearchOpen={searchOpen}
-                    conversationSearchQuery={query}
-                    onMessageHistoryChange={onMessageHistoryChange}
-                    onFilePathLinkClick={onFilePathLinkClick}
-                    onConversationSearchStatusChange={setStatus}
+                {activeDraft && (
+                  <NewSessionCanvas
+                    draft={activeDraft}
+                    onChange={(next) => {
+                      setSessionDraft(next);
+                      store.clearError();
+                    }}
+                    projects={projects}
+                    workspace={draftWorkspace}
+                    busy={creating}
                   />
-                ) : (
-                  <div className="flex h-full items-center justify-center text-zinc-500">
-                    Loading...
-                  </div>
                 )}
+                {open &&
+                  (view ? (
+                    <SessionView
+                      key={open.key + ":" + view.epoch}
+                      ref={sessionView}
+                      sessionId={open.key}
+                      suppliedMessages={view.messages}
+                      suppliedTotalMessages={view.totalMessages}
+                      suppliedApprovalRequests={view.permissions}
+                      onRespondSuppliedApproval={respondApproval}
+                      projectPath={open.cwd}
+                      pendingUserMessages={pendingUserMessages}
+                      onForceSendPendingUserMessage={
+                        handleForceSendPendingUserMessage
+                      }
+                      onCancelPendingUserMessage={
+                        handleCancelPendingUserMessage
+                      }
+                      onEditPendingUserMessage={handleEditPendingUserMessage}
+                      onMovePendingUserMessage={handleMovePendingUserMessage}
+                      turnActive={running}
+                      railCollapsedByDefault={header.railCollapsedByDefault}
+                      conversationSearchOpen={searchOpen}
+                      conversationSearchQuery={query}
+                      onMessageHistoryChange={onMessageHistoryChange}
+                      onFilePathLinkClick={onFilePathLinkClick}
+                      onConversationSearchStatusChange={setStatus}
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-zinc-500">
+                      Loading...
+                    </div>
+                  ))}
               </ConversationCanvas>
 
               <div className={composerShellClass}>
                 <div className="composer-card relative mx-auto w-full max-w-(--app-conversation-max-width)">
                   <ComposerCard
                     ref={toolbarCard}
+                    sessionId={open?.key ?? null}
                     plan={plan}
                     controls={toolbarControls}
                     meter={meter}
@@ -1101,22 +1363,35 @@ export function AgentWorkspace({
                       <MessageComposer
                         {...composerSize}
                         {...layout}
-                        imageInput={!!view?.images}
+                        imageInput={
+                          open ? !!view?.images : !!snapshot.connection?.images
+                        }
                         skillSelector={false}
                         placeholder={`Ask ${name} anything...`}
-                        sessionId={open.key}
-                        draftResetKey={open.sessionId}
-                        history={history}
-                        slashCommands={slashCommands}
+                        sessionId={open?.key ?? null}
+                        draftResetKey={
+                          activeDraft?.composerKey ?? open?.sessionId
+                        }
+                        adoptDraftKey={
+                          open && startedFromDraft.current?.key === open.key
+                            ? startedFromDraft.current.composerKey
+                            : undefined
+                        }
+                        draftCwd={activeDraft?.cwd}
+                        history={open ? history : []}
+                        slashCommands={
+                          activeDraft ? draftSlashCommands : slashCommands
+                        }
                         isGeneratingForSelectedSession={running}
-                        isSendingLocked={!live}
-                        sendingMessage={sending}
+                        isSendingLocked={activeDraft ? creating : !live}
+                        sendingMessage={sending || (!!activeDraft && creating)}
                         stoppingTurn={stopping}
                         onSendMessage={send}
                         onQueueMessage={queueMessage}
                         onInterruptAndSend={interruptAndSend}
                         onRunSlashCommand={runSlashCommand}
                         onStopConversation={async () => {
+                          if (!open) return;
                           setStopping(true);
                           try {
                             await store.cancel();
