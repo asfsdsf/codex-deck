@@ -42,6 +42,10 @@ import type { DeckToast, Readable } from "./store";
 const PluginRegistryContext = createContext<PluginClientRegistry | null>(null);
 const PluginCtxContext = createContext<ClientContext | null>(null);
 
+/** An embedded session has its own UI context without changing the page's
+ * registry, its live selection, or the source context of assistant actions. */
+export const EmbeddedDeckContext = createContext<DeckContext | null>(null);
+
 /** An explicit registry (null included) instead of the provider's. */
 export type RegistryOverride = PluginClientRegistry | null | undefined;
 
@@ -250,9 +254,12 @@ export function useDeckContext(
   override?: RegistryOverride,
 ): DeckContext | null {
   const registry = useRegistry(override);
-  return useReadable<DeckContext | null>(
-    registry ? registry.context : NO_VALUE,
+  const embedded = useContext(EmbeddedDeckContext);
+  const local = override === undefined ? embedded : null;
+  const active = useReadable<DeckContext | null>(
+    registry && !local ? registry.context : NO_VALUE,
   );
+  return local ?? active;
 }
 
 export function usePluginToasts(

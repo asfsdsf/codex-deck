@@ -240,6 +240,11 @@
   text-align: center;
   gap: 7px;
 }
+.deck-ai-setup-hints {
+  min-height: 0;
+  padding: 8px 0 0;
+  overflow-wrap: anywhere;
+}
 .deck-ai-empty > svg {
   color: var(--deck-accent);
 }

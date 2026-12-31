@@ -686,8 +686,18 @@ Browser sends can include `composer` options. Chat providers accept `model`
 and `effort`. Codex also accepts `serviceTier`, `collaborationMode`, image
 and audio data URLs in `attachments`, and a `permissionKey` from the destination
 catalog when creating a session. An agent accepts image attachments if it
-advertises image support. Its model and mode choices come from the live
-session's `agentComposer` state. Server plugins omit `composer`.
+advertises image support. Its live controls come from `agentComposer`.
+Server plugins omit `composer`.
+
+On the first browser send to a Codex or agent home, `composer.checkout`
+accepts the regular session checkout selection for the supplied `cwd`.
+Omit it to leave the folder unchanged. The receipt's `cwd` is the actual
+checkout directory. An agent also accepts explicit `composer.agentSelection`
+model and effort IDs, checked against ACP before the first prompt. If setup
+creates a session but the initial message is refused, check `get` before
+retrying. A binding with `needsPreset: true` keeps that session and needs
+the first-message preset on retry. Omit the checkout and draft overrides
+once bound.
 
 Choose a stable `key` per assistant. Include the source thread ID when the
 conversation belongs to one session. Each destination has its own binding.
@@ -1202,10 +1212,14 @@ Double-click a desktop grip or press Enter on it to reset the window.
 The page remembers separate desktop and phone sizes until you reload it.
 Choose a Codex home, agent home or chat provider in the title bar. The
 server saves your choice immediately, even before you send a message.
-The window uses the same message canvas, message blocks and composer as
-the full conversation. On narrow screens, the assistant opens with its
-extra controls visible. Use **Hide controls** to make more room for messages.
-Agent-specific options appear after the first prompt opens a session.
+The window shares the workspace's new session setup, conversation view,
+search and composer. For Codex and agent homes, choose a project and
+**Local** or **Worktree** before sending. The first message applies the
+checkout selection. If the caller has no project, you can use the assistant's
+own workspace. Agent config can supply model and effort choices before the
+first prompt. Chat providers have no project or checkout.
+On narrow screens, the assistant opens with its extra controls visible.
+Use **Hide controls** to make more room for messages.
 
 Paste an image into the message box, drop it there, or use **Attach image**.
 You can include images in the first message. Choose an agent or provider

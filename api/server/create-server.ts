@@ -1,3 +1,4 @@
+import { applyDraftSelection } from "../../builtin-plugins/agents/controls";
 import { registerOrganizationRoutes } from "./organization-routes";
 import { registerHomeActivity } from "./home-activity";
 import { HOME_ACTIVITY_PATH } from "../home-activity";
@@ -2552,6 +2553,24 @@ export function createServer(options: ServerOptions) {
       );
     return service;
   };
+  // The regular new-session route and interactive assistants both create
+  // owned worktrees through the selected home's app-server.
+  const createCheckoutThread = async (
+    input: CreateCodexThreadRequest & {
+      checkout: NonNullable<CreateCodexThreadRequest["checkout"]>;
+    },
+  ) => {
+    const client = getCodexAppServerClient();
+    if (!client.createWorkspaceThread)
+      throw new PluginError(
+        "service-unavailable",
+        "Checkout selection is unavailable on this server.",
+      );
+    ensureAppServerEventSourceSubscribed();
+    const created = await client.createWorkspaceThread(input);
+    if (input.checkout.mode === "worktree") clearGitWorktreeParentCache();
+    return created;
+  };
   const coreDeps: CoreDeps<ResolvedCodexHome> = {
     agentSessions: options.conversationHoverCodexHome
       ? undefined
@@ -2562,27 +2581,48 @@ export function createServer(options: ServerOptions) {
         },
     ai: {
       codex: {
-        create: async (cwd, permissionKey) => {
+        create: async (cwd, { permissionKey, checkout }) => {
           const client = getCodexAppServerClient();
-          if (!permissionKey) return client.createThread({ cwd });
-          // Resolve the user's choice against the destination's current catalog.
-          // Never proceed with a different permission profile on a stale choice.
-          const option = (await client.previewPermissions?.(cwd))?.options.find(
-            (entry) => entry.key === permissionKey,
-          );
-          if (!option || option.disabledReason || !client.applyPermissions)
+          // Validate the profile before making any changes to the project.
+          const option = permissionKey
+            ? (await client.previewPermissions?.(cwd))?.options.find(
+                (entry) => entry.key === permissionKey,
+              )
+            : undefined;
+          if (
+            permissionKey &&
+            (!option || option.disabledReason || !client.applyPermissions)
+          )
             throw new PluginError(
               "invalid-input",
               option?.disabledReason ||
                 "The selected permission profile is unavailable.",
             );
-          const id = await client.createThread({ cwd });
-          await client.applyPermissions(id, {
-            profileId: option.profileId,
-            approvalPolicy: option.approvalPolicy,
-            approvalsReviewer: option.approvalsReviewer,
-          });
-          return id;
+          let session: string;
+          if (checkout) {
+            const created = await createCheckoutThread({ cwd, checkout });
+            session = created.threadId;
+            cwd = created.cwd || cwd;
+          } else {
+            session = await client.createThread({ cwd });
+          }
+          if (option) {
+            try {
+              await client.applyPermissions!(session, {
+                profileId: option.profileId,
+                approvalPolicy: option.approvalPolicy,
+                approvalsReviewer: option.approvalsReviewer,
+              });
+            } catch (error) {
+              return {
+                session,
+                cwd,
+                setupError:
+                  "Could not apply permissions. " + toErrorMessage(error),
+              };
+            }
+          }
+          return { session, cwd };
         },
         send: async (threadId, text, preset, composer) => {
           const effort = parseOptionalEffort(composer?.effort);
@@ -2642,11 +2682,29 @@ export function createServer(options: ServerOptions) {
               unavailableReason: unavailableReason ?? null,
             }),
           ),
-        create: async (agentId, cwd) => {
-          const view = await requireAgents().newSession({ agentId, cwd });
+        create: async (agentId, cwd, { checkout, agentSelection }) => {
+          const agents = requireAgents();
+          const view = await agents.newSession({ agentId, cwd, checkout });
           if ("needsSignIn" in view)
             throw new PluginError("not-permitted", view.error);
-          return view.key;
+          if (checkout?.mode === "worktree") clearGitWorktreeParentCache();
+          const created = { session: view.key, cwd: view.cwd };
+          if (!agentSelection) return created;
+          try {
+            const { key } = view;
+            await applyDraftSelection(view, agentSelection, (method, params) =>
+              method === "setModel"
+                ? agents.setModel({ key, modelId: params.modelId })
+                : agents.setConfigOption({
+                    key,
+                    configId: params.configId,
+                    value: params.value,
+                  }),
+            );
+          } catch (error) {
+            return { ...created, setupError: toErrorMessage(error) };
+          }
+          return created;
         },
         read: (key, cwd) => requireAgents().assistantHistory(key, cwd),
         send: (key, text, preset, images) =>
@@ -5494,20 +5552,12 @@ export function createServer(options: ServerOptions) {
 
       if (body.checkout !== undefined) {
         const checkout = parseSessionCheckout(body.checkout);
-        const client = getCodexAppServerClient();
-        if (!client.createWorkspaceThread)
-          return c.json(
-            { error: "Checkout selection is unavailable on this server." },
-            503,
-          );
-        ensureAppServerEventSourceSubscribed();
-        const created = await client.createWorkspaceThread({
+        const created = await createCheckoutThread({
           cwd,
           model,
           effort,
           checkout,
         });
-        if (checkout.mode === "worktree") clearGitWorktreeParentCache();
         const worktreeParent = await resolveGitWorktreeParent(
           created.cwd || cwd,
         );
@@ -5530,6 +5580,8 @@ export function createServer(options: ServerOptions) {
     } catch (error) {
       if (error instanceof CodexWorkspaceError)
         return c.json({ error: error.message }, error.status);
+      if (error instanceof PluginError && error.code === "service-unavailable")
+        return c.json({ error: error.message }, 503);
       return c.json(
         {
           error: toErrorMessage(error),

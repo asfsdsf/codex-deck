@@ -239,6 +239,81 @@ test("the title bar remembers a provider without sending and chat uses the nativ
   }
 });
 
+test("composer plugins follow the assistant destination and see the same session when opened in chat", async ({
+  page,
+  app,
+  request,
+}) => {
+  const chat = await provider(request, app.baseURL, () => "Ready.");
+  try {
+    await installPluginPackage(
+      request,
+      app.baseURL,
+      pluginPackage(
+        {
+          id: "example.composer-target",
+          name: "Composer target",
+          client: "client.mjs",
+        },
+        {
+          "client.mjs": `export default { apply(ctx) {
+            for (const slot of ["composer.dock", "composer.toolbar.left"]) {
+              ctx.slots.register(slot, {
+                id: "target",
+                component: { mount(el, props) {
+                  const marker = document.createElement("span");
+                  marker.dataset.targetSlot = slot;
+                  el.append(marker);
+                  function update({ context, sessionId }) {
+                    marker.dataset.origin = context.origin;
+                    marker.dataset.folder = context.cwd || "";
+                    marker.dataset.thread = context.threadId || "";
+                    marker.dataset.session = sessionId || "";
+                  }
+                  update(props);
+                  return { update, dispose() { marker.remove(); } };
+                } },
+              });
+            }
+          } }`,
+        },
+      ),
+    );
+    const icon = await openFiles(page, app.baseURL);
+    const main = page.locator(".pane-main [data-target-slot='composer.dock']");
+    await expect(main).toHaveAttribute("data-thread", app.sessions.alpha);
+    await icon.click();
+    const panel = page.getByRole("dialog", { name: "Files assistant" });
+    const dock = panel.locator("[data-target-slot='composer.dock']");
+    await expect(dock).toHaveAttribute("data-thread", "");
+    await expect(dock).toHaveAttribute("data-folder", app.projects.alpha);
+    await panel.getByLabel("AI destination").selectOption(chat.id);
+    await expect(dock).toHaveAttribute("data-origin", chat.id);
+    await expect(dock).toHaveAttribute("data-folder", "");
+    await expect(
+      panel.getByRole("region", { name: "New session setup" }),
+    ).toHaveCount(0);
+    const input = panel.getByLabel("Message assistant");
+    await input.fill("Check the destination");
+    await input.press("Enter");
+    await expect(panel.locator(assistantMessages)).toHaveText("Ready.");
+    const id = await dock.getAttribute("data-thread");
+    expect(id).toMatch(/^llm:.+\/.+$/);
+    for (const slot of ["composer.dock", "composer.toolbar.left"]) {
+      const marker = panel.locator(`[data-target-slot="${slot}"]`);
+      await expect(marker).toHaveAttribute("data-session", id!);
+      await expect(marker).toHaveAttribute("data-thread", id!);
+    }
+    await expect(main).toHaveAttribute("data-thread", app.sessions.alpha);
+    await panel.getByRole("button", { name: "Open session" }).click();
+    await expect(main).toHaveAttribute("data-session", id!);
+    await expect(main).toHaveAttribute("data-thread", id!);
+    await expect(main).toHaveAttribute("data-origin", chat.id);
+  } finally {
+    chat.close();
+  }
+});
+
 test("chat accepts an image-only paste and keeps the image when opened in the full conversation", async ({
   page,
   app,
@@ -658,6 +733,19 @@ test("touch users can reach the assistant and its controls on a narrow dark scre
     await icon.tap();
     const panel = page.getByRole("dialog", { name: "Files assistant" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    const setup = panel.getByRole("region", { name: "New session setup" });
+    const project = setup.getByRole("button", { name: "Choose project" });
+    await expect(project).toBeInViewport({ ratio: 1 });
+    await project.tap();
+    const picker = page.getByRole("dialog", { name: "Choose project" });
+    await picker.getByRole("option", { name: /project-beta/ }).tap();
+    await expect(project).toHaveAttribute("title", app.projects.beta);
+    await expect(panel.getByLabel("Message assistant")).toBeInViewport({
+      ratio: 1,
+    });
+    expect(
+      await setup.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBeTruthy();
     await panel.getByLabel("AI destination").selectOption(chat.id);
     await expect(panel.getByText(/Your first message starts/)).toBeVisible();
     await panel
@@ -1322,11 +1410,41 @@ test("a second Codex home starts one native session with the preset and opens it
     expect(
       (await request.post(url, { data: { revision, content } })).ok(),
     ).toBeTruthy();
+    const project = app.projects.alpha;
+    for (const command of [
+      ["init", "-q", "-b", "main"],
+      ["add", "."],
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "initial",
+      ],
+    ]) {
+      expect(spawnSync("git", command, { cwd: project }).status).toBe(0);
+    }
     const icon = await openFiles(page, app.baseURL);
     await icon.click();
     const panel = page.getByRole("dialog", { name: "Files assistant" });
+    const branchRead = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === "/api/codex/worktrees/branches" &&
+        url.searchParams.get("codexHome") === "work"
+      );
+    });
     await panel.getByLabel("AI destination").selectOption("work");
-    await expect(panel.getByText(/Your first message/)).toBeVisible();
+    expect(new URL((await branchRead).url()).searchParams.get("cwd")).toBe(
+      project,
+    );
+    const setup = panel.getByRole("region", { name: "New session setup" });
+    await setup.getByRole("button", { name: "Worktree", exact: true }).click();
+    await expect(
+      setup.getByRole("button", { name: "Starting branch: main" }),
+    ).toBeVisible();
     await dragBy(page, panel.locator('[data-ai-resize="w"]'), 170, 0);
     await expect(
       panel.getByRole("button", { name: "Attach image" }),
@@ -1398,6 +1516,15 @@ test("a second Codex home starts one native session with the preset and opens it
         // automatic use of the same AI service.
         threadId = ref.session;
         expect(threadId).toBeTruthy();
+        expect(ref.cwd).not.toBe(project);
+        expect(
+          await readFile(join(ref.cwd, "src", "main.ts"), "utf8"),
+        ).toContain("launchChecklist");
+        await expect(setup).toHaveCount(0);
+        await expect(panel.locator(".deck-ai-folder")).toHaveAttribute(
+          "title",
+          ref.cwd,
+        );
         const settings = await plugin("services/turn-notes/saveSettings", {
           params: { limit: 10, summaryHomeId: chat.id },
         });

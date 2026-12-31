@@ -1,12 +1,7 @@
-import { SessionView, ConversationCanvas } from "../shell-parts";
+import type { SessionView } from "../shell-parts";
 import { pendingMessages } from "./session-actions";
-import {
-  useCallback,
-  useMemo,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
-import { ArrowUpRight, Check } from "lucide-react";
+import { useCallback, useMemo, type ComponentProps } from "react";
+import { Check } from "lucide-react";
 import type { ConversationMessage } from "@codex-deck/api";
 import type { AiAction, AiSessionView } from "../../plugin-sdk";
 import type { MessageComposerSubmitPayload } from "../components/message-composer";
@@ -15,17 +10,13 @@ import { readProposal, type AiLaunch, type AiProposal } from "./assistant";
 
 const empty: ConversationMessage[] = [];
 
-export function Transcript({
+export function useAssistantTranscript({
   view,
   chat,
   outgoing,
   sessionProps,
   launch,
   actions,
-  onJump,
-  viewMode,
-  onViewModeChange,
-  children,
 }: {
   view?: AiSessionView | null;
   /** The destination is known before the first send returns a session. */
@@ -34,10 +25,6 @@ export function Transcript({
   outgoing: MessageComposerSubmitPayload | null;
   launch: AiLaunch;
   actions: AiAction[];
-  onJump(): void;
-  viewMode: boolean;
-  onViewModeChange(value: boolean): void;
-  children: ReactNode;
 }) {
   const last = view?.turns.at(-1);
   const pending = !!outgoing || view?.running || last?.status === "inProgress";
@@ -119,51 +106,32 @@ export function Transcript({
     [view, actions, launch, last, pending],
   );
 
-  return (
-    <div className="deck-ai-log" aria-label="Assistant conversation" role="log">
-      {view?.hasEarlier && view.kind !== "codex" && (
-        <button type="button" className="deck-ai-waiting" onClick={onJump}>
-          Open session for earlier messages <ArrowUpRight size={15} />
-        </button>
-      )}
-      <ConversationCanvas
-        embeddedHomeId={view?.homeId}
-        viewMode={viewMode}
-        onViewModeChange={onViewModeChange}
-      >
-        {(view && !view.error) || outgoing ? (
-          <SessionView
-            key={view?.session ?? "new"}
-            sessionId={view?.session ?? "new"}
-            suppliedMessages={
-              view?.kind === "codex" ? undefined : (view?.messages ?? empty)
-            }
-            projectPath={view?.cwd}
-            {...sessionProps}
-            onMessageHistoryChange={
-              view && pendingAnswers.length
-                ? (_, history) => assistant.confirmAnswers(view, history)
-                : undefined
-            }
-            pendingUserMessages={messages}
-            turnActive={!chat && pending}
-            presentMessage={presentMessage}
-          />
-        ) : (
-          <div className="deck-ai-welcome">{children}</div>
-        )}
-      </ConversationCanvas>
-      {!pending &&
-      last?.error &&
-      !view?.messages?.some(
-        (item) => item.turnId === last.id && item.type === "system_error",
-      ) ? (
-        <div role="alert" className="deck-ai-error">
-          {last.error.message}
-        </div>
-      ) : null}
-    </div>
-  );
+  const session: ComponentProps<typeof SessionView> | null =
+    (view && !view.error) || outgoing
+      ? {
+          sessionId: view?.session ?? "new",
+          suppliedMessages:
+            view?.kind === "codex" ? undefined : (view?.messages ?? empty),
+          projectPath: view?.cwd,
+          ...sessionProps,
+          onMessageHistoryChange:
+            view && pendingAnswers.length
+              ? (_, history) => assistant.confirmAnswers(view, history)
+              : undefined,
+          pendingUserMessages: messages,
+          turnActive: !chat && pending,
+          presentMessage,
+        }
+      : null;
+  const error =
+    !pending &&
+    last?.error &&
+    !view?.messages?.some(
+      (item) => item.turnId === last.id && item.type === "system_error",
+    )
+      ? last.error.message
+      : null;
+  return { session, error };
 }
 
 function Review({

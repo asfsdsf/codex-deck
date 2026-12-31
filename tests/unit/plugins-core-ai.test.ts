@@ -105,7 +105,10 @@ async function fixture(t: test.TestContext) {
     },
     codexFacade: () => ({}),
     ai: {
-      codex: { create, send },
+      codex: {
+        create: async (cwd) => ({ session: await create(cwd), cwd }),
+        send,
+      },
       agent: {
         homes: async () => [
           {
@@ -116,10 +119,10 @@ async function fixture(t: test.TestContext) {
             unavailableReason: null,
           },
         ],
-        create: async () => {
+        create: async (_, cwd) => {
           const key = "other/s%2F" + agents.size;
           agents.set(key, []);
-          return key;
+          return { session: key, cwd };
         },
         read: async (key) => ({
           messages: agents.get(key)!,
@@ -278,6 +281,161 @@ test("interactive composer options are destination-specific and part of the requ
   }
   assert.equal(sends.length, 1);
 });
+
+test("assistant checkout is interactive, creation-only and bound to the resolved folder", async (t) => {
+  const { browser, ai, deps, root, threads, sends } = await fixture(t);
+  const checkout = {
+    mode: "worktree",
+    ref: "refs/heads/main",
+    includeChanges: false,
+  };
+  const input = {
+    ...first,
+    cwd: root,
+    composer: { checkout, permissionKey: "read" },
+  };
+  await assert.rejects(ai.send(input), { code: "not-permitted" });
+  for (const invalid of [
+    { ...first, composer: { checkout } },
+    { ...first, cwd: root, homeId: "llm:provider", composer: { checkout } },
+    {
+      ...first,
+      cwd: root,
+      composer: { checkout: { mode: "local", ref: "missing-expected-ref" } },
+    },
+    { ...first, composer: { agentSelection: { model: "agent-model" } } },
+    {
+      ...first,
+      homeId: "agent:other",
+      composer: { agentSelection: { effort: 1 } },
+    },
+  ]) {
+    await assert.rejects(browser.send(invalid), { code: "invalid-input" });
+  }
+  assert.equal(threads.size, 0);
+  assert.equal(sends.length, 0);
+  const resolved = join(root, "worktree");
+  const create = deps.ai!.codex.create;
+  deps.ai!.codex.create = async (cwd, options) => {
+    assert.equal(cwd, root);
+    assert.deepEqual(options, input.composer);
+    return create(resolved, options);
+  };
+  const receipt = await browser.send(input);
+  assert.equal(receipt.cwd, resolved);
+  assert.deepEqual(await browser.send(input), receipt);
+  assert.equal((await browser.get(first))?.cwd, resolved);
+  await assert.rejects(
+    browser.send({
+      ...input,
+      composer: { checkout: { ...checkout, includeChanges: true } },
+    }),
+    { code: "conflict" },
+  );
+  await assert.rejects(
+    browser.send({
+      ...input,
+      requestId: "next",
+      expectedSession: receipt.session,
+    }),
+    { code: "conflict" },
+  );
+  const next = await browser.send({
+    ...first,
+    requestId: "next",
+    expectedSession: receipt.session,
+  });
+  assert.equal(next.cwd, resolved);
+  assert.equal(threads.size, 1);
+  assert.equal(sends.length, 2);
+});
+
+test("assistant forwards agent draft overrides only on creation, including provider-default effort", async (t) => {
+  const { browser, deps, root } = await fixture(t);
+  const homeId = "agent:other";
+  const checkout = {
+    mode: "local",
+    ref: "refs/heads/release",
+    expectedRef: "refs/heads/main",
+  };
+  const agentSelection = { model: "smart", effort: "" };
+  const create = deps.ai!.agent!.create;
+  deps.ai!.agent!.create = (id, cwd, options) => {
+    assert.equal(id, "other");
+    assert.equal(cwd, root);
+    assert.deepEqual(options, { checkout, agentSelection });
+    return create(id, cwd, options);
+  };
+  const receipt = await browser.send({
+    ...first,
+    cwd: root,
+    homeId,
+    composer: { checkout, agentSelection },
+  });
+  await assert.rejects(
+    browser.send({
+      ...first,
+      homeId,
+      requestId: "next",
+      expectedSession: receipt.session,
+      composer: { agentSelection },
+    }),
+    { code: "conflict" },
+  );
+});
+
+for (const homeId of ["main", "agent:other"]) {
+  test(`a rejected setting in ${homeId} keeps the checkout and applies the preset once on retry`, async (t) => {
+    const { browser, deps, root, sends } = await fixture(t);
+    let creations = 0;
+    const setupError = "Setting unavailable.";
+    const { codex, agent } = deps.ai!;
+    const createCodex = codex.create;
+    const createAgent = agent!.create;
+    codex.create = async (...args) => {
+      creations++;
+      return { ...(await createCodex(...args)), setupError };
+    };
+    agent!.create = async (...args) => {
+      creations++;
+      return { ...(await createAgent(...args)), setupError };
+    };
+    await assert.rejects(
+      browser.send({
+        ...first,
+        cwd: root,
+        homeId,
+        composer: {
+          ...(homeId === "main"
+            ? { permissionKey: "read" }
+            : { agentSelection: { model: "missing" } }),
+          checkout: { mode: "worktree", ref: "HEAD", includeChanges: false },
+        },
+      }),
+      /Setting unavailable.*message was not sent/,
+    );
+    assert.equal(sends.length, 0);
+    const view = await browser.get({ ...first, homeId });
+    assert.ok(view?.needsPreset);
+    const retry = {
+      ...first,
+      requestId: "retry",
+      expectedSession: view.session,
+      homeId,
+    };
+    await assert.rejects(browser.send({ ...retry, preset: undefined }), {
+      code: "invalid-input",
+    });
+    await browser.send(retry);
+    await browser.send({ ...retry, requestId: "next" });
+    assert.equal(creations, 1);
+    assert.deepEqual(
+      sends.map((send) => send.preset),
+      [first.preset, undefined],
+    );
+    assert.equal((await browser.get(retry))?.needsPreset, undefined);
+  });
+}
 
 test("one preset per binding, switching homes and reopening recover native history", async (t) => {
   const { browser, sends, root, boot, events } = await fixture(t);

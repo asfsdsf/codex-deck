@@ -2,6 +2,7 @@ import type { LlmTurn } from "../../llm-types";
 import type {
   ConversationMessage,
   CodexCollaborationModeInput,
+  SessionCheckout,
 } from "../../storage";
 import type { AgentComposerState } from "../../../builtin-plugins/agents/types";
 import type { BridgeHome, BridgeHomeKind, SessionTurn } from "./types";
@@ -49,6 +50,8 @@ export interface AiSessionView extends AiSessionRef {
   /** Last workspace source context sent on this bound assistant session. */
   sourceContext?: AiSourceContext;
 
+  /** A checkout or agent session was created but no prompt was accepted yet. */
+  needsPreset?: boolean;
   hasEarlier: boolean;
   running: boolean;
   /** An approval or question needs a response. */
@@ -85,6 +88,9 @@ export interface AiComposerOptions {
   collaborationMode?: CodexCollaborationModeInput | null;
   /** Only used when creating the thread, and checked against the home catalog. */
   permissionKey?: string;
+  /** Interactive first send only. The binding follows the resulting checkout. */
+  checkout?: SessionCheckout;
+  agentSelection?: import("../../../plugin-sdk").AgentDraftSelection;
   /** Image or audio data URLs supplied by the native message composer. */
   attachments?: string[];
 }
@@ -116,10 +122,20 @@ export interface AiService {
   ): Promise<AiReceipt & { text: string }>;
 }
 
+interface CreatedAiSession {
+  session: string;
+  cwd: string;
+  /** The session exists, but applying the requested settings failed. */
+  setupError?: string;
+}
+
 /** Native operations owned by the app. No plugin or HTTP caller chooses a thread to drive. */
 export interface CoreAiDeps {
   codex: {
-    create(cwd: string, permissionKey?: string): Promise<string>;
+    create(
+      cwd: string,
+      options: Pick<AiComposerOptions, "permissionKey" | "checkout">,
+    ): Promise<CreatedAiSession>;
     send(
       threadId: string,
       text: string,
@@ -129,7 +145,11 @@ export interface CoreAiDeps {
   };
   agent?: {
     homes(): Promise<AiHome[]>;
-    create(agentId: string, cwd: string): Promise<string>;
+    create(
+      agentId: string,
+      cwd: string,
+      options: Pick<AiComposerOptions, "checkout" | "agentSelection">,
+    ): Promise<CreatedAiSession>;
     read(
       key: string,
       cwd: string,

@@ -69,12 +69,10 @@ import {
   AiWindowHost,
   PluginToastHost,
   NewSessionPopover,
-  ConversationCanvas,
   DiffGuideViewer,
   DeckPluginSessionTips,
   PluginHookWaitingBanner,
   HeldElsewhereNotice,
-  CodexComposerCard,
   VoiceSessionBar,
   IdeContextIndicator,
   ThreadAttachments,
@@ -94,15 +92,12 @@ import {
   ConversationRewindDialog,
   EmptyConversation,
   MemoriesModal,
-  MessageComposer,
   OperationalNotices,
   PetCompanion,
   PetPicker,
   ReviewModal,
   SessionDeleteDialog,
   SessionHeader,
-  SessionSearchBar,
-  SessionView,
   SideChatTabs,
 } from "../shell-parts";
 import type { AgentActivityEntry } from "../../builtin-plugins/dialogs/agents";
@@ -141,7 +136,8 @@ import {
 } from "../components/organization-dialog";
 import { publishCodexRuntimeEvent } from "../codex-runtime-events";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
-import NewSessionCanvas from "../components/new-session-canvas";
+import { ConversationSearch, SessionPage } from "../components/session-page";
+import { CodexSessionComposer } from "../components/session-composer";
 import { useNewSessionCheckout } from "../hooks/use-new-session-checkout";
 import { newSessionDraft, type NewSessionDraft } from "../new-session-checkout";
 import { useThreadWriter } from "../hooks/use-thread-writer";
@@ -489,10 +485,7 @@ import {
   createSettleChimeTracker,
   playSessionSettleChime,
 } from "../session-settle-chime";
-import {
-  composerShellClass,
-  type MessageComposerSubmitPayload,
-} from "../components/message-composer";
+import { type MessageComposerSubmitPayload } from "../components/message-composer";
 import RemoteAdminApp from "../components/remote-admin-app";
 import PasswordField from "../components/password-field";
 import { usePaneLayout, LEFT_PANE_COLLAPSED_WIDTH } from "./use-pane-layout";
@@ -12248,108 +12241,104 @@ export default function CodexDeckApp() {
     } | null;
     audioInput?: { unavailableReason: string | null };
   }) => (
-    <div className={composerShellClass}>
-      <VoiceSessionBar
-        threadId={input.sessionId}
-        working={input.isGeneratingForSession}
-        onOpenSettings={(threadId) =>
-          setNativeDialog({ kind: "voice-settings", threadId })
-        }
-        onStartVoice={() => void input.onRunSlashCommand("/voice", "")}
-        describeThread={(threadId) =>
-          sessionsWithThreadNames.find((entry) => entry.id === threadId)
-            ?.display ?? null
-        }
-        onOpenThread={handleSelectSession}
-      />
-      <div className="composer-card relative mx-auto w-full max-w-(--app-conversation-max-width)">
-        {input.heldElsewhere && !input.composerDisabledReason ? (
-          <HeldElsewhereNotice {...input.heldElsewhere} />
-        ) : null}
-        {(() => {
-          const hookWait = getPluginHookWaitForSession(input.sessionId);
-          return hookWait && !input.composerDisabledReason ? (
-            <PluginHookWaitingBanner {...hookWait} variant="composer" />
-          ) : null;
-        })()}
-        {ideContext.enabled && !input.composerDisabledReason ? (
-          <IdeContextIndicator
-            summary={ideContext.summary}
-            checking={ideContext.checking}
-            onRefresh={() => void ideContext.refresh()}
-            onDisable={ideContext.disable}
-          />
-        ) : null}
-        <CodexComposerCard
-          ref={composerCardRef}
-          sessionId={input.sessionId}
-          disabledReason={input.composerDisabledReason}
-          plan={{
-            available: hasPlanMode,
-            plan: isPlanModeEnabled,
-            custom: isCustomModeEnabled,
-            title: modeToggleTitle,
-            onToggle: handleTogglePlanMode,
-          }}
-          models={models}
-          selectedModelId={selectedModelId}
-          effectiveModelId={effectiveModelId}
-          onModel={setSelectedModelId}
-          fetchingModels={fetchingModels}
-          onRefresh={handleFetchModels}
-          selectedEffort={selectedEffort}
-          effectiveReasoningEffort={effectiveReasoningEffort}
-          onEffort={setSelectedEffort}
-          serviceTier={selectedServiceTier}
-          onServiceTier={setSelectedServiceTier}
-          permissions={composerPermissions}
-          applyingPermissions={applyingComposerPermissions}
-          onPermission={handleSelectComposerPermission}
-          onError={setInteractionError}
-          meter={{
-            contextLeftPercent,
-            usedTokens: contextUsedTokens,
-            modelContextWindow: contextModelWindow,
-            tokenUsage: statusTokenUsage,
-          }}
-          renderComposer={(layout) => (
-            <MessageComposer
-              sessionId={input.sessionId}
-              draftKind={centerView}
-              draftResetKey={input.draftResetKey}
-              adoptDraftKey={input.adoptDraftKey}
-              draftCwd={activeDraft?.cwd}
-              history={input.history}
-              slashCommands={input.slashCommands}
-              isGeneratingForSelectedSession={input.isGeneratingForSession}
-              isSendingLocked={input.isSendingLocked || !!input.heldElsewhere}
-              inputDisabled={!!input.heldElsewhere || composerWaitingForPlugins}
-              sendingMessage={input.sendingMessage}
-              stoppingTurn={input.stoppingTurn}
-              idlePrimaryActionLabel={input.idlePrimaryActionLabel}
-              idlePrimaryActionBusy={input.idlePrimaryActionBusy}
-              idlePrimaryActionBusyLabel={input.idlePrimaryActionBusyLabel}
-              allowIdlePrimaryActionWithoutContent={
-                input.allowIdlePrimaryActionWithoutContent
-              }
-              idlePrimaryActionOnlyWithoutContent={
-                input.idlePrimaryActionOnlyWithoutContent
-              }
-              onIdlePrimaryAction={input.onIdlePrimaryAction}
-              messageBoxHeight={messageBoxHeight}
-              onResizeMessageBoxStart={handleResizeMessageBoxStart}
-              onSendMessage={input.onSendMessage}
-              onQueueMessage={input.onQueueMessage}
-              onInterruptAndSend={input.onInterruptAndSend}
-              onRunSlashCommand={input.onRunSlashCommand}
-              onStopConversation={input.onStopConversation}
-              audioInput={input.audioInput}
-              {...layout}
-            />
-          )}
+    <CodexSessionComposer
+      beforeCard={
+        <VoiceSessionBar
+          threadId={input.sessionId}
+          working={input.isGeneratingForSession}
+          onOpenSettings={(threadId) =>
+            setNativeDialog({ kind: "voice-settings", threadId })
+          }
+          onStartVoice={() => void input.onRunSlashCommand("/voice", "")}
+          describeThread={(threadId) =>
+            sessionsWithThreadNames.find((entry) => entry.id === threadId)
+              ?.display ?? null
+          }
+          onOpenThread={handleSelectSession}
         />
-      </div>
-    </div>
+      }
+      notices={
+        <>
+          {input.heldElsewhere && !input.composerDisabledReason ? (
+            <HeldElsewhereNotice {...input.heldElsewhere} />
+          ) : null}
+          {(() => {
+            const hookWait = getPluginHookWaitForSession(input.sessionId);
+            return hookWait && !input.composerDisabledReason ? (
+              <PluginHookWaitingBanner {...hookWait} variant="composer" />
+            ) : null;
+          })()}
+          {ideContext.enabled && !input.composerDisabledReason ? (
+            <IdeContextIndicator
+              summary={ideContext.summary}
+              checking={ideContext.checking}
+              onRefresh={() => void ideContext.refresh()}
+              onDisable={ideContext.disable}
+            />
+          ) : null}
+        </>
+      }
+      ref={composerCardRef}
+      disabledReason={input.composerDisabledReason}
+      plan={{
+        available: hasPlanMode,
+        plan: isPlanModeEnabled,
+        custom: isCustomModeEnabled,
+        title: modeToggleTitle,
+        onToggle: handleTogglePlanMode,
+      }}
+      models={models}
+      selectedModelId={selectedModelId}
+      effectiveModelId={effectiveModelId}
+      onModel={setSelectedModelId}
+      fetchingModels={fetchingModels}
+      onRefresh={handleFetchModels}
+      selectedEffort={selectedEffort}
+      effectiveReasoningEffort={effectiveReasoningEffort}
+      onEffort={setSelectedEffort}
+      serviceTier={selectedServiceTier}
+      onServiceTier={setSelectedServiceTier}
+      permissions={composerPermissions}
+      applyingPermissions={applyingComposerPermissions}
+      onPermission={handleSelectComposerPermission}
+      onError={setInteractionError}
+      meter={{
+        contextLeftPercent,
+        usedTokens: contextUsedTokens,
+        modelContextWindow: contextModelWindow,
+        tokenUsage: statusTokenUsage,
+      }}
+      input={{
+        sessionId: input.sessionId,
+        draftKind: centerView,
+        draftResetKey: input.draftResetKey,
+        adoptDraftKey: input.adoptDraftKey,
+        draftCwd: activeDraft?.cwd,
+        history: input.history,
+        slashCommands: input.slashCommands,
+        isGeneratingForSelectedSession: input.isGeneratingForSession,
+        isSendingLocked: input.isSendingLocked || !!input.heldElsewhere,
+        inputDisabled: !!input.heldElsewhere || composerWaitingForPlugins,
+        sendingMessage: input.sendingMessage,
+        stoppingTurn: input.stoppingTurn,
+        idlePrimaryActionLabel: input.idlePrimaryActionLabel,
+        idlePrimaryActionBusy: input.idlePrimaryActionBusy,
+        idlePrimaryActionBusyLabel: input.idlePrimaryActionBusyLabel,
+        allowIdlePrimaryActionWithoutContent:
+          input.allowIdlePrimaryActionWithoutContent,
+        idlePrimaryActionOnlyWithoutContent:
+          input.idlePrimaryActionOnlyWithoutContent,
+        onIdlePrimaryAction: input.onIdlePrimaryAction,
+        messageBoxHeight,
+        onResizeMessageBoxStart: handleResizeMessageBoxStart,
+        onSendMessage: input.onSendMessage,
+        onQueueMessage: input.onQueueMessage,
+        onInterruptAndSend: input.onInterruptAndSend,
+        onRunSlashCommand: input.onRunSlashCommand,
+        onStopConversation: input.onStopConversation,
+        audioInput: input.audioInput,
+      }}
+    />
   );
 
   const showActivity = (show: ActivityFilter) => {
@@ -13198,17 +13187,8 @@ export default function CodexDeckApp() {
             )}
             {expandRightPane}
           </div>
-          {centerView === "session" && selectedSessionData && search.open && (
-            <div className="pt-2">
-              <SessionSearchBar
-                query={search.query}
-                status={search.status}
-                inputRef={search.input}
-                onChangeQuery={search.change}
-                onClose={search.close}
-                onNavigate={search.navigate}
-              />
-            </div>
+          {centerView === "session" && selectedSessionData && (
+            <ConversationSearch search={search} className="pt-2" />
           )}
         </div>
 
@@ -13888,114 +13868,99 @@ export default function CodexDeckApp() {
                   }}
                 />
               )}
-              <ConversationCanvas
+              <SessionPage
+                search={search}
                 viewMode={conversationViewMode}
                 onViewModeChange={setConversationViewMode}
-              >
-                {activeDraft && (
-                  <NewSessionCanvas
-                    draft={activeDraft}
-                    onChange={(draft) => {
+                draft={
+                  activeDraft && {
+                    draft: activeDraft,
+                    onChange: (draft) => {
                       setSessionDraft(draft);
                       setInteractionError(null);
-                    }}
-                    projects={sessionProjectsByActivity}
-                    workspace={draftWorkspace}
-                    busy={creatingSession}
-                  />
-                )}
-                {selectedSession && (
-                  <SessionView
-                    // A new instance per session: memoized callbacks keep the
-                    // render that made them, so a reused instance would keep
-                    // every earlier session's messages alive.
-                    key={selectedSession}
-                    ref={search.view}
-                    sessionId={selectedSession}
-                    projectPath={selectedSessionData?.project ?? null}
-                    pendingUserMessages={selectedSessionPendingUserMessages}
-                    pluginHookWait={getPluginHookWaitForSession(
-                      selectedSession,
-                    )}
-                    onForceSendPendingUserMessage={forceSendPendingUserMessage}
-                    onCancelPendingUserMessage={cancelPendingUserMessage}
-                    onEditPendingUserMessage={editPendingUserMessage}
-                    onMovePendingUserMessage={movePendingUserMessage}
-                    turnActive={isGeneratingForSelectedSession}
-                    onAnswerAsyncQuestion={handleAnswerAsyncQuestion}
-                    railCollapsedByDefault={railCollapsedByDefault}
-                    conversationSearchOpen={search.open}
-                    conversationSearchQuery={search.query}
-                    conversationSearchTarget={search.target}
-                    workflowShortcut={
-                      workflowEnabled && selectedSessionWorkflowShortcut
-                        ? {
-                            label: selectedSessionWorkflowShortcut.label,
-                            title: selectedSessionWorkflowShortcut.title,
-                            onClick: handleOpenWorkflowForSession,
-                          }
-                        : null
-                    }
-                    diffGuideShortcut={
-                      diffGuidesBySession[selectedSession]
-                        ? {
-                            label:
-                              diffGuidesBySession[selectedSession].status ===
-                              "ready"
-                                ? "Diff guide"
-                                : diffGuidesBySession[selectedSession]
-                                      .status === "generating" ||
-                                    diffGuidesBySession[selectedSession]
-                                      .status === "starting"
-                                  ? "Diff guide · generating…"
-                                  : "Diff guide · unavailable",
-                            title: "Open this session's Git diff guide",
-                            onClick: () =>
-                              setDiffGuideViewerSessionId(selectedSession),
-                          }
-                        : null
-                    }
-                    originSessionShortcut={
-                      selectedSessionOriginId
-                        ? {
-                            label: "Origin session",
-                            title:
-                              "Open the session this conversation was started from",
-                            onClick: () =>
-                              handleSelectSession(selectedSessionOriginId),
-                          }
-                        : null
-                    }
-                    terminalShortcut={
-                      terminalEnabled && selectedSessionTerminalShortcut
-                        ? {
-                            label: selectedSessionTerminalShortcut.label,
-                            title: selectedSessionTerminalShortcut.title,
-                            onClick: handleOpenTerminalForSession,
-                          }
-                        : null
-                    }
-                    turnError={selectedSessionTurnError}
-                    onPlanAction={handlePlanProposalAction}
-                    onFilePathLinkClick={handleFilePathLinkClick}
-                    onMessageHistoryChange={handleMessageHistoryChange}
-                    onConversationActivity={handleConversationActivity}
-                    onConversationSearchStatusChange={search.setStatus}
-                    onStreamConnect={handleStreamConnect}
-                    aiTerminalTerminalId={
-                      selectedSessionTerminalRole?.terminalId ?? null
-                    }
-                    onApproveAiTerminalStep={handleApproveAiTerminalStep}
-                    onRejectAiTerminalStep={handleRejectAiTerminalStep}
-                    turnActionsRunning={isGeneratingForSelectedSession}
-                    onTurnAction={handleTurnAction}
-                    renderTurnEnd={renderTurnEnd}
-                    paused={Boolean(pluginMainEntry)}
-                  />
-                )}
-                {/* The conversation shows the turn working; this corner
-                    keeps only a retry notice. */}
-                {isGeneratingForSelectedSession &&
+                    },
+                    projects: sessionProjectsByActivity,
+                    workspace: draftWorkspace,
+                    busy: creatingSession,
+                  }
+                }
+                session={
+                  selectedSession
+                    ? {
+                        sessionId: selectedSession,
+                        projectPath: selectedSessionData?.project ?? null,
+                        pendingUserMessages: selectedSessionPendingUserMessages,
+                        pluginHookWait:
+                          getPluginHookWaitForSession(selectedSession),
+                        onForceSendPendingUserMessage:
+                          forceSendPendingUserMessage,
+                        onCancelPendingUserMessage: cancelPendingUserMessage,
+                        onEditPendingUserMessage: editPendingUserMessage,
+                        onMovePendingUserMessage: movePendingUserMessage,
+                        turnActive: isGeneratingForSelectedSession,
+                        onAnswerAsyncQuestion: handleAnswerAsyncQuestion,
+                        railCollapsedByDefault,
+                        workflowShortcut:
+                          workflowEnabled && selectedSessionWorkflowShortcut
+                            ? {
+                                label: selectedSessionWorkflowShortcut.label,
+                                title: selectedSessionWorkflowShortcut.title,
+                                onClick: handleOpenWorkflowForSession,
+                              }
+                            : null,
+                        diffGuideShortcut: diffGuidesBySession[selectedSession]
+                          ? {
+                              label:
+                                diffGuidesBySession[selectedSession].status ===
+                                "ready"
+                                  ? "Diff guide"
+                                  : diffGuidesBySession[selectedSession]
+                                        .status === "generating" ||
+                                      diffGuidesBySession[selectedSession]
+                                        .status === "starting"
+                                    ? "Diff guide · generating…"
+                                    : "Diff guide · unavailable",
+                              title: "Open this session's Git diff guide",
+                              onClick: () =>
+                                setDiffGuideViewerSessionId(selectedSession),
+                            }
+                          : null,
+                        originSessionShortcut: selectedSessionOriginId
+                          ? {
+                              label: "Origin session",
+                              title:
+                                "Open the session this conversation was started from",
+                              onClick: () =>
+                                handleSelectSession(selectedSessionOriginId),
+                            }
+                          : null,
+                        terminalShortcut:
+                          terminalEnabled && selectedSessionTerminalShortcut
+                            ? {
+                                label: selectedSessionTerminalShortcut.label,
+                                title: selectedSessionTerminalShortcut.title,
+                                onClick: handleOpenTerminalForSession,
+                              }
+                            : null,
+                        turnError: selectedSessionTurnError,
+                        onPlanAction: handlePlanProposalAction,
+                        onFilePathLinkClick: handleFilePathLinkClick,
+                        onMessageHistoryChange: handleMessageHistoryChange,
+                        onConversationActivity: handleConversationActivity,
+                        onStreamConnect: handleStreamConnect,
+                        aiTerminalTerminalId:
+                          selectedSessionTerminalRole?.terminalId ?? null,
+                        onApproveAiTerminalStep: handleApproveAiTerminalStep,
+                        onRejectAiTerminalStep: handleRejectAiTerminalStep,
+                        turnActionsRunning: isGeneratingForSelectedSession,
+                        onTurnAction: handleTurnAction,
+                        renderTurnEnd,
+                        paused: Boolean(pluginMainEntry),
+                      }
+                    : null
+                }
+                overlay={
+                  isGeneratingForSelectedSession &&
                   selectedSessionConnectionFailureNotice?.willRetry && (
                     <div
                       data-conversation-chrome
@@ -14008,49 +13973,50 @@ export default function CodexDeckApp() {
                         </span>
                       </div>
                     </div>
-                  )}
-              </ConversationCanvas>
-
-              {renderComposerFooter({
-                sessionId: selectedSession,
-                draftResetKey: activeDraft?.composerKey,
-                adoptDraftKey:
-                  selectedSession &&
-                  startedFromDraft.current?.threadId === selectedSession
-                    ? startedFromDraft.current.composerKey
-                    : undefined,
-                audioInput: selectedSessionAudioInput,
-                history: selectedSession
-                  ? (messageHistoryBySession[selectedSession] ?? [])
-                  : [],
-                slashCommands: sessionSlashCommands,
-                isGeneratingForSession: isGeneratingForSelectedSession,
-                isSendingLocked:
-                  isSendingLocked ||
-                  (!!activeDraft && creatingSession) ||
-                  applyingComposerPermissions,
-                sendingMessage:
-                  sendingMessage ||
-                  (!!activeDraft && creatingSession) ||
-                  applyingComposerPermissions,
-                stoppingTurn,
-                onSendMessage: handleSendMessage,
-                onQueueMessage: handleQueueMessage,
-                onInterruptAndSend: handleInterruptAndSendMessage,
-                onRunSlashCommand: handleRunSlashCommand,
-                onStopConversation: handleStopConversation,
-                composerDisabledReason:
-                  selectedThreadSummary?.canAcceptDirectInput === false
-                    ? "This sub-agent is controlled by its parent. Direct input is disabled."
+                  )
+                }
+              >
+                {renderComposerFooter({
+                  sessionId: selectedSession,
+                  draftResetKey: activeDraft?.composerKey,
+                  adoptDraftKey:
+                    selectedSession &&
+                    startedFromDraft.current?.threadId === selectedSession
+                      ? startedFromDraft.current.composerKey
+                      : undefined,
+                  audioInput: selectedSessionAudioInput,
+                  history: selectedSession
+                    ? (messageHistoryBySession[selectedSession] ?? [])
+                    : [],
+                  slashCommands: sessionSlashCommands,
+                  isGeneratingForSession: isGeneratingForSelectedSession,
+                  isSendingLocked:
+                    isSendingLocked ||
+                    (!!activeDraft && creatingSession) ||
+                    applyingComposerPermissions,
+                  sendingMessage:
+                    sendingMessage ||
+                    (!!activeDraft && creatingSession) ||
+                    applyingComposerPermissions,
+                  stoppingTurn,
+                  onSendMessage: handleSendMessage,
+                  onQueueMessage: handleQueueMessage,
+                  onInterruptAndSend: handleInterruptAndSendMessage,
+                  onRunSlashCommand: handleRunSlashCommand,
+                  onStopConversation: handleStopConversation,
+                  composerDisabledReason:
+                    selectedThreadSummary?.canAcceptDirectInput === false
+                      ? "This sub-agent is controlled by its parent. Direct input is disabled."
+                      : null,
+                  heldElsewhere: selectedThreadWriter.heldElsewhere
+                    ? {
+                        retrying: selectedThreadWriter.retrying,
+                        retryError: selectedThreadWriter.retryError,
+                        onRetry: () => void selectedThreadWriter.retry(),
+                      }
                     : null,
-                heldElsewhere: selectedThreadWriter.heldElsewhere
-                  ? {
-                      retrying: selectedThreadWriter.retrying,
-                      retryError: selectedThreadWriter.retryError,
-                      onRetry: () => void selectedThreadWriter.retry(),
-                    }
-                  : null,
-              })}
+                })}
+              </SessionPage>
             </div>
           ) : (
             <EmptyConversation />

@@ -317,11 +317,26 @@ the source context, chooses the destination runtime and follows its event
 hub. `ai/changed` carries only the destination ID, session key and removal
 flag. `bridge/turn-ended`, resync and visible polling refresh the transcript.
 The window uses the same plugin calls over local and remote transports.
-It embeds `ConversationCanvas`, `SessionView` and `MessageComposer`. The
-title bar selects the destination. Both surfaces use `CodexComposerCard`
-for Codex, `useAgentComposer` and `ComposerCard` for agents, and
-`LlmComposerToolbar` for chat providers. Each assistant holds its own
-composer state. The server checks browser-only composer options against the
+
+The workspace and floating assistant both render `SessionPage` in
+`web/components/session-page.tsx`. Change the shared page layout and
+conversation search there. `NewSessionCanvas` owns project and branch
+selection for Codex and agent drafts. Both call `useNewSessionCheckout`
+and agents use `useAgentDraft` for pre-session settings. On the first
+send the destination creates the requested checkout. Its resolved folder
+stays with the binding, including when setup succeeds but a requested
+setting fails. Chat providers have no project.
+
+`SessionPage` mounts the shared `SessionView` once a session starts.
+The destination composers in `web/components/session-composer.tsx` own
+the responsive footer, input and toolbar in both states. Keep the
+composer mounted across the first send so pending edits survive.
+`EmbeddedDeckContext` gives components and slots the destination's
+session and folder without changing the main pane's selection.
+The floating window owns its title, destination picker, suggestions,
+review actions and per-destination drafts.
+
+The server checks browser-only composer options against the
 destination kind and includes them in the request digest for retries. Codex
 bootstrap, backfill and live requests pin the destination home even when
 the main pane shows a different one. Provider and agent views supply their

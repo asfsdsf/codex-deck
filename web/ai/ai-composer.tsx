@@ -1,20 +1,26 @@
-import { MessageComposer } from "../shell-parts";
+import type { MessageComposer } from "../shell-parts";
 import type { SendAction } from "./session-actions";
-import { useRef, useState, type ComponentProps, type Ref } from "react";
+import {
+  useRef,
+  useState,
+  type ComponentProps,
+  type Ref,
+  type ReactNode,
+} from "react";
 import type { CodexHomeDescriptor } from "@codex-deck/api";
 import type { AiComposerOptions, AiSessionView } from "../../plugin-sdk";
 import { agentSlashCommands } from "../../builtin-plugins/agents/controls";
 import { callAgents } from "../../builtin-plugins/agents/store";
 import { useAgentComposer } from "../../builtin-plugins/agents/use-agent-composer";
 import { interruptCodexThread } from "../api";
-import {
-  ComposerCard,
-  type ComposerCardHandle,
+import type {
+  ComposerCardHandle,
+  ToolbarControl,
 } from "../components/composer-card";
 import {
-  LlmComposerToolbar,
-  LlmReplyStatus,
-} from "../components/llm-composer-toolbar";
+  AgentSessionComposer,
+  ChatSessionComposer,
+} from "../components/session-composer";
 import {
   type MessageComposerHandle,
   type MessageComposerSubmitPayload,
@@ -29,6 +35,8 @@ interface ComposerProps {
   busy: boolean;
   locked: boolean;
   draftBuffer: { current: string };
+  draftControls: ToolbarControl[] | null;
+  beforeCard?: ReactNode;
   input: Ref<MessageComposerHandle>;
   onSend(
     message: MessageComposerSubmitPayload,
@@ -42,6 +50,7 @@ interface ComposerProps {
 export interface NativeComposerProps {
   home: CodexHomeDescriptor;
   view?: AiSessionView | null;
+  beforeCard?: ReactNode;
   composer: Omit<
     ComponentProps<typeof MessageComposer>,
     "onSendMessage" | "slashCommands"
@@ -57,6 +66,8 @@ export function AiComposer({
   busy,
   locked,
   draftBuffer,
+  draftControls,
+  beforeCard,
   input,
   onSend,
   onRefresh,
@@ -86,6 +97,7 @@ export function AiComposer({
     inputLabel: "Message assistant",
     draftBuffer,
     embeddedHomeId: home.id,
+    draftCwd: !view && home.kind !== "llm" ? (cwd ?? undefined) : undefined,
     sessionId: view?.session ?? null,
     history: view?.turns.map((turn) => turn.userText) ?? [],
     onQueueMessage:
@@ -126,70 +138,78 @@ export function AiComposer({
     home,
     view,
     composer,
+    beforeCard: (
+      <>
+        {beforeCard}
+        {error && (
+          <div role="alert" className="deck-ai-error">
+            {error}
+          </div>
+        )}
+      </>
+    ),
     onError: setError,
     onSend: (message, options, action) => {
       setError("");
       return onSend(message, options, action);
     },
   };
-  return (
-    <>
-      {error && (
-        <div role="alert" className="deck-ai-error">
-          {error}
-        </div>
-      )}
-      {view?.kind === "chat" && view.running && <LlmReplyStatus />}
-      <div className="composer-card relative mx-auto w-full max-w-(--app-conversation-max-width)">
-        {home.kind === "llm" ? (
-          <ChatComposer {...props} />
-        ) : home.kind === "agent" ? (
-          <AgentComposer {...props} onRefresh={onRefresh} />
-        ) : (
-          <CodexAssistantComposer {...props} cwd={cwd} onJump={onJump} />
-        )}
-      </div>
-    </>
+  return home.kind === "llm" ? (
+    <ChatComposer {...props} />
+  ) : home.kind === "agent" ? (
+    <AgentComposer
+      {...props}
+      draftControls={draftControls}
+      onRefresh={onRefresh}
+    />
+  ) : (
+    <CodexAssistantComposer {...props} cwd={cwd} onJump={onJump} />
   );
 }
 
-function ChatComposer({ home, composer, onSend }: NativeComposerProps) {
+function ChatComposer({
+  home,
+  view,
+  beforeCard,
+  composer,
+  onSend,
+}: NativeComposerProps) {
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   return (
-    <>
-      <MessageComposer
-        {...composer}
-        sessionId={null}
-        providerChat
-        slashCommands={[]}
-        onSendMessage={(message) =>
+    <ChatSessionComposer
+      beforeCard={beforeCard}
+      waitingForReply={!!view?.running}
+      input={{
+        ...composer,
+        onSendMessage: (message) =>
           onSend(message, {
             model: model || undefined,
             effort: effort || undefined,
-          })
-        }
-      />
-      <LlmComposerToolbar
-        provider={home}
-        model={model}
-        effort={effort}
-        onModel={setModel}
-        onEffort={setEffort}
-        disabled={composer.sendingMessage}
-      />
-    </>
+          }),
+      }}
+      provider={home}
+      model={model}
+      effort={effort}
+      onModel={setModel}
+      onEffort={setEffort}
+    />
   );
 }
 
 function AgentComposer({
+  beforeCard,
   home,
   view,
   composer,
   onSend,
   onError,
   onRefresh,
-}: NativeComposerProps & { onRefresh(): void }) {
+  draftControls,
+}: NativeComposerProps & {
+  onRefresh(): void;
+  draftControls: ToolbarControl[] | null;
+}) {
   const card = useRef<ComposerCardHandle>(null);
   const agent = view?.agentComposer ?? null;
   const change = async (method: string, params: Record<string, unknown>) => {
@@ -209,8 +229,9 @@ function AgentComposer({
     setAutoApprove: (on) => change("setAutoApprove", { on }),
     setModel: (modelId) => change("setModel", { modelId }),
   });
+  const controls = draftControls ?? toolbarControls;
   const commands = agentSlashCommands(agent?.commands ?? [], [
-    ...toolbarControls
+    ...controls
       .filter((c) => ["model", "mode"].includes(c.key))
       .map((c) => ({ name: "/" + c.key, description: "Choose " + c.key })),
     ...(plan.available
@@ -218,37 +239,32 @@ function AgentComposer({
       : []),
   ]);
   return (
-    <ComposerCard
+    <AgentSessionComposer
+      beforeCard={beforeCard}
+      name={home.label}
       defaultExpanded
       ref={card}
       plan={plan}
-      controls={toolbarControls}
+      controls={controls}
       meter={meter}
-      renderComposer={(layout) => (
-        <MessageComposer
-          {...composer}
-          {...layout}
-          skillSelector={false}
-          // The first prompt creates the agent session. The runtime checks
-          // image support once it has the agent's initialization response.
-          imageInput={agent?.images ?? true}
-          placeholder={"Ask " + home.label + " anything..."}
-          slashCommands={commands.list}
-          onRunSlashCommand={async (name, args) => {
-            if (commands.agent.has(name))
-              return onSend(
-                { text: [name, args].filter(Boolean).join(" "), images: [] },
-                {},
-              );
-            if (name === "/plan") {
-              enterPlan();
-              return true;
-            }
-            return card.current?.openControl(name.slice(1)) ?? false;
-          }}
-          onSendMessage={(message) => onSend(message, {})}
-        />
-      )}
+      input={{
+        ...composer,
+        imageInput: agent?.images ?? true,
+        slashCommands: commands.list,
+        onRunSlashCommand: async (name, args) => {
+          if (commands.agent.has(name))
+            return onSend(
+              { text: [name, args].filter(Boolean).join(" "), images: [] },
+              {},
+            );
+          if (name === "/plan") {
+            enterPlan();
+            return true;
+          }
+          return card.current?.openControl(name.slice(1)) ?? false;
+        },
+        onSendMessage: (message) => onSend(message, {}),
+      }}
     />
   );
 }

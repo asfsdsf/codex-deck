@@ -1,10 +1,6 @@
-import {
-  MessageComposer,
-  SessionHeader,
-  SessionSearchBar,
-  SessionView,
-  ConversationCanvas,
-} from "../shell-parts";
+import { ConversationSearch, SessionPage } from "./session-page";
+import { ChatSessionComposer } from "./session-composer";
+import { type MessageComposer, SessionHeader } from "../shell-parts";
 import {
   useEffect,
   useMemo,
@@ -30,21 +26,11 @@ import { requestJson } from "../transport";
 import { createWakeablePollingSubscription } from "../transport/shared";
 import { useEventSource } from "../hooks/use-event-source";
 import { usePageVisibility } from "../hooks/use-page-visibility";
-import {
-  type SessionSearchStatus,
-  type SessionViewHandle,
-} from "./session-view";
+import { useConversationSearch } from "../app/use-conversation-search";
 import { type SessionHeaderProps } from "./session-header";
 import { readDraft, useDraftKey } from "../../builtin-plugins/drafts/drafts";
-import {
-  composerShellClass,
-  type MessageComposerSubmitPayload,
-} from "./message-composer";
-import {
-  LlmComposerToolbar,
-  LlmReplyStatus,
-  providerApiBase,
-} from "./llm-composer-toolbar";
+import { type MessageComposerSubmitPayload } from "./message-composer";
+import { providerApiBase } from "./llm-composer-toolbar";
 import {
   DEFAULT_CONVERSATION_HOVER_SETTINGS,
   resolveConversationHoverSettings,
@@ -148,14 +134,7 @@ export function LlmWorkspace({
   );
   const [effort, setEffort] = useState("");
   const [model, setModel] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<SessionSearchStatus>({
-    totalMatches: 0,
-    activeMatchIndex: null,
-  });
-  const view = useRef<SessionViewHandle>(null);
-  const searchInput = useRef<HTMLInputElement>(null);
+  const search = useConversationSearch(id);
   const [hoverSettings, setHoverSettings] = useState(
     DEFAULT_CONVERSATION_HOVER_SETTINGS,
   );
@@ -234,9 +213,6 @@ export function LlmWorkspace({
       },
     ],
   });
-  useEffect(() => {
-    if (searchOpen) searchInput.current?.focus();
-  }, [searchOpen]);
   const messages = useMemo(
     () => llmConversationMessages(id, conversation?.turns ?? []),
     [conversation, id],
@@ -260,8 +236,6 @@ export function LlmWorkspace({
     setIsDraft(draft);
     setConversation(null);
     setEffort("");
-    setSearchOpen(false);
-    setQuery("");
     onViewModeChange(false);
     setSendError("");
     setLoadError("");
@@ -433,8 +407,8 @@ export function LlmWorkspace({
                 projectName: "",
                 timestamp: conversation?.updatedAt ?? 0,
               }}
-              conversationSearchOpen={searchOpen}
-              onToggleConversationSearch={() => setSearchOpen((open) => !open)}
+              conversationSearchOpen={search.open}
+              onToggleConversationSearch={search.toggle}
             />
             {expandRightPane}
           </div>
@@ -446,18 +420,7 @@ export function LlmWorkspace({
               {id}
             </p>
           )}
-          {searchOpen && (
-            <SessionSearchBar
-              query={query}
-              status={status}
-              inputRef={searchInput}
-              onChangeQuery={setQuery}
-              onClose={() => setSearchOpen(false)}
-              onNavigate={(direction) =>
-                view.current?.navigateConversationSearchMatch(direction)
-              }
-            />
-          )}
+          <ConversationSearch search={search} />
         </header>
         {loadError && (
           <p role="alert" className="px-4 py-2 text-sm text-red-400">
@@ -470,67 +433,62 @@ export function LlmWorkspace({
             </button>
           </p>
         )}
-        <ConversationCanvas
+        <SessionPage
+          search={search}
           viewMode={viewMode}
           onViewModeChange={onViewModeChange}
-        >
-          {!isDraft && !conversation ? (
-            <p role="status" className="p-4 text-sm text-zinc-400">
-              Loading conversation...
-            </p>
-          ) : (
-            !isDraft && (
-              <SessionView
-                key={id}
-                ref={view}
-                sessionId={id}
-                suppliedMessages={messages}
-                suppliedHoverSettings={remote ? undefined : hoverSettings}
-                railCollapsedByDefault={header.railCollapsedByDefault}
-                conversationSearchOpen={searchOpen}
-                conversationSearchQuery={query}
-                onConversationSearchStatusChange={setStatus}
-              />
+          empty={
+            !isDraft &&
+            !conversation && (
+              <p role="status" className="p-4 text-sm text-zinc-400">
+                Loading conversation...
+              </p>
             )
-          )}
-        </ConversationCanvas>
-        <div className={composerShellClass}>
-          {pending && <LlmReplyStatus />}
-          {sendError && (
-            <p
-              role="alert"
-              className="mx-auto mb-1 max-w-(--app-conversation-max-width) text-sm text-red-400"
-            >
-              {sendError}
-            </p>
-          )}
-          <div className="composer-card relative mx-auto w-full max-w-(--app-conversation-max-width)">
-            <MessageComposer
-              key={id}
-              {...composerSize}
-              providerChat
-              sessionId={null}
-              draftKind="conversation"
-              draftResetKey={isDraft ? "new" : id}
-              history={conversation?.turns.map((turn) => turn.user) ?? []}
-              slashCommands={[]}
-              inputDisabled={!isDraft && !conversation}
-              isSendingLocked={!!pending || (!isDraft && !conversation)}
-              isGeneratingForSelectedSession={false}
-              sendingMessage={sending}
-              stoppingTurn={false}
-              onSendMessage={send}
-            />
-            <LlmComposerToolbar
-              provider={provider}
-              model={model}
-              effort={effort}
-              onModel={setModel}
-              onEffort={setEffort}
-              disabled={sending}
-            />
-          </div>
-        </div>
+          }
+          session={
+            !isDraft && conversation
+              ? {
+                  sessionId: id,
+                  suppliedMessages: messages,
+                  suppliedHoverSettings: remote ? undefined : hoverSettings,
+                  railCollapsedByDefault: header.railCollapsedByDefault,
+                }
+              : null
+          }
+        >
+          <ChatSessionComposer
+            waitingForReply={!!pending}
+            beforeCard={
+              sendError && (
+                <p
+                  role="alert"
+                  className="mx-auto mb-1 max-w-(--app-conversation-max-width) text-sm text-red-400"
+                >
+                  {sendError}
+                </p>
+              )
+            }
+            inputKey={id}
+            input={{
+              ...composerSize,
+              sessionId: isDraft ? null : `${provider.id}/${id}`,
+              draftKind: "conversation",
+              draftResetKey: isDraft ? "new" : id,
+              history: conversation?.turns.map((turn) => turn.user) ?? [],
+              inputDisabled: !isDraft && !conversation,
+              isSendingLocked: !!pending || (!isDraft && !conversation),
+              isGeneratingForSelectedSession: false,
+              sendingMessage: sending,
+              stoppingTurn: false,
+              onSendMessage: send,
+            }}
+            provider={provider}
+            model={model}
+            effort={effort}
+            onModel={setModel}
+            onEffort={setEffort}
+          />
+        </SessionPage>
       </main>
     </>
   );

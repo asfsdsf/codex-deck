@@ -195,6 +195,7 @@ export default function NewSessionCanvas({
   projects,
   workspace,
   busy,
+  defaultProjectHint,
   children,
 }: {
   draft: NewSessionDraft;
@@ -202,6 +203,7 @@ export default function NewSessionCanvas({
   projects: readonly string[];
   workspace: ReturnType<typeof useNewSessionCheckout>;
   busy: boolean;
+  defaultProjectHint?: string;
   children?: ReactNode;
 }) {
   const [path, setPath] = useState("");
@@ -209,7 +211,7 @@ export default function NewSessionCanvas({
   const worktree = draft.mode === "worktree";
   const current = !draft.ref || draft.ref === (repo?.currentRef ?? "HEAD");
   const unavailable = !draft.cwd
-    ? "Select a project to choose a branch."
+    ? (defaultProjectHint ?? "Select a project to choose a branch.")
     : loadError
       ? loadError
       : !repo?.head && loading

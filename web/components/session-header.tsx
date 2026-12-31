@@ -631,6 +631,22 @@ export function ConversationMenu({
   );
 }
 
+/** The floating assistant and narrow workspace expose the same controls. */
+export function CompactConversationActions(
+  props: Parameters<typeof ConversationMenu>[0] &
+    Pick<
+      SessionHeaderProps,
+      "conversationSearchOpen" | "onToggleConversationSearch"
+    >,
+) {
+  return (
+    <>
+      <ConversationSearchButton {...props} />
+      <ConversationMenu {...props} />
+    </>
+  );
+}
+
 export function SessionHeader(props: SessionHeaderProps) {
   const {
     session,
@@ -802,8 +818,7 @@ export function SessionHeader(props: SessionHeaderProps) {
               className="contents"
             />
             {assistant}
-            {searchButton}
-            <ConversationMenu
+            <CompactConversationActions
               {...props}
               fullscreen={fullscreen}
               subtitle={
