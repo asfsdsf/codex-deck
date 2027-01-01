@@ -1685,6 +1685,11 @@ which names the file instead. A file that stops parsing keeps its last working
 contents (built-ins and packages keep running), and entries that cannot apply,
 such as a plugin that is not installed, are listed in the window.
 
+Panes with lower `order` values appear first. Codex uses `-10` in the left
+pane. A package pane that omits `order` gets `0` by default, except for
+`pane.right:magpie/magpie`, which gets `55` between Hooks (`50`) and Process
+(`60`). A patch can override any of these positions.
+
 A `ui` address is `<kind>:<plugin id>/<id>`; each entry takes `hidden`,
 `order`, `priority` (layouts and parts) and `title`:
 

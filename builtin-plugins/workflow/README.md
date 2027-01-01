@@ -4,7 +4,7 @@ Create, inspect, trigger, and manage multi-task Codex workflows and their daemon
 
 - **ID**: `codex-deck.workflow` (`cf5bcf44-81fc-447b-abb3-0b1827c1b050`)
 - **Status**: Optional (`canDisable: true`, `replaceable: true`)
-- **Default enabled**: `true`
+- **Default enabled**: `false`
 - **Homes**: `codex` (scope: `home`)
 - **Dependencies**: None
 - **Source**: `builtin`

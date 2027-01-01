@@ -41,11 +41,13 @@ import type {
   ViewProps,
   ViewRegistration,
 } from "../../plugin-sdk";
+import { PACKAGE_PANE_ORDERS } from "../../builtin-plugins/panes/manifests";
 import { assistantContext, readAiPreset, type AiLaunch } from "../ai/assistant";
 import { editableInput } from "../ai/input-assistant";
 import type { AssistantStore } from "../ai/assistant-store";
 import {
   paneKey,
+  uiAddress,
   viewKey,
   type ContributionStores,
   type SessionUiStore,
@@ -410,7 +412,9 @@ export function createClientContext(
           if (side !== "left" && side !== "right")
             throw new TypeError('pane side must be "left" or "right".');
           const id = requireText(registration.id, "pane id");
-          const onOpen = registration.onOpen;
+          const address = uiAddress(`pane.${side}`, pluginId, id);
+          const { order: paneOrder = PACKAGE_PANE_ORDERS[address], onOpen } =
+            registration;
           return host.stores.panes[side].add({
             ...base(),
             key: paneKey(pluginId, plugin.source, id, plugin.replaces),
@@ -423,7 +427,7 @@ export function createClientContext(
               "pane description",
             ),
             icon: registration.icon ?? null,
-            order: order(registration.order, "pane order"),
+            order: order(paneOrder, "pane order"),
             component: requirePiece(registration.component, "pane component"),
             main: mainPiece(side, registration.main),
             isolation: isolationOf(registration.isolation),

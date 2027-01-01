@@ -84,6 +84,11 @@ test("global Magpie picker keeps the model and effort through a draft's first se
   const composer = page.getByPlaceholder("Ask Codex anything...");
   await composer.fill("Check the draft");
   await page.getByRole("button", { name: "Expand right pane" }).click();
+  await expect(
+    page.locator(
+      '[data-right-pane-guide-entry="hooks"] + [data-right-pane-guide-entry="plugin:magpie/magpie"]',
+    ),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Magpie", exact: true }).click();
   const pane = page.getByRole("main", { name: "Magpie" });
   const picker = pane.getByRole("combobox", { name: "Codex model" });

@@ -4,7 +4,7 @@ SpriteCubby (a separate project) is a pixel-art office for coding
 agents: each agent is a character at a desk, rooms are project folders, and
 agents walk over to each other to talk. The **SpriteCubby** built-in
 (`codex-deck.spritecubby`) runs an office from SpriteCubby's own code and shows
-it in Codex Deck, next to Terminal, Codex and Workflow in the left pane.
+it in Codex Deck's left pane.
 
 The office's Codex agents share their sessions with the Codex pane: either
 side can send, steer or stop, and you can jump from an agent to its
@@ -12,9 +12,8 @@ conversation and back. Other agents (DeepSeek harness, Antigravity, …) open
 in the [agent home](ACP_AGENTS.md) that keeps their sessions, when Codex
 Deck has one.
 
-SpriteCubby is a [global](DECK_PLUGINS.md#global-plugins) built-in: one office,
-with one set of settings, for every Codex home. Every home shows the same
-office; a home can disable SpriteCubby for itself in the Plugins window.
+SpriteCubby is a [global](DECK_PLUGINS.md#global-plugins) built-in. It is off
+by default. All homes that enable it share one office and its settings.
 
 - [Set it up](#set-it-up)
 - [Using it](#using-it)
@@ -26,7 +25,8 @@ office; a home can disable SpriteCubby for itself in the Plugins window.
 
 ## Set it up
 
-1. Choose **SpriteCubby** in the left pane.
+1. In **Plugins**, enable **SpriteCubby** in the main Codex home and any
+   other homes where you want to use it. Choose **SpriteCubby** in the left pane.
 2. Say where SpriteCubby's code is:
    - **Folder on this machine**: an existing checkout. Codex Deck runs it as
      it is and never changes its files. A checkout without `dist/` is built

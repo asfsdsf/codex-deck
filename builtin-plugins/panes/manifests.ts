@@ -1,12 +1,21 @@
 import type { PluginHomeKind } from "../../api/plugins/types";
 import type { BuiltinPluginMeta } from "../types";
 
+/** Positions for installed panes whose package omits an explicit order. */
+export const PACKAGE_PANE_ORDERS: Readonly<Record<string, number>> = {
+  "pane.right:magpie/magpie": 55, // Between Hooks (50) and Process (60).
+};
+
 function panePlugin(
   id: string,
   uuid: string,
   name: string,
   description: string,
-  options: { required?: boolean; homes?: PluginHomeKind[] } = {},
+  options: {
+    required?: boolean;
+    defaultEnabled?: boolean;
+    homes?: PluginHomeKind[];
+  } = {},
 ): BuiltinPluginMeta {
   return {
     manifest: {
@@ -19,7 +28,7 @@ function panePlugin(
       ...(options.homes ? { homes: options.homes } : {}),
     },
     canDisable: !options.required,
-    defaultEnabled: true,
+    defaultEnabled: options.defaultEnabled ?? true,
     hasClient: true,
   };
 }
@@ -66,7 +75,7 @@ export const panePlugins = [
     "cf5bcf44-81fc-447b-abb3-0b1827c1b050",
     "Workflow",
     "Manage workflows and their task sessions",
-    { homes: ["codex"] },
+    { homes: ["codex"], defaultEnabled: false },
   ),
   panePlugin(
     "files",

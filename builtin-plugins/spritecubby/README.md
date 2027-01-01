@@ -4,7 +4,7 @@ Run a SpriteCubby pixel office from a local checkout or Git repository, embed it
 
 - **ID**: `codex-deck.spritecubby` (`a88fa3b6-2318-40db-8aa3-c5ab35f18727`)
 - **Status**: Optional (`canDisable: true`, `replaceable: true`)
-- **Default enabled**: `true`
+- **Default enabled**: `false`
 - **Homes**: All / global (`scope: "global"` — one office, settings, secrets, and state shared by every Codex home; each home can enable or disable it)
 - **Dependencies**: None (optionally integrates with Codex Drive and `codex-deck.agents` homes when active)
 - **Source**: `builtin`

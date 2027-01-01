@@ -29,6 +29,7 @@ import {
   TerminalWorkingDirectoryError,
   type LocalTerminalManager,
 } from "../../api/local-terminal";
+import { PluginRegistry } from "../../api/plugins/registry";
 import { getTerminalBinding } from "../../api/terminal-bindings";
 import { INTERNAL_REMOTE_PROXY_ACCESS_HEADER } from "../../api/remote/internal-proxy";
 import { createServer } from "../../api/server";
@@ -1176,8 +1177,17 @@ test("server delete route returns 404 when session does not exist", async () => 
   }
 });
 
+async function createWorkflowHome(prefix: string) {
+  const home = await createTempCodexDir(prefix);
+  const registry = new PluginRegistry(
+    join(home.rootDir, "codex-deck", "plugin-registry.json"),
+  );
+  await registry.setEnabled("codex-deck.workflow", true);
+  return home;
+}
+
 test("workflow create route creates an empty workflow without requiring the codex-deck-flow skill", async () => {
-  const { rootDir, cleanup } = await createTempCodexDir(
+  const { rootDir, cleanup } = await createWorkflowHome(
     "server-workflow-create-empty",
   );
   const projectDir = join(rootDir, "repo");
@@ -1302,7 +1312,7 @@ test("workflow create route creates an empty workflow without requiring the code
 
 test("workflow routes list detail logs and preview using registry data", async () => {
   const { rootDir, sessionsDir, cleanup } =
-    await createTempCodexDir("server-workflows");
+    await createWorkflowHome("server-workflows");
   const projectDir = join(rootDir, "repo");
   const workflowDir = join(projectDir, ".codex-deck");
   const workflowLogsDir = join(workflowDir, "logs");
@@ -2002,7 +2012,7 @@ test("workflow routes list detail logs and preview using registry data", async (
 });
 
 test("workflow list refreshes stale registry bound session from canonical workflow", async () => {
-  const { rootDir, cleanup } = await createTempCodexDir(
+  const { rootDir, cleanup } = await createWorkflowHome(
     "server-workflows-stale-registry",
   );
   const previousCwd = process.cwd();
@@ -2178,7 +2188,7 @@ test("workflow list refreshes stale registry bound session from canonical workfl
 });
 
 test("workflow delete route can remove bound, scheduler, and task sessions together", async () => {
-  const { rootDir, sessionsDir, cleanup } = await createTempCodexDir(
+  const { rootDir, sessionsDir, cleanup } = await createWorkflowHome(
     "server-workflow-delete-sessions",
   );
   const projectDir = join(rootDir, "repo");
@@ -2302,7 +2312,7 @@ test("workflow delete route can remove bound, scheduler, and task sessions toget
 });
 
 test("workflow session endpoints ignore malformed session index files for other projects", async () => {
-  const { rootDir, cleanup } = await createTempCodexDir(
+  const { rootDir, cleanup } = await createWorkflowHome(
     "server-workflows-malformed-session-index",
   );
   const projectDir = await mkdtemp(join(tmpdir(), "workflow-project-"));
@@ -2412,7 +2422,7 @@ test("workflow session endpoints ignore malformed session index files for other 
 });
 
 test("workflow read routes tolerate unavailable backfill tooling", async () => {
-  const { rootDir, cleanup } = await createTempCodexDir(
+  const { rootDir, cleanup } = await createWorkflowHome(
     "server-workflows-unavailable-backfill",
   );
   const projectDir = await mkdtemp(join(tmpdir(), "workflow-project-"));
@@ -2550,7 +2560,7 @@ test("workflow read routes tolerate unavailable backfill tooling", async () => {
 });
 
 test("workflow session index keeps the first workflow for a shared session", async () => {
-  const { rootDir, cleanup } = await createTempCodexDir(
+  const { rootDir, cleanup } = await createWorkflowHome(
     "server-workflows-session-index-conflict",
   );
   const previousCwd = process.cwd();
@@ -2758,7 +2768,7 @@ test("workflow session index keeps the first workflow for a shared session", asy
 });
 
 test("workflow routes stay available to the CLI internal proxy in remote mode", async () => {
-  const { rootDir, cleanup } = await createTempCodexDir(
+  const { rootDir, cleanup } = await createWorkflowHome(
     "server-workflows-remote-proxy",
   );
   const previousCodexHome = process.env.CODEX_HOME;

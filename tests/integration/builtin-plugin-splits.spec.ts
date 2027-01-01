@@ -60,6 +60,7 @@ test("the plugin list reports a built-in blocked by the one it needs", async ({
   page,
   app,
 }) => {
+  await setEnabled(page, app.baseURL, "codex-deck.workflow", true);
   await setEnabled(page, app.baseURL, "codex-deck.notifications", false);
   const list = await (
     await page.request.get(`${app.baseURL}/api/plugins`)

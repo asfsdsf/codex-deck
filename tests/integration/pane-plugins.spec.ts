@@ -38,7 +38,9 @@ test("package panes open in both panes and unload when disabled", async ({
   );
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
-  await page.getByRole("button", { name: "Notes list", exact: true }).click();
+  const views = page.getByRole("group", { name: "Primary views" });
+  await views.getByRole("button", { name: "Notes list", exact: true }).click();
+  await expect(views.getByRole("button").first()).toHaveAccessibleName("Codex");
   await expect(
     page.locator(".pane-left").getByRole("heading", {
       name: "Notebook contents",
@@ -153,6 +155,7 @@ test("disabling package layouts restores the built-in panes", async ({
     .getByRole("dialog", { name: "Plugins" })
     .getByRole("button", { name: "Close", exact: true })
     .click();
+  await setPluginEnabled(request, app.baseURL, "codex-deck.workflow", true);
   await setPluginEnabled(request, app.baseURL, id, false);
   await expect(
     page.getByRole("button", { name: "Workflow", exact: true }),

@@ -16,7 +16,7 @@ export const spritecubbyPlugin: BuiltinPluginMeta = {
     author: "Codex Deck",
   },
   canDisable: true,
-  defaultEnabled: true,
+  defaultEnabled: false,
   hasClient: true,
   scope: "global",
 };

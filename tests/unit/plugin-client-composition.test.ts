@@ -104,6 +104,30 @@ const replaced = (id: string, by: string): PluginSnapshot => ({
   state: { kind: "replaced", by },
 });
 
+test("a pane's explicit order and user patch take precedence over its package default", async (t) => {
+  const plugin = packageOf("magpie");
+  let order: number | undefined;
+  const { registry, apply } = registryOf(t, {
+    magpie: {
+      apply(ctx) {
+        const pane = { id: "magpie", title: "Magpie", component: Piece };
+        ctx.panes.register("right", { ...pane, order });
+        ctx.panes.register("left", pane);
+      },
+    },
+  });
+  const { left, right } = registry.stores.sortedPanes;
+  await apply([plugin]);
+  assert.equal(right.getSnapshot()[0].order, 55);
+  assert.equal(left.getSnapshot()[0].order, 0);
+  order = 0;
+  plugin.clientRev = "magpie-2";
+  await apply([plugin]);
+  assert.equal(right.getSnapshot()[0].order, 0);
+  await apply([plugin], { "pane.right:magpie/magpie": { order: 15 } });
+  assert.equal(right.getSnapshot()[0].order, 15);
+});
+
 test("a patch hides, renames and reorders what plugins add, and undoing it restores them", async (t) => {
   const { registry, apply } = registryOf(t, {
     "codex-deck.files": filesPane("Files"),

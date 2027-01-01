@@ -59,8 +59,8 @@ test("built-in right panes register with their ids, titles, order and icons", ()
       .getSnapshot()
       .map(({ key, title }) => [key, title]),
     [
-      ["terminal", "Terminal"],
       ["sessions", "Codex"],
+      ["terminal", "Terminal"],
       ["running", "Running"],
       ["workflow", "Workflow"],
       ["spritecubby", "SpriteCubby"],

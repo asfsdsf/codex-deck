@@ -393,8 +393,35 @@ const SERVICES: Record<string, [string, string, unknown]> = {
   "codex-deck.hooks": ["hooks", "runs", { threadId: SESSION }],
 };
 
+test("Workflow and SpriteCubby start disabled and can be enabled per home", async (t) => {
+  const h = await boot(t);
+  const ids = ["codex-deck.workflow", "codex-deck.spritecubby"];
+  const before = (await h.call("GET", "/api/plugins"))
+    .body as PluginListResponse;
+  for (const id of ids) {
+    const plugin = before.plugins.find((entry) => entry.info.id === id)!;
+    assert.equal(plugin.enabled, false, id);
+    assert.equal(plugin.state.kind, "disabled", id);
+    assert.equal(
+      (await h.call("POST", `/api/plugins/${id}/enabled`, { enabled: true }))
+        .status,
+      200,
+    );
+  }
+  const after = (await h.call("GET", "/api/plugins"))
+    .body as PluginListResponse;
+  for (const id of ids) {
+    const plugin = after.plugins.find((entry) => entry.info.id === id)!;
+    assert.equal(plugin.enabled, true, id);
+    assert.equal(plugin.state.kind, "active", id);
+  }
+});
+
 test("pane built-ins serve their routes and services through the host, and disabling one removes them", async (t) => {
   const h = await boot(t);
+  await h.call("POST", "/api/plugins/codex-deck.workflow/enabled", {
+    enabled: true,
+  });
   const list = (await h.call("GET", "/api/plugins")).body as PluginListResponse;
   for (const id of Object.keys(PROBES)) {
     const plugin = list.plugins.find((entry) => entry.info.id === id)!;
@@ -667,6 +694,9 @@ test("git and files writes publish workspace/files-changed; git service reads st
 
 test("workflow and hooks built-ins serve their routes, services and events", async (t) => {
   const h = await boot(t);
+  await h.call("POST", "/api/plugins/codex-deck.workflow/enabled", {
+    enabled: true,
+  });
   const workflows = await h.call("GET", `${WORKFLOW_ROUTES}/workflows`);
   assert.deepEqual(workflows.body, { workflows: [] });
   assert.equal(

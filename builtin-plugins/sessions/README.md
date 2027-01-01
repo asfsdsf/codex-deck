@@ -18,7 +18,7 @@ Browse, group, filter, search, and manage Codex conversations in the left pane.
 
 ## UI & Server Surfaces
 
-- **Left pane**: `id: "sessions"`, title `"Codex"`, `order: 20` (`pane.left:codex-deck.sessions/sessions`), AI doc `/doc/plugins/codex-deck.sessions`.
+- **Left pane**: `id: "sessions"`, title `"Codex"`, `order: -10` (`pane.left:codex-deck.sessions/sessions`), AI doc `/doc/plugins/codex-deck.sessions`.
 - **Slots consumed**:
   - `session-list.status` — custom per-row status indicator (e.g. `codex-deck.session-process`).
   - `session-list.row-badges` — extra badges rendered on session rows.

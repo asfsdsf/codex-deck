@@ -522,7 +522,7 @@ You can also:
 
 ## Workflow usage
 
-Using workflows is as easy as chatting.
+Workflow is off by default. Enable it in **Plugins** for the current Codex home.
 
 <img title="" src="docs/img/codex-deck-flow.png" alt="Codex Deck Flow preview" width="641">
 

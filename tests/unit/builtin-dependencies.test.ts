@@ -211,6 +211,7 @@ test("a split-out built-in starts off where its origin was off, and is independe
 
 test("turning off the origin of split-out built-ins leaves them running", async (t) => {
   const h = await host(t);
+  await h.host.setEnabled("codex-deck.workflow", true);
   await h.host.setEnabled("codex-deck.notifications", false);
   // Workflow notifications depends on Notifications, so it is blocked, but it
   // stays enabled and runs again with Notifications.

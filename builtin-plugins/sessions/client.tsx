@@ -21,7 +21,8 @@ const client: ClientModule = {
         ],
       },
       icon: Code2,
-      order: 20,
+      // Keep Codex ahead of package panes that use the default order of 0.
+      order: -10,
       component: shellPiece(SessionList),
     });
   },
