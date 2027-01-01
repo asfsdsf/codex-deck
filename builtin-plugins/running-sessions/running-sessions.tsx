@@ -35,6 +35,7 @@ export default function RunningSessions({
   const count = groups.reduce((n, group) => n + group.rows.length, 0);
   const failed = state?.activity === null;
   const loading = !failed && (!state?.activity || !state.homes.length);
+  const incomplete = !failed && !loading && state?.incomplete;
   const filtered = Boolean(query.trim());
   const EmptyIcon = failed
     ? CircleAlert
@@ -54,7 +55,7 @@ export default function RunningSessions({
           <h2 className="min-w-0 truncate text-[13px] font-semibold @max-[13rem]:hidden">
             All homes
           </h2>
-          {!loading && !failed && (
+          {!loading && !failed && !incomplete && (
             <span
               role="status"
               className="inline-flex min-w-0 items-center gap-1.5 text-xs tabular-nums text-[var(--deck-fg-muted)]"
@@ -78,6 +79,11 @@ export default function RunningSessions({
             <RefreshCw size={14} />
           </button>
         </div>
+        {incomplete && (
+          <p role="alert" className="py-1 text-xs text-[var(--deck-fg-muted)]">
+            Some homes are unavailable. Retrying…
+          </p>
+        )}
         {!loading && !failed && (count > 0 || query) && (
           <div className="mt-1 flex items-center gap-2 rounded-lg border border-[var(--deck-border)] bg-[var(--deck-bg)] px-2.5 text-[var(--deck-fg-muted)] focus-within:border-[var(--deck-accent)]">
             <Search
@@ -207,7 +213,7 @@ export default function RunningSessions({
             </section>
           );
         })}
-        {!count && (
+        {!count && !incomplete && (
           <div
             role={failed ? "alert" : "status"}
             className="mx-auto flex max-w-64 flex-col items-center px-2 pt-10 text-center text-xs leading-5 text-[var(--deck-fg-muted)]"

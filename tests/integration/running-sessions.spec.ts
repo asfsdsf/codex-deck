@@ -234,7 +234,7 @@ test("Running recovers from unavailable activity, shows empty results and closes
   ).toBeVisible();
 });
 
-test("Running discovers a new agent from an empty secondary Codex home and stays open on selection", async ({
+test("Running retries a failed lookup for a new agent in a secondary home and stays open on selection", async ({
   app,
   page,
   request,
@@ -251,14 +251,34 @@ test("Running discovers a new agent from an empty secondary Codex home and stays
   await right.locator('[data-right-pane-guide-entry="running"]').click();
   await expect(right.getByText("No running sessions")).toBeVisible();
   // Another client configures an agent after this page has loaded its catalog.
+  // Fail only the first lookup that would have revealed the new home.
+  let failed = false;
+  await page.route("**/api/codex-homes", async (route) => {
+    const response = await route.fetch();
+    const { homes } = await response.json();
+    if (
+      !failed &&
+      homes.some((home: { id: string }) => home.id === "agent:demo")
+    ) {
+      failed = true;
+      await route.fulfill({ status: 503, json: { error: "Unavailable" } });
+    } else {
+      await route.fulfill({ response });
+    }
+  });
   const call = await addMockAgentHome(request, app.baseURL, app.rootDir);
   const active = await call("newSession", {
     agentId: "demo",
     cwd: app.projects.beta,
   });
   await call("prompt", { key: active.key, text: "Check slow build" });
+  await expect(right.getByRole("alert")).toContainText(
+    "Some homes are unavailable",
+  );
+  await expect(right.getByText("No running sessions")).toHaveCount(0);
   const row = right.getByRole("button", { name: /Check slow build/ });
   await expect(row).toBeVisible();
+  await expect(right.getByRole("alert")).toHaveCount(0);
   await row.click();
   await expect(page).toHaveURL(/#agent:demo$/);
   await expect(

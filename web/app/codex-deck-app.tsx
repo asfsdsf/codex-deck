@@ -2364,6 +2364,7 @@ export default function CodexDeckApp() {
     resetHomeBrowsingState(MAIN_CODEX_HOME_ID);
   }, [resetHomeBrowsingState]);
 
+  const [homeRefreshFailures, setHomeRefreshFailures] = useState(0);
   const refreshOrigins = useCallback(async () => {
     const generation = codexHomeGenerationRef.current;
     try {
@@ -2371,6 +2372,7 @@ export default function CodexDeckApp() {
       if (generation !== codexHomeGenerationRef.current) return;
       setCodexHomes(response.homes);
       setCodexHomesError(null);
+      setHomeRefreshFailures(0);
       setAgentsEnabled(response.agents === true);
       if (
         !response.homes.some(
@@ -2381,6 +2383,8 @@ export default function CodexDeckApp() {
       }
     } catch {
       // Keep the last catalog while the connection recovers.
+      if (generation === codexHomeGenerationRef.current)
+        setHomeRefreshFailures((count) => count + 1);
     }
   }, [selectedCodexHomeId, resetHomeBrowsingState]);
   const watchOrigins =
@@ -2403,6 +2407,22 @@ export default function CodexDeckApp() {
   useEffect(() => {
     if (missingRunningHomes) void refreshOrigins();
   }, [missingRunningHomes, refreshOrigins]);
+  const incompleteRunningHomes = Boolean(
+    missingRunningHomes && homeRefreshFailures,
+  );
+  useEffect(() => {
+    // A local activity event may arrive only once. Retry a failed lookup,
+    // but stop after a successful read even if a removed home is still busy.
+    // Remote connections already poll the catalog through subscribeOriginsChanged.
+    if (!incompleteRunningHomes || remoteConnected) return;
+    const timer = window.setTimeout(refreshOrigins, 3000);
+    return () => window.clearTimeout(timer);
+  }, [
+    incompleteRunningHomes,
+    homeRefreshFailures,
+    remoteConnected,
+    refreshOrigins,
+  ]);
 
   const originsWasHiddenRef = useRef(false);
   useEffect(() => {
@@ -2446,6 +2466,7 @@ export default function CodexDeckApp() {
           return;
         }
         setCodexHomes(response.homes);
+        setHomeRefreshFailures(0);
         setAgentsEnabled(response.agents === true);
         const selectedHome = response.homes.find(
           (home) => home.id === selectedCodexHomeId,
@@ -12089,6 +12110,7 @@ export default function CodexDeckApp() {
     () => ({
       homes: codexHomes,
       activity: codexHomesError && !codexHomes.length ? null : activity,
+      incomplete: incompleteRunningHomes,
       homeId: selectedCodexHomeId,
       threadId: pluginThreadId,
       sessions: sessionsWithThreadNames,
@@ -12100,6 +12122,7 @@ export default function CodexDeckApp() {
     [
       codexHomes,
       codexHomesError,
+      incompleteRunningHomes,
       activity,
       selectedCodexHomeId,
       pluginThreadId,

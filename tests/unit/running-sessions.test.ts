@@ -31,6 +31,7 @@ const state: RunningSessionsState = {
     { ...home("agent:demo", "Demo", "agent"), agentId: "demo" },
     home("llm:studio", "Studio", "llm"),
   ],
+  incomplete: false,
   homeId: "main",
   threadId: "same",
   sessions: [{ id: "same", display: "Rename helpers", project: "/src/tools" }],

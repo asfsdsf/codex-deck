@@ -13,6 +13,8 @@ export const RUNNING_PANE = "running";
 export interface RunningSessionsState {
   homes: readonly CodexHomeDescriptor[];
   activity: HomeActivityResponse["activity"] | null | undefined;
+  /** The catalog lookup failed for a home with running sessions. */
+  incomplete: boolean;
   homeId: string;
   threadId: string | null;
   sessions: readonly Pick<Session, "id" | "display" | "project">[];
