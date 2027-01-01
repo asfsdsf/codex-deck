@@ -427,7 +427,11 @@ export function createClientContext(
             component: requirePiece(registration.component, "pane component"),
             main: mainPiece(side, registration.main),
             isolation: isolationOf(registration.isolation),
-            requiresSession: registration.requiresSession === true,
+            // The original built-in tools need a session or workflow target.
+            // Cross-home tools can explicitly opt out, including in chat.
+            requiresSession:
+              registration.requiresSession ??
+              (side === "right" && plugin.source === "builtin"),
             open: guard(`pane ${id} onOpen`, (context: DeckContext) =>
               onOpen?.call(registration, context),
             ),

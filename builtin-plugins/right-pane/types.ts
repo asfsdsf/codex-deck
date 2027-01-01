@@ -13,6 +13,8 @@ export type RightPaneMode = string;
 export interface RightPaneProps {
   /** Registered right panes, in display order. */
   entries: readonly PluginPaneEntry[];
+  /** A home switch can briefly leave the registry empty. */
+  entriesLoading?: boolean;
   homeId: string;
   onBrowsePlugins: () => void;
   onCreatePlugin?: () => void;

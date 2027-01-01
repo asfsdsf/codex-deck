@@ -1,5 +1,9 @@
 import type { Hono } from "hono";
-import type { HomeActivity, HomeActivityResponse } from "../storage";
+import {
+  cachedSessionDetails,
+  type HomeActivity,
+  type HomeActivityResponse,
+} from "../storage";
 import {
   HOME_ACTIVITY_CHANGED,
   HOME_ACTIVITY_PATH,
@@ -35,9 +39,18 @@ export function registerHomeActivity(
   },
 ) {
   const { host, runtimes, agents, chat } = options;
+  const codexActivity = (): HomeActivity => {
+    const summary = getCodexHomeActivity();
+    return summary.running.length
+      ? {
+          ...summary,
+          runningDetails: summary.running.map(cachedSessionDetails),
+        }
+      : summary;
+  };
   const snapshot = (): HomeActivityResponse["activity"] => ({
     ...runtimes?.activitySnapshot(),
-    main: getCodexHomeActivity(),
+    main: codexActivity(),
     ...agents()?.homeActivity?.(),
     ...chat.homeActivity(),
   });
@@ -53,9 +66,7 @@ export function registerHomeActivity(
       timer = undefined;
       // Voice transcript deltas and agent list updates can arrive many
       // times during one turn. Wake the pages only for activity changes.
-      const activity = reportToParent
-        ? { main: getCodexHomeActivity() }
-        : snapshot();
+      const activity = reportToParent ? { main: codexActivity() } : snapshot();
       const serialized = JSON.stringify(activity);
       if (serialized === lastReport) return;
       lastReport = serialized;
@@ -68,6 +79,9 @@ export function registerHomeActivity(
   };
   const disposers = [
     onCodexHomeActivityChanged(changed),
+    // A new turn can begin before its first prompt reaches the session index.
+    host.bus.subscribe("codex-deck.host", "session/added", changed),
+    host.bus.subscribe("codex-deck.host", "session/updated", changed),
     runtimes?.onActivityChanged(changed),
     chat.onActivityChanged(changed),
     host.bus.subscribe(
@@ -85,7 +99,17 @@ export function registerHomeActivity(
     c.header("Cache-Control", "no-store");
     // A reader may see an intermediate state inside the debounce window.
     if (timer) lastReport = undefined;
-    return c.json({ activity: snapshot() });
+    const activity = snapshot();
+    // The picker needs only counts and ids. Keep prompts and folders out of
+    // its ordinary response, including those reported by child runtimes.
+    if (c.req.query("details") !== "running") {
+      for (const [id, summary] of Object.entries(activity)) {
+        if (!summary.runningDetails) continue;
+        const { runningDetails, ...counts } = summary;
+        activity[id] = counts;
+      }
+    }
+    return c.json({ activity });
   });
 
   // The normal ?codexHome router has already selected the owning process.
@@ -125,7 +149,7 @@ export function registerHomeActivity(
     publish,
     subscribe(send: (activity: HomeActivity) => void) {
       reportToParent = send;
-      send(getCodexHomeActivity());
+      send(codexActivity());
       return () => {
         reportToParent = undefined;
       };

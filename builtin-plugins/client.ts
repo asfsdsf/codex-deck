@@ -22,6 +22,7 @@ export const builtinClientModules: BuiltinClientModules = {
   "codex-deck.right-pane": () => import("./right-pane/client"),
   "codex-deck.terminal": () => import("./terminal/client"),
   "codex-deck.sessions": () => import("./sessions/client"),
+  "codex-deck.running-sessions": () => import("./running-sessions/client"),
   "codex-deck.drafts": () => import("./drafts/client"),
   "codex-deck.deep-search": () => import("./deep-search/client"),
   "codex-deck.workspaces": () => import("./workspaces/client"),

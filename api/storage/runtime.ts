@@ -891,6 +891,13 @@ export interface HomeActivity {
   /** Only sessions that can be released without interrupting a turn. */
   idle: number;
   running: string[];
+  /** Display hints for running ids, requested only when the Running pane is open. */
+  runningDetails?: {
+    id: string;
+    title?: string;
+    cwd?: string;
+    model?: string;
+  }[];
   waiting: string[];
   /** Chat providers have no persistent server. */
   state?: "up" | "starting" | "opening" | "down" | "failing" | "failed";
@@ -2315,6 +2322,14 @@ export function getSessionSearchFileEntries(): SessionSearchFileEntry[] {
     sessionId,
     filePath,
   }));
+}
+
+/** Read only what the session list has already indexed. Activity must never
+ * open a rollout or start Codex to resolve a title. */
+export function cachedSessionDetails(id: string) {
+  const title = sessionDisplayCache.get(id);
+  const cwd = sessionMetaIndex.get(id)?.cwd;
+  return { id, title, cwd };
 }
 
 // Backward-compatible export to avoid breaking existing imports.

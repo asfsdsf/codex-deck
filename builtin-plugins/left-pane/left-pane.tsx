@@ -55,7 +55,7 @@ export default function LeftPane<E extends LeftPaneEntry>(
       className={
         props.collapsed
           ? "flex flex-col gap-1"
-          : "grid grid-cols-[repeat(auto-fit,minmax(min(64px,100%),1fr))] items-center gap-0.5 rounded-[10px] bg-zinc-800/50 p-[3px]"
+          : "flex flex-wrap items-center gap-0.5 rounded-[10px] bg-zinc-800/50 p-[3px]"
       }
     >
       {props.entries.map((entry) => {
@@ -67,7 +67,7 @@ export default function LeftPane<E extends LeftPaneEntry>(
             aria-pressed={active}
             title={entry.title}
             aria-label={entry.title}
-            className={`flex min-w-0 flex-1 items-center justify-center rounded-[7px] px-1.5 py-1 text-xs font-medium ${props.collapsed ? "min-h-9" : ""} ${active ? "bg-zinc-700/80 text-zinc-50" : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"}`}
+            className={`flex min-w-0 items-center justify-center rounded-[7px] py-1 text-xs font-medium ${props.collapsed ? "min-h-9 flex-1 px-1.5" : "flex-auto px-0.5 pointer-coarse:min-h-9"} ${active ? "bg-zinc-700/80 text-zinc-50" : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"}`}
             onClick={() => props.onSelect?.(entry)}
           >
             {props.collapsed ? (

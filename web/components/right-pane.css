@@ -370,6 +370,10 @@
   color: #f49a00;
 }
 
+.right-pane-start__icon--running {
+  color: var(--deck-accent);
+}
+
 .right-pane-start__entry-copy {
   display: flex;
   flex: 1;

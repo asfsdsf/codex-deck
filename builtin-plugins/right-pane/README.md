@@ -21,10 +21,10 @@ Built-in layout plugin that renders Codex Deck's tabbed, splittable, and fullscr
 
 - **Layout (`ctx.layouts.register`)**:
   - Side: `"right"` (patch address: `layout.right:codex-deck.right-pane/layout`, default priority: `0`)
-  - Component: `RightPane` (`builtin-plugins/right-pane/right-pane.tsx`), hosting built-in tabs (`BuiltinRightPaneProps`), package right panes (`PluginMount` with `ViewProps`), `"home"` (`RightPaneGuide`), `EmptyState` (when no `sessionId`), and `SecondaryPane` split view.
+  - Component: `RightPane` (`builtin-plugins/right-pane/right-pane.tsx`), hosting built-in tabs (`BuiltinRightPaneProps`), package right panes (`PluginMount` with `ViewProps`), `"home"` (`RightPaneGuide`), `EmptyState` (when a tool requires a session and none is selected), and `SecondaryPane` split view.
   - Replacement behavior: when a package registers `ctx.layouts.register("right", ...)` in Codex homes and wins priority, the shell mounts it inside `PackagePane` with collapse, AI, More menu, and resize chrome.
 - **AI doc path**: `/doc/panes/right` (Start tab) and `/doc/plugins/codex-deck.right-pane`
-- **Panes / settings pages / slots / commands / server routes**: None registered directly by this plugin; it hosts all registered `right` panes (`files`, `git`, `turn-changes`, `tasks`, `skills`, `hooks`, `process`, and packages).
+- **Panes / settings pages / slots / commands / server routes**: None registered directly by this plugin; it hosts all registered `right` panes (`files`, `git`, `turn-changes`, `tasks`, `running-sessions`, `skills`, `hooks`, `process`, and packages).
 
 ## AI Assistant Guidance
 

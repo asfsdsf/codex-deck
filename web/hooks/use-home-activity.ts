@@ -15,6 +15,7 @@ export function useHomeActivity(
   scope: string,
   enabled: boolean,
   remote: boolean,
+  includeRunningDetails: boolean,
 ) {
   const [snapshot, setSnapshot] = useState<{
     scope: string;
@@ -32,7 +33,9 @@ export function useHomeActivity(
       async () => {
         try {
           const { activity } = await requestJson<HomeActivityResponse>(
-            HOME_ACTIVITY_PATH,
+            includeRunningDetails
+              ? HOME_ACTIVITY_PATH + "?details=running"
+              : HOME_ACTIVITY_PATH,
             { signal: abort.signal },
           );
           if (abort.signal.aborted) return;
@@ -98,7 +101,7 @@ export function useHomeActivity(
       poll.unsubscribe();
       unsubscribe();
     };
-  }, [enabled, homeId, scope, remote, refresh]);
+  }, [enabled, homeId, scope, remote, refresh, includeRunningDetails]);
 
   return {
     activity: snapshot?.scope === scope ? snapshot.activity : undefined,

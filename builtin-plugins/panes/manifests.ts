@@ -56,6 +56,12 @@ export const panePlugins = [
     },
   ),
   panePlugin(
+    "running-sessions",
+    "c0b0bac3-ddb1-4d06-be58-276b1347ad31",
+    "Running sessions",
+    "Follow running sessions across Codex homes, agent homes and chat providers",
+  ),
+  panePlugin(
     "workflow",
     "cf5bcf44-81fc-447b-abb3-0b1827c1b050",
     "Workflow",

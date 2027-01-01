@@ -75,6 +75,7 @@ function DiffPaneContent(props: PaneContentProps) {
     [deckContext, props.threadId, props.workspacePath, props.workflowKey],
   );
   useEffect(() => {
+    if (props.entriesLoading) return;
     setOpenTabs((current) =>
       current.filter(
         (key) =>
@@ -86,7 +87,7 @@ function DiffPaneContent(props: PaneContentProps) {
     );
     if (mode !== "home" && !entries.some((entry) => entry.key === mode))
       onChangeMode("home");
-  }, [entries, mode, onChangeMode]);
+  }, [entries, mode, onChangeMode, props.entriesLoading]);
   useEffect(() => {
     setOpenTabs((current) =>
       current.includes(mode) ? current : [...current, mode],
@@ -293,7 +294,9 @@ function DiffPaneContent(props: PaneContentProps) {
           </button>
         </div>
       </div>
-      {mode === "home" || !entry ? (
+      {mode !== "home" && !entry && props.entriesLoading ? (
+        <EmptyState text="Loading tools…" />
+      ) : mode === "home" || !entry ? (
         <RightPaneGuide
           entries={entries}
           onBrowse={props.onBrowsePlugins}
@@ -334,7 +337,7 @@ function DiffPaneContent(props: PaneContentProps) {
             className="right-pane__plugin"
           />
         ) : null
-      ) : !sessionId ? (
+      ) : !sessionId && entry.requiresSession ? (
         <EmptyState text="Select a session to view this pane." />
       ) : !RETAINED_PANES.includes(mode) ? (
         renderBuiltin(entry, true)

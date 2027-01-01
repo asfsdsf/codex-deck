@@ -1302,9 +1302,14 @@ export class AgentsRuntime {
       if (!home || !isHeld(session)) continue;
       home.open++;
       if (session.permissions.size) home.waiting.push(session.sessionId);
-      else if (session.status === "running")
+      else if (session.status === "running") {
         home.running.push(session.sessionId);
-      else if (this.canStopIdle(session)) home.idle++;
+        (home.runningDetails ??= []).push({
+          id: session.sessionId,
+          title: session.title?.slice(0, 240),
+          cwd: session.cwd,
+        });
+      } else if (this.canStopIdle(session)) home.idle++;
     }
     return homes;
   }
