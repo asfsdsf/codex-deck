@@ -227,6 +227,10 @@ const BUILTIN_UI_CATALOG: Readonly<
   "codex-deck.sessions": {
     leftPanes: [{ id: "sessions", title: "Codex", order: 20 }],
   },
+  "codex-deck.running-sessions": {
+    leftPanes: [{ id: "running", title: "Running", order: 25 }],
+    rightPanes: [{ id: "running", title: "Running sessions", order: 35 }],
+  },
   "codex-deck.workflow": {
     leftPanes: [{ id: "workflow", title: "Workflow", order: 30 }],
     relatedGuideSlug: "workflow-ui",

@@ -246,6 +246,11 @@ test("/doc/panes/right lists both built-in and installed right-pane plugins", as
   assert.match(res.text, /`codex-deck\.files`/);
   assert.match(res.text, /`codex-deck\.git`/);
   assert.match(res.text, /`codex-deck\.turn-changes`/);
+  assert.match(res.text, /`codex-deck\.running-sessions`/);
+  assert.match(
+    (await getDoc("/doc/panes/left")).text,
+    /`codex-deck\.running-sessions`/,
+  );
   assert.match(res.text, /`custom-board`/);
   assert.match(res.text, /\| Board \| `custom-board` \| `board` \| package \|/);
   assert.match(
@@ -335,13 +340,13 @@ test("/doc/plugins/:id/config explains configuration without leaking raw config 
   assert.match(readme.text, /Configure `columns` and `autoSync` in settings\./);
 });
 
-test("all 47 built-in plugins serve README.md and CONFIG.md via /doc", async (t) => {
+test("all built-in plugins serve README.md and CONFIG.md via /doc", async (t) => {
   const { getDoc } = await setupDocApp(t);
   const ids = [
     "codex-deck.core",
     ...DECK_BUILTIN_PLUGINS.map((meta) => meta.manifest.id),
   ];
-  assert.equal(ids.length, 47);
+  assert.equal(ids.length, 48);
   for (const id of ids) {
     const [readme, cfg] = await Promise.all([
       getDoc(`/doc/plugins/${id}/readme`),

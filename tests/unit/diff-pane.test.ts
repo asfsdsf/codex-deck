@@ -33,6 +33,12 @@ test("built-in right panes register with their ids, titles, order and icons", ()
       },
       { key: "tasks", title: "Tasks", order: 30, pluginId: "codex-deck.tasks" },
       {
+        key: "running",
+        title: "Running sessions",
+        order: 35,
+        pluginId: "codex-deck.running-sessions",
+      },
+      {
         key: "skills",
         title: "Skills",
         order: 40,
@@ -55,6 +61,7 @@ test("built-in right panes register with their ids, titles, order and icons", ()
     [
       ["terminal", "Terminal"],
       ["sessions", "Codex"],
+      ["running", "Running"],
       ["workflow", "Workflow"],
       ["spritecubby", "SpriteCubby"],
     ],
@@ -198,12 +205,13 @@ test("DiffPane still shows a blocking loading state before the first file tree p
   assert.match(html, /Loading files/);
 });
 
-test("right sidebar start page offers Files, Git, Tasks, Skills, Hooks, and Process", async () => {
+test("right sidebar start page offers all built-in tools", async () => {
   const html = await renderDiffPane({ mode: "home" });
 
   assert.match(html, /data-right-pane-guide-entry="files"/);
   assert.match(html, /data-right-pane-guide-entry="git"/);
   assert.match(html, /data-right-pane-guide-entry="tasks"/);
+  assert.match(html, /data-right-pane-guide-entry="running"/);
   assert.match(html, /data-right-pane-guide-entry="skills"/);
   assert.match(html, /data-right-pane-guide-entry="hooks"/);
   assert.match(html, /data-right-pane-guide-entry="process"/);
@@ -212,6 +220,18 @@ test("right sidebar start page offers Files, Git, Tasks, Skills, Hooks, and Proc
     /data-right-pane-guide-entry="(?:staged|last-turn)/,
   );
   assert.doesNotMatch(html, /Terminal run|Last turn|Staged/);
+});
+
+test("Running sessions opens without a target while project tools still need one", async () => {
+  const empty = { sessionId: null, threadId: null };
+  assert.match(
+    await renderDiffPane({ ...empty, mode: "running" }),
+    /aria-label="Running sessions"/,
+  );
+  assert.match(
+    await renderDiffPane({ ...empty, mode: "files" }),
+    /Select a session to view this pane/,
+  );
 });
 
 test("Process pane uses mode-specific refresh rates and handles workflow projects", async () => {

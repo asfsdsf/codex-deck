@@ -1323,6 +1323,9 @@ describe("Agents runtime with a mock ACP agent", () => {
     assert.deepEqual(runtime.homeActivity()["agent:mock-a"].running, [
       pending.sessionId,
     ]);
+    assert.deepEqual(runtime.homeActivity()["agent:mock-a"].runningDetails, [
+      { id: pending.sessionId, title: "permission", cwd: project },
+    ]);
     await until(runtime, pending, (item) => item.permissions.length === 1);
     assert.deepEqual(runtime.homeActivity()["agent:mock-a"], {
       state: "up",

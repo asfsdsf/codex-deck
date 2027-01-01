@@ -12,7 +12,7 @@ Built-in layout plugin that renders Codex Deck's collapsible, resizable left nav
 ## What it does
 
 - Registers the `"left"` side layout via `ctx.layouts.register("left", { component: LeftPane })`.
-- Renders the primary view switcher (`entries` contributed by left-pane plugins such as Terminal, Codex Sessions, Workflow, SpriteCubby, and installed packages) in expanded segmented or collapsed icon rail mode.
+- Renders the primary view switcher (`entries` contributed by left-pane plugins such as Terminal, Codex Sessions, Running, Workflow, SpriteCubby, and installed packages) in expanded segmented or collapsed icon rail mode.
 - Hosts shell header chrome (`connection`, `home` picker, `machine`, optional `controls`), the active view body (`children`), the `app.sidebar` slot (`footer`), `PaneMore` (browse/create left-pane plugins), `Plugins` and `Settings` buttons, and an `AiButton` / `PaneAiButton` (pointing to `/doc/panes/left` or the active pane's doc path).
 - Provides a vertical drag resize handle (`aria-label="Resize left pane"`, mobile touch grip) and collapsed rail quick actions (New / Search).
 - Preloaded during initial boot (`initialBuiltinSnapshot`) so navigation remains reachable while the server plugin snapshot loads.

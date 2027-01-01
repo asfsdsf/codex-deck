@@ -171,7 +171,9 @@ test("add a provider, continue chat from another window, and switch back to Code
     await expect(
       right.getByRole("tab", { name: "Start", exact: true }),
     ).toBeVisible();
-    await expect(right.locator("[data-right-pane-guide-entry]")).toHaveCount(0);
+    await expect(
+      right.locator("[data-right-pane-guide-entry]"),
+    ).toHaveAttribute("data-right-pane-guide-entry", "running");
     const handle = right.getByRole("separator", {
       name: "Resize right pane",
       exact: true,

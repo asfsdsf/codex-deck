@@ -237,6 +237,13 @@ test("direct chat sends completed rounds, persists isolated history and handles 
       running: [id],
       waiting: [],
     });
+    const detailed = await server.app.request(
+      "/api/codex-homes/activity?details=running",
+    );
+    assert.deepEqual(
+      (await detailed.json()).activity[descriptor.id].runningDetails,
+      [{ id, title: "Hello", model: "test-model" }],
+    );
     finishFirst();
     const store = new LlmConversations(rootDir);
     async function settled(index: number) {

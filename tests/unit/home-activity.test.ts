@@ -93,6 +93,7 @@ test("the remote transport keeps the snapshot global and pins management actions
   });
   const transport = createRemoteTransport(client);
   await transport.requestJson(HOME_ACTIVITY_PATH);
+  await transport.requestJson(HOME_ACTIVITY_PATH + "?details=running");
   const post = { method: "POST", body: "{}" };
   await transport.requestJson(
     pinCodexHomeToApiUrl(STOP_IDLE_PATH, "work"),
@@ -104,6 +105,11 @@ test("the remote transport keeps the snapshot global and pins management actions
   );
   assert.deepEqual(requests, [
     { method: "GET", path: "/api/codex-homes/activity", body: undefined },
+    {
+      method: "GET",
+      path: "/api/codex-homes/activity?details=running",
+      body: undefined,
+    },
     {
       method: "POST",
       path: "/api/codex/home/stop-idle?codexHome=work",

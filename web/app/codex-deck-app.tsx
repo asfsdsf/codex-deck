@@ -39,6 +39,10 @@ import {
   persistSessionListViewOptions,
 } from "../session-list-model";
 import { DraftScope } from "../../builtin-plugins/drafts/drafts";
+import {
+  RUNNING_PANE,
+  RunningSessionsContext,
+} from "../../builtin-plugins/running-sessions/sessions";
 import { PluginMount } from "../plugin-host/mount";
 import type { WorkspacePlugins } from "../components/workspace-plugins";
 import {
@@ -1417,6 +1421,7 @@ export default function CodexDeckApp() {
   } = usePaneLayout();
   const [selectedPaneMode, setSelectedPaneMode] =
     useState<RightPaneMode>("home");
+  const [leftPluginKey, setLeftPluginKey] = useState<string | null>(null);
   const splitFraction = useRef(0.5);
   const [splitPreset, setSplitPreset] = useState<{
     mode: string | null;
@@ -1689,11 +1694,17 @@ export default function CodexDeckApp() {
     resolvedRemoteServerUrl,
     selectedRemoteMachine,
   ]);
+  const showRunningSessions =
+    (!sidebarCollapsed && leftPluginKey === RUNNING_PANE) ||
+    (!diffPaneCollapsed &&
+      (selectedPaneMode === RUNNING_PANE ||
+        secondaryPaneMode === RUNNING_PANE));
   const { activity, refresh: refreshActivity } = useHomeActivity(
     selectedCodexHomeId,
     configScopeKey,
     connectionReady && isPageVisible,
     remoteConnected,
+    showRunningSessions,
   );
   const homeSummary = activityForHome(activity, selectedCodexHomeId);
   const listActivity = useMemo(
@@ -1878,7 +1889,6 @@ export default function CodexDeckApp() {
     [registeredToggles, servedPlugins],
   );
   const sessionUi = useReadable(pluginRegistry?.sessionUi ?? NO_SESSION_UI);
-  const [leftPluginKey, setLeftPluginKey] = useState<string | null>(null);
   const leftPluginEntry = leftEntries.find(
     (entry) =>
       entry.key === leftPluginKey && !SHELL_LEFT_PANE_KEYS.has(entry.key),
@@ -2360,6 +2370,7 @@ export default function CodexDeckApp() {
       const response = await listCodexHomes();
       if (generation !== codexHomeGenerationRef.current) return;
       setCodexHomes(response.homes);
+      setCodexHomesError(null);
       setAgentsEnabled(response.agents === true);
       if (
         !response.homes.some(
@@ -2375,7 +2386,24 @@ export default function CodexDeckApp() {
   const watchOrigins =
     connectionReady &&
     isPageVisible &&
-    (showConfigModal || isNonCodexOriginId(selectedCodexHomeId));
+    (showConfigModal ||
+      showRunningSessions ||
+      isNonCodexOriginId(selectedCodexHomeId));
+  // A secondary home sees global activity before it knows about an agent
+  // added in another tab. Refresh once per set of missing homes, even if a
+  // stale runtime reports activity after its home was removed.
+  const missingRunningHomes = useMemo(() => {
+    if (!watchOrigins || !showRunningSessions || !activity) return "";
+    const known = new Set(codexHomes.map((home) => home.id));
+    return Object.keys(activity)
+      .filter((id) => activity[id].running.length && !known.has(id))
+      .sort()
+      .join("\n");
+  }, [watchOrigins, showRunningSessions, activity, codexHomes]);
+  useEffect(() => {
+    if (missingRunningHomes) void refreshOrigins();
+  }, [missingRunningHomes, refreshOrigins]);
+
   const originsWasHiddenRef = useRef(false);
   useEffect(() => {
     if (!isPageVisible) {
@@ -2385,7 +2413,7 @@ export default function CodexDeckApp() {
     if (!watchOrigins) return;
     // Catch changes missed while the tab was hidden or before opening settings;
     // initial home loading already fetches the catalog right below.
-    if (originsWasHiddenRef.current || showConfigModal) {
+    if (originsWasHiddenRef.current || showConfigModal || showRunningSessions) {
       originsWasHiddenRef.current = false;
       void refreshOrigins();
     }
@@ -2396,6 +2424,7 @@ export default function CodexDeckApp() {
     watchOrigins,
     isPageVisible,
     showConfigModal,
+    showRunningSessions,
     refreshOrigins,
     configScopeKey,
   ]);
@@ -2457,6 +2486,10 @@ export default function CodexDeckApp() {
       return;
     }
     resetHomeBrowsingState(target.id);
+    // Running follows the whole connection. Keep its place while the destination
+    // home's registry loads. Normal reconciliation handles a disabled pane.
+    if (leftPluginKey === RUNNING_PANE) setLeftPluginKey(RUNNING_PANE);
+    if (selectedPaneMode === RUNNING_PANE) setSelectedPaneMode(RUNNING_PANE);
   });
 
   const handleSelectCodexHome = useCallback(
@@ -12052,6 +12085,30 @@ export default function CodexDeckApp() {
     hasSavedRemoteAccount(resolvedRemoteServerUrl);
   const remoteAdminUrl = buildRemoteAdminUrl(resolvedRemoteServerUrl);
 
+  const runningSessions = useMemo(
+    () => ({
+      homes: codexHomes,
+      activity: codexHomesError && !codexHomes.length ? null : activity,
+      homeId: selectedCodexHomeId,
+      threadId: pluginThreadId,
+      sessions: sessionsWithThreadNames,
+      refresh: () => {
+        refreshActivity();
+        void refreshOrigins();
+      },
+    }),
+    [
+      codexHomes,
+      codexHomesError,
+      activity,
+      selectedCodexHomeId,
+      pluginThreadId,
+      sessionsWithThreadNames,
+      refreshActivity,
+      refreshOrigins,
+    ],
+  );
+
   if (connectionMode === "remote" && !remoteConnected) {
     return (
       <div className="app-viewport-min-height app-viewport-safe-area flex items-center justify-center bg-zinc-950 px-6 text-zinc-100">
@@ -14007,7 +14064,7 @@ export default function CodexDeckApp() {
         ? rightPaneTarget.projectPath
         : (rightPaneSessionData?.project ?? null),
   };
-  return (
+  const shell = (
     <PluginRegistryProvider registry={pluginRegistry}>
       <div
         className="app-viewport-height app-viewport-safe-area flex bg-zinc-950 text-zinc-100"
@@ -14038,6 +14095,7 @@ export default function CodexDeckApp() {
         {RightPane && (
           <RightPane
             entries={rightEntries}
+            entriesLoading={!pluginSnapshotLoaded}
             homeId={selectedCodexHomeId}
             onBrowsePlugins={openDeckPlugins}
             onCreatePlugin={
@@ -14222,5 +14280,10 @@ export default function CodexDeckApp() {
         )}
       </div>
     </PluginRegistryProvider>
+  );
+  return (
+    <RunningSessionsContext.Provider value={runningSessions}>
+      {shell}
+    </RunningSessionsContext.Provider>
   );
 }

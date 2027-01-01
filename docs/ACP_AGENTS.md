@@ -453,6 +453,11 @@ once no turn runs.
   or start a stopped agent (`connect`). **Stop idle sessions** calls
   `stopIdleSessions` for that agent home after confirmation. Running turns,
   pending permissions, queued work and sessions opening stay untouched.
+- **Running sessions.** Choose **Running** on the left or **Running sessions**
+  on the right to see active turns across all Codex homes, agent homes and
+  chat providers. Select a row to open the conversation and its composer.
+  Turns waiting for permission appear under **Waiting for you** in the
+  home activity menu.
 - **Activity updates.** `web/hooks/use-home-activity.ts` reads one snapshot
   for all homes from `GET /api/codex-homes/activity`. This reads the live
   agent sessions and `runStatus` without starting an agent or extending

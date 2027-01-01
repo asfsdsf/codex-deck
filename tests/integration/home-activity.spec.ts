@@ -6,6 +6,11 @@ import type { APIRequestContext } from "@playwright/test";
 import { WebSocketServer } from "ws";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { CodexDeckPage } from "./pages/codex-deck-page";
+import {
+  responseItemMessageLine,
+  sessionMetaLine,
+  writeSessionFile,
+} from "../unit/test-utils";
 
 for (const theme of ["light", "dark"] as const) {
   test(
@@ -321,9 +326,16 @@ test("a secondary Codex home reports activity and reconnects only its own client
   let connections = 0;
   const methods: string[] = [];
   const id = app.sessions.beta;
+  let status = "idle";
   try {
     const directory = join(work, "app-server-control");
     await mkdir(directory);
+    // Same id as Main, but a different rollout and project in Work.
+    await writeSessionFile(join(work, "sessions"), id + ".jsonl", [
+      sessionMetaLine(id, app.projects.alpha, Date.now()),
+      responseItemMessageLine("user", "Check the work build"),
+      responseItemMessageLine("assistant", "The work build is underway."),
+    ]);
     sockets.on("connection", (socket) => {
       connections++;
       socket.on("message", (data) => {
@@ -336,7 +348,7 @@ test("a secondary Codex home reports activity and reconnects only its own client
           message.method === "thread/resume" ||
           message.method === "thread/read"
         )
-          result = { thread: { id, status: { type: "idle" }, turns: [] } };
+          result = { thread: { id, status: { type: status }, turns: [] } };
         if (message.method === "thread/unsubscribe")
           result = { status: "unsubscribed" };
         socket.send(JSON.stringify({ id: message.id, result }));
@@ -359,6 +371,7 @@ test("a secondary Codex home reports activity and reconnects only its own client
     expect(start.ok(), await start.text()).toBeTruthy();
     await expect(item.locator('[data-activity="idle"]')).toBeVisible();
     const notify = (type: string) => {
+      status = type;
       for (const socket of sockets.clients)
         socket.send(
           JSON.stringify({
@@ -371,9 +384,34 @@ test("a secondary Codex home reports activity and reconnects only its own client
     await expect(item).toContainText("1 running");
     const restart = app.baseURL + "/api/codex/home/restart?codexHome=work";
     expect((await request.post(restart, { data: {} })).status()).toBe(409);
+    const picker = await request.get(app.baseURL + "/api/codex-homes/activity");
+    expect((await picker.json()).activity.work).not.toHaveProperty(
+      "runningDetails",
+    );
     notify("idle");
     await expect(item).toContainText("1 open");
-    await item.click();
+    notify("active");
+    await expect(item).toContainText("1 running");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Running", exact: true }).click();
+    await page.getByRole("button", { name: "Expand right pane" }).click();
+    await page.locator('[data-right-pane-guide-entry="running"]').click();
+    const inWork = page.getByRole("button", { name: /Check the work build/ });
+    await expect(inWork).toHaveCount(2);
+    await inWork.first().click();
+    await expect(page).toHaveURL(/#work$/);
+    await expect(page.locator(".pane-main")).toContainText(
+      "The work build is underway.",
+    );
+    await expect(
+      page
+        .locator(".pane-right")
+        .getByRole("tab", { name: "Running sessions" }),
+    ).toBeVisible();
+    notify("idle");
+    await expect(
+      page.getByText("No running sessions", { exact: true }),
+    ).toHaveCount(2);
     const trigger = page.getByRole("button", {
       name: /^Home activity for Work/,
     });

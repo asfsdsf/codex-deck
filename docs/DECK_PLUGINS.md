@@ -329,6 +329,7 @@ The plugin manager shows every plugin's UUID in its details.
 | Right pane                | `codex-deck.right-pane`             | `431df711-bd87-4862-b57e-ac9615224593` |
 | Terminal                  | `codex-deck.terminal`               | `04b579f4-4db3-4107-9343-b5f81b989e07` |
 | Sessions                  | `codex-deck.sessions`               | `5b82cebe-825b-4d82-b504-d498e1c439c0` |
+| Running sessions          | `codex-deck.running-sessions`       | `c0b0bac3-ddb1-4d06-be58-276b1347ad31` |
 | Drafts                    | `codex-deck.drafts`                 | `7516640a-1609-4087-a442-7fbddc39ec19` |
 | Deep search               | `codex-deck.deep-search`            | `a75ba9a0-582b-4e50-9fea-25a80d1d57af` |
 | Workspaces                | `codex-deck.workspaces`             | `10d3fd7b-8adc-4fd6-bf22-830d6f7b16e5` |

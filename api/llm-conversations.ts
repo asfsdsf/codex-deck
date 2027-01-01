@@ -129,6 +129,10 @@ type ChatMessage = {
       >;
 };
 
+function conversationTitle(first: LlmTurn): string {
+  return first.user.slice(0, 100) || "Image";
+}
+
 function chatUserMessage({ user, images }: LlmTurn): ChatMessage {
   if (!images?.length) return { role: "user", content: user };
   return {
@@ -411,6 +415,8 @@ export class LlmConversations {
   private readonly activeReplies = new Set<{
     providerId: string;
     id: string;
+    title: string;
+    model: string;
     controller: AbortController;
   }>();
   private readonly activityListeners = new Set<() => void>();
@@ -454,9 +460,10 @@ export class LlmConversations {
   /** Providers only hold a conversation while a reply is in flight. */
   homeActivity(): Record<string, HomeActivity> {
     const homes: Record<string, HomeActivity> = {};
-    for (const { providerId, id } of this.activeReplies) {
+    for (const { providerId, id, title, model } of this.activeReplies) {
       const home = (homes["llm:" + providerId] ??= emptyHomeActivity());
       home.running.push(id);
+      (home.runningDetails ??= []).push({ id, title, model });
       home.open++;
     }
     return homes;
@@ -861,7 +868,7 @@ export class LlmConversations {
               : await readTurn(join(dir, files[files.length - 1]));
           return {
             id,
-            title: first.user.slice(0, 100) || "Image",
+            title: conversationTitle(first),
             updatedAt: last.startedAt,
           };
         }),
@@ -882,7 +889,7 @@ export class LlmConversations {
     );
     return {
       id,
-      title: turns[0].user.slice(0, 100) || "Image",
+      title: conversationTitle(turns[0]),
       updatedAt: turns[turns.length - 1].startedAt,
       turns,
     };
@@ -966,7 +973,13 @@ export class LlmConversations {
     }
     // Return the receipt before waiting on inference, including for short-lived relay RPCs.
     const controller = new AbortController();
-    const active = { providerId, id, controller };
+    const active = {
+      providerId,
+      id,
+      controller,
+      title: conversationTitle(history[0] ?? turn),
+      model: turn.model,
+    };
     this.activeReplies.add(active);
     for (const listener of this.activityListeners) listener();
     void this.complete(
