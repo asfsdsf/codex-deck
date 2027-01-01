@@ -94,6 +94,17 @@ test("home activity counts each session once, prioritizes approvals and never st
       running: ["b"],
       waiting: ["a"],
     });
+    assert.deepEqual(
+      client
+        .homeActivity(true)
+        .openDetails?.map(({ id, status }) => [id, status]),
+      [
+        ["a", "waiting"],
+        ["b", "running"],
+        ["c", "idle"],
+        ["d", "error"],
+      ],
+    );
     rpc.handleStdoutMessage({
       method: "serverRequest/resolved",
       params: { requestId: 1 },

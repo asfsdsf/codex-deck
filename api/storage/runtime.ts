@@ -885,19 +885,33 @@ export interface CodexHomesResponse {
   agents?: boolean;
 }
 
+export interface HomeSessionDetail {
+  id: string;
+  title?: string;
+  cwd?: string;
+  model?: string;
+}
+
+export interface OpenSessionDetail extends HomeSessionDetail {
+  status:
+    | "running"
+    | "waiting"
+    | "idle"
+    | "opening"
+    | "stopping"
+    | "error"
+    | "open";
+}
+
 /** Live sessions in one home. A turn waiting for input only appears in waiting. */
 export interface HomeActivity {
   open: number;
   /** Only sessions that can be released without interrupting a turn. */
   idle: number;
   running: string[];
-  /** Display hints for running ids, requested only when the Running pane is open. */
-  runningDetails?: {
-    id: string;
-    title?: string;
-    cwd?: string;
-    model?: string;
-  }[];
+  /** The two detailed views are opt-in. The home picker needs neither. */
+  runningDetails?: HomeSessionDetail[];
+  openDetails?: OpenSessionDetail[];
   waiting: string[];
   /** Chat providers have no persistent server. */
   state?: "up" | "starting" | "opening" | "down" | "failing" | "failed";

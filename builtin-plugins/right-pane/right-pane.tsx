@@ -33,6 +33,7 @@ function builtinPiece(entry: PluginPaneEntry) {
 }
 
 interface PaneContentProps extends DiffPaneProps {
+  dock?: "primary" | "secondary";
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
   onSplitPane?: () => void;
@@ -141,6 +142,7 @@ function DiffPaneContent(props: PaneContentProps) {
   const closePane = () => onChangeMode("home");
   const toolProps: BuiltinRightPaneProps = {
     ...props,
+    dock: props.dock ?? "primary",
     previewOpen: isSelectedFilePreviewOpen,
     setPreviewOpen: setIsSelectedFilePreviewOpen,
     context: paneContext,
@@ -416,6 +418,7 @@ function SecondaryPane(props: PaneContentProps) {
   return (
     <DiffPaneContent
       {...props}
+      dock="secondary"
       fileLinkOpenVersion={0}
       mode={mode}
       onChangeMode={setMode}

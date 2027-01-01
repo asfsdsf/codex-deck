@@ -494,7 +494,7 @@ export interface AgentsServerService {
   /** Each agent home as an entry of the home picker. */
   origins(): Promise<CodexHomeDescriptor[]>;
   /** In-memory summaries of agents this process has tried to run. */
-  homeActivity(): Record<string, HomeActivity>;
+  homeActivity(includeOpen?: boolean): Record<string, HomeActivity>;
   /**
    * Each agent home with its type and folder, for built-ins that find which
    * home keeps another app's sessions (SpriteCubby's office agents).

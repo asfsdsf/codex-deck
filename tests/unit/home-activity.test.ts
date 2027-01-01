@@ -94,6 +94,7 @@ test("the remote transport keeps the snapshot global and pins management actions
   const transport = createRemoteTransport(client);
   await transport.requestJson(HOME_ACTIVITY_PATH);
   await transport.requestJson(HOME_ACTIVITY_PATH + "?details=running");
+  await transport.requestJson(HOME_ACTIVITY_PATH + "?details=open");
   const post = { method: "POST", body: "{}" };
   await transport.requestJson(
     pinCodexHomeToApiUrl(STOP_IDLE_PATH, "work"),
@@ -108,6 +109,11 @@ test("the remote transport keeps the snapshot global and pins management actions
     {
       method: "GET",
       path: "/api/codex-homes/activity?details=running",
+      body: undefined,
+    },
+    {
+      method: "GET",
+      path: "/api/codex-homes/activity?details=open",
       body: undefined,
     },
     {
@@ -126,10 +132,22 @@ test("the remote transport keeps the snapshot global and pins management actions
 test("the global snapshot is read-only and management routes use the selected home's guarded operations", async (t) => {
   const { rootDir, cleanup } = await createTempCodexDir("codex-deck-activity");
   const calls: string[] = [];
-  const main = { ...emptyHomeActivity("up"), idle: 1, open: 1 };
+  const main = {
+    ...emptyHomeActivity("up"),
+    idle: 1,
+    open: 3,
+    running: ["a"],
+    waiting: ["b"],
+  };
+  const openDetails = [
+    { id: "a", status: "running", title: "Build", cwd: "/app" },
+    { id: "b", status: "waiting", title: "Review" },
+    { id: "c", status: "idle", title: "Done" },
+  ];
   const stopped = { stopped: 1, skipped: 0, failed: 0 };
   setCodexAppServerClientForTests({
-    homeActivity: () => main,
+    homeActivity: (includeOpen: boolean) =>
+      includeOpen ? { ...main, openDetails } : main,
     stopIdleSessions: async () => {
       calls.push("stop");
       return stopped;
@@ -151,6 +169,19 @@ test("the global snapshot is read-only and management routes use the selected ho
   );
   assert.equal(read.headers.get("cache-control"), "no-store");
   assert.deepEqual(await read.json(), { activity: { main } });
+  for (const [details, expected] of [
+    ["open", { ...main, openDetails }],
+    [
+      "running",
+      { ...main, runningDetails: [{ id: "a", title: "Build", cwd: "/app" }] },
+    ],
+    ["unknown", main],
+  ] as const) {
+    const response = await server.app.request(
+      HOME_ACTIVITY_PATH + "?details=" + details,
+    );
+    assert.deepEqual(await response.json(), { activity: { main: expected } });
+  }
   const post = (action: string, id = "main", type = "application/json") =>
     server.app.request("/api/codex/home/" + action + "?codexHome=" + id, {
       method: "POST",

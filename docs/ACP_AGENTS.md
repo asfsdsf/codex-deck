@@ -455,9 +455,10 @@ once no turn runs.
   pending permissions, queued work and sessions opening stay untouched.
 - **Running sessions.** Choose **Running** on the left or **Running sessions**
   on the right to see active turns across all Codex homes, agent homes and
-  chat providers. Select a row to open the conversation and its composer.
-  Turns waiting for permission appear under **Waiting for you** in the
-  home activity menu.
+  chat providers. Choose **All open** to include idle sessions and pending
+  permissions. Use **View options** to show only **Waiting for you** or
+  **Idle**, or narrow the search by source, home and project. Each pane
+  keeps its own filters. Select a row to open the conversation and composer.
 - **Activity updates.** `web/hooks/use-home-activity.ts` reads one snapshot
   for all homes from `GET /api/codex-homes/activity`. This reads the live
   agent sessions and `runStatus` without starting an agent or extending

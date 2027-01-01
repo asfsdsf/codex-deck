@@ -10,15 +10,16 @@ const client: ClientModule = {
     const pane = {
       id: RUNNING_PANE,
       icon: Activity,
-      description: "Live conversations across all homes and providers",
+      description:
+        "Search running and open sessions across homes and providers",
       component: RunningSessions,
       requiresSession: false,
       ai: {
         docPath: "/doc/plugins/codex-deck.running-sessions",
         preset:
-          "Help the user find running sessions across Codex homes, agent homes and chat providers. Consult the live documentation below for activity and navigation. Explain how to open a session and where to find turns waiting for input.",
+          "Help the user find open sessions across Codex homes, agent homes and chat providers. Consult the live documentation below for search, View options, activity and navigation. Explain how to find turns that need input or have gone idle.",
         suggestions: [
-          "Which sessions appear here?",
+          "How can I see all open sessions?",
           "Where are sessions waiting for me?",
         ],
       },

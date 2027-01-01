@@ -40,6 +40,7 @@ import {
 } from "../session-list-model";
 import { DraftScope } from "../../builtin-plugins/drafts/drafts";
 import {
+  createRunningViews,
   RUNNING_PANE,
   RunningSessionsContext,
 } from "../../builtin-plugins/running-sessions/sessions";
@@ -2400,7 +2401,7 @@ export default function CodexDeckApp() {
     if (!watchOrigins || !showRunningSessions || !activity) return "";
     const known = new Set(codexHomes.map((home) => home.id));
     return Object.keys(activity)
-      .filter((id) => activity[id].running.length && !known.has(id))
+      .filter((id) => activity[id].open && !known.has(id))
       .sort()
       .join("\n");
   }, [watchOrigins, showRunningSessions, activity, codexHomes]);
@@ -12106,8 +12107,10 @@ export default function CodexDeckApp() {
     hasSavedRemoteAccount(resolvedRemoteServerUrl);
   const remoteAdminUrl = buildRemoteAdminUrl(resolvedRemoteServerUrl);
 
+  const runningViews = useMemo(createRunningViews, [configScopeKey]);
   const runningSessions = useMemo(
     () => ({
+      views: runningViews,
       homes: codexHomes,
       activity: codexHomesError && !codexHomes.length ? null : activity,
       incomplete: incompleteRunningHomes,
@@ -12120,6 +12123,7 @@ export default function CodexDeckApp() {
       },
     }),
     [
+      runningViews,
       codexHomes,
       codexHomesError,
       incompleteRunningHomes,

@@ -458,12 +458,14 @@ export class LlmConversations {
   }
 
   /** Providers only hold a conversation while a reply is in flight. */
-  homeActivity(): Record<string, HomeActivity> {
+  homeActivity(includeOpen = false): Record<string, HomeActivity> {
     const homes: Record<string, HomeActivity> = {};
     for (const { providerId, id, title, model } of this.activeReplies) {
       const home = (homes["llm:" + providerId] ??= emptyHomeActivity());
       home.running.push(id);
-      (home.runningDetails ??= []).push({ id, title, model });
+      if (includeOpen)
+        (home.openDetails ??= []).push({ id, title, model, status: "running" });
+      else (home.runningDetails ??= []).push({ id, title, model });
       home.open++;
     }
     return homes;

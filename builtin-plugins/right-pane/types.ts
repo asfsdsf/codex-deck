@@ -96,6 +96,7 @@ export interface RightPaneToolProps extends RightPaneProps {
  * usual pane view props (`context` is null outside a plugin registry).
  */
 export interface BuiltinRightPaneProps extends RightPaneToolProps {
+  dock: "primary" | "secondary";
   context: DeckContext | null;
   active: boolean;
   close(): void;

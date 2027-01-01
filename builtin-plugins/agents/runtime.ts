@@ -1285,7 +1285,7 @@ export class AgentsRuntime {
   }
 
   /** Reading the picker must not start an agent or reset its idle timer. */
-  homeActivity(): Record<string, HomeActivity> {
+  homeActivity(includeOpen = false): Record<string, HomeActivity> {
     const homes: Record<string, HomeActivity> = {};
     for (const id of new Set([
       ...this.processes.keys(),
@@ -1301,15 +1301,26 @@ export class AgentsRuntime {
       const home = homes[agentOriginId(session.process.launch.agentId)];
       if (!home || !isHeld(session)) continue;
       home.open++;
-      if (session.permissions.size) home.waiting.push(session.sessionId);
-      else if (session.status === "running") {
-        home.running.push(session.sessionId);
-        (home.runningDetails ??= []).push({
-          id: session.sessionId,
-          title: session.title?.slice(0, 240),
-          cwd: session.cwd,
-        });
-      } else if (this.canStopIdle(session)) home.idle++;
+      const status = session.permissions.size
+        ? "waiting"
+        : session.status === "running"
+          ? "running"
+          : this.canStopIdle(session)
+            ? "idle"
+            : session.status === "loading"
+              ? "opening"
+              : "open";
+      if (status === "waiting") home.waiting.push(session.sessionId);
+      if (status === "running") home.running.push(session.sessionId);
+      if (status === "idle") home.idle++;
+      if (!includeOpen && status !== "running") continue;
+      const detail = {
+        id: session.sessionId,
+        title: session.title?.slice(0, 240),
+        cwd: session.cwd,
+      };
+      if (includeOpen) (home.openDetails ??= []).push({ ...detail, status });
+      else (home.runningDetails ??= []).push(detail);
     }
     return homes;
   }
@@ -1425,7 +1436,8 @@ export class AgentsRuntime {
     const live = this.sessions.get(session.key) === session && isHeld(session);
     const shown = live
       ? JSON.stringify([
-          session.status === "running",
+          // Activity readers also distinguish opening a session from idle.
+          session.status,
           session.title,
           session.updatedAt,
           session.permissions.size,

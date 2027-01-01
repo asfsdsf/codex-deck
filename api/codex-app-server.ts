@@ -63,7 +63,7 @@ import {
   type CodexWorktreeMode,
   type CodexWorktreeStartResult,
 } from "./codex-worktrees";
-import { getCodexDir } from "./storage/runtime";
+import { cachedSessionDetails, getCodexDir } from "./storage/runtime";
 import {
   normalizeThreadContext,
   ThreadContextStore,
@@ -3606,25 +3606,39 @@ export class CodexAppServerClient {
   }
 
   /** A read of in-memory state only, even for a home that has never run Codex. */
-  public homeActivity(): HomeActivity {
+  public homeActivity(includeOpen = false): HomeActivity {
     const waiting = new Set(
       this.listPendingRequestIdsByThread().map((item) => item.threadId),
     );
     const running: string[] = [];
+    const openDetails: HomeActivity["openDetails"] = includeOpen
+      ? [...waiting].map((id) => ({
+          ...cachedSessionDetails(id),
+          status: "waiting",
+        }))
+      : undefined;
     let idle = 0;
     let open = waiting.size;
     for (const [threadId, status] of this.heldThreads) {
       if (waiting.has(threadId)) continue;
       open++;
-      if (this.threadRunning(threadId)) running.push(threadId);
-      else if (status === "idle" && !this.releasingThreadIds.has(threadId))
-        idle++;
+      const state = this.threadRunning(threadId)
+        ? "running"
+        : this.releasingThreadIds.has(threadId)
+          ? "stopping"
+          : status === "error"
+            ? "error"
+            : "idle";
+      if (state === "running") running.push(threadId);
+      if (state === "idle") idle++;
+      openDetails?.push({ ...cachedSessionDetails(threadId), status: state });
     }
     return {
       open,
       idle,
       running,
       waiting: [...waiting],
+      ...(openDetails?.length && { openDetails }),
       state: this.initialized
         ? "up"
         : this.initializeInFlight
@@ -9461,7 +9475,7 @@ export interface CodexAppServerClientFacade {
   ) => Promise<void>;
   getExtensions?: () => CodexExtensions;
   restartAppServer?: () => Promise<boolean>;
-  homeActivity?: () => HomeActivity;
+  homeActivity?: (includeOpen?: boolean) => HomeActivity;
   stopIdleSessions?: () => Promise<StopIdleResult>;
   restartIfIdle?: () => Promise<void>;
   listModels: (limit?: number) => Promise<CodexModelOption[]>;
@@ -9616,9 +9630,10 @@ const heldThreadListeners = new Set<() => void>();
 const homeActivityListeners = new Set<() => void>();
 
 /** Reading the picker does not even construct a client for an unused home. */
-export function getCodexHomeActivity(): HomeActivity {
+export function getCodexHomeActivity(includeOpen = false): HomeActivity {
   return (
-    (clientOverride ?? client)?.homeActivity?.() ?? emptyHomeActivity("down")
+    (clientOverride ?? client)?.homeActivity?.(includeOpen) ??
+    emptyHomeActivity("down")
   );
 }
 
@@ -9665,7 +9680,7 @@ export function getCodexAppServerClient(): CodexAppServerClientFacade {
       };
     },
     restartAppServer: () => client!.restartAppServer(),
-    homeActivity: () => client!.homeActivity(),
+    homeActivity: (includeOpen) => client!.homeActivity(includeOpen),
     stopIdleSessions: () => client!.stopIdleSessions(),
     restartIfIdle: () => client!.restartIfIdle(),
     listModels: (limit?: number) => client!.listModels(limit),

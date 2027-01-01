@@ -1326,7 +1326,11 @@ describe("Agents runtime with a mock ACP agent", () => {
     assert.deepEqual(runtime.homeActivity()["agent:mock-a"].runningDetails, [
       { id: pending.sessionId, title: "permission", cwd: project },
     ]);
-    await until(runtime, pending, (item) => item.permissions.length === 1);
+    const waiting = await until(
+      runtime,
+      pending,
+      (item) => item.permissions.length === 1,
+    );
     assert.deepEqual(runtime.homeActivity()["agent:mock-a"], {
       state: "up",
       open: 2,
@@ -1334,19 +1338,63 @@ describe("Agents runtime with a mock ACP agent", () => {
       waiting: [pending.sessionId],
       running: [],
     });
+    const open = () => runtime.homeActivity(true)["agent:mock-a"].openDetails;
+    assert.deepEqual(open(), [
+      { id: idle.sessionId, status: "idle", cwd: project, title: undefined },
+      {
+        id: pending.sessionId,
+        status: "waiting",
+        cwd: project,
+        title: "permission",
+      },
+    ]);
     assert.deepEqual(await runtime.stopIdleSessions("mock-a"), {
       stopped: 1,
       skipped: 0,
       failed: 0,
     });
     assert.equal(runtime.wasStopped(idle.key), true);
+    assert.deepEqual(
+      open()?.map((row) => row.id),
+      [pending.sessionId],
+    );
     assert.equal(runtime.wasStopped(other.key), false);
     assert.equal(runtime.homeActivity()["agent:mock-b"].idle, 1);
     assert.deepEqual(runtime.homeActivity()["agent:mock-a"].waiting, [
       pending.sessionId,
     ]);
     runtime.cancel(pending.key);
-    await until(runtime, pending, (view) => view.status === "idle");
+    await until(runtime, waiting, (view) => view.status === "idle");
+    assert.equal(open()?.[0].status, "idle");
+  });
+
+  test("an opening agent session becoming idle wakes activity readers even when its title is unchanged", async () => {
+    const runtime = runtimeFor();
+    let openingRevision = -1;
+    let openingStatus: string | undefined;
+    const remove = runtime.extend({
+      name: "Observe session setup",
+      agentTypes: ["custom"],
+      async describeSession() {
+        openingRevision = (await runtime.watchSessions("mock-a", {})).revision;
+        openingStatus =
+          runtime.homeActivity(true)["agent:mock-a"].openDetails?.[0].status;
+        return {};
+      },
+    });
+    try {
+      await runtime.newSession("mock-a", project);
+      assert.equal(openingStatus, "opening");
+      assert.equal(
+        runtime.homeActivity(true)["agent:mock-a"].openDetails?.[0].status,
+        "idle",
+      );
+      assert.ok(
+        (await runtime.watchSessions("mock-a", {})).revision > openingRevision,
+      );
+    } finally {
+      remove();
+    }
   });
 
   test("the session list follows open sessions: running, approvals, closing", async () => {

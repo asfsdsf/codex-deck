@@ -1,9 +1,5 @@
 import type { Hono } from "hono";
-import {
-  cachedSessionDetails,
-  type HomeActivity,
-  type HomeActivityResponse,
-} from "../storage";
+import type { HomeActivity, HomeActivityResponse } from "../storage";
 import {
   HOME_ACTIVITY_CHANGED,
   HOME_ACTIVITY_PATH,
@@ -39,20 +35,11 @@ export function registerHomeActivity(
   },
 ) {
   const { host, runtimes, agents, chat } = options;
-  const codexActivity = (): HomeActivity => {
-    const summary = getCodexHomeActivity();
-    return summary.running.length
-      ? {
-          ...summary,
-          runningDetails: summary.running.map(cachedSessionDetails),
-        }
-      : summary;
-  };
-  const snapshot = (): HomeActivityResponse["activity"] => ({
+  const snapshot = (includeOpen = true): HomeActivityResponse["activity"] => ({
     ...runtimes?.activitySnapshot(),
-    main: codexActivity(),
-    ...agents()?.homeActivity?.(),
-    ...chat.homeActivity(),
+    main: getCodexHomeActivity(includeOpen),
+    ...agents()?.homeActivity?.(includeOpen),
+    ...chat.homeActivity(includeOpen),
   });
   const publish = () => {
     host.bus.publish(HOME_ACTIVITY_CHANGED, null, { client: true });
@@ -66,7 +53,10 @@ export function registerHomeActivity(
       timer = undefined;
       // Voice transcript deltas and agent list updates can arrive many
       // times during one turn. Wake the pages only for activity changes.
-      const activity = reportToParent ? { main: codexActivity() } : snapshot();
+      // Two different idle sessions can have identical counts.
+      const activity = reportToParent
+        ? { main: getCodexHomeActivity(true) }
+        : snapshot();
       const serialized = JSON.stringify(activity);
       if (serialized === lastReport) return;
       lastReport = serialized;
@@ -99,14 +89,20 @@ export function registerHomeActivity(
     c.header("Cache-Control", "no-store");
     // A reader may see an intermediate state inside the debounce window.
     if (timer) lastReport = undefined;
-    const activity = snapshot();
-    // The picker needs only counts and ids. Keep prompts and folders out of
-    // its ordinary response, including those reported by child runtimes.
-    if (c.req.query("details") !== "running") {
+    const details = c.req.query("details");
+    const activity = snapshot(details === "open" || details === "running");
+    // Child summaries are cached. Project a fresh response so a picker read
+    // never strips details from another page's open sessions.
+    if (details !== "open") {
       for (const [id, summary] of Object.entries(activity)) {
-        if (!summary.runningDetails) continue;
-        const { runningDetails, ...counts } = summary;
+        const { openDetails, runningDetails, ...counts } = summary;
         activity[id] = counts;
+        if (details === "running" && counts.running.length) {
+          activity[id].runningDetails =
+            openDetails
+              ?.filter((row) => row.status === "running")
+              .map(({ status, ...row }) => row) ?? runningDetails;
+        }
       }
     }
     return c.json({ activity });
@@ -149,7 +145,7 @@ export function registerHomeActivity(
     publish,
     subscribe(send: (activity: HomeActivity) => void) {
       reportToParent = send;
-      send(codexActivity());
+      send(getCodexHomeActivity(true));
       return () => {
         reportToParent = undefined;
       };

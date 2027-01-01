@@ -127,6 +127,26 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
     await expect(left.getByRole("listitem")).toHaveCount(1);
     await expect(right.getByRole("listitem")).toHaveCount(4);
     await search.press("Escape");
+    await right.getByRole("button", { name: /All open/ }).click();
+    await expect(right.getByText("6 open")).toBeVisible();
+    await expect(
+      right.getByRole("button", { name: /permission/ }),
+    ).toContainText("Waiting for you");
+    await expect(right.getByRole("listitem")).toHaveCount(6);
+    await expect(left.getByRole("listitem")).toHaveCount(4);
+    await right.getByRole("button", { name: "View options" }).click();
+    const options = page.getByRole("dialog", {
+      name: "Running sessions view options",
+    });
+    await options.getByRole("radio", { name: "Chat", exact: true }).click();
+    await expect(
+      options.getByRole("radio", { name: "Waiting for you" }),
+    ).toBeDisabled();
+    await expect(
+      options.getByRole("combobox", { name: "Project" }),
+    ).toBeDisabled();
+    await expect(right.getByRole("listitem")).toHaveCount(2);
+    await options.getByRole("button", { name: "Done" }).click();
     await left.getByRole("button", { name: /Run the slow checks/ }).click();
     await expect(page).toHaveURL(/#agent:demo$/);
     await expect(
@@ -136,6 +156,7 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
     await expect(
       left.getByRole("button", { name: /Run the slow checks/ }),
     ).toHaveAttribute("aria-current", "true");
+    await expect(right.getByText("2 open")).toBeVisible();
     await right
       .getByRole("button", { name: "Fullscreen", exact: true })
       .click();
@@ -152,6 +173,11 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
     ).toHaveAttribute("aria-current", "true");
     release();
     await expect(canvas).toContainText("Finished the report");
+    await expect(right.getByText("No matching sessions")).toBeVisible();
+    await right
+      .getByRole("button", { name: "Clear search and filters" })
+      .click();
+    await right.getByRole("button", { name: /^Running \d/ }).click();
     await call("cancel", { key: active.key });
     await expect(left.getByText("1 running")).toBeVisible();
     await expect(right.getByText("1 running")).toBeVisible();
@@ -199,6 +225,20 @@ test("Running recovers from unavailable activity, shows empty results and closes
   status = "idle";
   await right.getByRole("button", { name: "Try again" }).click();
   await expect(right.getByText("No running sessions")).toBeVisible();
+  await expect(right.getByPlaceholder("Search...")).toBeVisible();
+  await right.getByRole("button", { name: /All open/ }).click();
+  await expect(right.getByText("No open sessions")).toBeVisible();
+  await right.getByRole("button", { name: "View options" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Running sessions view options",
+  });
+  await expect(dialog).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("radio", { name: "All open" })).toBeChecked();
+  await dialog.getByRole("button", { name: "Reset view" }).click();
+  await page.keyboard.press("Escape");
+  await expect(
+    right.getByRole("button", { name: "View options" }),
+  ).toBeFocused();
   status = "running";
   await right.getByRole("button", { name: "Refresh running sessions" }).click();
   const search = right.getByRole("textbox", {
@@ -206,7 +246,9 @@ test("Running recovers from unavailable activity, shows empty results and closes
   });
   await search.fill("missing title");
   await expect(right.getByText("No matching sessions")).toBeVisible();
-  await right.getByRole("button", { name: "Clear search" }).click();
+  await right
+    .getByRole("button", { name: "Clear search", exact: true })
+    .click();
   const target = right.getByRole("button", { name: /Summarize the beta/ });
   await expect(target).toBeInViewport({ ratio: 1 });
   await page.screenshot({
@@ -250,6 +292,7 @@ test("Running retries a failed lookup for a new agent in a secondary home and st
   const right = page.locator(".pane-right");
   await right.locator('[data-right-pane-guide-entry="running"]').click();
   await expect(right.getByText("No running sessions")).toBeVisible();
+  await right.getByRole("button", { name: /All open/ }).click();
   // Another client configures an agent after this page has loaded its catalog.
   // Fail only the first lookup that would have revealed the new home.
   let failed = false;
@@ -271,11 +314,13 @@ test("Running retries a failed lookup for a new agent in a secondary home and st
     agentId: "demo",
     cwd: app.projects.beta,
   });
-  await call("prompt", { key: active.key, text: "Check slow build" });
   await expect(right.getByRole("alert")).toContainText(
     "Some homes are unavailable",
   );
-  await expect(right.getByText("No running sessions")).toHaveCount(0);
+  await expect(right.getByText("No open sessions")).toHaveCount(0);
+  await expect(right.getByRole("listitem")).toHaveCount(1, { timeout: 8000 });
+  await expect(right.getByRole("listitem")).toContainText("Idle");
+  await call("prompt", { key: active.key, text: "Check slow build" });
   const row = right.getByRole("button", { name: /Check slow build/ });
   await expect(row).toBeVisible();
   await expect(right.getByRole("alert")).toHaveCount(0);
@@ -286,7 +331,9 @@ test("Running retries a failed lookup for a new agent in a secondary home and st
   ).toBeVisible();
   await expect(row).toHaveAttribute("aria-current", "true");
   await call("cancel", { key: active.key });
-  await expect(right.getByText("No running sessions")).toBeVisible();
+  await expect(row).toContainText("Idle");
+  await call("closeSession", { key: active.key });
+  await expect(right.getByText("No open sessions")).toBeVisible();
 });
 
 test("a split Running pane requests labels and disabling the plugin restores basic activity", async ({
@@ -303,9 +350,14 @@ test("a split Running pane requests labels and disabling the plugin restores bas
   await right.getByRole("button", { name: "Fullscreen", exact: true }).click();
   await right.getByRole("button", { name: "Split", exact: true }).click();
   const second = right.locator(".right-pane__dock").nth(1);
-  const detailed = page.waitForRequest(activity + "?details=running");
+  const detailed = page.waitForRequest(activity + "?details=open");
   await second.locator('[data-right-pane-guide-entry="running"]').click();
   await detailed;
+  await expect(second.getByText("No running sessions")).toBeVisible();
+  const first = right.locator(".right-pane__dock").first();
+  await first.locator('[data-right-pane-guide-entry="running"]').click();
+  await first.getByRole("button", { name: /All open/ }).click();
+  await expect(first.getByText("No open sessions")).toBeVisible();
   await expect(second.getByText("No running sessions")).toBeVisible();
   await second.getByRole("button", { name: "Exit fullscreen" }).click();
   const left = page.getByRole("button", { name: "Running", exact: true });
@@ -326,4 +378,117 @@ test("a split Running pane requests labels and disabling the plugin restores bas
   await expect(
     second.locator('[data-right-pane-guide-entry="files"]'),
   ).toBeVisible();
+});
+
+test("search and view options narrow open sessions without changing the Codex list", async ({
+  app,
+  page,
+  request,
+}, testInfo) => {
+  const call = await addMockAgentHome(request, app.baseURL, app.rootDir);
+  const make = (cwd: string) => call("newSession", { agentId: "demo", cwd });
+  const pending = await make(app.projects.alpha);
+  const idle = await make(app.projects.beta);
+  await call("prompt", { key: pending.key, text: "Review permission request" });
+  await call("prompt", { key: idle.key, text: "Check for updates" });
+  await page.addInitScript(() =>
+    localStorage.setItem("codex-deck:theme:v1", "light"),
+  );
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  const left = page.locator(".pane-left");
+  await left.getByRole("button", { name: "Running", exact: true }).click();
+  const pane = left.getByRole("region", { name: "Running sessions" });
+  const search = pane.getByPlaceholder("Search...");
+  const trigger = pane.getByRole("button", { name: "View options" });
+  const options = page.getByRole("dialog", {
+    name: "Running sessions view options",
+  });
+  const radio = (name: string) =>
+    options.getByRole("radio", { name, exact: true });
+  const home = options.getByRole("combobox", { name: "Home", exact: true });
+  const project = options.getByRole("combobox", {
+    name: "Project",
+    exact: true,
+  });
+  const rows = pane.getByRole("listitem");
+  await expect(pane.getByText("No running sessions")).toBeVisible();
+  await expect(search).toBeVisible();
+  await pane.getByRole("button", { name: /All open/ }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: "Check for updates" })).toContainText(
+    "Idle",
+  );
+  await expect(
+    rows.filter({ hasText: "Review permission request" }),
+  ).toContainText("Waiting for you");
+  await expect(rows.locator(".motion-safe\\:animate-spin")).toHaveCount(0);
+  await trigger.click();
+  await expect(options).toBeInViewport({ ratio: 1 });
+  await expect(radio("All open")).toBeChecked();
+  await radio("Waiting for you").check();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Review permission request");
+  await radio("Agent").click();
+  await expect(home.locator("option")).toHaveCount(2);
+  await home.selectOption("agent:demo");
+  await project.selectOption(app.projects.beta);
+  await expect(pane.getByText("No matching sessions")).toBeVisible();
+  await radio("Idle").check();
+  await radio("Status").click();
+  await radio("Compact").click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Check for updates");
+  await expect(pane.getByRole("heading", { name: /Idle/ })).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("open-filters-light.png"),
+  });
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(
+    pane.getByRole("button", { name: /Clear source filter/ }),
+  ).toBeVisible();
+  await pane.getByRole("button", { name: /Clear project filter/ }).click();
+  await trigger.click();
+  await expect(project).toHaveValue("");
+  await radio("All open").check();
+  await radio("Project").click();
+  await options.getByRole("button", { name: "Done" }).click();
+  await expect(pane.getByRole("heading")).toHaveCount(2);
+  await search.fill("  REVIEW ");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Demo Agent");
+  await search.fill("unmatched");
+  await pane.getByRole("button", { name: "Clear search and filters" }).click();
+  await expect(search).toHaveValue("");
+  await expect(
+    pane.getByRole("button", { name: /Clear .* filter/ }),
+  ).toHaveCount(0);
+  await expect(rows).toHaveCount(2);
+  await trigger.click();
+  await radio("Waiting for you").check();
+  await options.getByRole("button", { name: "Done" }).click();
+  const target = pane.getByRole("button", {
+    name: /Review permission request/,
+  });
+  await target.click();
+  await expect(page).toHaveURL(/#agent:demo$/);
+  await expect(target).toHaveAttribute("aria-current", "true");
+  await expect(page.locator(".pane-main")).toContainText(
+    "Review permission request",
+  );
+  await call("cancel", { key: pending.key });
+  await expect(pane.getByText("Nothing waiting for you")).toBeVisible();
+  await pane.getByRole("button", { name: /All open/ }).click();
+  await expect(target).toContainText("Idle");
+  await page.getByRole("button", { name: /^Codex home:/ }).click();
+  await page.getByRole("menuitemradio", { name: /Main/ }).click();
+  await left.getByRole("button", { name: "Codex", exact: true }).click();
+  await expect(left.getByPlaceholder("Search...")).toHaveValue("");
+  await left.getByRole("button", { name: "View options" }).click();
+  await expect(
+    page
+      .getByRole("dialog", { name: "Session list view options" })
+      .getByRole("combobox", { name: "Project" }),
+  ).toHaveValue("");
 });

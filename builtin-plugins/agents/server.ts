@@ -251,7 +251,8 @@ export function agentsServer(
       });
 
       const service = {
-        homeActivity: () => runtime.homeActivity(),
+        homeActivity: (includeOpen = false) =>
+          runtime.homeActivity(includeOpen),
         stopIdleSessions: (params: Params) =>
           runtime.stopIdleSessions(text(params, "agentId")),
         // Server-only: Codex Deck lists the agent homes the user added next

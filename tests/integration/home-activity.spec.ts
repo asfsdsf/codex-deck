@@ -362,6 +362,13 @@ test("a secondary Codex home reports activity and reconnects only its own client
     await page.getByRole("button", { name: "Codex home: Main" }).click();
     const item = page.getByRole("menuitemradio", { name: /Work/ });
     await expect(item.locator('[data-activity="free"]')).toBeVisible();
+    const activity = async (query = "") =>
+      (
+        await (
+          await request.get(app.baseURL + "/api/codex-homes/activity" + query)
+        ).json()
+      ).activity;
+    expect((await activity("?details=open")).work).toBeUndefined();
     expect(connections).toBe(0);
     const start = await request.post(
       app.baseURL +
@@ -370,6 +377,18 @@ test("a secondary Codex home reports activity and reconnects only its own client
     );
     expect(start.ok(), await start.text()).toBeTruthy();
     await expect(item.locator('[data-activity="idle"]')).toBeVisible();
+    const workSession = {
+      id,
+      title: "Check the work build",
+      cwd: app.projects.alpha,
+    };
+    await expect
+      .poll(async () => (await activity("?details=open")).work.openDetails)
+      .toEqual([{ ...workSession, status: "idle" }]);
+    expect((await activity("?details=running")).work).toEqual(
+      (await activity()).work,
+    );
+    expect((await activity()).work).not.toHaveProperty("openDetails");
     const notify = (type: string) => {
       status = type;
       for (const socket of sockets.clients)
@@ -384,10 +403,17 @@ test("a secondary Codex home reports activity and reconnects only its own client
     await expect(item).toContainText("1 running");
     const restart = app.baseURL + "/api/codex/home/restart?codexHome=work";
     expect((await request.post(restart, { data: {} })).status()).toBe(409);
-    const picker = await request.get(app.baseURL + "/api/codex-homes/activity");
-    expect((await picker.json()).activity.work).not.toHaveProperty(
-      "runningDetails",
-    );
+    const picker = (await activity()).work;
+    expect(picker).not.toHaveProperty("runningDetails");
+    expect(picker).not.toHaveProperty("openDetails");
+    expect((await activity("?details=running")).work).toEqual({
+      ...picker,
+      runningDetails: [workSession],
+    });
+    expect((await activity("?details=open")).work).toEqual({
+      ...picker,
+      openDetails: [{ ...workSession, status: "running" }],
+    });
     notify("idle");
     await expect(item).toContainText("1 open");
     notify("active");
@@ -398,6 +424,9 @@ test("a secondary Codex home reports activity and reconnects only its own client
     await page.locator('[data-right-pane-guide-entry="running"]').click();
     const inWork = page.getByRole("button", { name: /Check the work build/ });
     await expect(inWork).toHaveCount(2);
+    const left = page.locator(".pane-left");
+    await left.getByRole("button", { name: /All open/ }).click();
+    await left.getByPlaceholder("Search...").fill("work build");
     await inWork.first().click();
     await expect(page).toHaveURL(/#work$/);
     await expect(page.locator(".pane-main")).toContainText(
@@ -410,8 +439,13 @@ test("a secondary Codex home reports activity and reconnects only its own client
     ).toBeVisible();
     notify("idle");
     await expect(
-      page.getByText("No running sessions", { exact: true }),
-    ).toHaveCount(2);
+      page.locator(".pane-right").getByText("No running sessions"),
+    ).toBeVisible();
+    await expect(left.getByPlaceholder("Search...")).toHaveValue("work build");
+    await expect(inWork).toHaveCount(1);
+    await expect(inWork).toContainText("Idle");
+    await expect(inWork).toHaveAttribute("aria-current", "true");
+    await left.getByRole("button", { name: "Clear search" }).click();
     const trigger = page.getByRole("button", {
       name: /^Home activity for Work/,
     });
@@ -421,6 +455,7 @@ test("a secondary Codex home reports activity and reconnects only its own client
     await stop.click();
     await stop.click();
     await expect(dialog.getByRole("status")).toHaveText("1 stopped");
+    await expect(left.getByText("No open sessions")).toBeVisible();
     await expect(trigger.locator('[data-activity="free"]')).toBeVisible();
     expect(
       methods.filter((method) => method === "thread/unsubscribe"),
