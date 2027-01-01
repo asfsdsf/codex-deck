@@ -1,65 +1,26 @@
 import { useContext, useMemo } from "react";
 import {
   Activity,
-  Bot,
-  Check,
-  ChevronRight,
   CircleAlert,
-  CircleCheck,
-  CircleDot,
-  CirclePause,
-  Folder,
-  Hourglass,
-  House,
   LoaderCircle,
-  MessageSquare,
   RefreshCw,
   Search,
   X,
 } from "lucide-react";
 import type { ViewProps } from "../../plugin-sdk";
-import { getPathBaseName } from "../../web/path-utils";
-import { usePluginCtx, useReadable } from "../../web/plugin-host/react";
+import { useReadable } from "../../web/plugin-host/react";
 import {
   RunningSessionsContext,
   filterSessions,
   openSessions,
   sources,
+  statusLabels,
+  type RunningDock,
   type RunningSessionsState,
-  type SessionRow,
   type SessionView,
-  type Status,
 } from "./sessions";
+import { SessionGroups } from "./session-groups";
 import ViewOptions from "./view-options";
-
-const statuses = {
-  running: { label: "Running", icon: LoaderCircle, color: "text-cyan-400" },
-  waiting: {
-    label: "Waiting for you",
-    icon: CirclePause,
-    color: "text-amber-400",
-  },
-  idle: { label: "Idle", icon: CircleCheck, color: "text-emerald-400" },
-  opening: {
-    label: "Opening",
-    icon: Hourglass,
-    color: "text-[var(--deck-fg-muted)]",
-  },
-  stopping: {
-    label: "Stopping",
-    icon: Hourglass,
-    color: "text-[var(--deck-fg-muted)]",
-  },
-  error: { label: "Error", icon: CircleAlert, color: "text-rose-400" },
-  open: {
-    label: "Open",
-    icon: CircleDot,
-    color: "text-[var(--deck-fg-muted)]",
-  },
-} satisfies Record<
-  Status,
-  { label: string; icon: typeof Activity; color: string }
->;
 
 const empty = {
   running: [
@@ -80,104 +41,12 @@ const empty = {
   ],
 };
 
-function groupHeading(
-  row: SessionRow,
-  groupBy: SessionView["groupBy"],
-  project?: string,
-) {
-  if (groupBy === "status") return statuses[row.status];
-  if (groupBy === "project")
-    return { icon: Folder, label: project || "No project" };
-  const { home } = row;
-  return {
-    icon:
-      home.kind === "agent" ? Bot : home.kind === "llm" ? MessageSquare : House,
-    label: home.label,
-  };
-}
-
-function SessionButton({
-  row,
-  view,
-  onOpen,
-}: {
-  row: SessionRow;
-  view: SessionView;
-  onOpen(): void;
-}) {
-  const { home, status } = row;
-  const { icon: Icon, label, color } = statuses[status];
-  const showStatus = view.show === "open" && view.groupBy !== "status";
-  const folder =
-    row.cwd && view.groupBy !== "project" ? getPathBaseName(row.cwd) : "";
-  const detail = [
-    showStatus && label,
-    view.groupBy !== "home" && home.label,
-    folder || row.model,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <button
-      type="button"
-      aria-current={row.current || undefined}
-      disabled={!home.available}
-      title={[
-        row.title,
-        home.label + " · " + label,
-        row.cwd,
-        row.model,
-        row.title !== row.id && row.id,
-        home.unavailableReason,
-      ]
-        .filter(Boolean)
-        .join("\n")}
-      onClick={onOpen}
-      className={`group flex w-full items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-zinc-800/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400 disabled:cursor-not-allowed disabled:opacity-60 aria-current:bg-cyan-400/10 pointer-coarse:min-h-11 ${view.density === "compact" ? "py-1" : "min-h-11 py-2"}`}
-    >
-      <Icon
-        aria-hidden="true"
-        size={14}
-        className={`shrink-0 ${color} ${status === "running" ? "motion-safe:animate-spin" : ""}`}
-      />
-      <span className="min-w-0 flex-1">
-        <span
-          className={`text-[13px] leading-5 ${view.density === "compact" ? "block truncate" : "line-clamp-2 [overflow-wrap:anywhere]"}`}
-        >
-          {row.title}
-        </span>
-        {detail && (
-          <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--deck-fg-muted)]">
-            {folder && !showStatus && (
-              <Folder aria-hidden="true" size={12} className="shrink-0" />
-            )}
-            <span className="truncate">{detail}</span>
-          </span>
-        )}
-      </span>
-      {row.current ? (
-        <Check
-          aria-hidden="true"
-          className="shrink-0 text-cyan-400"
-          size={15}
-        />
-      ) : (
-        <ChevronRight
-          aria-hidden="true"
-          className="shrink-0 text-[var(--deck-fg-muted)] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 @max-[13rem]:hidden"
-          size={15}
-        />
-      )}
-    </button>
-  );
-}
-
 export default function RunningSessions({
   dock = "left",
   fullscreen,
   onToggleFullscreen,
 }: ViewProps & {
-  dock?: keyof RunningSessionsState["views"];
+  dock?: RunningDock;
   fullscreen?: boolean;
   onToggleFullscreen?(): void;
 }) {
@@ -185,7 +54,7 @@ export default function RunningSessions({
   return (
     <section
       aria-label="Running sessions"
-      className="@container flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-[var(--deck-fg)]"
+      className="session-list-surface @container flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-[var(--deck-fg)]"
     >
       {state && (
         <SessionList
@@ -206,15 +75,19 @@ function SessionList({
   onOpen,
 }: {
   state: RunningSessionsState;
-  dock: keyof RunningSessionsState["views"];
+  dock: RunningDock;
   onOpen(): void;
 }) {
-  const ctx = usePluginCtx();
   const store = state.views[dock];
   const view = useReadable(store);
   const update = (patch: Partial<SessionView>) =>
-    store.update((current) => ({ ...current, ...patch }));
-  const { query, show, source, homeId, project, groupBy } = view;
+    store.update((current) => ({
+      ...current,
+      ...patch,
+      // Reveal matches without discarding folds in the unfiltered list.
+      ...(patch.query !== undefined && { collapsedResults: new Set<string>() }),
+    }));
+  const { query, show, source, homeId, project } = view;
   const rows = useMemo(() => openSessions(state), [state]);
   const { groups, counts, projects } = useMemo(
     () => filterSessions(rows, view),
@@ -331,7 +204,7 @@ function SessionList({
             />
             {!loading && !failed && !incomplete
               ? count + " " + show
-              : statuses[show].label}
+              : statusLabels[show]}
           </span>
           <button
             type="button"
@@ -352,53 +225,14 @@ function SessionList({
           </p>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3 @max-[13rem]:px-1">
-        {Array.from(groups, ([key, items]) => {
-          const first = items[0];
-          const { icon: Icon, label } = groupHeading(
-            first,
-            groupBy,
-            projects.get(key),
-          );
-          return (
-            <section key={key} aria-label={label} className="mb-2 last:mb-0">
-              <h3
-                className="flex items-center gap-2 px-2 py-1.5 text-xs text-[var(--deck-fg-muted)]"
-                title={label}
-              >
-                <Icon size={14} aria-hidden="true" className="shrink-0" />
-                <span className="truncate font-semibold text-[var(--deck-fg)]">
-                  {label}
-                </span>
-                {groupBy === "home" && (
-                  <span className="text-[11px] @max-[13rem]:sr-only">
-                    {sources[first.home.kind ?? "codex"]}
-                  </span>
-                )}
-                <span className="ml-auto text-[11px] tabular-nums">
-                  {items.length}
-                </span>
-              </h3>
-              <ul className="space-y-0.5">
-                {items.map((row) => (
-                  <li key={JSON.stringify([row.home.id, row.id])}>
-                    <SessionButton
-                      row={row}
-                      view={view}
-                      onOpen={() => {
-                        onOpen();
-                        ctx?.navigate.session(row.threadId, {
-                          homeId: row.home.id,
-                          cwd: row.cwd,
-                        });
-                      }}
-                    />
-                  </li>
-                ))}
-              </ul>
-            </section>
-          );
-        })}
+      <SessionGroups
+        state={state}
+        view={view}
+        groups={groups}
+        projects={projects}
+        update={update}
+        onOpen={onOpen}
+      >
         {!count && !incomplete && (
           <div
             role={failed ? "alert" : "status"}
@@ -449,7 +283,7 @@ function SessionList({
             )}
           </div>
         )}
-      </div>
+      </SessionGroups>
     </>
   );
 }

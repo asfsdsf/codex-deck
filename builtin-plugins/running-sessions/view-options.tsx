@@ -42,7 +42,8 @@ export default function ViewOptions({
     view.homeId ||
     view.project ||
     view.groupBy !== "home" ||
-    view.density !== "comfortable";
+    view.density !== defaultView.density ||
+    view.collapsed.size > 0;
   const choices = homes.filter(
     (home) => view.source === "all" || (home.kind ?? "codex") === view.source,
   );

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { emptyHomeActivity } from "../../api/home-activity";
 import type { CodexHomeDescriptor } from "../../api/storage";
+import { buildRunningGroups } from "../../builtin-plugins/running-sessions/group-model";
 import {
   createRunningViews,
   defaultView,
@@ -28,6 +29,7 @@ function home(
 
 const state: RunningSessionsState = {
   views: createRunningViews(),
+  connectionScope: "local",
   homes: [
     home("main", "Main"),
     home("other", "Work"),
@@ -39,7 +41,15 @@ const state: RunningSessionsState = {
   incomplete: false,
   homeId: "main",
   threadId: "same",
-  sessions: [{ id: "same", display: "Rename helpers", project: "/src/tools" }],
+  sessions: [
+    {
+      id: "same",
+      display: "Rename helpers",
+      project: "/src/tools",
+      projectName: "tools",
+      timestamp: 1000,
+    },
+  ],
   refresh() {},
   activity: {
     main: {
@@ -119,6 +129,97 @@ test("search covers home, project, title and both local and navigable ids", () =
     "pending",
   );
   assert.equal(list().groups.size, 4);
+});
+
+test("mixed groups keep pins, plugins, requests and selection scoped to the owning home", () => {
+  const calls: string[] = [];
+  const input: RunningSessionsState = {
+    ...state,
+    codexActions: {
+      pendingRequests: { pending: { approvals: 2, questions: 0 } },
+      rename: async () => true,
+    },
+    getRowExtensions(id) {
+      calls.push(id);
+      return [];
+    },
+  };
+  const view: SessionView = { ...defaultView, show: "open", groupBy: "status" };
+  const { groups, projects } = list(view, input);
+  const { sections, visible } = buildRunningGroups(
+    input,
+    view,
+    groups,
+    projects,
+    (kind, homeId) =>
+      kind === "session" && homeId === "other" ? ["same"] : [],
+  );
+  const running = sections.find(({ group }) => group.label === "Running")!;
+  assert.equal(running.aggregate.running, 5);
+  assert.equal(running.shown[0].session.display, "Deploy release");
+  assert.deepEqual(
+    [...visible.values()]
+      .filter(({ session }) => session.id === "same")
+      .map(({ row, pinned, actions, selected }) => [
+        row.home.id,
+        pinned,
+        Boolean(actions),
+        selected,
+      ]),
+    [
+      ["other", true, false, false],
+      ["main", false, true, true],
+      ["llm:studio", false, false, false],
+    ],
+  );
+  assert.deepEqual(calls, ["same", "pending"]);
+  assert.deepEqual(sections[1].shown[0].state, {
+    kind: "waiting",
+    title: "Waiting for 2 approvals",
+    label: "Approval",
+  });
+});
+
+test("project groups show recent sessions, keep the selected row visible and reveal folded search results", () => {
+  const openDetails = Array.from({ length: 9 }, (_, i) => ({
+    id: "task-" + i,
+    cwd: "/src/tools",
+    lastUserMessageAt: i + 1,
+    status: "idle" as const,
+  }));
+  const input = {
+    ...state,
+    threadId: "task-2",
+    activity: {
+      main: { ...emptyHomeActivity("up"), open: 9, idle: 9, openDetails },
+    },
+  };
+  const groupFor = (patch: Partial<SessionView> = {}) => {
+    const view: SessionView = {
+      ...defaultView,
+      show: "open",
+      groupBy: "project",
+      ...patch,
+    };
+    const { groups, projects } = list(view, input);
+    return buildRunningGroups(input, view, groups, projects, () => [])
+      .sections[0];
+  };
+  const initial = groupFor();
+  assert.equal(initial.group.time, 9);
+  assert.equal(initial.shown[0].session.id, "task-8");
+  assert.equal(initial.shown.at(-1)?.selected, true);
+  assert.equal(initial.remaining, 2);
+  const limits = new Map([[initial.group.key, 15]]);
+  assert.equal(groupFor({ limits }).shown.length, 9);
+  assert.equal(groupFor({ limits }).canShowLess, true);
+  const collapsed = new Set([initial.group.key]);
+  assert.equal(groupFor({ collapsed }).shown.length, 0);
+  assert.equal(groupFor({ collapsed, query: "tools" }).shown.length, 9);
+  assert.equal(
+    groupFor({ collapsedResults: collapsed, query: "tools" }).shown.length,
+    0,
+  );
 });
 
 test("All open includes held transitions once, with independent status, source, home and full path filters", () => {

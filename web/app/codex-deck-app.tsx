@@ -5319,7 +5319,8 @@ export default function CodexDeckApp() {
       return;
     }
 
-    setSelectedSession(firstSessionId);
+    // A navigation request can resolve between this render and the effect.
+    setSelectedSession((current) => current ?? firstSessionId);
   }, [centerView, filteredSessions, selectedSession, sessionDraft]);
 
   const terminalProjects = useMemo(
@@ -5730,39 +5731,51 @@ export default function CodexDeckApp() {
     );
   }, [activeComposerSessionId, normalizeModeKey, sessionModeById]);
 
-  const selectSessionIfAvailable = useEventCallback((sessionId: string) => {
-    const normalizedSessionId = normalizeSessionSelectionId(sessionId);
-    if (!normalizedSessionId) {
-      return;
-    }
-
-    const requestId = sessionSelectionRequestIdRef.current + 1;
-    sessionSelectionRequestIdRef.current = requestId;
-
-    if (isKnownSessionSelection(normalizedSessionId, sessionsWithThreadNames)) {
-      setSelectedSession(normalizedSessionId);
-      setCenterView("session");
-      setInteractionError(null);
-      if (sidePanesCoverPage) {
-        setSidebarCollapsed(true);
-      }
-      return;
-    }
-
-    void (async () => {
-      const exists = await ensureSessionExistsForUse(normalizedSessionId);
-      if (!exists || sessionSelectionRequestIdRef.current !== requestId) {
+  const selectSessionIfAvailable = useEventCallback(
+    (sessionId: string, homeId?: string) => {
+      const normalizedSessionId = normalizeSessionSelectionId(sessionId);
+      if (!normalizedSessionId) {
         return;
       }
 
-      setSelectedSession(normalizedSessionId);
-      setCenterView("session");
-      setInteractionError(null);
-      if (sidePanesCoverPage) {
-        setSidebarCollapsed(true);
+      const requestId = sessionSelectionRequestIdRef.current + 1;
+      sessionSelectionRequestIdRef.current = requestId;
+
+      // Across homes the current list belongs to the source. A held session
+      // is already known in the destination. Select it with the home switch
+      // so the first arriving page cannot first open a different conversation.
+      const target = homeId ? activityForHome(activity, homeId) : undefined;
+      if (
+        target?.openDetails?.some((row) => row.id === normalizedSessionId) ||
+        target?.running.includes(normalizedSessionId) ||
+        target?.waiting.includes(normalizedSessionId) ||
+        ((!homeId || homeId === selectedCodexHomeId) &&
+          isKnownSessionSelection(normalizedSessionId, sessionsWithThreadNames))
+      ) {
+        setSelectedSession(normalizedSessionId);
+        setCenterView("session");
+        setInteractionError(null);
+        if (sidePanesCoverPage) {
+          setSidebarCollapsed(true);
+        }
+        return;
       }
-    })();
-  });
+
+      void (async () => {
+        const exists = await ensureSessionExistsForUse(normalizedSessionId);
+        if (!exists || sessionSelectionRequestIdRef.current !== requestId) {
+          return;
+        }
+
+        setSelectedSession(normalizedSessionId);
+        setCenterView("session");
+        setInteractionError(null);
+        if (sidePanesCoverPage) {
+          setSidebarCollapsed(true);
+        }
+      })();
+    },
+  );
 
   const handleSelectSession = useCallback(
     (sessionId: string) => {
@@ -10785,7 +10798,7 @@ export default function CodexDeckApp() {
         }
         selectCodexHomeBase(home.id);
       }
-      selectSessionIfAvailable(threadId);
+      selectSessionIfAvailable(threadId, homeId);
     },
     pane: (side, key) => {
       if (side === "right") {
@@ -12111,6 +12124,19 @@ export default function CodexDeckApp() {
   const runningSessions = useMemo(
     () => ({
       views: runningViews,
+      connectionScope: configScopeKey,
+      codexActions: nonCodexOrigin
+        ? undefined
+        : {
+            onToggleReadReceipt: handleToggleReadReceipt,
+            onRequestDeleteSession: handleRequestDeleteSession,
+            onArchiveSession: (id: string) => void handleArchiveThread(id),
+            rename: handleRenameThread,
+            pendingRequests: pendingRequestCounts,
+          },
+      getRowExtensions: sessionToggles.length
+        ? getSessionRowExtensions
+        : undefined,
       homes: codexHomes,
       activity: codexHomesError && !codexHomes.length ? null : activity,
       incomplete: incompleteRunningHomes,
@@ -12124,6 +12150,15 @@ export default function CodexDeckApp() {
     }),
     [
       runningViews,
+      configScopeKey,
+      nonCodexOrigin,
+      handleToggleReadReceipt,
+      handleRequestDeleteSession,
+      handleArchiveThread,
+      handleRenameThread,
+      pendingRequestCounts,
+      sessionToggles.length,
+      getSessionRowExtensions,
       codexHomes,
       codexHomesError,
       incompleteRunningHomes,

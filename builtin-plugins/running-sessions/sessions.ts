@@ -4,18 +4,36 @@ import type {
   HomeActivity,
   HomeActivityResponse,
   OpenSessionDetail,
-  Session,
 } from "@codex-deck/api";
 import { activityForHome } from "../../web/home-activity";
 import { getPathBaseName } from "../../web/path-utils";
 import { ValueStore } from "../../web/plugin-host/store";
 import { sessionKey } from "../agents/types";
+import type {
+  SessionActions,
+  SessionListItem,
+  SessionRowExtension,
+} from "../sessions/types";
+import {
+  DEFAULT_SESSION_LIST_VIEW_OPTIONS,
+  type SessionListDensity,
+  type SessionPendingRequests,
+} from "../../web/session-list-model";
 
 export const RUNNING_PANE = "running";
 
 export type Status = OpenSessionDetail["status"];
 export type Show = "running" | "open" | "waiting" | "idle";
 export const sources = { codex: "Codex", agent: "Agent", llm: "Chat" };
+export const statusLabels = {
+  running: "Running",
+  waiting: "Waiting for you",
+  idle: "Idle",
+  opening: "Opening",
+  stopping: "Stopping",
+  error: "Error",
+  open: "Open",
+} satisfies Record<Status, string>;
 
 export interface SessionView {
   query: string;
@@ -24,7 +42,11 @@ export interface SessionView {
   homeId: string;
   project: string;
   groupBy: "home" | "status" | "project";
-  density: "compact" | "comfortable";
+  density: SessionListDensity;
+  collapsed: ReadonlySet<string>;
+  limits: ReadonlyMap<string, number>;
+  /** Folds made while searching last only for that search. */
+  collapsedResults: ReadonlySet<string>;
 }
 
 export const defaultView: SessionView = {
@@ -34,8 +56,13 @@ export const defaultView: SessionView = {
   homeId: "",
   project: "",
   groupBy: "home",
-  density: "comfortable",
+  density: DEFAULT_SESSION_LIST_VIEW_OPTIONS.density,
+  collapsed: new Set(),
+  limits: new Map(),
+  collapsedResults: new Set(),
 };
+
+export type RunningDock = "left" | "primary" | "secondary";
 
 // A home switch remounts the panes. Keep their searches and filters in the
 // page's connection scope without writing queries or paths to browser storage.
@@ -44,6 +71,7 @@ export function createRunningViews() {
     left: new ValueStore(defaultView),
     primary: new ValueStore(defaultView),
     secondary: new ValueStore(defaultView),
+    stopping: new ValueStore<ReadonlySet<string>>(new Set()),
   };
 }
 
@@ -55,7 +83,14 @@ export interface RunningSessionsState {
   incomplete: boolean;
   homeId: string;
   threadId: string | null;
-  sessions: readonly Pick<Session, "id" | "display" | "project">[];
+  sessions: readonly SessionListItem[];
+  connectionScope: string;
+  /** The app's Codex handlers belong exclusively to the selected home. */
+  codexActions?: SessionActions & {
+    rename(id: string, name: string): Promise<boolean>;
+    pendingRequests: Readonly<Record<string, SessionPendingRequests>>;
+  };
+  getRowExtensions?(threadId: string): SessionRowExtension[];
   views: ReturnType<typeof createRunningViews>;
   refresh(): void;
 }
@@ -84,32 +119,43 @@ export function openSessions(state: RunningSessionsState) {
       !home.kind && home.id === state.homeId
         ? new Map(state.sessions.map((item) => [item.id, item]))
         : undefined;
-    return openDetails(summary).map(({ id, title, cwd, model, status }) => {
-      // The activity feed uses local ids. Navigation and selection use the
-      // same keys as the bridge, even when two homes have identical ids.
-      const threadId =
-        home.kind === "agent"
-          ? sessionKey(home.agentId ?? home.id.slice("agent:".length), id)
-          : home.kind === "llm"
-            ? home.id + "/" + id
-            : id;
-      const session = local?.get(id);
-      // A newly selected home can initially show a placeholder in its list.
-      // Keep its indexed title searchable through the switch.
-      const display = [session?.display.trim(), title?.trim()].find(
-        (text) => text && text !== "(no prompt text)",
-      );
-      return {
-        home,
-        id,
-        threadId,
-        status,
-        title: display || id,
-        cwd: session?.project || cwd,
-        model: model ?? home.model,
-        current: state.homeId === home.id && state.threadId === threadId,
-      };
-    });
+    return openDetails(summary).map(
+      ({ id, title, cwd, model, status, createdAt, lastUserMessageAt }) => {
+        // The activity feed uses local ids. Navigation and selection use the
+        // same keys as the bridge, even when two homes have identical ids.
+        const threadId =
+          home.kind === "agent"
+            ? sessionKey(home.agentId ?? home.id.slice("agent:".length), id)
+            : home.kind === "llm"
+              ? home.id + "/" + id
+              : id;
+        const session = local?.get(id);
+        // A newly selected home can initially show a placeholder in its list.
+        // Keep its indexed title searchable through the switch.
+        const display = [session?.display.trim(), title?.trim()].find(
+          (text) => text && text !== "(no prompt text)",
+        );
+        return {
+          key: JSON.stringify([home.id, id]),
+          session,
+          createdAt: session?.createdAt || createdAt,
+          timestamp:
+            session?.lastUserMessageAt ||
+            session?.timestamp ||
+            lastUserMessageAt ||
+            createdAt ||
+            0,
+          home,
+          id,
+          threadId,
+          status,
+          title: display || id,
+          cwd: session?.project || cwd,
+          model: model ?? home.model,
+          current: state.homeId === home.id && state.threadId === threadId,
+        };
+      },
+    );
   });
 }
 

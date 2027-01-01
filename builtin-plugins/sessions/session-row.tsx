@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type MouseEvent,
+  type ReactNode,
 } from "react";
 import {
   CalendarDays,
@@ -401,6 +402,11 @@ export interface SessionRowProps {
   noun?: string;
   /** Set when plugins of the `session-list.status` slot draw the status mark. */
   statusOrigin?: SessionStatusOrigin;
+  /** A multi-home list can supply a mark bound to the row's own process. */
+  statusControl?: ReactNode;
+  /** Decorations registered for the current home cannot target other homes. */
+  foreignHome?: boolean;
+  disabled?: boolean;
   onSelect: (sessionId: string) => void;
   onOpenMenu: (
     sessionId: string,
@@ -430,6 +436,9 @@ export const SessionRow = memo(function SessionRow({
   hasMenu,
   noun = "session",
   statusOrigin,
+  statusControl,
+  foreignHome,
+  disabled,
   onSelect,
   onOpenMenu,
   onRequestRename,
@@ -441,7 +450,8 @@ export const SessionRow = memo(function SessionRow({
   const rowRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   // A plugin draws a session's status mark; workflow rows keep the list's.
-  const pluginStatus = Boolean(statusOrigin) && !session.rowState;
+  const pluginStatus =
+    Boolean(statusControl || statusOrigin) && !session.rowState;
   const leading =
     state.kind === "idle" && !pluginStatus
       ? extensions.find(
@@ -501,7 +511,10 @@ export const SessionRow = memo(function SessionRow({
     </span>
   );
 
-  const rowBadgeEntries = useSlotEntries("session-list.row-badges");
+  const rowBadgeEntries = useSlotEntries(
+    "session-list.row-badges",
+    foreignHome ? null : undefined,
+  );
   const hasRowBadges = rowBadgeEntries.length > 0;
   const deckContext = useDeckContext(
     hasRowBadges && !statusOrigin ? undefined : null,
@@ -552,7 +565,7 @@ export const SessionRow = memo(function SessionRow({
   // The actions button covers the time while the row is hovered or has
   // keyboard focus; a mouse click leaves the time in place.
   const hideOnHover = hasMenu
-    ? "pointer-coarse:pr-6 pointer-fine:group-hover:invisible pointer-fine:group-has-[:focus-visible]:invisible"
+    ? "min-w-5 justify-end pointer-coarse:pr-6 pointer-fine:group-hover:invisible pointer-fine:group-has-[:focus-visible]:invisible"
     : "";
   const meta =
     density === "comfortable" && hasMeta ? (
@@ -689,7 +702,9 @@ export const SessionRow = memo(function SessionRow({
       }}
       onPointerLeave={onHoverEnd}
     >
-      {pluginStatus && statusOrigin ? (
+      {statusControl ? (
+        <span className={ROW_STATUS_BOX[density]}>{statusControl}</span>
+      ) : pluginStatus && statusOrigin ? (
         <RowStatusSlot
           origin={statusOrigin}
           sessionId={session.id}
@@ -711,9 +726,10 @@ export const SessionRow = memo(function SessionRow({
           type="button"
           data-row-main
           data-session-id={session.id}
+          disabled={disabled}
           onClick={() => onSelect(session.id)}
           aria-current={selected ? "page" : undefined}
-          className={`${mainClass} rounded-md px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/50 ${surfaceClass}`}
+          className={`${mainClass} rounded-md px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/50 disabled:cursor-not-allowed disabled:opacity-50 ${hasMenu ? "@max-[9rem]:pr-7" : ""} ${surfaceClass}`}
         >
           {content}
         </button>
@@ -795,6 +811,11 @@ export function SessionGroupHeader({
           : Folder;
   const project = group.project;
   const hasActions = Boolean(project && (onCreateSession || onOpenMenu));
+  // The buttons replace the time. Reserve their width even when a home
+  // has no timestamps. Narrow projects also offer New in their menu.
+  const timeSpace = hasActions
+    ? `pointer-fine:group-hover/header:invisible pointer-fine:group-has-[:focus-visible]/header:invisible pointer-coarse:invisible @max-[10rem]:invisible @max-[10rem]:w-5 ${onCreateSession && onOpenMenu ? "min-w-12 @max-[13rem]:min-w-5" : "min-w-5"}`
+    : "@max-[10rem]:hidden";
   return (
     <div
       className="group/header relative flex h-7 items-center rounded-md hover:bg-zinc-800/30"
@@ -820,14 +841,14 @@ export function SessionGroupHeader({
               : project
             : group.label
         }
-        className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pr-2 pl-1 text-left text-[12px] font-medium text-zinc-400 transition-colors hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/50"
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pr-2 pl-1 text-left text-[12px] font-medium text-zinc-400 transition-colors hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-400/50 @max-[10rem]:gap-1"
       >
         <ChevronRight
           className={`h-3 w-3 shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${collapsed ? "" : "rotate-90"}`}
           aria-hidden="true"
         />
         <Icon
-          className="h-3.5 w-3.5 shrink-0 text-zinc-500"
+          className="h-3.5 w-3.5 shrink-0 text-zinc-500 @max-[10rem]:hidden"
           strokeWidth={1.75}
           aria-hidden="true"
         />
@@ -836,7 +857,7 @@ export function SessionGroupHeader({
           {count}
         </span>
         {collapsed ? (
-          <span className="flex shrink-0 items-center gap-1.5 pl-0.5">
+          <span className="flex shrink-0 items-center gap-1.5 pl-0.5 @max-[10rem]:gap-0.5">
             {aggregate.waiting ? (
               <span
                 role="img"
@@ -874,7 +895,7 @@ export function SessionGroupHeader({
           </span>
         ) : null}
         <span
-          className={`ml-auto shrink-0 text-[11px] font-normal text-zinc-500 tabular-nums @max-[10rem]:hidden ${hasActions ? "pointer-fine:group-hover/header:invisible pointer-fine:group-has-[:focus-visible]/header:invisible pointer-coarse:hidden" : ""}`}
+          className={`ml-auto shrink-0 text-right text-[11px] font-normal text-zinc-500 tabular-nums ${timeSpace}`}
           title={timeTitle}
         >
           {timeLabel}
@@ -906,7 +927,7 @@ export function SessionGroupHeader({
               aria-label={`New ${noun} in ${group.label}`}
               title={`New ${noun} in ${project}`}
               onClick={() => onCreateSession(project)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-700/60 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-700/60 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${onOpenMenu ? "@max-[13rem]:hidden" : ""}`}
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             </button>

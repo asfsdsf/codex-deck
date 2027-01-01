@@ -331,9 +331,15 @@ test("a secondary Codex home reports activity and reconnects only its own client
     const directory = join(work, "app-server-control");
     await mkdir(directory);
     // Same id as Main, but a different rollout and project in Work.
+    const createdAt = Date.now() - 65_000;
+    const lastUserMessageAt = createdAt + 5_000;
     await writeSessionFile(join(work, "sessions"), id + ".jsonl", [
-      sessionMetaLine(id, app.projects.alpha, Date.now()),
-      responseItemMessageLine("user", "Check the work build"),
+      sessionMetaLine(id, app.projects.alpha, createdAt),
+      responseItemMessageLine(
+        "user",
+        "Check the work build",
+        new Date(lastUserMessageAt).toISOString(),
+      ),
       responseItemMessageLine("assistant", "The work build is underway."),
     ]);
     sockets.on("connection", (socket) => {
@@ -384,7 +390,9 @@ test("a secondary Codex home reports activity and reconnects only its own client
     };
     await expect
       .poll(async () => (await activity("?details=open")).work.openDetails)
-      .toEqual([{ ...workSession, status: "idle" }]);
+      .toEqual([
+        { ...workSession, createdAt, lastUserMessageAt, status: "idle" },
+      ]);
     expect((await activity("?details=running")).work).toEqual(
       (await activity()).work,
     );
@@ -412,7 +420,9 @@ test("a secondary Codex home reports activity and reconnects only its own client
     });
     expect((await activity("?details=open")).work).toEqual({
       ...picker,
-      openDetails: [{ ...workSession, status: "running" }],
+      openDetails: [
+        { ...workSession, createdAt, lastUserMessageAt, status: "running" },
+      ],
     });
     notify("idle");
     await expect(item).toContainText("1 open");
@@ -427,6 +437,56 @@ test("a secondary Codex home reports activity and reconnects only its own client
     const left = page.locator(".pane-left");
     await left.getByRole("button", { name: /All open/ }).click();
     await left.getByPlaceholder("Search...").fill("work build");
+    // This is Work's session even while Main is selected and has the same ID.
+    const foreign = left.locator('[data-home-id="work"]');
+    await foreign
+      .getByRole("button", { name: "Session actions " + id })
+      .click();
+    const rowMenu = page.getByRole("menu", {
+      name: /Actions for Check the work build/,
+    });
+    await expect(
+      rowMenu.getByRole("menuitem", { name: "Copy session ID" }),
+    ).toBeVisible();
+    await expect(
+      rowMenu.getByRole("menuitem", { name: "Delete session" }),
+    ).toHaveCount(0);
+    await rowMenu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+    await expect(foreign.getByRole("img", { name: "Pinned" })).toBeVisible();
+    await expect(
+      page.locator(".pane-right").getByRole("img", { name: "Pinned" }),
+    ).toBeVisible();
+    const processMenu = page.getByRole("menu", { name: "Session process" });
+    await foreign.locator('[data-session-process="running"]').click();
+    await expect(
+      processMenu.getByRole("menuitem", {
+        name: "Stop (ends the running turn)",
+      }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    notify("idle");
+    await foreign.locator('[data-session-process="held"]').click();
+    await processMenu
+      .getByRole("menuitem", { name: "Stop", exact: true })
+      .click();
+    await expect(inWork).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Codex home: Main" }),
+    ).toBeVisible();
+    expect(
+      methods.filter((method) => method === "thread/unsubscribe"),
+    ).toHaveLength(1);
+    const reopen = await request.post(
+      app.baseURL +
+        "/api/plugins/services/codex-deck.session-process/start?codexHome=work",
+      { data: { params: { sessionId: id } } },
+    );
+    expect(reopen.ok(), await reopen.text()).toBeTruthy();
+    await expect(
+      foreign.locator('[data-session-process="held"]'),
+    ).toBeVisible();
+    notify("active");
+    await expect(inWork).toHaveCount(2);
     await inWork.first().click();
     await expect(page).toHaveURL(/#work$/);
     await expect(page.locator(".pane-main")).toContainText(
@@ -444,7 +504,7 @@ test("a secondary Codex home reports activity and reconnects only its own client
     await expect(left.getByPlaceholder("Search...")).toHaveValue("work build");
     await expect(inWork).toHaveCount(1);
     await expect(inWork).toContainText("Idle");
-    await expect(inWork).toHaveAttribute("aria-current", "true");
+    await expect(inWork).toHaveAttribute("aria-current", "page");
     await left.getByRole("button", { name: "Clear search" }).click();
     const trigger = page.getByRole("button", {
       name: /^Home activity for Work/,
@@ -459,7 +519,7 @@ test("a secondary Codex home reports activity and reconnects only its own client
     await expect(trigger.locator('[data-activity="free"]')).toBeVisible();
     expect(
       methods.filter((method) => method === "thread/unsubscribe"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     await dialog
       .getByRole("button", { name: "Reconnect to Codex server" })
       .click();

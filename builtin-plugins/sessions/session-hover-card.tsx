@@ -54,8 +54,8 @@ function TimeLine({
 }
 
 /**
- * Read-only details for the hovered row, placed beside the left pane. It is
- * not rendered when the viewport has no room beside the row.
+ * Read-only details for the hovered row. Use the opposite side in the
+ * right pane and hide the card when neither side has room.
  */
 export function SessionHoverCard({
   session,
@@ -77,8 +77,10 @@ export function SessionHoverCard({
 }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(anchor.top);
-  const left = anchor.right + GAP;
-  const fits = left + CARD_WIDTH + EDGE <= window.innerWidth;
+  const left =
+    anchor.right + GAP + CARD_WIDTH + EDGE <= window.innerWidth
+      ? anchor.right + GAP
+      : anchor.left - GAP - CARD_WIDTH;
 
   useLayoutEffect(() => {
     const height = cardRef.current?.getBoundingClientRect().height ?? 0;
@@ -90,7 +92,7 @@ export function SessionHoverCard({
     );
   }, [anchor, session.id]);
 
-  if (!fits) return null;
+  if (left < EDGE) return null;
   const stateLabel = getRowStateLabel(state);
   const details = [
     session.worktreeParent
@@ -173,7 +175,7 @@ export function SessionHoverCard({
             </p>
           ) : null}
           {details.map((detail) => (
-            <p key={detail} className="text-zinc-400">
+            <p key={detail} className="break-words text-zinc-400">
               {detail}
             </p>
           ))}

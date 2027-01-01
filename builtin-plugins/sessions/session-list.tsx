@@ -10,20 +10,7 @@ import {
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { SessionListActivity } from "../../web/home-activity";
-import {
-  Archive,
-  Copy,
-  Folder,
-  Mail,
-  MailOpen,
-  PencilLine,
-  Pin,
-  PinOff,
-  Plus,
-  Search,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Folder, Search, X } from "lucide-react";
 import type { SessionContentSearchResponse } from "@codex-deck/api";
 import {
   SESSION_GROUP_INITIAL_LIMIT,
@@ -50,12 +37,6 @@ import {
   type SessionRowState,
 } from "../../web/session-list-model";
 import {
-  FloatingPanel,
-  MenuItem,
-  MenuSeparator,
-  type PopoverAnchor,
-} from "./popover";
-import {
   SessionGroupHeader,
   SessionRow,
   ShowMoreRow,
@@ -64,18 +45,15 @@ import {
 } from "./session-row";
 import { SessionHoverCard } from "./session-hover-card";
 import { SessionListViewOptionsButton } from "./view-options";
-import { copyTextToClipboard } from "../../web/clipboard";
+import { useDeckContext, useSlotEntries } from "../../web/plugin-host/react";
 import {
-  filterEntriesForHomeKind,
-  useDeckContext,
-  useMenuEntries,
-  usePluginClients,
-  useSlotEntries,
-} from "../../web/plugin-host/react";
+  SessionListMenu,
+  useSessionInteractions,
+} from "./session-interactions";
 import { DeckSlot } from "../../web/plugin-host/slot";
-import { resolvePluginIcon } from "../../web/plugins/plugin-icon";
 import type {
   OpenSearchResult,
+  SessionActions,
   SessionListItem,
   SessionRowExtension,
   SessionSearchTarget,
@@ -121,9 +99,6 @@ const SearchResultSlot = memo(function SearchResultSlot({
   );
 });
 
-const HOVER_CARD_DELAY_MS = 700;
-const HOVER_CARD_CLOSE_MS = 120;
-const HOVER_CARD_WARM_MS = 400;
 const NO_EXTENSIONS: SessionRowExtension[] = [];
 
 const SHOW_FILTER_LABELS: Record<Exclude<SessionListShow, "all">, string> = {
@@ -134,7 +109,7 @@ const SHOW_FILTER_LABELS: Record<Exclude<SessionListShow, "all">, string> = {
   failed: "Failed",
 };
 
-interface SessionListProps {
+interface SessionListProps extends SessionActions {
   /**
    * Which list this is; it picks the stored view options, collapsed groups
    * and offered filters. Read once, so give each kind its own instance.
@@ -143,8 +118,6 @@ interface SessionListProps {
   sessions: SessionListItem[];
   selectedSession: string | null;
   onSelectSession: (sessionId: string) => void;
-  onRequestDeleteSession?: (sessionId: string) => void;
-  onToggleReadReceipt?: (sessionId: string, unread: boolean) => void;
   onVisibleSessionIdsChange?: (ids: string[]) => void;
   loading?: boolean;
   searchInputRef?: RefObject<HTMLInputElement | null>;
@@ -165,10 +138,7 @@ interface SessionListProps {
   listActivity?: SessionListActivity;
   toolbarActions?: ReactNode;
   pinnedSessionIds?: readonly string[];
-  onTogglePin?: (sessionId: string) => void;
   onRenameSession?: (sessionId: string, name: string) => Promise<boolean>;
-  onArchiveSession?: (sessionId: string) => void;
-  onCreateSessionInProject?: (project: string) => void;
   pendingRequests?: Readonly<Record<string, SessionPendingRequests>>;
   getRowExtensions?: (sessionId: string) => SessionRowExtension[];
   /**
@@ -179,7 +149,6 @@ interface SessionListProps {
   projectOptions?: readonly string[];
   projectFilter?: string | null;
   onProjectFilterChange?: (project: string | null) => void;
-  onCopyText?: (text: string, description: string) => void;
 }
 
 type ListEntry =
@@ -206,25 +175,6 @@ type ListEntry =
       canShowLess: boolean;
       depth: 0 | 1;
     };
-
-type MenuState =
-  | {
-      kind: "session";
-      sessionId: string;
-      anchor: PopoverAnchor;
-      trigger: HTMLElement | null;
-    }
-  | {
-      kind: "group";
-      group: SessionListGroup<SessionListItem>;
-      anchor: PopoverAnchor;
-      trigger: HTMLElement | null;
-    };
-
-function copyWithFallback(text: string): void {
-  // Also where the Clipboard API is missing (a page over plain HTTP).
-  void copyTextToClipboard(text).catch(() => undefined);
-}
 
 function matchesQuery(session: SessionListItem, query: string): boolean {
   return [
@@ -316,17 +266,21 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     () => new Set(readCollapsedSessionGroups(undefined, kind)),
   );
   const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
-  const [menu, setMenu] = useState<MenuState | null>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  const {
+    now,
+    menu,
+    openSessionMenu,
+    openGroupMenu,
+    closeMenu,
+    renamingId,
+    requestRename,
+    cancelRename,
+    hoverCard,
+    closeHoverCard,
+    handleHoverStart,
+    handleHoverEnd,
+  } = useSessionInteractions();
   const parentRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") setNow(Date.now());
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const query = search.trim().toLowerCase();
   const searching = query.length > 0;
@@ -660,94 +614,6 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     virtualizer.scrollToIndex(index, { align: "auto" });
   }, [entries, selectedSession, virtualizer]);
 
-  // Hover card: opens after a dwell, then follows the pointer between rows.
-  const [hoverCard, setHoverCard] = useState<{
-    id: string;
-    rect: DOMRect;
-  } | null>(null);
-  const hoverOpenTimerRef = useRef<number | null>(null);
-  const hoverCloseTimerRef = useRef<number | null>(null);
-  const hoverWarmUntilRef = useRef(0);
-  const hoverCardOpenRef = useRef(false);
-  hoverCardOpenRef.current = hoverCard !== null;
-  const clearHoverTimers = useCallback(() => {
-    if (hoverOpenTimerRef.current !== null) {
-      window.clearTimeout(hoverOpenTimerRef.current);
-      hoverOpenTimerRef.current = null;
-    }
-    if (hoverCloseTimerRef.current !== null) {
-      window.clearTimeout(hoverCloseTimerRef.current);
-      hoverCloseTimerRef.current = null;
-    }
-  }, []);
-  const closeHoverCard = useCallback(() => {
-    clearHoverTimers();
-    if (hoverCardOpenRef.current)
-      hoverWarmUntilRef.current = Date.now() + HOVER_CARD_WARM_MS;
-    setHoverCard(null);
-  }, [clearHoverTimers]);
-  const menuOpenRef = useRef(false);
-  menuOpenRef.current = menu !== null;
-  const renamingRef = useRef(false);
-  renamingRef.current = renamingId !== null;
-  const handleHoverStart = useCallback(
-    (sessionId: string, element: HTMLElement) => {
-      clearHoverTimers();
-      if (
-        menuOpenRef.current ||
-        renamingRef.current ||
-        !window.matchMedia("(hover: hover)").matches
-      )
-        return;
-      const show = () =>
-        setHoverCard({ id: sessionId, rect: element.getBoundingClientRect() });
-      if (hoverCardOpenRef.current || Date.now() < hoverWarmUntilRef.current) {
-        show();
-      } else {
-        hoverOpenTimerRef.current = window.setTimeout(
-          show,
-          HOVER_CARD_DELAY_MS,
-        );
-      }
-    },
-    [clearHoverTimers],
-  );
-  const handleHoverEnd = useCallback(() => {
-    if (hoverOpenTimerRef.current !== null) {
-      window.clearTimeout(hoverOpenTimerRef.current);
-      hoverOpenTimerRef.current = null;
-    }
-    if (hoverCloseTimerRef.current !== null)
-      window.clearTimeout(hoverCloseTimerRef.current);
-    hoverCloseTimerRef.current = window.setTimeout(() => {
-      hoverCloseTimerRef.current = null;
-      closeHoverCard();
-    }, HOVER_CARD_CLOSE_MS);
-  }, [closeHoverCard]);
-  useEffect(() => clearHoverTimers, [clearHoverTimers]);
-
-  const openSessionMenu = useCallback(
-    (sessionId: string, anchor: PopoverAnchor, trigger: HTMLElement | null) => {
-      closeHoverCard();
-      setMenu({ kind: "session", sessionId, anchor, trigger });
-    },
-    [closeHoverCard],
-  );
-  const openGroupMenu = useCallback(
-    (
-      group: SessionListGroup<SessionListItem>,
-      anchor: PopoverAnchor,
-      trigger: HTMLElement | null,
-    ) => {
-      closeHoverCard();
-      setMenu({ kind: "group", group, anchor, trigger });
-    },
-    [closeHoverCard],
-  );
-  const closeMenu = useCallback(() => setMenu(null), []);
-  const menuTriggerRef = useRef<HTMLElement | null>(null);
-  menuTriggerRef.current = menu?.trigger ?? null;
-
   const toggleGroup = useCallback(
     (key: string) => {
       setCollapsedGroups((current) => {
@@ -767,31 +633,13 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     [kind],
   );
 
-  const requestRename = useCallback(
-    (sessionId: string) => {
-      if (!onRenameSession) return;
-      closeHoverCard();
-      setRenamingId(sessionId);
-    },
-    [closeHoverCard, onRenameSession],
-  );
   const submitRename = useCallback(
     (sessionId: string, name: string) => {
-      setRenamingId(null);
+      cancelRename();
       void onRenameSession?.(sessionId, name);
     },
-    [onRenameSession],
+    [onRenameSession, cancelRename],
   );
-  const cancelRename = useCallback(() => setRenamingId(null), []);
-
-  const copyText = useCallback(
-    (text: string, description: string) => {
-      if (onCopyText) onCopyText(text, description);
-      else copyWithFallback(text);
-    },
-    [onCopyText],
-  );
-
   const statusPieces = useSlotEntries("session-list.status");
   const rowStatusOrigin =
     statusOrigin && statusPieces.length > 0 ? statusOrigin : undefined;
@@ -801,10 +649,6 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
     [getRowExtensions],
   );
 
-  const deckContext = useDeckContext();
-  const pluginClients = usePluginClients();
-  const pluginSessionRowMenuEntries = useMenuEntries("session-row");
-  const pluginProjectGroupMenuEntries = useMenuEntries("project-group");
   const showProjectOnRows =
     !enableViewOptions ||
     searching ||
@@ -816,253 +660,10 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
   const restoreShow =
     activityRequest && activityRequest.show !== storedViewOptions.show;
 
-  const renderMenu = () => {
-    if (!menu) return null;
-    if (menu.kind === "group") {
-      const project = menu.group.project;
-      if (!project) return null;
-      const groupMenuCtx = {
-        project,
-        label: menu.group.label,
-        count: countGroupSessions(menu.group),
-        noun: countLabel,
-      };
-      const pluginGroupItems = filterEntriesForHomeKind(
-        pluginProjectGroupMenuEntries,
-        pluginClients,
-        deckContext?.homeKind,
-      )
-        .filter((entry) => !entry.when || entry.when(groupMenuCtx))
-        .map((entry) => (
-          <MenuItem
-            key={`plugin-menu:${entry.key}`}
-            icon={entry.icon ? resolvePluginIcon(entry.icon) : undefined}
-            label={entry.label}
-            danger={entry.danger}
-            checked={
-              entry.checked === undefined
-                ? undefined
-                : typeof entry.checked === "function"
-                  ? Boolean(entry.checked(groupMenuCtx))
-                  : entry.checked
-            }
-            onSelect={() => {
-              closeMenu();
-              void entry.run(groupMenuCtx);
-            }}
-          />
-        ));
-      return (
-        <FloatingPanel
-          anchor={menu.anchor}
-          role="menu"
-          label={`Project actions ${menu.group.label}`}
-          triggerRef={menuTriggerRef}
-          onClose={closeMenu}
-          className="w-[224px]"
-        >
-          {onCreateSessionInProject ? (
-            <MenuItem
-              icon={Plus}
-              label={`New ${countLabel} here`}
-              onSelect={() => {
-                closeMenu();
-                onCreateSessionInProject(project);
-              }}
-            />
-          ) : null}
-          <MenuItem
-            icon={Copy}
-            label="Copy project path"
-            onSelect={() => {
-              closeMenu();
-              copyText(project, "project path");
-            }}
-          />
-          {onProjectFilterChange ? (
-            <MenuItem
-              icon={Folder}
-              label="Show only this project"
-              onSelect={() => {
-                closeMenu();
-                onProjectFilterChange(project);
-              }}
-            />
-          ) : null}
-          {pluginGroupItems.length ? <MenuSeparator /> : null}
-          {pluginGroupItems}
-        </FloatingPanel>
-      );
-    }
-    const session = sessions.find((item) => item.id === menu.sessionId);
-    if (!session) return null;
-    const pinned = pinnedSet.has(session.id);
-    const extensions = extensionsFor(session.id).filter(
-      (extension) => extension.onToggle,
-    );
-    const readToggle =
-      onToggleReadReceipt && session.readReceipt ? session.readReceipt : null;
-    const primaryItems = [
-      enableViewOptions && onTogglePin ? (
-        <MenuItem
-          key="pin"
-          icon={pinned ? PinOff : Pin}
-          label={pinned ? "Unpin" : "Pin"}
-          onSelect={() => {
-            closeMenu();
-            onTogglePin(session.id);
-          }}
-        />
-      ) : null,
-      onRenameSession ? (
-        <MenuItem
-          key="rename"
-          icon={PencilLine}
-          label="Rename"
-          onSelect={() => {
-            closeMenu();
-            requestRename(session.id);
-          }}
-        />
-      ) : null,
-      readToggle ? (
-        <MenuItem
-          key="read"
-          icon={readToggle === "read" ? Mail : MailOpen}
-          label={readToggle === "read" ? "Mark as unread" : "Mark as read"}
-          onSelect={() => {
-            closeMenu();
-            onToggleReadReceipt?.(session.id, readToggle === "read");
-          }}
-        />
-      ) : null,
-      ...extensions.map((extension) => (
-        <MenuItem
-          key={`extension:${extension.id}`}
-          icon={extension.icon}
-          label={extension.label}
-          checked={extension.active}
-          onSelect={() => {
-            closeMenu();
-            void extension.onToggle?.();
-          }}
-        />
-      )),
-    ].filter(Boolean);
-    const rowState = stateOf(session);
-    const rowMenuCtx = {
-      origin:
-        statusOrigin ??
-        (deckContext?.homeKind === "chat"
-          ? { kind: "chat" as const, homeId: deckContext.homeId }
-          : {
-              kind: "other" as const,
-              homeId: deckContext?.homeId ?? "main",
-            }),
-      sessionId: session.id,
-      title: session.display,
-      cwd: session.project ?? "",
-      pinned,
-      selected: session.id === selectedSession,
-      state: rowState.kind,
-    };
-    const pluginRowItems = filterEntriesForHomeKind(
-      pluginSessionRowMenuEntries,
-      pluginClients,
-      deckContext?.homeKind,
-    )
-      .filter((entry) => !entry.when || entry.when(rowMenuCtx))
-      .map((entry) => (
-        <MenuItem
-          key={`plugin-menu:${entry.key}`}
-          icon={entry.icon ? resolvePluginIcon(entry.icon) : undefined}
-          label={entry.label}
-          danger={entry.danger}
-          checked={
-            entry.checked === undefined
-              ? undefined
-              : typeof entry.checked === "function"
-                ? Boolean(entry.checked(rowMenuCtx))
-                : entry.checked
-          }
-          onSelect={() => {
-            closeMenu();
-            void entry.run(rowMenuCtx);
-          }}
-        />
-      ));
-    const destructiveItems = [
-      onArchiveSession ? (
-        <MenuItem
-          key="archive"
-          icon={Archive}
-          label="Archive"
-          onSelect={() => {
-            closeMenu();
-            onArchiveSession(session.id);
-          }}
-        />
-      ) : null,
-      onRequestDeleteSession ? (
-        <MenuItem
-          key="delete"
-          icon={Trash2}
-          label={deleteButtonLabel}
-          danger
-          onSelect={() => {
-            closeMenu();
-            onRequestDeleteSession(session.id);
-          }}
-        />
-      ) : null,
-    ].filter(Boolean);
-    return (
-      <FloatingPanel
-        anchor={menu.anchor}
-        role="menu"
-        label={`Actions for ${session.display}`}
-        triggerRef={menuTriggerRef}
-        onClose={closeMenu}
-        className="w-[224px]"
-      >
-        {primaryItems}
-        {primaryItems.length ? <MenuSeparator /> : null}
-        <MenuItem
-          icon={Copy}
-          label={copyIdLabel}
-          onSelect={() => {
-            closeMenu();
-            copyText(session.id, "ID");
-          }}
-        />
-        {session.project ? (
-          <MenuItem
-            icon={Copy}
-            label="Copy project path"
-            onSelect={() => {
-              closeMenu();
-              copyText(session.project!, "project path");
-            }}
-          />
-        ) : null}
-        {enableViewOptions && onProjectFilterChange && session.project ? (
-          <MenuItem
-            icon={Folder}
-            label="Show only this project"
-            onSelect={() => {
-              closeMenu();
-              onProjectFilterChange(session.project!);
-            }}
-          />
-        ) : null}
-        {pluginRowItems.length ? <MenuSeparator /> : null}
-        {pluginRowItems}
-        {destructiveItems.length ? <MenuSeparator /> : null}
-        {destructiveItems}
-      </FloatingPanel>
-    );
-  };
-
+  const menuSession =
+    menu?.kind === "session"
+      ? sessions.find((session) => session.id === menu.sessionId)
+      : undefined;
   const hoveredSession = hoverCard
     ? sessions.find((item) => item.id === hoverCard.id)
     : undefined;
@@ -1205,7 +806,7 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
       <div
         ref={parentRef}
         className="flex-1 overflow-y-auto"
-        onScroll={hoverCard ? closeHoverCard : undefined}
+        onScroll={closeHoverCard}
       >
         {loading ? (
           <div className="flex items-center justify-center py-8 text-zinc-600">
@@ -1370,7 +971,37 @@ const SessionList = memo(function SessionList(props: SessionListProps) {
             : `${shown} of ${total} ${countLabel}${plural(total)}`}
         </div>
       </div>
-      {renderMenu()}
+      {menu && (
+        <SessionListMenu
+          menu={menu}
+          closeMenu={closeMenu}
+          row={
+            menuSession && {
+              session: menuSession,
+              state: stateOf(menuSession),
+              extensions: extensionsFor(menuSession.id),
+              pinned: pinnedSet.has(menuSession.id),
+              selected: menuSession.id === selectedSession,
+            }
+          }
+          statusOrigin={statusOrigin}
+          countLabel={countLabel}
+          copyIdLabel={copyIdLabel}
+          deleteButtonLabel={deleteButtonLabel}
+          onTogglePin={enableViewOptions ? onTogglePin : undefined}
+          onRequestRename={onRenameSession ? requestRename : undefined}
+          onToggleReadReceipt={onToggleReadReceipt}
+          onRequestDeleteSession={onRequestDeleteSession}
+          onArchiveSession={onArchiveSession}
+          onCreateSessionInProject={onCreateSessionInProject}
+          onProjectFilterChange={
+            enableViewOptions || menu.kind === "group"
+              ? onProjectFilterChange
+              : undefined
+          }
+          onCopyText={onCopyText}
+        />
+      )}
       {hoveredSession && hoverCard ? (
         <SessionHoverCard
           session={hoveredSession}

@@ -140,7 +140,14 @@ test("the global snapshot is read-only and management routes use the selected ho
     waiting: ["b"],
   };
   const openDetails = [
-    { id: "a", status: "running", title: "Build", cwd: "/app" },
+    {
+      id: "a",
+      status: "running",
+      title: "Build",
+      cwd: "/app",
+      createdAt: 100,
+      lastUserMessageAt: 110,
+    },
     { id: "b", status: "waiting", title: "Review" },
     { id: "c", status: "idle", title: "Done" },
   ];

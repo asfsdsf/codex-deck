@@ -893,6 +893,9 @@ export interface HomeSessionDetail {
 }
 
 export interface OpenSessionDetail extends HomeSessionDetail {
+  /** Already-known timestamps in epoch milliseconds for list rows and previews. */
+  createdAt?: number;
+  lastUserMessageAt?: number;
   status:
     | "running"
     | "waiting"
@@ -2342,8 +2345,23 @@ export function getSessionSearchFileEntries(): SessionSearchFileEntry[] {
  * open a rollout or start Codex to resolve a title. */
 export function cachedSessionDetails(id: string) {
   const title = sessionDisplayCache.get(id);
-  const cwd = sessionMetaIndex.get(id)?.cwd;
-  return { id, title, cwd };
+  const meta = sessionMetaIndex.get(id);
+  const path = fileIndex.get(id);
+  const history = historyCache?.get(id);
+  const lastUserMessageAt = Math.max(
+    history ? toEpochMilliseconds(history.timestamp) : 0,
+    path
+      ? (sessionSummaryIndex.get(plainRolloutPath(path))?.recencyAt ?? 0)
+      : 0,
+    sessionUserMessageTimestampCache.get(id)?.timestamp ?? 0,
+  );
+  return {
+    id,
+    title,
+    cwd: meta?.cwd,
+    createdAt: meta?.timestamp || undefined,
+    lastUserMessageAt: lastUserMessageAt || undefined,
+  };
 }
 
 // Backward-compatible export to avoid breaking existing imports.

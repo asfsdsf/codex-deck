@@ -182,14 +182,18 @@ function AgentMark(props: SessionStatusMarkProps) {
   return <MarkButton view={view} sessionId={sessionId} onAct={act} />;
 }
 
-function MarkButton({
+export function MarkButton({
   view,
   sessionId,
   onAct,
+  disabled,
+  onOpen,
 }: {
   view: MarkView;
   sessionId: string;
   onAct(action: ProcessAction): void;
+  disabled?: boolean;
+  onOpen?(): void;
 }) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
@@ -205,12 +209,14 @@ function MarkButton({
         ref={buttonRef}
         type="button"
         data-session-process={view.look}
+        disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
         aria-label={`${view.text}. Start or stop session ${sessionId}`}
         title={view.text}
         onClick={(event) => {
           event.stopPropagation();
+          onOpen?.();
           // Measured now: React clears currentTarget once the event is done.
           const next = anchorBelow(event.currentTarget);
           setAnchor((current) => (current ? null : next));

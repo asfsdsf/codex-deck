@@ -101,7 +101,12 @@ export function registerHomeActivity(
           activity[id].runningDetails =
             openDetails
               ?.filter((row) => row.status === "running")
-              .map(({ status, ...row }) => row) ?? runningDetails;
+              .map(({ id, title, cwd, model }) => ({
+                id,
+                title,
+                cwd,
+                model,
+              })) ?? runningDetails;
         }
       }
     }

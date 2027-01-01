@@ -673,6 +673,28 @@
 .pane-right button:disabled {
   cursor: default;
 }
+
+/* Running uses the Codex sidebar components on either side. Let their
+   Tailwind theme and focus styles through the right pane's overrides. */
+.pane-right .session-list-surface {
+  background-color: var(--app-surface-sidebar);
+  font-family: var(--font-sans);
+  font-size: 1rem;
+}
+.pane-right .session-list-surface [class*="text-zinc-"] {
+  color: revert-layer;
+}
+.pane-right .session-list-surface [class*="bg-zinc-"] {
+  background-color: revert-layer;
+}
+.pane-right .session-list-surface [class*="border-zinc-"] {
+  border-color: revert-layer;
+}
+.pane-right .session-list-surface button:focus-visible {
+  outline: revert-layer;
+  outline-offset: revert-layer;
+}
+
 .right-pane__header {
   height: 38px;
   min-height: 38px;

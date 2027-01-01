@@ -67,3 +67,12 @@ export interface SessionRowExtension {
   detail?: string;
   onToggle?: () => Promise<void>;
 }
+
+export interface SessionActions {
+  onTogglePin?: (id: string) => void;
+  onToggleReadReceipt?: (id: string, unread: boolean) => void;
+  onArchiveSession?: (id: string) => void;
+  onRequestDeleteSession?: (id: string) => void;
+  onCreateSessionInProject?: (project: string) => void;
+  onCopyText?: (text: string, description: string) => void;
+}

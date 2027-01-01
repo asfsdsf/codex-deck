@@ -417,6 +417,8 @@ export class LlmConversations {
     id: string;
     title: string;
     model: string;
+    createdAt: number;
+    lastUserMessageAt: number;
     controller: AbortController;
   }>();
   private readonly activityListeners = new Set<() => void>();
@@ -460,11 +462,25 @@ export class LlmConversations {
   /** Providers only hold a conversation while a reply is in flight. */
   homeActivity(includeOpen = false): Record<string, HomeActivity> {
     const homes: Record<string, HomeActivity> = {};
-    for (const { providerId, id, title, model } of this.activeReplies) {
+    for (const {
+      providerId,
+      id,
+      title,
+      model,
+      createdAt,
+      lastUserMessageAt,
+    } of this.activeReplies) {
       const home = (homes["llm:" + providerId] ??= emptyHomeActivity());
       home.running.push(id);
       if (includeOpen)
-        (home.openDetails ??= []).push({ id, title, model, status: "running" });
+        (home.openDetails ??= []).push({
+          id,
+          title,
+          model,
+          createdAt,
+          lastUserMessageAt,
+          status: "running",
+        });
       else (home.runningDetails ??= []).push({ id, title, model });
       home.open++;
     }
@@ -981,6 +997,8 @@ export class LlmConversations {
       controller,
       title: conversationTitle(history[0] ?? turn),
       model: turn.model,
+      createdAt: (history[0] ?? turn).startedAt,
+      lastUserMessageAt: turn.startedAt,
     };
     this.activeReplies.add(active);
     for (const listener of this.activityListeners) listener();

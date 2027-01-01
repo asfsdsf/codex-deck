@@ -63,7 +63,7 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
       return id;
     };
     const first = await send("Draft a research report", "research-model");
-    await send("Compare the latest findings");
+    const second = await send("Compare the latest findings");
 
     // Supply Main's held turns without contacting a model. Agent and provider
     // sessions, their activity events, and all three workspaces are real.
@@ -118,7 +118,7 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
     ).toBeVisible();
     await expect(
       right.getByRole("button", { name: /Summarize the beta/ }),
-    ).toHaveAttribute("aria-current", "true");
+    ).toHaveAttribute("aria-current", "page");
     await page.screenshot({ path: testInfo.outputPath("running-light.png") });
     const search = left.getByRole("textbox", {
       name: "Search running sessions",
@@ -155,7 +155,7 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
     await expect(canvas).toContainText("Run the slow checks");
     await expect(
       left.getByRole("button", { name: /Run the slow checks/ }),
-    ).toHaveAttribute("aria-current", "true");
+    ).toHaveAttribute("aria-current", "page");
     await expect(right.getByText("2 open")).toBeVisible();
     await right
       .getByRole("button", { name: "Fullscreen", exact: true })
@@ -170,7 +170,20 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
     ).toBeVisible();
     await expect(
       left.getByRole("button", { name: /Draft a research report/ }),
-    ).toHaveAttribute("aria-current", "true");
+    ).toHaveAttribute("aria-current", "page");
+    // The process mark targets this reply without changing the composer.
+    await right
+      .getByRole("button", {
+        name: new RegExp("Start or stop session " + second),
+      })
+      .click();
+    const processMenu = page.getByRole("menu", { name: "Session process" });
+    await processMenu
+      .getByRole("menuitem", { name: "Stop (ends the running turn)" })
+      .click();
+    await expect(right.getByText("1 open")).toBeVisible();
+    await expect(right.getByText("Draft a research report")).toBeVisible();
+    await expect(canvas.getByTitle("Conversation ID")).toContainText(first);
     release();
     await expect(canvas).toContainText("Finished the report");
     await expect(right.getByText("No matching sessions")).toBeVisible();
@@ -181,13 +194,24 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
     await call("cancel", { key: active.key });
     await expect(left.getByText("1 running")).toBeVisible();
     await expect(right.getByText("1 running")).toBeVisible();
+    // A cross-home jump must never open Main's first session before the
+    // requested one, even when the sessions stream wins the race.
+    const opened: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/conversation/") && path.endsWith("/messages"))
+        opened.push(path);
+    });
     await right.getByRole("button", { name: /Summarize the beta/ }).click();
     await expect(
       canvas.getByText("Beta release notes are ready."),
     ).toBeVisible();
     await expect(
       left.getByRole("button", { name: /Summarize the beta/ }),
-    ).toHaveAttribute("aria-current", "true");
+    ).toHaveAttribute("aria-current", "page");
+    expect(opened).not.toContain(
+      "/api/conversation/" + app.sessions.alpha + "/messages",
+    );
   } finally {
     release();
     upstream.closeAllConnections();
@@ -329,10 +353,14 @@ test("Running retries a failed lookup for a new agent in a secondary home and st
   await expect(
     page.getByPlaceholder("Ask Demo Agent anything..."),
   ).toBeVisible();
-  await expect(row).toHaveAttribute("aria-current", "true");
+  await expect(row).toHaveAttribute("aria-current", "page");
   await call("cancel", { key: active.key });
   await expect(row).toContainText("Idle");
-  await call("closeSession", { key: active.key });
+  await right.locator('[data-session-process="held"]').click();
+  await page
+    .getByRole("menu", { name: "Session process" })
+    .getByRole("menuitem", { name: "Stop", exact: true })
+    .click();
   await expect(right.getByText("No open sessions")).toBeVisible();
 });
 
@@ -422,6 +450,13 @@ test("search and view options narrow open sessions without changing the Codex li
   await expect(
     rows.filter({ hasText: "Review permission request" }),
   ).toContainText("Waiting for you");
+  const permissionMark = pane.locator('[data-session-process="waiting"]');
+  await permissionMark.click();
+  await expect(
+    page.getByRole("menuitem", { name: "Stop (ends the running turn)" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(permissionMark).toBeFocused();
   await expect(rows.locator(".motion-safe\\:animate-spin")).toHaveCount(0);
   await trigger.click();
   await expect(options).toBeInViewport({ ratio: 1 });
@@ -473,7 +508,7 @@ test("search and view options narrow open sessions without changing the Codex li
   });
   await target.click();
   await expect(page).toHaveURL(/#agent:demo$/);
-  await expect(target).toHaveAttribute("aria-current", "true");
+  await expect(target).toHaveAttribute("aria-current", "page");
   await expect(page.locator(".pane-main")).toContainText(
     "Review permission request",
   );
@@ -491,4 +526,323 @@ test("search and view options narrow open sessions without changing the Codex li
       .getByRole("dialog", { name: "Session list view options" })
       .getByRole("combobox", { name: "Project" }),
   ).toHaveValue("");
+});
+
+test("Running uses the Codex group, hover card and session actions in both panes", async ({
+  page,
+  app,
+}, testInfo) => {
+  const { alpha, beta } = app.sessions;
+  const ui = new CodexDeckPage(page);
+  await page.route("**/api/codex-homes/activity*", (route) =>
+    route.fulfill({
+      json: {
+        activity: {
+          main: {
+            open: 2,
+            idle: 0,
+            running: [alpha],
+            waiting: [beta],
+            openDetails: [
+              { id: alpha, status: "running" },
+              { id: beta, status: "waiting" },
+            ],
+          },
+        },
+      },
+    }),
+  );
+  await ui.goto(app.baseURL);
+  const left = page.locator(".pane-left");
+  const right = page.locator(".pane-right");
+  const codexRow = left.locator('[data-session-id="' + alpha + '"]');
+  const group = (pane: typeof left) =>
+    pane.getByRole("button", { name: /Main, 2 sessions/ });
+  const actions = (pane: typeof left) =>
+    pane.getByRole("button", { name: "Session actions " + alpha });
+  const tooltip = page.getByRole("tooltip");
+  const menu = page.getByRole("menu", {
+    name: /Actions for Review the launch/,
+  });
+  const item = (name: string) =>
+    menu.getByRole("menuitem", { name, exact: true });
+  const bounds = (locator: typeof left) =>
+    locator.evaluate((el) => {
+      const { left, right, height } = el.getBoundingClientRect();
+      return { left, right, height };
+    });
+  await expect(codexRow).toBeVisible();
+  const rowHeight = (await bounds(codexRow)).height;
+  const headerHeight = (
+    await bounds(left.getByRole("button", { name: /^project-alpha, / }))
+  ).height;
+  await left.getByRole("button", { name: "Running", exact: true }).click();
+  await page.getByRole("button", { name: "Expand right pane" }).click();
+  await right.locator('[data-right-pane-guide-entry="running"]').click();
+  for (const pane of [left, right]) {
+    await pane.getByRole("button", { name: /All open/ }).click();
+    await expect(group(pane)).toHaveAttribute("aria-expanded", "true");
+    expect((await bounds(group(pane))).height).toBe(headerHeight);
+    expect(
+      (await bounds(pane.locator('[data-session-id="' + alpha + '"]'))).height,
+    ).toBe(rowHeight);
+    await expect(pane.getByRole("listitem")).toHaveCount(2);
+  }
+  await group(left).click();
+  await expect(group(left)).toHaveAttribute("aria-expanded", "false");
+  await expect(
+    group(left).getByRole("img", { name: "1 running" }),
+  ).toBeVisible();
+  await expect(
+    group(left).getByRole("img", { name: "1 waiting for you" }),
+  ).toBeVisible();
+  await expect(left.getByRole("listitem")).toHaveCount(0);
+  await expect(right.getByRole("listitem")).toHaveCount(2);
+  const search = left.getByPlaceholder("Search...");
+  await search.fill("Review the launch");
+  await expect(codexRow).toBeVisible();
+  await search.press("Escape");
+  await expect(group(left)).toHaveAttribute("aria-expanded", "false");
+  await group(left).press("Enter");
+  await expect(group(left)).toHaveAttribute("aria-expanded", "true");
+
+  for (const pane of [left, right]) {
+    const row = pane.locator('[data-session-id="' + alpha + '"]');
+    await row.hover();
+    await expect(actions(pane)).toHaveCSS("opacity", "1");
+    await expect(tooltip).toContainText("Review the launch");
+    await expect(tooltip).toContainText("Last activity");
+    await expect(tooltip).toContainText("Created");
+    await expect(tooltip).toContainText("Running");
+    const card = await bounds(tooltip);
+    const rect = await bounds(row);
+    if (pane === left) expect(card.left).toBeGreaterThan(rect.right);
+    else expect(card.right).toBeLessThan(rect.left);
+    await pane.locator('[data-session-id="' + beta + '"]').hover();
+    await expect(tooltip).toContainText("Summarize the beta");
+    await expect(tooltip).toContainText("Waiting for you");
+    await actions(pane).click();
+    await expect(tooltip).toHaveCount(0);
+    for (const label of [
+      "Pin",
+      "Rename",
+      "Copy session ID",
+      "Copy project path",
+      "Show only this project",
+      "Archive",
+      "Delete session",
+    ])
+      await expect(item(label)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(actions(pane)).toBeFocused();
+  }
+  await codexRow.click({ button: "right" });
+  await item("Rename").click();
+  const input = left.getByRole("textbox", { name: "Session name" });
+  await expect(input).toBeFocused();
+  await input.press("Escape");
+  await expect(input).toHaveCount(0);
+  await actions(left).click();
+  await item("Pin").click();
+  for (const pane of [left, right])
+    await expect(pane.getByRole("img", { name: "Pinned" })).toBeVisible();
+  await actions(right).click();
+  await item("Show only this project").click();
+  await expect(right.getByRole("listitem")).toHaveCount(1);
+  await expect(left.getByRole("listitem")).toHaveCount(2);
+  await actions(left).click();
+  await item("Delete session").click();
+  await ui.expectDeleteSessionConfirmVisible();
+  await ui.cancelDeleteSession();
+  await left.getByRole("button", { name: "Codex", exact: true }).click();
+  await expect(codexRow.getByRole("img", { name: "Pinned" })).toBeVisible();
+  await actions(left).click();
+  await item("Unpin").click();
+  await expect(right.getByRole("img", { name: "Pinned" })).toHaveCount(0);
+  await right.getByRole("button", { name: "View options" }).click();
+  const options = page.getByRole("dialog", {
+    name: "Running sessions view options",
+  });
+  await options.getByRole("radio", { name: "Project", exact: true }).click();
+  await options.getByRole("radio", { name: "Compact" }).click();
+  await options.getByRole("button", { name: "Done" }).click();
+  const project = right.getByRole("button", { name: /^project-alpha, / });
+  // The right pane normally remaps text colors and fonts. Check the visible
+  // labels, since the same row component can inherit different styles.
+  const labelStyle = (label: typeof left) =>
+    label.evaluate((el) => {
+      const { fontFamily, fontSize, fontWeight, lineHeight, color } =
+        getComputedStyle(el);
+      return { fontFamily, fontSize, fontWeight, lineHeight, color };
+    });
+  const titleOf = (pane: typeof left) =>
+    pane.getByText("Review the launch checklist", { exact: true });
+  const projectOf = (pane: typeof left) =>
+    pane
+      .getByRole("button", { name: /^project-alpha, / })
+      .getByText("project-alpha", { exact: true });
+  await page.mouse.move(0, 0);
+  for (const label of [titleOf, projectOf]) {
+    await expect
+      .poll(() => labelStyle(label(right)))
+      .toEqual(await labelStyle(label(left)));
+  }
+  await project.hover();
+  await expect(
+    right.getByRole("button", { name: "New session in project-alpha" }),
+  ).toBeVisible();
+  await right
+    .getByRole("button", { name: "Project actions project-alpha" })
+    .click();
+  await expect(
+    page.getByRole("menuitem", { name: "Copy project path" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  const sameRow = right.locator('[data-session-id="' + alpha + '"]');
+  await expect(sameRow).toBeVisible();
+  expect((await bounds(sameRow)).height).toBe((await bounds(codexRow)).height);
+  await sameRow.hover();
+  await expect(tooltip).toContainText("Review the launch");
+  await page.screenshot({ path: testInfo.outputPath("codex-and-running.png") });
+
+  // At the minimum sidebar width the time and project text give way to
+  // the controls. The title and group count must remain usable.
+  await right.getByRole("separator", { name: "Resize right pane" }).hover();
+  await page.mouse.down();
+  await page.mouse.move(page.viewportSize()!.width - 20, 300);
+  await page.mouse.up();
+  await expect(right).toHaveCSS("width", "120px");
+  await project.hover();
+  const projectMenu = right.getByRole("button", {
+    name: "Project actions project-alpha",
+  });
+  const count = project.getByText("1", { exact: true });
+  expect((await bounds(count)).right).toBeLessThanOrEqual(
+    (await bounds(projectMenu)).left,
+  );
+  await projectMenu.click();
+  await expect(
+    page.getByRole("menuitem", { name: "New session here" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await sameRow.hover();
+  const title = await bounds(
+    sameRow.getByText("Review the launch checklist", { exact: true }),
+  );
+  expect(title.right).toBeGreaterThan(title.left);
+  expect(title.right).toBeLessThanOrEqual((await bounds(actions(right))).left);
+  await actions(right).click();
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
+test("a pending Stop blocks duplicate clicks across Running panes and recovers from failure", async ({
+  app,
+  page,
+}) => {
+  const id = app.sessions.alpha;
+  await page.route("**/api/codex-homes/activity*", (route) =>
+    route.fulfill({
+      json: {
+        activity: { main: { open: 1, idle: 0, running: [id], waiting: [] } },
+      },
+    }),
+  );
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const requests: string[] = [];
+  await page.route("**/api/v1/sessions/*/stop*", async (route) => {
+    requests.push(route.request().url());
+    await pending;
+    await route.fulfill({
+      status: 503,
+      json: { error: "Could not release the test session." },
+    });
+  });
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  const left = page.locator(".pane-left");
+  const right = page.locator(".pane-right");
+  await left.getByRole("button", { name: "Running", exact: true }).click();
+  await page.getByRole("button", { name: "Expand right pane" }).click();
+  await right.locator('[data-right-pane-guide-entry="running"]').click();
+  const header = left.getByRole("button", { name: "Main, 1 session" });
+  await header.click();
+  await left.getByRole("button", { name: "View options" }).click();
+  await page.getByRole("button", { name: "Reset view" }).click();
+  await page.keyboard.press("Escape");
+  await expect(header).toHaveAttribute("aria-expanded", "true");
+  const stop = page.getByRole("menuitem", { name: /^Stop/ });
+  try {
+    await left.locator('[data-session-process="running"]').click();
+    await stop.click();
+    await expect(left.locator('[data-session-process="busy"]')).toBeVisible();
+    const busy = right.locator('[data-session-process="busy"]');
+    await expect(busy).toBeVisible();
+    await busy.click();
+    await expect(stop).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(stop).toHaveCount(0);
+    await expect(busy).toBeFocused();
+    await expect
+      .poll(() => requests)
+      .toEqual([
+        app.baseURL +
+          "/api/v1/sessions/" +
+          id +
+          "/stop?homeId=main&codexHome=main",
+      ]);
+  } finally {
+    release();
+  }
+  await expect(
+    page.getByText("Could not release the test session."),
+  ).toBeVisible();
+  for (const pane of [left, right])
+    await expect(
+      pane.locator('[data-session-process="running"]'),
+    ).toBeVisible();
+});
+
+test.describe("Running on a short touch screen", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 288 } });
+
+  test("the row, process and actions are independent touch targets and the menu scrolls", async ({
+    app,
+    page,
+  }) => {
+    const id = app.sessions.alpha;
+    await page.route("**/api/codex-homes/activity*", (route) =>
+      route.fulfill({
+        json: {
+          activity: { main: { open: 1, idle: 0, running: [id], waiting: [] } },
+        },
+      }),
+    );
+    await new CodexDeckPage(page).goto(app.baseURL);
+    const left = page.locator(".pane-left");
+    await left.getByRole("button", { name: "Running", exact: true }).tap();
+    const row = left.getByRole("listitem");
+    const actions = row.getByRole("button", { name: "Session actions " + id });
+    await expect(actions).toHaveCSS("opacity", "1");
+    await row.locator('[data-session-process="running"]').tap();
+    await expect(
+      page.getByRole("menu", { name: "Session process" }),
+    ).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await actions.tap();
+    const menu = page.getByRole("menu", {
+      name: /Actions for Review the launch/,
+    });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await page.keyboard.press("End");
+    const last = menu.getByRole("menuitem", { name: "Delete session" });
+    await expect(last).toBeFocused();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await expect(actions).toBeFocused();
+    await expect(row).toBeVisible();
+  });
 });

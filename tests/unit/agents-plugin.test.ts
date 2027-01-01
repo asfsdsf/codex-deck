@@ -1339,10 +1339,13 @@ describe("Agents runtime with a mock ACP agent", () => {
       running: [],
     });
     const open = () => runtime.homeActivity(true)["agent:mock-a"].openDetails;
+    const updated = open()?.[1].lastUserMessageAt;
+    assert.ok(updated && updated > 0);
     assert.deepEqual(open(), [
       { id: idle.sessionId, status: "idle", cwd: project, title: undefined },
       {
         id: pending.sessionId,
+        lastUserMessageAt: updated,
         status: "waiting",
         cwd: project,
         title: "permission",

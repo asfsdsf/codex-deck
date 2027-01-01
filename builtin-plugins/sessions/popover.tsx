@@ -96,7 +96,9 @@ export function FloatingPanel({
     const first = panel?.querySelector<HTMLElement>(
       role === "menu" ? '[role^="menuitem"]:not([disabled])' : FOCUSABLE,
     );
-    first?.focus({ preventScroll: true });
+    // A process menu can contain only a disabled Stop while a request is
+    // pending. Keep Escape and focus restoration working in that state.
+    (first ?? (role === "menu" ? panel : null))?.focus({ preventScroll: true });
   }, [role]);
 
   useEffect(() => {
@@ -172,8 +174,9 @@ export function FloatingPanel({
     <div
       ref={panelRef}
       role={role}
+      tabIndex={role === "menu" ? -1 : undefined}
       aria-label={label}
-      className={`session-list-popover fixed z-[1000] max-w-[calc(100vw-8px)] rounded-lg border border-[var(--app-border-composer)] bg-[var(--app-surface-composer)] p-1 text-zinc-300 shadow-lg shadow-black/20 ${className}`}
+      className={`session-list-popover fixed z-[1000] max-w-[calc(100vw-8px)] rounded-lg border border-[var(--app-border-composer)] bg-[var(--app-surface-composer)] p-1 text-zinc-300 shadow-lg shadow-black/20 ${role === "menu" ? "max-h-[calc(100dvh-8px)] overflow-y-auto overscroll-contain" : ""} ${className}`}
       style={position}
       onKeyDown={handleKeyDown}
       onContextMenu={(event) => event.preventDefault()}

@@ -1319,8 +1319,14 @@ export class AgentsRuntime {
         title: session.title?.slice(0, 240),
         cwd: session.cwd,
       };
-      if (includeOpen) (home.openDetails ??= []).push({ ...detail, status });
-      else (home.runningDetails ??= []).push(detail);
+      if (includeOpen) {
+        const updated = session.updatedAt ? Date.parse(session.updatedAt) : NaN;
+        (home.openDetails ??= []).push({
+          ...detail,
+          status,
+          ...(Number.isFinite(updated) && { lastUserMessageAt: updated }),
+        });
+      } else (home.runningDetails ??= []).push(detail);
     }
     return homes;
   }
