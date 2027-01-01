@@ -11,6 +11,8 @@ import { newSessionDraft, type NewSessionDraft } from "../new-session-checkout";
 export interface AssistantDraft {
   current: string;
   setup?: NewSessionDraft;
+  /** Opaque identity for draft plugins. Never pass them the message buffer. */
+  agentDraft: object;
 }
 
 /** Follow the caller's folder until the user explicitly chooses a target.
@@ -32,11 +34,13 @@ export function useAiDraft(
     home?.agentId ?? "",
     home?.kind === "agent" ? draft : null,
     busy,
+    buffer.agentDraft,
   );
 
   useEffect(() => {
     if (!view?.session) return;
     delete buffer.setup;
+    buffer.agentDraft = {};
     setChoice(undefined);
   }, [view?.session, buffer]);
 

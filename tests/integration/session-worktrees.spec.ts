@@ -2,6 +2,10 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, expect } from "./helpers/codex-deck-fixture";
+import {
+  addMockAgentHome,
+  configureMockAgentDefaults,
+} from "./helpers/mock-agent";
 import { CodexDeckPage } from "./pages/codex-deck-page";
 import {
   responseItemMessageLine,
@@ -643,39 +647,6 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
-const mockAgentEntry = join(process.cwd(), "tests/helpers/mock-acp-agent.mjs");
-
-async function addMockAgentHome(
-  request: import("@playwright/test").APIRequestContext,
-  baseURL: string,
-  homeDir: string,
-) {
-  const call = async (method: string, params: unknown) => {
-    const response = await request.post(
-      `${baseURL}/api/plugins/services/codex-deck.agents/${method}`,
-      { data: { params } },
-    );
-    expect(response.ok(), await response.text()).toBeTruthy();
-    return (await response.json()).result;
-  };
-  await call("saveSettings", {
-    settings: {
-      homes: [
-        {
-          id: "demo",
-          label: "Demo Agent",
-          type: "custom",
-          command: process.execPath,
-          args: [mockAgentEntry],
-          path: homeDir,
-          homeEnv: "MOCK_ACP_HOME",
-        },
-      ],
-    },
-  });
-  return call;
-}
-
 test("workspace and assistant drafts share the project picker and guard dirty branch switches independently", async ({
   page,
   app,
@@ -765,28 +736,7 @@ test("the assistant shares session setup and keeps its chosen checkout after the
   const call = await addMockAgentHome(request, app.baseURL, agentDir);
   // ACP advertises the model and effort lists when opening a session.
   await call("newSession", { agentId: "demo", cwd: app.projects.alpha });
-  await writeFile(
-    join(agentDir, "config.json"),
-    JSON.stringify({ model: "fast", effort: "low" }),
-  );
-  const config = await request.put(
-    app.baseURL + "/api/plugins/codex-deck.agent-config/config",
-    {
-      data: {
-        config: {
-          custom: {
-            demo: {
-              homeEnv: "MOCK_ACP_HOME",
-              file: "config.json",
-              model: "model",
-              effort: "effort",
-            },
-          },
-        },
-      },
-    },
-  );
-  expect(config.ok(), await config.text()).toBeTruthy();
+  await configureMockAgentDefaults(request, app.baseURL, agentDir);
   const ui = new CodexDeckPage(page);
   await ui.goto(app.baseURL);
   await ui.selectSession(alpha);

@@ -50,6 +50,7 @@ export function useAgentDraft(
   agentId: string,
   draft: { cwd: string } | null,
   busy: boolean,
+  assistantDraft?: object,
 ) {
   const selection = useRef<AgentDraftSelection | null>(null);
   const [controls, setControls] = useState<AgentDraftControls | null>(null);
@@ -71,7 +72,14 @@ export function useAgentDraft(
       <DeckSlot
         key={agentId + "/" + number.current}
         name="agent.draft"
-        props={{ agentId, cwd: draft.cwd, busy, setSelection, setControls }}
+        props={{
+          agentId,
+          cwd: draft.cwd,
+          busy,
+          assistantDraft,
+          setSelection,
+          setControls,
+        }}
       />
     ),
   };
@@ -106,7 +114,11 @@ export function agentDraftToolbarControls(
       ),
     },
   ];
-  if (draft.effort !== null || draft.efforts.length) {
+  if (
+    draft.effort !== null ||
+    draft.efforts.length ||
+    draft.allowCustomEffort
+  ) {
     const label =
       draft.effort === ""
         ? "Provider default"

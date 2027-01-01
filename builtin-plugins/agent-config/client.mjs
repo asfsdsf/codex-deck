@@ -1,3 +1,6 @@
+import { createPluginApi } from "../../web/deck-plugins-api";
+import { createPollingSubscription } from "../../web/transport/shared";
+
 const styles = `
 <style>
   * { box-sizing:border-box; min-width:0; }
@@ -7,6 +10,9 @@ const styles = `
   .actions { justify-content:flex-end; }
   .panel { border:1px solid var(--deck-border); background:var(--deck-surface); padding:14px; border-radius:12px; }
   .draft { margin-top:4px; display:grid; gap:8px; }
+  dialog { width:min(36rem,calc(100% - 24px)); max-height:90dvh; margin:auto; overflow:auto; overscroll-behavior:contain; color:var(--deck-fg); background:var(--deck-bg); border:1px solid var(--deck-border); border-radius:12px; padding:16px; }
+  dialog::backdrop { background:rgb(0 0 0 / .5); }
+  dialog > header { margin-bottom:14px; }
   .pair { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); gap:10px; }
   h3, p { margin:0; font:inherit; }
   h3, strong, label { font-weight:550; }
@@ -38,7 +44,7 @@ const draft = `
 <section class="config draft" aria-label="Agent defaults">
   <header><p class="hint" id="source" role="status">Reading defaults…</p><div class="actions"><button class="link" id="edit">Edit defaults</button><button class="link" hidden id="reset">Reset</button></div></header>
   <header class="subtle" id="different" hidden><p class="hint">The last new session started with different settings.</p><button class="link" id="apply">Use shown defaults</button></header>
-  <p id="problem" role="alert"></p>
+  <p id="draftProblem" role="alert"></p>
 </section>`;
 
 const editor = `
@@ -71,8 +77,8 @@ const editor = `
   </div>
 </section>`;
 
-function elements(el, html) {
-  el.innerHTML = styles + html;
+function elements(el, html, includeStyles = true) {
+  el.innerHTML = (includeStyles ? styles : "") + html;
   return Object.fromEntries(
     [...el.querySelectorAll("[id]")].map((node) => [node.id, node]),
   );
@@ -95,7 +101,54 @@ function source(info) {
   return [...labels].join(" · ");
 }
 
-function subscribe(ctx, origin, refresh) {
+// The page registry can belong to a secondary Codex home. Agent services
+// and their change events always live on the destination's main runtime.
+function configServer(ctx, homeId) {
+  if (ctx.context.get().homeId === homeId) return ctx.server;
+  const api = createPluginApi(homeId);
+  const pluginId = ctx.plugin.id;
+  return {
+    call: (method, params, { signal }) =>
+      api.callService(pluginId, method, params, { pluginId, signal }),
+    watch(origin, refresh) {
+      // The page's live stream only carries events for the page's home.
+      const controller = new AbortController();
+      const { signal } = controller;
+      let cursor;
+      const stop = createPollingSubscription(async () => {
+        let batch;
+        try {
+          batch = await api.events(cursor, 20_000, signal);
+        } catch {
+          // Resume from the last cursor after a temporary disconnect.
+          return;
+        }
+        if (signal.aborted) return;
+        const resync = !cursor || batch.reset;
+        cursor = batch.cursor;
+        if (
+          resync ||
+          batch.events.some(
+            ({ name, payload }) =>
+              name === "codex-deck.agents/settings-changed" ||
+              (name === "ui/push" &&
+                payload?.pluginId === pluginId &&
+                payload.topic === "changed" &&
+                payload.payload?.origin === origin()),
+          )
+        )
+          refresh();
+      }, 1000);
+      return () => {
+        stop();
+        controller.abort();
+      };
+    },
+  };
+}
+
+function subscribe(ctx, server, origin, refresh) {
+  if (server.watch) return server.watch(origin, refresh);
   const offPush = ctx.events.onPush("changed", (event) => {
     if (event.origin === origin()) refresh();
   });
@@ -111,15 +164,23 @@ function subscribe(ctx, origin, refresh) {
   };
 }
 
+// Keep only drafts with explicit overrides. The preview contains the picker
+// options, never the file contents loaded by the defaults editor.
+const assistantChoices = new WeakMap();
+
 function mountDraft(ctx, el, props) {
   const ui = elements(el, draft);
   const origin = "agent:" + props.agentId;
-  let read,
-    info,
-    selection = {};
+  const server = configServer(ctx, props.context.homeId);
+  const key = props.assistantDraft;
+  const saved = assistantChoices.get(key);
+  let editor, read;
+  let info = saved?.info.origin === origin ? saved.info : null;
+  let selection = info ? saved.selection : {};
   const chosen = () => Object.keys(selection).length > 0;
   function draw() {
     if (!info) return;
+    if (key && chosen()) assistantChoices.set(key, { info, selection });
     const model = selection.model ?? info.model;
     const row = info.models.find((item) => item.id === model);
     props.setControls({
@@ -129,6 +190,12 @@ function mountDraft(ctx, el, props) {
         (selection.model ? (row?.defaultEffort ?? null) : info.effort),
       models: info.models,
       efforts: row?.efforts ?? info.efforts,
+      // A custom command may list choices only after session/new. Keep
+      // manual entry available without carrying over the old model's effort.
+      allowCustomEffort:
+        info.effort !== null ||
+        Object.hasOwn(info.fields ?? {}, "effort") ||
+        (info.type === "custom" && !info.fields),
       selection,
       onChange: choose,
     });
@@ -139,10 +206,11 @@ function mountDraft(ctx, el, props) {
       ? "Applies to this session only."
       : source(info);
     ui.source.title = info.path ?? "";
-    ui.problem.textContent = info.issue ?? "";
+    ui.draftProblem.textContent = info.issue ?? "";
   }
   function choose(next) {
     selection = next;
+    if (key && !chosen()) assistantChoices.delete(key);
     props.setSelection(chosen() ? selection : null);
     draw();
   }
@@ -152,16 +220,17 @@ function mountDraft(ctx, el, props) {
       return;
     const { signal } = (read = new AbortController());
     try {
-      const result = await ctx.server.call(
+      const result = await server.call(
         "inspect",
         { origin, draft: true },
         { signal },
       );
       if (signal.aborted || result.origin !== origin) return;
-      if (info && (info.path !== result.path || info.type !== result.type))
-        reset();
+      const changed =
+        info && (info.path !== result.path || info.type !== result.type);
       info = result;
-      draw();
+      if (changed) reset();
+      else draw();
     } catch (error) {
       if (signal.aborted) return;
       info = null;
@@ -169,10 +238,18 @@ function mountDraft(ctx, el, props) {
       props.setControls(null);
       ui.different.hidden = ui.reset.hidden = true;
       ui.source.textContent = "The agent will choose its defaults.";
-      ui.problem.textContent = error.message;
+      ui.draftProblem.textContent = error.message;
     }
   }
-  ui.edit.onclick = () => ctx.navigate.settings("codex-deck.agent-config");
+  ui.edit.onclick = () => {
+    if (!key) return ctx.navigate.settings("codex-deck.agent-config");
+    // The settings page belongs to the workspace behind the assistant.
+    // Keep the existing editor pinned to the selected destination instead.
+    editor = openDraftEditor(ctx, el, props, server, () => {
+      editor = null;
+      void refresh();
+    });
+  };
   ui.apply.onclick = () =>
     choose({
       ...(info.model && info.modelSource !== "acp" && { model: info.model }),
@@ -183,8 +260,26 @@ function mountDraft(ctx, el, props) {
     choose({});
   }
   ui.reset.onclick = reset;
-  const unsubscribe = subscribe(ctx, () => origin, refresh);
-  void refresh();
+  let unsubscribe;
+  function watch() {
+    unsubscribe?.();
+    if (props.context.visible) {
+      unsubscribe = subscribe(
+        ctx,
+        server,
+        () => origin,
+        () => {
+          editor?.onChange();
+          void refresh();
+        },
+      );
+    }
+    void refresh();
+  }
+  // Sending is possible as soon as the destination is active. Restore the
+  // selection synchronously, before checking for updated home defaults.
+  if (info) choose(selection);
+  watch();
   return {
     update(next) {
       const wake =
@@ -192,12 +287,15 @@ function mountDraft(ctx, el, props) {
         next.context.origin !== props.context.origin;
       const wasBusy = props.busy;
       props = next;
+      editor?.update(next);
       if (wasBusy !== props.busy) draw();
-      if (wake || (wasBusy && !props.busy)) void refresh();
+      if (wake) watch();
+      else if (wasBusy && !props.busy) void refresh();
     },
     dispose() {
       read?.abort();
-      unsubscribe();
+      editor?.dispose();
+      unsubscribe?.();
       props.setSelection(null);
       props.setControls(null);
       el.replaceChildren();
@@ -205,8 +303,36 @@ function mountDraft(ctx, el, props) {
   };
 }
 
-function mountEditor(ctx, el, props) {
-  const ui = elements(el, editor);
+function openDraftEditor(ctx, el, props, server, onClose) {
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-label", "Agent config");
+  dialog.innerHTML = `<header><strong>Agent config</strong><button type="button">Close</button></header><div></div>`;
+  el.append(dialog);
+  const editor = mountEditor(ctx, dialog.lastElementChild, props, server);
+  function dispose() {
+    editor.dispose();
+    dialog.close();
+    dialog.remove();
+  }
+  function close() {
+    if (editor.dirty && !window.confirm("Discard changes to the agent config?"))
+      return;
+    props.setDirty(false);
+    dispose();
+    onClose();
+  }
+  dialog.querySelector("button").onclick = close;
+  dialog.onkeydown = (event) => event.stopPropagation();
+  dialog.oncancel = (event) => {
+    event.preventDefault();
+    close();
+  };
+  dialog.showModal();
+  return { update: editor.update, onChange: editor.onChange, dispose };
+}
+
+function mountEditor(ctx, el, props, server = ctx.server) {
+  const ui = elements(el, editor, !props.assistantDraft);
   let info,
     request,
     baseline,
@@ -359,7 +485,7 @@ function mountEditor(ctx, el, props) {
     busy(true);
     ui.problem.textContent = "";
     try {
-      const result = await ctx.server.call(
+      const result = await server.call(
         method,
         { origin, ...params },
         { signal },
@@ -437,9 +563,16 @@ function mountEditor(ctx, el, props) {
         "Check for changes by reloading before saving. Reloading discards edits.";
     else if (props.context.visible) void refresh();
   }
-  const unsubscribe = subscribe(ctx, current, onChange);
+  // In the assistant the draft already watches this origin for both pieces.
+  const unsubscribe = props.assistantDraft
+    ? null
+    : subscribe(ctx, server, current, onChange);
   void refresh();
   return {
+    get dirty() {
+      return dirty;
+    },
+    onChange,
     update(next) {
       const changed = current() !== next.context.origin;
       const wake = !props.context.visible && next.context.visible;
@@ -463,7 +596,7 @@ function mountEditor(ctx, el, props) {
     },
     dispose() {
       request?.abort();
-      unsubscribe();
+      unsubscribe?.();
       el.replaceChildren();
     },
   };

@@ -225,7 +225,9 @@ function AiChat({
       : view?.kind === "chat"
         ? view.session.split("/").at(-1)
         : view?.session;
-  const [draftBuffer] = useState(() => drafts.get(homeId) ?? { current: "" });
+  const [draftBuffer] = useState<AssistantDraft>(
+    () => drafts.get(homeId) ?? { current: "", agentDraft: {} },
+  );
   const [viewMode, setViewMode] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [detach, setDetach] = useState(false);

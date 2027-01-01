@@ -1216,8 +1216,11 @@ The window shares the workspace's new session setup, conversation view,
 search and composer. For Codex and agent homes, choose a project and
 **Local** or **Worktree** before sending. The first message applies the
 checkout selection. If the caller has no project, you can use the assistant's
-own workspace. Agent config can supply model and effort choices before the
-first prompt. Chat providers have no project or checkout.
+own workspace. For an agent destination, **Agent config** supplies the
+model and reasoning effort pickers before the first prompt. Changing
+destinations preserves each draft's choices while the window is open.
+**Edit defaults** opens the editor for the selected agent home.
+Chat providers have no project or checkout.
 On narrow screens, the assistant opens with its extra controls visible.
 Use **Hide controls** to make more room for messages.
 
@@ -1385,13 +1388,20 @@ Every registration with a `component` also takes
 | `composer.toolbar.right`      | Right side of the composer bottom toolbar beside the context usage meter. Same props as `composer.toolbar.left`.                                                                                                                                                                                                                    |
 | `agent.draft`                 | On the blank [agent session](ACP_AGENTS.md) canvas, below checkout options. Pieces receive `{ agentId, cwd, busy, setSelection, setControls }`.                                                                                                                                                                                     |
 
+In the assistant, `agent.draft` also receives an opaque `assistantDraft` object.
+Use it as a weak map key to keep choices across destination switches. A fresh
+draft gets a new key. The slot's `context` names the assistant destination
+even when the page's plugin registry belongs to a different home.
+
 A draft piece can call `setSelection({ model?, effort? })` with explicit
 ACP choice IDs for the first send. Pass `null` to clear them, including on
 disposal. An empty effort ID can select a provider default. Disable edits
 while `busy`. Use `setControls({ model, effort, models, efforts, selection, onChange })`
 to supply the existing composer toolbar's model and effort pickers. `model` and
 `effort` are the displayed IDs or `null` when unknown. `models` contains
-`{ id, name }` choices and `efforts` contains effort IDs. `selection` contains
+`{ id, name }` choices and `efforts` contains effort IDs. Set
+`allowCustomEffort: true` to allow manual entry even when the effort and
+the list of options are both unknown. `selection` contains
 the explicit overrides. When a picker changes, `onChange` receives the next
 selection. Publish the new controls and call `setSelection` to retain it. Pass
 `null` to `setControls` on disposal. After `session/new` Deck checks the model, applies it if

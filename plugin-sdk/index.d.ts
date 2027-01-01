@@ -308,6 +308,8 @@ export interface DeckSlotPropsMap {
     agentId: string;
     cwd: string;
     busy: boolean;
+    /** Stable identity of an assistant draft while switching destinations. */
+    assistantDraft?: object;
     /** Only explicit overrides. Pass null to let the agent choose. */
     setSelection(selection: AgentDraftSelection | null): void;
     setControls(controls: AgentDraftControls | null): void;
@@ -326,6 +328,8 @@ export interface AgentDraftControls {
   effort: string | null;
   models: { id: string; name: string }[];
   efforts: string[];
+  /** Allow entering an effort ID before the agent has listed its choices. */
+  allowCustomEffort?: boolean;
   selection: AgentDraftSelection;
   onChange(selection: AgentDraftSelection): void;
 }

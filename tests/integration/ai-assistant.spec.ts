@@ -5,6 +5,10 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { test, expect } from "./helpers/codex-deck-fixture";
+import {
+  addMockAgentHome,
+  configureMockAgentDefaults,
+} from "./helpers/mock-agent";
 import { installPluginPackage, pluginPackage } from "./helpers/plugin-packages";
 import { CodexDeckPage } from "./pages/codex-deck-page";
 import {
@@ -1114,6 +1118,204 @@ test("a plugin can route reviewed settings to its own service without enabling a
   } finally {
     chat.close();
   }
+});
+
+for (const source of ["main", "work"]) {
+  test(`Agent config previews and applies assistant choices from ${source}`, async ({
+    app,
+    request,
+    page,
+  }, testInfo) => {
+    const home = join(app.rootDir, "demo");
+    await mkdir(home);
+    const file = join(home, "config.json");
+    const defaults = { model: "fast", effort: "low" };
+    if (source === "work") {
+      const work = join(app.rootDir, "work");
+      await cp(join(app.rootDir, "sessions"), join(work, "sessions"), {
+        recursive: true,
+      });
+      const url = app.baseURL + "/api/codex-deck/config";
+      const { revision } = await (await request.get(url)).json();
+      const content = `[codex_homes.work]\npath = ${JSON.stringify(work)}\nlabel = "Work"\n`;
+      expect(
+        (await request.post(url, { data: { revision, content } })).ok(),
+      ).toBeTruthy();
+    }
+    const call = await addMockAgentHome(request, app.baseURL, home);
+    await configureMockAgentDefaults(request, app.baseURL, home);
+    await page.addInitScript(
+      (theme) => localStorage.setItem("codex-deck:theme:v1", theme),
+      source === "work" ? "light" : "dark",
+    );
+    const icon = await openFiles(page, app.baseURL + "/#" + source);
+    await icon.click();
+    const panel = page.getByRole("dialog", { name: "Files assistant" });
+    const destination = panel.getByLabel("AI destination");
+    await destination.selectOption("agent:demo");
+    await expect(panel.getByText(/Your first message/)).toBeVisible();
+    const draft = panel.getByRole("region", { name: "Agent defaults" });
+    await expect(draft.getByRole("status")).toHaveText("Home config");
+    const toolbar = panel.locator(".composer-card");
+    const pickers = toolbar.locator('button[aria-haspopup="listbox"]');
+    await expect(pickers).toHaveText(["fast", "low"]);
+    const input = panel.getByLabel("Message assistant");
+    await input.fill("Use these choices.");
+    await pickers.last().click();
+    const effort = panel.getByRole("textbox", { name: "Reasoning effort" });
+    await effort.fill("high");
+    await effort.press("Enter");
+    await draft.getByRole("button", { name: "Reset" }).click();
+    await expect(pickers).toHaveText(["fast", "low"]);
+    if (source === "work") {
+      // A different client saves on the main runtime while this assistant
+      // stays on the secondary Codex page.
+      const service =
+        app.baseURL + "/api/plugins/services/codex-deck.agent-config";
+      const origin = "agent:demo";
+      const inspected = await request.post(service + "/inspect", {
+        data: { params: { origin } },
+      });
+      const { version } = (await inspected.json()).result;
+      const saved = await request.post(service + "/save", {
+        data: { params: { origin, version, changes: { effort: "high" } } },
+      });
+      expect(saved.ok(), await saved.text()).toBeTruthy();
+      defaults.effort = "high";
+      await expect(pickers).toHaveText(["fast", "high"]);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await draft.getByRole("button", { name: "Edit defaults" }).click();
+      const dialog = panel.getByRole("dialog", { name: "Agent config" });
+      await expect(dialog.getByLabel("Model ID")).toHaveValue("fast");
+      await expect(dialog.getByLabel("Reasoning effort")).toHaveValue("high");
+      await expect(dialog).toBeInViewport({ ratio: 0.99 });
+      expect(
+        await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      await page.screenshot({
+        path: testInfo.outputPath("assistant-agent-defaults.png"),
+      });
+      await dialog.getByLabel("Reasoning effort").fill("medium");
+      page.once("dialog", (prompt) => prompt.dismiss());
+      await dialog.getByLabel("Reasoning effort").press("Escape");
+      await expect(dialog.getByLabel("Reasoning effort")).toHaveValue("medium");
+      await dialog.getByRole("button", { name: "Review changes" }).click();
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual(defaults);
+      await dialog.getByRole("button", { name: "Save changes" }).click();
+      await expect(dialog.getByRole("status")).toContainText("Saved");
+      await dialog.getByRole("button", { name: "Close" }).click();
+      defaults.effort = "medium";
+      await expect(pickers).toHaveText(["fast", "medium"]);
+      await expect(page).toHaveURL(/#work$/);
+    }
+    await pickers.first().click();
+    const model = panel.getByRole("textbox", { name: "Model", exact: true });
+    await model.fill("smart");
+    await model.press("Enter");
+    await expect(pickers).toHaveText(["smart", "Select effort"]);
+    await pickers.last().click();
+    await effort.fill("high");
+    await effort.press("Enter");
+    await expect(pickers).toHaveText(["smart", "high"]);
+    await expect(pickers.first()).toBeInViewport({ ratio: 0.99 });
+    await expect(pickers.last()).toBeInViewport({ ratio: 0.99 });
+    await panel.screenshot({
+      path: testInfo.outputPath("assistant-agent-draft.png"),
+    });
+    await destination.selectOption(source);
+    await expect(draft).toHaveCount(0);
+    // Returning to a draft must not lose its overrides if the user sends
+    // before the background refresh of the home's defaults finishes.
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      "**/api/plugins/services/codex-deck.agent-config/inspect*",
+      async (route) => {
+        await pending;
+        await route.continue();
+      },
+    );
+    try {
+      await destination.selectOption("agent:demo");
+      await expect(input).toHaveValue("Use these choices.");
+      await expect(pickers).toHaveText(["smart", "high"]);
+      expect(await call("status", { agentId: "demo" })).toMatchObject({
+        state: "down",
+      });
+      await input.press("Enter");
+    } finally {
+      release();
+    }
+    await expect(panel.locator(assistantMessages)).toContainText([
+      "Use these choices.",
+    ]);
+    const sessions = JSON.parse(
+      await readFile(join(home, "sessions.json"), "utf8"),
+    );
+    expect(sessions).toMatchObject([{ model: "smart", effort: "high" }]);
+    await expect(draft).toHaveCount(0);
+    await expect(pickers.first()).toHaveText("Smart");
+    await expect(pickers.nth(1)).toHaveText("high");
+    await panel.getByRole("button", { name: "Unbind session" }).click();
+    await panel.getByRole("button", { name: "Unbind", exact: true }).click();
+    await expect(pickers).toHaveText(["Fast", defaults.effort]);
+    await expect(draft.getByRole("button", { name: "Reset" })).toBeHidden();
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(defaults);
+  });
+}
+
+test("the conversation assistant keeps the prompt when the agent rejects a draft effort", async ({
+  app,
+  page,
+  request,
+}) => {
+  const home = join(app.rootDir, "demo");
+  await mkdir(home);
+  await addMockAgentHome(request, app.baseURL, home);
+  const sessions = async () =>
+    JSON.parse(await readFile(join(home, "sessions.json"), "utf8"));
+  const ui = new CodexDeckPage(page);
+  await ui.goto(app.baseURL);
+  await ui.selectSession("Review the launch checklist");
+  await page
+    .getByRole("button", { name: "Ask AI about Conversation" })
+    .press("Enter");
+  const panel = page.getByRole("dialog", { name: "Conversation assistant" });
+  await panel.getByLabel("AI destination").selectOption("agent:demo");
+  // No native mapping or previous ACP session to supply suggestions.
+  await expect(
+    panel.getByRole("button", { name: "Select model" }),
+  ).toBeVisible();
+  await panel.getByRole("button", { name: "Select effort" }).click();
+  const effort = panel.getByRole("textbox", { name: "Reasoning effort" });
+  await effort.fill("unsupported");
+  await effort.press("Enter");
+  const input = panel.getByLabel("Message assistant");
+  const prompt = "Keep this prompt for the retry.";
+  await input.fill(prompt);
+  await input.press("Enter");
+  await expect(
+    panel.getByText(/selected reasoning effort is unavailable/),
+  ).toBeVisible();
+  await expect(input).toHaveValue(prompt);
+  await expect(
+    panel.getByRole("region", { name: "Agent defaults" }),
+  ).toHaveCount(0);
+  const [created] = await sessions();
+  expect(created.history).toEqual([]);
+  await panel.getByRole("button", { name: "medium", exact: true }).click();
+  await panel.getByRole("option", { name: "high", exact: true }).click();
+  await expect(
+    panel.getByRole("button", { name: "high", exact: true }),
+  ).toBeVisible();
+  await input.press("Enter");
+  await expect(panel.locator(assistantMessages)).toContainText([prompt]);
+  await expect(input).toHaveValue("");
+  expect(await sessions()).toMatchObject([
+    { sessionId: created.sessionId, effort: "high" },
+  ]);
 });
 
 test("agent home reads the preset before the first user message and can jump to the session", async ({

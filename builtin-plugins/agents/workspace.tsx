@@ -1333,6 +1333,7 @@ export function AgentWorkspace({
                 <AgentSessionComposer
                   name={name}
                   ref={toolbarCard}
+                  defaultExpanded={!!activeDraft}
                   plan={plan}
                   controls={agentDraft.controls ?? toolbarControls}
                   meter={meter}

@@ -127,7 +127,11 @@ export interface PluginApi {
     params?: unknown,
     options?: PluginServiceCallOptions,
   ): Promise<T>;
-  events(since?: string, waitMs?: number): Promise<PluginEventsResponse>;
+  events(
+    since?: string,
+    waitMs?: number,
+    signal?: AbortSignal,
+  ): Promise<PluginEventsResponse>;
   client(pluginId: string): Promise<PluginClientModuleResponse>;
   asset(pluginId: string, path: string): Promise<PluginAssetResponse>;
   startFirstMessage(
@@ -265,7 +269,8 @@ export function createPluginApi(
         pluginId: options.pluginId ?? null,
         signal: options.signal,
       }),
-    events: (since, waitMs) => requestJson(url("/events", { since, waitMs })),
+    events: (since, waitMs, signal) =>
+      requestJson(url("/events", { since, waitMs }), { signal }),
     client: (pluginId) => requestJson(url(plugin(pluginId, "/client"))),
     asset: (pluginId, path) =>
       requestJson(url(plugin(pluginId, `/assets/${filePath(path)}`))),
