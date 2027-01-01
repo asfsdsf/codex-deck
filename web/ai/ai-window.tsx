@@ -63,6 +63,7 @@ import {
 } from "./assistant";
 import { WindowFrame } from "./window-frame";
 import { useAiDestination } from "./use-ai-destination";
+import { InputPreview, useInputEdit } from "./use-input-edit";
 import { useAiSession } from "./use-ai-session";
 
 interface WindowProps {
@@ -118,6 +119,7 @@ function AiWindow({
         : { ...launch, context: currentContext },
     [launch, currentContext],
   );
+  const [includeText, setIncludeText] = useState(true);
   const [drafts] = useState(() => new Map<string, AssistantDraft>());
   const close = () => registry.assistant.set(null);
 
@@ -161,6 +163,8 @@ function AiWindow({
           homes={homes}
           homeId={homeId}
           drafts={drafts}
+          includeText={includeText}
+          onIncludeText={setIncludeText}
           onChoose={destination.choose}
           onRememberDestination={destination.remember}
           onClose={close}
@@ -184,6 +188,8 @@ function AiChat({
   homes,
   homeId,
   drafts,
+  includeText,
+  onIncludeText,
   onChoose,
   onRememberDestination,
   onClose,
@@ -195,6 +201,8 @@ function AiChat({
   homes: CodexHomeDescriptor[];
   homeId: string;
   drafts: Map<string, AssistantDraft>;
+  includeText: boolean;
+  onIncludeText(value: boolean): void;
   onChoose(id: string): void;
   onRememberDestination(id: string): void;
   onClose(): void;
@@ -255,6 +263,13 @@ function AiChat({
   }, [launch.context.connection, launch.context.homeId]);
   const docBaseUrl =
     launch.context.connection === "remote" ? remoteDocOrigin : undefined;
+  const edit = useInputEdit(
+    registry.assistant,
+    launch,
+    view,
+    includeText,
+    docBaseUrl,
+  );
   const group = groups.find((item) => item.kind === home?.kind) ?? groups[0];
   const waiting = !!view?.running || !!view?.waiting;
   const unavailable = !home?.available
@@ -263,6 +278,9 @@ function AiChat({
   const locked =
     busy ||
     (waiting && home?.kind === "llm") ||
+    // Only ai.send produces a receipt. Never steer or queue a field edit
+    // onto a different request, including one from another browser.
+    (!!launch.input && (waiting || !!view?.codexQueue?.items.length)) ||
     !!unavailable ||
     view === undefined ||
     !!loadError ||
@@ -327,8 +345,15 @@ function AiChat({
       setError(workspace.error);
       return false;
     }
+    let prepared;
+    try {
+      prepared = edit.prepare(message.text.trim());
+    } catch (error) {
+      setError(messageOf(error));
+      return false;
+    }
     const ok = await send(
-      { ...message, text: message.text.trim() },
+      { ...message, text: prepared.text },
       assistantPreset(launch, actions, recent, docBaseUrl, sourceHome?.label),
       {
         ...options,
@@ -341,6 +366,7 @@ function AiChat({
       action,
       sourceContext,
       cwd || null,
+      prepared.onAccepted,
     );
     if (ok) {
       onRememberDestination(homeId);
@@ -400,7 +426,11 @@ function AiChat({
         {!draft && (
           <>
             <AiIcon size={30} />
-            <h3>Ask about {launch.title}</h3>
+            <h3>
+              {launch.input
+                ? "Edit " + launch.title.toLowerCase()
+                : "Ask about " + launch.title}
+            </h3>
           </>
         )}
         <p>
@@ -585,6 +615,18 @@ function AiChat({
               sourceHome?.label,
             )}
           </p>
+          {launch.input && (
+            <>
+              <strong>Current text for the next edit</strong>
+              <p>
+                {includeText ? (
+                  <InputPreview element={launch.input.element} />
+                ) : (
+                  "(excluded)"
+                )}
+              </p>
+            </>
+          )}
         </div>
       )}
       {view?.hasEarlier && view.kind !== "codex" && (
@@ -645,21 +687,37 @@ function AiChat({
         {home && (
           <AiComposer
             draftControls={agent.controls}
+            editingInput={!!launch.input}
             beforeCard={
-              (view === null || view?.needsPreset) &&
-              launch.id === "conversation" &&
-              launch.context.threadId && (
-                <label className="deck-ai-recent">
-                  <input
-                    type="checkbox"
-                    checked={!!recent || loadingRecent}
-                    disabled={loadingRecent || busy}
-                    onChange={() => void includeRecent()}
-                  />
-                  {loadingRecent
-                    ? "Reading recent messages…"
-                    : "Include up to 3 recent turns"}
-                </label>
+              launch.input ? (
+                <div className="deck-ai-edit">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={includeText}
+                      disabled={busy}
+                      onChange={(event) => onIncludeText(event.target.checked)}
+                    />
+                    Include current text
+                  </label>
+                  {edit.status ?? <span>Closes after updating the draft</span>}
+                </div>
+              ) : (
+                (view === null || view?.needsPreset) &&
+                launch.id === "conversation" &&
+                launch.context.threadId && (
+                  <label className="deck-ai-recent">
+                    <input
+                      type="checkbox"
+                      checked={!!recent || loadingRecent}
+                      disabled={loadingRecent || busy}
+                      onChange={() => void includeRecent()}
+                    />
+                    {loadingRecent
+                      ? "Reading recent messages…"
+                      : "Include up to 3 recent turns"}
+                  </label>
+                )
               )
             }
             home={home}

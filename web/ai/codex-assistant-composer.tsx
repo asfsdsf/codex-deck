@@ -345,7 +345,9 @@ export function CodexAssistantComposer({
           return card.current?.openControl(name.slice(1)) ?? false;
         },
         onSendMessage: submit,
-        onInterruptAndSend: (message) => submit(message, "interrupt"),
+        onInterruptAndSend: composer.onInterruptAndSend
+          ? (message) => submit(message, "interrupt")
+          : undefined,
       }}
     />
   );

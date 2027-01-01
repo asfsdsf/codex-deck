@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { Hono } from "hono";
+import { aiInputs } from "../../api/ai-inputs";
 import { PluginHost } from "../../api/plugins/host";
 import { createPluginSecrets } from "../../api/plugins/secrets";
 import {
@@ -199,6 +200,8 @@ test("every /doc sub-page includes a Parent link with one-line description leadi
     "/doc/homes/codex",
     "/doc/homes/agents",
     "/doc/homes/chat",
+    "/doc/inputs",
+    ...Object.keys(aiInputs).map((key) => "/doc/inputs/" + key),
     "/doc/conversation",
     "/doc/conversation/api",
     "/doc/conversation/tools",
@@ -236,6 +239,39 @@ test("every /doc sub-page includes a Parent link with one-line description leadi
       );
       current = match[2];
     }
+  }
+});
+
+test("input docs cover each bound field, keep home scope and never echo draft values", async (t) => {
+  const { getDoc } = await setupDocApp(t);
+  const headers = {
+    "x-forwarded-host": "deck.example",
+    "x-forwarded-proto": "https",
+  };
+  const suffix = "?codexHome=work";
+  const root = await getDoc("/doc" + suffix, headers);
+  const index = "https://deck.example/doc/inputs";
+  assert.ok(root.text.includes(index + suffix));
+  const list = await getDoc("/doc/inputs/" + suffix, headers);
+  for (const [key, field] of Object.entries(aiInputs)) {
+    assert.ok(list.text.includes(index + "/" + key + suffix));
+    const page = await getDoc(
+      "/doc/inputs/" + key + "/" + suffix + "&currentText=private-draft",
+      headers,
+    );
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes("Parent: " + index + suffix));
+    assert.ok(
+      page.text.includes("https://deck.example" + field.related + suffix),
+    );
+    assert.ok(page.text.includes(field.guidance));
+    assert.ok(page.text.includes(field.example));
+    assert.ok(!page.text.includes("private-draft"));
+  }
+  for (const name of ["missing", "constructor", "__proto__", "missing/field"]) {
+    const page = await getDoc("/doc/inputs/" + name, headers);
+    assert.equal(page.status, 404);
+    assert.ok(page.text.includes("Parent: " + index + " —"));
   }
 });
 

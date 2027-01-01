@@ -324,8 +324,9 @@ export class CoreAi {
       );
       reconcile(binding, history);
       const hasEarlier = caller.kind === "browser" && history.turns.length > 40;
+      const turnOffset = hasEarlier ? history.turns.length - 40 : 0;
       if (hasEarlier) {
-        history.turns = history.turns.slice(-40);
+        history.turns = history.turns.slice(turnOffset);
         if (history.messages) {
           const ids = new Set(history.turns.map((turn) => turn.id));
           history.messages = history.messages.filter(
@@ -340,6 +341,7 @@ export class CoreAi {
           ? { sourceContext: binding.sourceContext }
           : {}),
         ...(!binding.requests.length && { needsPreset: true }),
+        ...(hasEarlier && { turnOffset }),
         hasEarlier,
         error: binding.requests.at(-1)?.pending ? uncertain : null,
       };

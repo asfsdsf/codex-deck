@@ -7,6 +7,7 @@ import type { AiAction, AiSessionView } from "../../plugin-sdk";
 import type { MessageComposerSubmitPayload } from "../components/message-composer";
 import { usePluginRegistry, useReadable } from "../plugin-host/react";
 import { readProposal, type AiLaunch, type AiProposal } from "./assistant";
+import { readInputMessage } from "./input-assistant";
 
 const empty: ConversationMessage[] = [];
 
@@ -43,28 +44,60 @@ export function useAssistantTranscript({
     [view, outgoing, pendingAnswers],
   );
 
-  // Only replace the structured suffix of a completed reply. In particular,
-  // never turn a tool result, partial answer or earlier commentary into an action.
   const presentMessage = useCallback(
     (message: ConversationMessage) => {
-      if (
-        !view ||
-        !actions.length ||
-        message.type !== "assistant" ||
-        !message.message ||
-        message.message.phase === "commentary" ||
-        message.streaming
-      )
+      const body = message.message;
+      if (!body) return;
+      const inputRequest = launch.input && message.type === "user";
+      if (!inputRequest && (!actions.length || message.type !== "assistant"))
         return;
-      const content = message.message.content;
-      const block = typeof content === "string" ? null : content.at(-1);
+      const content = body.content;
+      const block =
+        typeof content === "string"
+          ? null
+          : inputRequest
+            ? content.find((item) => item.type === "text")
+            : content.at(-1);
       const text =
         typeof content === "string"
           ? content
           : block?.type === "text"
             ? block.text
             : null;
-      if (!text?.includes("```deck-action")) return;
+      if (!text) return;
+      const withText = (replacement: string): ConversationMessage => ({
+        ...message,
+        message: {
+          ...body,
+          content:
+            typeof content === "string"
+              ? replacement
+              : content.map((item) =>
+                  item === block ? { ...item, text: replacement } : item,
+                ),
+        },
+      });
+      if (inputRequest) {
+        const edit = readInputMessage(text);
+        if (!edit) return;
+        return {
+          message: withText(edit.request),
+          after: edit.currentText ? (
+            <details className="deck-ai-shared-draft">
+              <summary>Shared draft</summary>
+              <pre>{edit.currentText}</pre>
+            </details>
+          ) : null,
+        };
+      }
+      // Never turn a tool result, partial answer or commentary into an action.
+      if (
+        !view ||
+        body.phase === "commentary" ||
+        message.streaming ||
+        !text.includes("```deck-action")
+      )
+        return;
       const turn = view.turns.find((turn) => turn.id === message.turnId);
       if (
         !turn ||
@@ -76,18 +109,7 @@ export function useAssistantTranscript({
       const proposal = readProposal(text, actions);
       if (!proposal || !readProposal(turn.assistantText, actions)) return;
       return {
-        message: {
-          ...message,
-          message: {
-            ...message.message,
-            content:
-              typeof content === "string"
-                ? proposal.message
-                : content.map((item) =>
-                    item === block ? { ...item, text: proposal.message } : item,
-                  ),
-          },
-        },
+        message: withText(proposal.message),
         after: (
           <Review
             proposal={proposal}

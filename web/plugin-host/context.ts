@@ -42,6 +42,7 @@ import type {
   ViewRegistration,
 } from "../../plugin-sdk";
 import { assistantContext, readAiPreset, type AiLaunch } from "../ai/assistant";
+import { editableInput } from "../ai/input-assistant";
 import type { AssistantStore } from "../ai/assistant-store";
 import {
   paneKey,
@@ -294,6 +295,16 @@ export function createClientContext(
 
   const assistantLaunch = (options: AiAssistantOptions): AiLaunch => {
     const spec = readAiPreset(options);
+    const input = options.input;
+    if (
+      input &&
+      (!editableInput(input.element) ||
+        typeof input.replace !== "function" ||
+        (input.validate !== undefined && typeof input.validate !== "function"))
+    )
+      throw new TypeError(
+        "Pass an editable text field and a draft setter to the input assistant.",
+      );
     const baseContext = host.deckContext.getSnapshot();
     return {
       pluginId,
@@ -302,6 +313,7 @@ export function createClientContext(
       source: plugin.source,
       openedDeckContext: baseContext,
       context: assistantContext(baseContext),
+      input,
       id: "custom/" + requireText(options?.id, "assistant id"),
       title: requireText(options?.title, "assistant title"),
       ...spec,

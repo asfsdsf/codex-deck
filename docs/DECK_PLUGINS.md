@@ -1338,6 +1338,56 @@ helpButton.onclick = () =>
   existing validation and save method. See the
   [Turn notes client](../examples/deck-plugins/turn-notes/client.mjs).
 
+### Input assistants
+
+To edit a draft, pass `input` to `ctx.ai.toggle` or `ctx.ai.open`. Supply an
+editable text or search input or a textarea. Show your button when the field
+or the button has focus. Use a separate element for each record.
+
+```js
+editButton.type = "button";
+editButton.onclick = () =>
+  ctx.ai.toggle(
+    {
+      id: "book-title",
+      title: "Book title",
+      preset: "Write a short, single-line book title.",
+      docPath: "/doc/plugins/books/readme",
+      input: {
+        element: titleInput,
+        replace(text) {
+          titleInput.value = text;
+          titleInput.dispatchEvent(new Event("input", { bubbles: true }));
+        },
+      },
+    },
+    editButton,
+  );
+```
+
+For controlled fields, use your draft state setter in `replace`. Return an
+error string from `input.validate(text)` to reject an unsuitable reply, or
+`null` to accept it. Keep saving and submitting in explicit user controls.
+Input assistants have separate conversations from surface assistants and
+do not run actions.
+
+**Include current text** is on by default. Each send includes the latest
+field text as quoted data in the assistant conversation unless unchecked.
+Turning it off leaves earlier messages in history. Avoid sensitive fields.
+Expand **Shared draft** to see the text sent with a request. The up arrow
+recalls just the request. Wait for the current edit to finish before sending
+another. Keep the window and destination open until the reply arrives.
+The assistant closes automatically once the field contains the replacement.
+Reopen the assistant on the same field to **Undo** the edit while the generated
+text is intact. If the draft changes while the assistant works or the field
+rejects the reply, the window stays open so you can try again.
+
+`GET /doc/inputs` lists the built-in fields. Each `GET /doc/inputs/<id>`
+page gives the field's purpose, constraints, example and related documentation.
+These pages contain no draft values. Use a plugin's own `docPath` for custom
+fields. Built-in controls use `AiInputButton` and the shared catalog in
+`api/ai-inputs.ts`.
+
 ### Registrations
 
 | Kind      | Call                                                                                                                 | Where it appears                                                                                                                                                                                                                                                                                                                                                |

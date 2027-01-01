@@ -300,6 +300,8 @@ This is intentionally separate from the visible xterm instance in the browser. T
 
 ## AI Interaction Flow
 
+Focus the message composer below the terminal and choose **Edit message draft with AI** to revise the text before sending it. This opens a separate [input assistant](DECK_PLUGINS.md#input-assistants). Editing a draft leaves the terminal capture, chat binding and terminal input untouched.
+
 ### Bootstrap into a terminal-bound chat
 
 The AI interaction loop starts when the user presses `Init` in the composer or `Chat in session` in the pane toolbar for a terminal that has no bound session. `initializeTerminalChatSession(...)` in `web/app/codex-deck-app.tsx` sends `POST /api/plugins/codex-deck.terminal/routes/terminals/:terminalId/chat-action` with action `init` or `chat-in-session`. When the terminal is already bound, nothing is sent: `Chat in session` opens the bound session in the session view, and the composer shows `Continue` instead of `Init`.

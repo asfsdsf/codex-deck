@@ -2,6 +2,7 @@
 // GitLens.tsx (MIT, see web/components/deepseek/LICENSE.better-sidebar):
 // independent Changes and Graph disclosures, the message box above the
 // Merge / Staged / Changes groups, and a branch + sync footer.
+import { AiInputButton } from "../../web/ai/ai-button";
 import {
   memo,
   useCallback,
@@ -22,7 +23,6 @@ import {
   Minus,
   MoreHorizontal,
   Plus,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -717,6 +717,23 @@ export default function GitLens(props: GitLensProps) {
                         }
                       }}
                     />
+                    <AiInputButton
+                      field="commit-message"
+                      className="right-pane-git__suggest"
+                      targetKey={JSON.stringify([
+                        scopeKey,
+                        status?.root,
+                        branch,
+                        status?.head,
+                      ])}
+                      context={{
+                        cwd: status?.root ?? status?.projectPath ?? null,
+                      }}
+                      replace={(text) => {
+                        writeDraft(text);
+                        setActionError(null);
+                      }}
+                    />
                     {committing ? (
                       <span
                         className="right-pane-git__commit-busy"
@@ -726,15 +743,6 @@ export default function GitLens(props: GitLensProps) {
                         Committing…
                       </span>
                     ) : null}
-                    <button
-                      type="button"
-                      className="right-pane-git__suggest"
-                      aria-label="Generate commit message (unavailable in Codex Deck)"
-                      title="Generate commit message (unavailable in Codex Deck)"
-                      disabled
-                    >
-                      <Sparkles aria-hidden="true" />
-                    </button>
                   </span>
                 </div>
                 {changes.length === 0 ? (

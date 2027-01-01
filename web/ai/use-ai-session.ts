@@ -171,6 +171,7 @@ export function useAiSession(
     action: SendAction = "send",
     sourceContext?: AiSourceContext,
     cwd = launch.context.cwd,
+    onAccepted?: (receipt: AiReceipt) => void,
   ) =>
     mutate(async () => {
       const route = resolveComposerSendRoute({
@@ -281,6 +282,7 @@ export function useAiSession(
         pluginId,
       });
       retry.current = null;
+      onAccepted?.(result);
       // Make Jump available as soon as the native system accepted the turn.
       setView({
         ...result,

@@ -725,7 +725,19 @@ export interface AiPreset {
   actions?: AiAction[];
 }
 
+/** Local to the browser. The assistant replaces only this editable draft.
+ * Pass a fresh element when changing the underlying record. */
+export interface AiInputTarget {
+  element: HTMLInputElement | HTMLTextAreaElement;
+  /** Update the draft through the same state setter as typing. Never submit it. */
+  replace(text: string): void;
+  /** Return an error to keep invalid replies out of this field. */
+  validate?(text: string): string | null;
+}
+
 export interface AiAssistantOptions extends AiPreset {
+  /** Opt in to editing a text input or textarea instead of answering questions. */
+  input?: AiInputTarget;
   /** Stable within this plugin. */
   id: string;
   title: string;

@@ -272,7 +272,7 @@ function getCollapsedLineToneClasses(tone: ViewportTextTone): string {
 
 interface SessionViewProps {
   sessionId: string;
-  /** Present a structured reply inline without modifying the transcript. */
+  /** Present a structured message inline without modifying the transcript. */
   presentMessage?: (
     message: ConversationMessage,
   ) => { message: ConversationMessage; after: ReactNode } | undefined;
@@ -2945,6 +2945,8 @@ const SessionView = memo(
               }
             : undefined;
 
+        const presentation = presentMessage?.(message);
+        const displayedMessage = presentation?.message ?? message;
         if (entry.pendingUserMessage) {
           const pendingMessage = entry.pendingUserMessage;
           const sharedQueueIndex = sharedQueuePendingIds.indexOf(
@@ -2958,8 +2960,9 @@ const SessionView = memo(
               data-message-hover
             >
               <div data-search-message>
-                <MessageBlock message={message} userTone="pending" />
+                <MessageBlock message={displayedMessage} userTone="pending" />
               </div>
+              {presentation?.after}
               {pendingMessage.steered && pendingMessage.status !== "queued" ? (
                 <div className="mt-1 text-right text-[11px] text-zinc-500">
                   {STEERED_MESSAGE_CAPTION}
@@ -3034,8 +3037,6 @@ const SessionView = memo(
 
         const taskCompletion = completedTaskAnswers.get(message);
         const turnEnd = turnEndAnchors?.get(message);
-        const presentation = presentMessage?.(message);
-        const displayedMessage = presentation?.message ?? message;
         const content = displayedMessage.message?.content;
         // Lookup maps change on each append. Keep ordinary text rows stable,
         // but allow a plugin renderer to substitute a message containing tools.

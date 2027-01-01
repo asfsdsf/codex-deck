@@ -45,6 +45,7 @@ function configure(pluginId: string): AiAction {
 }
 
 export function assistantActions(launch: AiLaunch): AiAction[] {
+  if (launch.input) return [];
   const actions = [...(launch.actions ?? [])];
   if (
     launch.pluginId &&

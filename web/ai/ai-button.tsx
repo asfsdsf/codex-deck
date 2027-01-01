@@ -1,10 +1,14 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type {
   AiAssistantOptions,
+  AiInputTarget,
   AiPreset,
   DeckContext,
   PluginSource,
 } from "../../plugin-sdk";
+import { aiInputs, aiInputDocPath, type AiInputId } from "../../api/ai-inputs";
+import { editableInput } from "./input-assistant";
+import { followInputCaret } from "./input-caret";
 import type { PluginPaneEntry } from "../plugin-host/contributions";
 import { usePluginRegistry } from "../plugin-host/react";
 import { assistantContext, type AiLaunch } from "./assistant";
@@ -51,7 +55,10 @@ export function AiIcon({ size = 18 }: { size?: number }) {
   );
 }
 
-export type AiButtonProps = AiAssistantOptions & {
+type InputBinding = Omit<AiInputTarget, "element">;
+
+export type AiButtonProps = Omit<AiAssistantOptions, "input"> & {
+  bind?: InputBinding;
   pluginId?: string;
   source?: PluginSource;
   pluginUuid?: string;
@@ -62,9 +69,68 @@ export type AiButtonProps = AiAssistantOptions & {
 
 const noSubscription = () => () => {};
 
-export function AiButton({ context, className, ...options }: AiButtonProps) {
+/** Render immediately after the control. A new targetKey retires a pending
+ * edit even when React reuses the same textarea for another draft. */
+export function AiInputButton({
+  field,
+  targetKey,
+  context,
+  replace,
+  validate,
+  className,
+}: InputBinding & {
+  field: AiInputId;
+  targetKey?: string;
+  context?: AiButtonProps["context"];
+  className?: string;
+}) {
+  const { title, guidance, suggestions } = aiInputs[field];
+  return (
+    <AiButton
+      key={JSON.stringify([field, targetKey])}
+      id={"input/" + field}
+      title={title}
+      preset={guidance}
+      suggestions={suggestions}
+      docPath={aiInputDocPath(field)}
+      context={context}
+      className={className}
+      bind={{ replace, validate }}
+    />
+  );
+}
+
+export function AiButton({
+  context,
+  className,
+  bind,
+  ...options
+}: AiButtonProps) {
   const registry = usePluginRegistry();
   const button = useRef<HTMLButtonElement>(null);
+  const binding = useRef(bind);
+  useLayoutEffect(() => {
+    binding.current = bind;
+  }, [bind]);
+  const isInput = !!bind;
+  useLayoutEffect(() => {
+    const trigger = button.current;
+    if (!isInput || !registry || !trigger) return;
+    const field = trigger.previousElementSibling;
+    if (
+      !(
+        field instanceof HTMLInputElement ||
+        field instanceof HTMLTextAreaElement
+      )
+    )
+      return;
+    const stop = followInputCaret(field, trigger);
+    return () => {
+      stop();
+      if (registry.assistant.getSnapshot()?.trigger === trigger)
+        registry.assistant.set(null);
+    };
+  }, [registry, isInput]);
   const expanded = useSyncExternalStore(
     registry?.assistant.subscribe ?? noSubscription,
     () => {
@@ -79,24 +145,38 @@ export function AiButton({ context, className, ...options }: AiButtonProps) {
     () => false,
   );
   if (!registry) return null;
-  const label = "Ask AI about " + options.title;
+  const label = isInput
+    ? "Edit " + options.title.toLowerCase() + " with AI"
+    : "Ask AI about " + options.title;
   return (
     <button
       type="button"
       ref={button}
-      className={`deck-ai-button ${className ?? ""}`}
+      className={`${isInput ? "deck-ai-input-button" : "deck-ai-button"} ${className ?? ""}`}
       aria-label={label}
       aria-haspopup="dialog"
       aria-expanded={expanded}
       title={label}
+      onMouseDown={isInput ? (event) => event.preventDefault() : undefined}
       onClick={(event) => {
         event.stopPropagation();
+        let input: AiInputTarget | undefined;
+        if (isInput) {
+          const element = event.currentTarget.previousElementSibling;
+          if (!editableInput(element)) return;
+          input = {
+            element,
+            replace: (text) => binding.current?.replace(text),
+            validate: (text) => binding.current?.validate?.(text) ?? null,
+          };
+        }
         const plugin = options.pluginId
           ? registry.contextOf(options.pluginId)?.plugin
           : undefined;
         const baseContext = registry.context.getSnapshot();
         registry.assistant.toggle({
           ...options,
+          input,
           pluginUuid: options.pluginUuid ?? plugin?.uuid,
           pluginScope: options.pluginScope ?? plugin?.scope,
           trigger: event.currentTarget,

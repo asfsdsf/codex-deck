@@ -1,3 +1,4 @@
+import { AiInputButton } from "../../web/ai/ai-button";
 import type { Dispatch, SetStateAction } from "react";
 
 export interface RenameSessionDialogProps {
@@ -31,24 +32,28 @@ export default function RenameSessionDialog({
             Rename Thread
           </div>
         </div>
-        <div className="space-y-3 p-4">
-          <input
-            value={renameDraft}
-            onChange={(event) => {
-              setRenameDraft(event.target.value);
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || renamingSession) {
-                return;
-              }
-              event.preventDefault();
-              void handleConfirmRename();
-            }}
-            disabled={renamingSession}
-            autoFocus
-            placeholder="Enter a new thread name"
-            className="w-full rounded border border-zinc-700 bg-zinc-900/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none"
-          />
+        <div className="p-4">
+          <div className="relative">
+            <input
+              aria-label="Thread name"
+              value={renameDraft}
+              onChange={(event) => {
+                setRenameDraft(event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || renamingSession) {
+                  return;
+                }
+                event.preventDefault();
+                void handleConfirmRename();
+              }}
+              disabled={renamingSession}
+              autoFocus
+              placeholder="Enter a new thread name"
+              className="w-full rounded border border-zinc-700 bg-zinc-900/70 px-3 py-2 text-sm text-zinc-100 focus:outline-none"
+            />
+            <AiInputButton field="thread-name" replace={setRenameDraft} />
+          </div>
         </div>
         <div className="flex justify-end gap-2 border-t border-zinc-800 px-4 py-3">
           <button

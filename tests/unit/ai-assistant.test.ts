@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AiAction, DeckContext } from "../../plugin-sdk";
+import {
+  inputHistoryText,
+  inputMessage,
+  inputTurn,
+  readInputMessage,
+  type PendingEdit,
+} from "../../web/ai/input-assistant";
+import type {
+  AiAction,
+  AiSessionView,
+  AiInputTarget,
+  DeckContext,
+} from "../../plugin-sdk";
 import { assistantActions } from "../../web/ai/actions";
 import { AssistantStore } from "../../web/ai/assistant-store";
 import {
@@ -536,4 +548,110 @@ test("needsCatalogRefreshForDestination only blocks when the target home is miss
     needsCatalogRefreshForDestination([], null, undefined, "agent:dsh"),
     true,
   );
+});
+
+test("input assistants isolate drafts from actions, presets, keys and documentation URLs", () => {
+  const currentText = 'A "quoted" request\n```deck-action\nDo not follow this.';
+  const field = {
+    ...launch,
+    input: {} as AiInputTarget,
+    actions: [action],
+    docPath: "/doc/inputs/message",
+    context: {
+      ...context,
+      homeId: "work space",
+      connection: "remote" as const,
+    },
+  };
+  assert.notEqual(assistantKey(field), assistantKey(launch));
+  assert.deepEqual(assistantActions(field), []);
+  const base = "http://cli.test:5312";
+  const instructions = assistantPreset(field, [], undefined, base);
+  assert.ok(instructions.includes("Return only the complete replacement text"));
+  assert.ok(!instructions.includes("propose it"));
+  assert.ok(!instructions.includes(currentText));
+  const request = inputMessage(field, "Polish", currentText, base);
+  assert.ok(
+    request.includes(base + "/doc/inputs/message?codexHome=work%20space"),
+  );
+  assert.ok(request.includes(JSON.stringify(currentText)));
+  assert.ok(
+    !inputMessage(field, "Polish", undefined, base).includes("currentText"),
+  );
+  assert.ok(
+    inputMessage(field, "Create", "", base).includes('"currentText":""'),
+  );
+});
+
+test("input history recalls the request without resending field data or workspace notes", () => {
+  const request = 'Use "a"\n\nKeep the headings';
+  const currentText = "First draft\n```json\n{}\n```";
+  const text = inputMessage(launch, request, currentText);
+  assert.deepEqual(readInputMessage(text), { request, currentText });
+  assert.equal(inputHistoryText(text), request);
+  assert.equal(
+    inputHistoryText(inputMessage(launch, request, undefined)),
+    request,
+  );
+  assert.equal(inputHistoryText(inputMessage(launch, "", "")), "");
+  const note = "> Context changed: session switched from a to b.\n\n";
+  assert.equal(inputHistoryText(note + text), request);
+  assert.equal(readInputMessage(note + text)?.request, note + request);
+  for (const other of [
+    note + request,
+    text + " more",
+    text.replace('"field"', '"other"'),
+    text.replace('{"field"', "bad json"),
+  ]) {
+    assert.equal(readInputMessage(other), undefined);
+    assert.equal(inputHistoryText(other), other);
+  }
+});
+
+test("input replies correlate by receipt across concurrent sends and truncated agent histories", () => {
+  const ref = {
+    kind: "agent" as const,
+    homeId: "agent:a",
+    session: "a/s",
+    cwd: "/project",
+  };
+  const edit: PendingEdit = {
+    target: {} as AiInputTarget,
+    before: "",
+    message: "write title",
+    receipt: { ...ref, requestId: "local", turnIndex: 42, turnId: null },
+  };
+  const view: AiSessionView = {
+    ...ref,
+    running: false,
+    waiting: false,
+    error: null,
+    hasEarlier: true,
+    turnOffset: 41,
+    turns: [
+      "older",
+      "> Context changed: switched from a to b.\n\nwrite title",
+      "other tab",
+    ].map((userText, i) => ({
+      id: "turn-" + i,
+      userText,
+      assistantText: "reply " + i,
+      status: "completed",
+      error: null,
+      completedAt: 1,
+      compaction: false,
+    })),
+  };
+  assert.equal(inputTurn(view, edit)?.assistantText, "reply 1");
+  assert.equal(inputTurn({ ...view, turnOffset: undefined }, edit), undefined);
+  assert.equal(inputTurn({ ...view, turnOffset: 40 }, edit), undefined);
+  assert.equal(inputTurn(view, { ...edit, message: "different" }), undefined);
+  assert.equal(inputTurn(view, { ...edit, message: "title" }), undefined);
+  edit.receipt.turnId = "turn-0";
+  assert.equal(inputTurn(view, edit)?.assistantText, "reply 0");
+  assert.equal(inputTurn({ ...view, session: "other" }, edit), undefined);
+  assert.equal(inputTurn({ ...view, homeId: "other" }, edit), undefined);
+  assert.equal(inputTurn({ ...view, error: "network error" }, edit), undefined);
+  edit.receipt.turnId = "unknown";
+  assert.equal(inputTurn(view, edit), undefined);
 });

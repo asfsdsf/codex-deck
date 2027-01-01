@@ -27,6 +27,7 @@ import {
 } from "../components/message-composer";
 import { messageOf } from "./assistant";
 import { CodexAssistantComposer } from "./codex-assistant-composer";
+import { inputHistoryText } from "./input-assistant";
 
 interface ComposerProps {
   home: CodexHomeDescriptor;
@@ -34,6 +35,7 @@ interface ComposerProps {
   cwd: string | null;
   busy: boolean;
   locked: boolean;
+  editingInput: boolean;
   draftBuffer: { current: string };
   draftControls: ToolbarControl[] | null;
   beforeCard?: ReactNode;
@@ -65,6 +67,7 @@ export function AiComposer({
   cwd,
   busy,
   locked,
+  editingInput,
   draftBuffer,
   draftControls,
   beforeCard,
@@ -95,16 +98,22 @@ export function AiComposer({
   const composer: NativeComposerProps["composer"] = {
     ref: input,
     inputLabel: "Message assistant",
+    placeholder: editingInput ? "Describe the text you want…" : undefined,
     draftBuffer,
     embeddedHomeId: home.id,
     draftCwd: !view && home.kind !== "llm" ? (cwd ?? undefined) : undefined,
     sessionId: view?.session ?? null,
-    history: view?.turns.map((turn) => turn.userText) ?? [],
+    history:
+      view?.turns.map(({ userText }) =>
+        editingInput ? inputHistoryText(userText) : userText,
+      ) ?? [],
     onQueueMessage:
-      view?.codexQueue?.supported === false
+      editingInput || view?.codexQueue?.supported === false
         ? undefined
         : (message) => onSend(message, {}, "queue"),
-    onInterruptAndSend: (message) => onSend(message, {}, "interrupt"),
+    onInterruptAndSend: editingInput
+      ? undefined
+      : (message) => onSend(message, {}, "interrupt"),
     isGeneratingForSelectedSession: !!view?.running && home.kind !== "llm",
     isSendingLocked: locked,
     sendingMessage: busy,

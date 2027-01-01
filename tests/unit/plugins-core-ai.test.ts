@@ -514,6 +514,7 @@ test("embedded provider history preserves reasoning and errors within the visibl
   const view = await browser.get({ ...input, includeMessages: true });
   assert.ok(view?.messages);
   assert.equal(view.hasEarlier, true);
+  assert.equal(view.turnOffset, 2);
   assert.equal(view.messages.length, 120);
   assert.equal(view.messages[0].message?.content, "question 2");
   assert.equal(view.messages[1].turnId, view.turns[0].id);

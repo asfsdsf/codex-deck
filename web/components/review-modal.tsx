@@ -1,3 +1,4 @@
+import { AiInputButton } from "../ai/ai-button";
 import { useEffect, useRef, useState } from "react";
 import type { CodexReviewResult, CodexReviewTarget } from "@codex-deck/api";
 import { parseReviewTarget } from "../../api/codex-review";
@@ -91,23 +92,33 @@ export default function ReviewModal({
           </select>
         </label>
         {type !== "uncommittedChanges" && (
-          <label className="block space-y-1 text-sm">
-            <span>
+          <div className="space-y-1 text-sm">
+            <label htmlFor="review-target-value">
               {type === "baseBranch"
                 ? "Base branch"
                 : type === "commit"
                   ? "Commit SHA"
                   : "Review instructions"}
-            </span>
-            <textarea
-              required
-              disabled={busy}
-              value={value}
-              onChange={(event) => setValue(event.target.value)}
-              rows={type === "custom" ? 5 : 2}
-              className="w-full rounded border border-zinc-700 bg-zinc-950 p-2"
-            />
-          </label>
+            </label>
+            <div className="relative">
+              <textarea
+                id="review-target-value"
+                required
+                disabled={busy}
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+                rows={type === "custom" ? 5 : 2}
+                className="w-full rounded border border-zinc-700 bg-zinc-950 p-2"
+              />
+              {type === "custom" && (
+                <AiInputButton
+                  field="review-instructions"
+                  targetKey={threadId}
+                  replace={setValue}
+                />
+              )}
+            </div>
+          </div>
         )}
         {error && (
           <p role="alert" className="break-words text-sm text-red-400">

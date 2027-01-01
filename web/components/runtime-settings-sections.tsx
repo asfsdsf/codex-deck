@@ -1,3 +1,4 @@
+import { AiInputButton } from "../ai/ai-button";
 import type {
   CodexDeckHomeSettings,
   CodexHomeDescriptor,
@@ -334,18 +335,33 @@ export function TranslationSettingsSection({
                   </button>
                 )}
               </div>
-              <textarea
-                aria-label="System prompt"
-                value={value.translationPrompt}
-                onChange={(event) =>
-                  onChange({ ...value, translationPrompt: event.target.value })
-                }
-                disabled={disabled}
-                placeholder={defaultPrompt}
-                rows={10}
-                spellCheck={false}
-                className={TEXTAREA_CLASS}
-              />
+              <div className="relative">
+                <textarea
+                  aria-label="System prompt"
+                  value={value.translationPrompt}
+                  onChange={(event) =>
+                    onChange({
+                      ...value,
+                      translationPrompt: event.target.value,
+                    })
+                  }
+                  disabled={disabled}
+                  placeholder={defaultPrompt}
+                  rows={10}
+                  spellCheck={false}
+                  className={TEXTAREA_CLASS}
+                />
+                <AiInputButton
+                  field="translation-prompt"
+                  targetKey={JSON.stringify([
+                    isHome,
+                    value.translationProvider,
+                  ])}
+                  replace={(translationPrompt) =>
+                    onChange({ ...value, translationPrompt })
+                  }
+                />
+              </div>
               <p className="mt-1.5 text-xs leading-5 text-zinc-500">
                 {isHome
                   ? "Leave empty to use the prompt from Main settings."

@@ -270,6 +270,7 @@ The workflow daemon is separate from the Unix service installer. On Windows it r
 ### Workflow composer send/init
 
 - Each workflow keeps its own text draft in this browser. Switching workflows or reloading restores it. A successful send or initialization clears the submitted draft. Reattach images and audio after switching or reloading.
+- Focus the composer and click the AI icon above the text cursor to revise the draft in a separate assistant conversation. **Include current text** is on by default. The assistant updates the draft only if it is unchanged, then closes automatically. Reopen it to **Undo** the edit while the generated text is intact. You choose when to **Init** or **Send**.
 - Save a layout in **Settings → Workspaces** to reopen the workflow with its project, list settings and panes.
 - Use **Settings → Notifications** to receive an alert when a workflow finishes or fails. Select the alert to open that workflow. The Workflow notifications built-in sends these alerts, so it needs the Notifications and Workflow built-ins turned on.
 - UI location: bottom composer in the main Workflow viewport

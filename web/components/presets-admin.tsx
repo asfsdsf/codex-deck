@@ -1,3 +1,4 @@
+import { AiInputButton } from "../ai/ai-button";
 import { useCallback, useState } from "react";
 import {
   PRESET_SLOTS,
@@ -206,16 +207,26 @@ export default function PresetsAdmin({
               />
             </label>
           </div>
-          <textarea
-            value={editor.input}
-            aria-label="Preset input"
-            placeholder="Write a prompt or slash command"
-            rows={5}
-            onChange={(event) =>
-              setEditor({ ...editor, input: event.target.value })
-            }
-            className="w-full rounded border border-zinc-700 bg-zinc-950 p-2 font-mono text-xs"
-          />
+          <div className="relative">
+            <textarea
+              value={editor.input}
+              aria-label="Preset input"
+              placeholder="Write a prompt or slash command"
+              rows={5}
+              onChange={(event) =>
+                setEditor({ ...editor, input: event.target.value })
+              }
+              className="w-full rounded border border-zinc-700 bg-zinc-950 p-2 font-mono text-xs"
+            />
+            {!busy && !pending && (
+              <AiInputButton
+                field="preset-input"
+                targetKey={JSON.stringify([cwd, editorSlot, editor.editing])}
+                replace={(input) => setEditor({ ...editor, input })}
+                validate={validatePresetInput}
+              />
+            )}
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className={editorError ? "text-red-400" : "text-zinc-500"}>
               {editor.input.trim() && editorError

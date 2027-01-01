@@ -52,6 +52,8 @@ export interface AiSessionView extends AiSessionRef {
 
   /** A checkout or agent session was created but no prompt was accepted yet. */
   needsPreset?: boolean;
+  /** First visible native turn index when older browser history is omitted. */
+  turnOffset?: number;
   hasEarlier: boolean;
   running: boolean;
   /** An approval or question needs a response. */

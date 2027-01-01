@@ -1,3 +1,4 @@
+import { AiInputButton } from "../ai/ai-button";
 import {
   AudioAttachButton,
   AudioAttachmentList,
@@ -506,12 +507,18 @@ const MessageComposer = memo(function MessageComposer(
     setCursorPosition(saved.length);
   }, [composerResetKey, draftsKept]);
 
-  const replaceDraft = useCallback(
+  const updateDraft = useCallback(
     (text: string) => {
       resetDraftTranslation();
       setHistoryNavigation({ index: null, draftBeforeNavigation: "" });
       setDraft(text);
       setCursorPosition(text.length);
+    },
+    [resetDraftTranslation, setDraft],
+  );
+  const replaceDraft = useCallback(
+    (text: string) => {
+      updateDraft(text);
       requestAnimationFrame(() => {
         const textarea = composerTextareaRef.current;
         if (!textarea) return;
@@ -519,7 +526,7 @@ const MessageComposer = memo(function MessageComposer(
         textarea.setSelectionRange(text.length, text.length);
       });
     },
-    [resetDraftTranslation, setDraft],
+    [updateDraft],
   );
 
   useImperativeHandle(
@@ -1998,6 +2005,18 @@ const MessageComposer = memo(function MessageComposer(
             style={{ height: `${messageBoxHeight}px` }}
             className="block w-full min-h-[36px] resize-none border-0 bg-transparent px-4 pt-1.5 pb-1 text-[14px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
+          {!props.embeddedHomeId && !inputDisabled && (
+            <AiInputButton
+              field="message"
+              className="deck-ai-composer-button"
+              targetKey={JSON.stringify([
+                composerResetKey,
+                sessionId,
+                props.draftCwd,
+              ])}
+              replace={updateDraft}
+            />
+          )}
         </div>
         <div
           ref={composerActionsRef}

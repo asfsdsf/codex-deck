@@ -154,7 +154,8 @@ export function WindowFrame({
   };
   useLayoutEffect(() => {
     const element = panel.current!;
-    const trigger = launch.trigger ?? document.activeElement;
+    const trigger =
+      launch.input?.element ?? launch.trigger ?? document.activeElement;
     set(initialRect(sizes, launch.trigger));
     // The server lookup can take a while. Escape works from the first frame.
     element.focus({ preventScroll: true });

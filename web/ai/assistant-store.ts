@@ -1,5 +1,5 @@
 import type { SendCodexMessageResponse } from "@codex-deck/api";
-import type { AiSessionView } from "../../plugin-sdk";
+import type { AiInputTarget, AiSessionView } from "../../plugin-sdk";
 import { parseAsyncQuestionReply } from "../async-question-reply";
 import type { PendingUserMessage } from "../pending-user-messages";
 import { ValueStore } from "../plugin-host/store";
@@ -30,6 +30,12 @@ export class AssistantStore extends ValueStore<AiLaunch | null> {
     new Map(),
   );
   readonly pendingAnswers = new ValueStore<readonly PendingAnswer[]>([]);
+  /** Keep Undo local to the field across automatic close. Built-in buttons
+   * remount when a reused textarea starts editing a different record. */
+  readonly inputUndo = new WeakMap<
+    HTMLElement,
+    { element: AiInputTarget["element"]; before: string; after: string }
+  >();
 
   constructor() {
     super(null);

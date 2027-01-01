@@ -11,6 +11,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Context, Hono } from "hono";
+import { aiInputs, aiInputDocPath, type AiInputId } from "../ai-inputs";
 import type { PluginHost } from "../plugins/host";
 import type { PackageRecord } from "../plugins/loader";
 import { createPluginSecrets } from "../plugins/secrets";
@@ -88,6 +89,7 @@ const PARENT_DESCRIPTIONS = {
     "Codex Deck settings surfaces (config.toml, proxy, translation, appearance, Codex CLI, and plugin settings).",
   homes:
     "All Codex homes, ACP agent homes, and LLM chat providers configured in this instance, plus multi-home routing.",
+  inputs: "Input assistants, field formats, constraints and example drafts.",
   conversation:
     "Conversation surface overview: sessions, messages, composer, search, rails, tools, and HTTP read APIs.",
   extending:
@@ -895,6 +897,7 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
           { path: "/doc/plugins", description: PARENT_DESCRIPTIONS.plugins },
           { path: "/doc/settings", description: PARENT_DESCRIPTIONS.settings },
           { path: "/doc/homes", description: PARENT_DESCRIPTIONS.homes },
+          { path: "/doc/inputs", description: PARENT_DESCRIPTIONS.inputs },
           {
             path: "/doc/conversation",
             description: PARENT_DESCRIPTIONS.conversation,
@@ -916,6 +919,58 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
 
   app.get("/doc", handleRoot);
   app.get("/doc/", handleRoot);
+
+  const inputIndex = {
+    path: "/doc/inputs",
+    description: PARENT_DESCRIPTIONS.inputs,
+  };
+  const handleInputs = (c: Context) => {
+    const origin = resolveDocOrigin(c);
+    const query = codexHomeQueryOf(c);
+    const id = c.req.param("id");
+    if (!id) {
+      return markdownResponse(
+        c,
+        renderDocPage({
+          title: "Input assistants",
+          origin,
+          query,
+          parent: { path: "/doc", description: PARENT_DESCRIPTIONS.root },
+          body: "Focus a supported field and open its AI button. Sending an edit request can include the current text. The assistant closes automatically after updating the draft. Reopen it to undo the edit while the generated text is intact. These pages describe the fields and never return their contents.",
+          children: (Object.keys(aiInputs) as AiInputId[]).map((key) => ({
+            path: aiInputDocPath(key),
+            description: aiInputs[key].title + " — " + aiInputs[key].location,
+          })),
+        }),
+      );
+    }
+    if (!Object.hasOwn(aiInputs, id))
+      return renderNotFound(c, origin, query, c.req.path, inputIndex);
+    const field = aiInputs[id as AiInputId];
+    return markdownResponse(
+      c,
+      renderDocPage({
+        title: field.title,
+        origin,
+        query,
+        parent: inputIndex,
+        body: [
+          field.location,
+          "## Writing this field",
+          field.guidance,
+          "Return only the complete replacement text. Leave submission, saving and all other actions to the user.",
+          "## Example",
+          "> " + field.example,
+          "Related documentation — " +
+            buildDocUrl(origin, field.related, query),
+        ].join("\n\n"),
+      }),
+    );
+  };
+  app.get("/doc/inputs", handleInputs);
+  app.get("/doc/inputs/", handleInputs);
+  app.get("/doc/inputs/:id", handleInputs);
+  app.get("/doc/inputs/:id/", handleInputs);
 
   /* ------------------------------------------------------------------ */
   /* GET /doc/panes, /doc/panes/right, /doc/panes/left                  */
@@ -2623,30 +2678,12 @@ export function registerDocRoutes(app: Hono, deps: DocRoutesDeps): void {
     const origin = resolveDocOrigin(c);
     const query = codexHomeQueryOf(c);
     const path = c.req.path;
-    const nearestParent: DocParentLink = path.startsWith("/doc/panes/")
-      ? { path: "/doc/panes", description: PARENT_DESCRIPTIONS.panes }
-      : path.startsWith("/doc/plugins/")
-        ? { path: "/doc/plugins", description: PARENT_DESCRIPTIONS.plugins }
-        : path.startsWith("/doc/settings/")
-          ? { path: "/doc/settings", description: PARENT_DESCRIPTIONS.settings }
-          : path.startsWith("/doc/homes/")
-            ? { path: "/doc/homes", description: PARENT_DESCRIPTIONS.homes }
-            : path.startsWith("/doc/conversation/")
-              ? {
-                  path: "/doc/conversation",
-                  description: PARENT_DESCRIPTIONS.conversation,
-                }
-              : path.startsWith("/doc/extending/")
-                ? {
-                    path: "/doc/extending",
-                    description: PARENT_DESCRIPTIONS.extending,
-                  }
-                : path.startsWith("/doc/guides/")
-                  ? {
-                      path: "/doc/guides",
-                      description: PARENT_DESCRIPTIONS.guides,
-                    }
-                  : { path: "/doc", description: PARENT_DESCRIPTIONS.root };
+    const section = Object.entries(PARENT_DESCRIPTIONS).find(
+      ([key]) => key !== "root" && path.startsWith(`/doc/${key}/`),
+    );
+    const nearestParent: DocParentLink = section
+      ? { path: "/doc/" + section[0], description: section[1] }
+      : { path: "/doc", description: PARENT_DESCRIPTIONS.root };
     return renderNotFound(c, origin, query, path, nearestParent);
   });
 }

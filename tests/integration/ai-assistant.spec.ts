@@ -3,7 +3,8 @@ import { once } from "node:events";
 import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import type { APIRequestContext, Locator, Page } from "@playwright/test";
+import { provider } from "./helpers/assistant-provider";
+import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import {
   addMockAgentHome,
@@ -19,57 +20,6 @@ import {
 
 const assistantMessages =
   '.deck-ai-log [data-message-kind="assistant"] [data-search-message]';
-
-type Message = { role: string; content: string };
-
-async function provider(
-  request: APIRequestContext,
-  base: string,
-  reply: (messages: Message[]) => string | Promise<string>,
-) {
-  const received: Message[][] = [];
-  const settings: { model: string; effort?: string }[] = [];
-  const server = createServer(async (req, res) => {
-    if (req.method === "GET") {
-      res
-        .writeHead(200, { "Content-Type": "application/json" })
-        .end('{"data":[{"id":"fixture"}]}');
-      return;
-    }
-    let body = "";
-    for await (const chunk of req) body += chunk;
-    const { messages, model, reasoning_effort } = JSON.parse(body);
-    settings.push({ model, effort: reasoning_effort });
-    received.push(messages);
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        choices: [
-          {
-            finish_reason: "stop",
-            message: { content: await reply(messages) },
-          },
-        ],
-      }),
-    );
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string")
-    throw new Error("No provider port.");
-  const response = await request.post(base + "/api/codex-homes/providers", {
-    data: {
-      label: "Local test",
-      url: "http://127.0.0.1:" + address.port + "/v1",
-      model: "fixture",
-      proxyMode: "off",
-    },
-  });
-  expect(response.ok()).toBeTruthy();
-  const { id } = await response.json();
-  return { id: id as string, received, settings, close: () => server.close() };
-}
 
 async function pasteScreenshot(page: Page, input: Locator) {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -1612,7 +1562,7 @@ test("assistant keeps async answers pending until their own replies reach the tr
   expect(replies).toHaveLength(3);
 });
 
-test("a second Codex home starts one native session with the preset and opens it in that home", async ({
+test("a second Codex home opens the native session and keeps draft edits in a separate session", async ({
   app,
   page,
   request,
@@ -1961,6 +1911,38 @@ test("a second Codex home starts one native session with the preset and opens it
         .getByText("Native answer 2", { exact: true })
         .first(),
     ).toBeVisible();
+
+    // Editing a draft in this home must start a separate native conversation.
+    const draft = page.getByPlaceholder("Ask Codex anything...");
+    await draft.fill("Original work draft");
+    await page
+      .getByRole("button", { name: "Edit message draft with AI" })
+      .click();
+    const editor = page.getByRole("dialog", {
+      name: "Message draft assistant",
+    });
+    await expect(editor.getByLabel("AI destination")).toHaveValue("work");
+    await expect(editor.getByText(/Your first message/)).toBeVisible();
+    const requestBox = editor.getByLabel("Message assistant");
+    await requestBox.fill("Polish this");
+    await requestBox.press("Enter");
+    await expect(draft).toHaveValue("Native answer 3", { timeout: 15000 });
+    await expect(editor).toHaveCount(0);
+    await expect(draft).toBeFocused();
+    expect(inputs[2]).toContain("/doc/inputs/message?codexHome=work");
+    expect(inputs[2]).toContain("Original work draft");
+    expect(inputs[2]).not.toContain("Help with the Files pane");
+    await page
+      .getByRole("button", { name: "Edit message draft with AI" })
+      .click();
+    await expect(editor.locator(assistantMessages).last()).toContainText(
+      "Native answer 3",
+    );
+    await requestBox.press("ArrowUp");
+    await expect(requestBox).toHaveValue("Polish this");
+    await expect(editor.locator(".deck-ai-log")).not.toContainText(
+      "Input field data",
+    );
   } finally {
     chat.close();
     model.close();
