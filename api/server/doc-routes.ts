@@ -2,7 +2,7 @@
  * AI-friendly live documentation endpoints at `GET /doc` and `GET /doc/*`.
  *
  * Every response is `text/markdown; charset=utf-8` built dynamically against
- * the incoming request's origin (`X-Forwarded-Proto`/`X-Forwarded-Host`,
+ * the incoming request's origin (`X-Forwarded-Proto`/`-Host`/`-Port`,
  * `Host`, or `c.req.url`) and live plugin/home state. Every sub-page starts
  * with a `Parent: <url> — <one-line description>` line pointing to its parent.
  */
@@ -372,7 +372,8 @@ export function resolvePackageRoot(override?: string): string {
 function sanitizeHeaderHost(raw: string | undefined): string | null {
   if (!raw) return null;
   const first = raw.split(",")[0]?.trim() ?? "";
-  if (!first || /[\s/\\@#?]/.test(first)) return null;
+  if (!first || /[\s/\\@#?]/.test(first) || !URL.canParse(`http://${first}`))
+    return null;
   return first;
 }
 
@@ -393,8 +394,22 @@ export function resolveDocOrigin(c: Context): string {
   const headerHost = sanitizeHeaderHost(c.req.header("host"));
   const proto =
     forwardedProto ?? (url.protocol === "https:" ? "https" : "http");
-  const host = forwardedHost ?? headerHost ?? url.host;
-  return `${proto}://${host}`;
+  const origin = new URL(
+    `${proto}://${forwardedHost ?? headerHost ?? url.host}`,
+  );
+  // Some proxies send the public port separately and rewrite Host to the
+  // upstream listener. An explicit port in X-Forwarded-Host takes priority.
+  const port = c.req.header("x-forwarded-port")?.split(",")[0]?.trim();
+  if (
+    port &&
+    /^\d{1,5}$/.test(port) &&
+    Number(port) > 0 &&
+    Number(port) <= 65535 &&
+    !forwardedHost?.match(/:\d+$/)
+  ) {
+    origin.port = port;
+  }
+  return origin.origin;
 }
 
 function codexHomeQueryOf(c: Context): string {

@@ -307,7 +307,7 @@ Todo:
   - Local mode still uses the existing SSE/EventSource paths.
   - Remote mode now provides equivalent live updates through encrypted polling adapters for sessions, conversation, and terminal state.
 - [x] Avoid localhost-only assumptions in remote mode assets, URLs, and CORS/origin handling.
-  - The browser uses the injected remote server origin instead of hard-coded localhost assumptions.
+  - Remote login defaults to the origin the browser opened, including a forwarded port. Local file links use the same origin. An explicit `PUBLIC_URL` overrides both defaults.
   - Remote static assets are served by the remote server from the same origin.
 - [x] Keep mobile browser support in scope for the remote `web app`.
   - The remote login flow and machine selector reuse the existing responsive web app layout rather than introducing desktop-only controls.

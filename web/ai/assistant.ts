@@ -179,22 +179,15 @@ function normalizeDocPath(raw: string): string {
   return withoutTrailing || "/doc";
 }
 
-/** Resolve the dynamic base URL for `/doc` links (never hardcoding host/port). */
+/** The assistant runs alongside Deck. A browser origin can point at the
+ * other end of a tunnel, a development proxy, or the remote web app. */
 export function resolveAssistantDocBaseUrl(
   launch: Pick<AiLaunch, "docBaseUrl" | "context">,
   overrideBaseUrl?: string | null,
 ): string {
-  const explicit =
-    normalizeBaseUrl(overrideBaseUrl) || normalizeBaseUrl(launch.docBaseUrl);
-  if (explicit) return explicit;
-  if (
-    launch.context.connection !== "remote" &&
-    typeof window !== "undefined" &&
-    window.location?.origin
-  ) {
-    return normalizeBaseUrl(window.location.origin);
-  }
-  return "";
+  return (
+    normalizeBaseUrl(overrideBaseUrl) || normalizeBaseUrl(launch.docBaseUrl)
+  );
 }
 
 /** Map a surface or plugin launch to its most specific `/doc/...` path. */

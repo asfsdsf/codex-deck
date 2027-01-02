@@ -17,6 +17,7 @@ import {
   removeCodexWorktree,
   startCodexWorktree,
 } from "../api";
+import { copyTextToClipboard } from "../clipboard";
 import { useNativeSnapshot } from "../hooks/use-native-snapshot";
 
 function updatedAgo(updatedAt: number | null): string {
@@ -170,7 +171,7 @@ function WorktreeBrowser({
       : `${entry.owner.status === "none" ? "No attached thread" : "Owner thread unavailable"} · ${entry.cwd}`;
   const copy = async (entry: CodexWorktreeEntry) => {
     try {
-      await navigator.clipboard.writeText(entry.cwd);
+      await copyTextToClipboard(entry.cwd);
       setMessage("Copied worktree working directory.");
     } catch {
       setMessage(

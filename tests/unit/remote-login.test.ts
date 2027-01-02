@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildRemoteAdminUrl,
+  loadRemoteBootstrapConfig,
   rawInputIncludesBootstrapPinHints,
   resolveRemoteLoginTarget,
 } from "../../web/remote-login";
@@ -10,6 +11,27 @@ const defaults = {
   pinnedRealmId: "default-realm",
   pinnedOpaqueServerPublicKey: "default-key",
 };
+
+test("remote login uses the forwarded address unless a server URL is configured", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const origin = "https://deck.test:8443";
+  const bootstrap = { enabled: true, serverUrl: "" };
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      location: { origin, href: origin + "/admin" },
+      __CODEX_DECK_REMOTE_DEFAULT__: bootstrap,
+    },
+  });
+  try {
+    assert.equal(loadRemoteBootstrapConfig().serverUrl, origin);
+    bootstrap.serverUrl = "https://relay.example";
+    assert.equal(loadRemoteBootstrapConfig().serverUrl, bootstrap.serverUrl);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
 
 test("remote login preserves server trust pins in a pasted CLI login URL", () => {
   const input =

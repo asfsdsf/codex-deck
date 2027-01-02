@@ -743,6 +743,7 @@ test("sessions stream carries sessions, terminals, and workflows snapshots", asy
 
     const response = await server.app.request("/api/sessions/stream");
     assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-accel-buffering"), "no");
 
     const events = await readSseEvents(
       response,

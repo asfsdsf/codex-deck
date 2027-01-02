@@ -38,6 +38,7 @@ import type {
   PluginScope,
   PluginSnapshot,
 } from "../../plugin-sdk";
+import { copyTextToClipboard } from "../clipboard";
 import {
   installedDependencies,
   type DependencyPlan,
@@ -422,18 +423,20 @@ function PluginLogs({ load }: { load: () => Promise<PluginLogsResponse> }) {
 /** Copies a value; falls back to selecting it where the clipboard is unavailable. */
 function CopyButton({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false);
-  if (typeof navigator === "undefined" || !navigator.clipboard) return null;
   return (
     <button
       type="button"
       aria-label={copied ? `${label} copied` : `Copy ${label}`}
       title={copied ? "Copied" : `Copy ${label}`}
-      onClick={() =>
-        void navigator.clipboard.writeText(value).then(() => {
+      onClick={async () => {
+        try {
+          await copyTextToClipboard(value);
           setCopied(true);
           setTimeout(() => setCopied(false), 1500);
-        })
-      }
+        } catch {
+          setCopied(false);
+        }
+      }}
       className="inline-grid size-6 shrink-0 place-items-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
     >
       {copied ? (

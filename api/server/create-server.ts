@@ -2272,6 +2272,7 @@ export function createServer(options: ServerOptions) {
         additionalCodexHomes,
         runtimeEntryPath,
         getCodexDir(),
+        { getParentPort: () => boundPort },
       )
     : null;
   // Read from the config files on each use, so edits apply without
@@ -2323,6 +2324,9 @@ export function createServer(options: ServerOptions) {
     await next();
     if (!c.res.headers.has("Content-Security-Policy"))
       c.header("Content-Security-Policy", `frame-ancestors ${frameAncestors}`);
+    // Buffering a live stream at a reverse proxy delays even the heartbeat.
+    if (c.res.headers.get("Content-Type")?.startsWith("text/event-stream"))
+      c.header("X-Accel-Buffering", "no");
   });
 
   const llm = registerLlmRoutes(
@@ -2405,7 +2409,7 @@ export function createServer(options: ServerOptions) {
     getTranslationSettings,
     // Chat providers live in the main home, so every home's runtime can use them.
     translateWithProvider: (input) => llm.translate(input),
-    deckUrl: () => `http://127.0.0.1:${port}`,
+    deckUrl: () => getLocalOrigin() ?? null,
     bindHost: () => hostname,
     // An office agent whose CODEX_HOME is one of these runs through that
     // home's process (`?codexHome=<id>`); chat-provider homes run no Codex.
@@ -2905,6 +2909,7 @@ export function createServer(options: ServerOptions) {
       const headers = new Headers(c.req.raw.headers);
       headers.set("x-forwarded-proto", originUrl.protocol.replace(/:$/, ""));
       headers.set("x-forwarded-host", originUrl.host);
+      headers.delete("x-forwarded-port"); // Already resolved into the authority.
       headers.set("x-codex-deck-doc-home", homeId);
       const forwarded = new Request(c.req.raw, { headers });
       return homeRuntimeManager.fetch(homeId, forwarded);

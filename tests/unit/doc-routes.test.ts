@@ -176,6 +176,34 @@ test("GET /doc uses dynamic request origins and propagates codexHome query", asy
   );
 });
 
+test("documentation uses the public port from the first proxy hop", async (t) => {
+  const { getDoc } = await setupDocApp(t);
+  for (const [host, port, expected] of [
+    ["deck.test, inner.test", "8443, 80", "deck.test:8443"],
+    ["[::1]", "8443", "[::1]:8443"],
+    ["deck.test:9443", "8443", "deck.test:9443"],
+    ["deck.test:443", "8443", "deck.test"],
+    ["deck.test", "443", "deck.test"],
+    ["deck.test", "70000", "deck.test"],
+    ["deck.test", "1234/path", "deck.test"],
+    ["deck.test", "0", "deck.test"],
+  ]) {
+    const { text } = await getDoc("/doc/panes/right", {
+      host: "internal:12001",
+      "x-forwarded-host": host,
+      "x-forwarded-proto": "https, http",
+      "x-forwarded-port": port,
+    });
+    assert.ok(text.includes(`Parent: https://${expected}/doc/panes `), port);
+    assert.ok(text.includes(`https://${expected}/api/plugins`), port);
+  }
+  const { text } = await getDoc("/doc", {
+    host: "deck.test:12001",
+    "x-forwarded-port": "8080",
+  });
+  assert.ok(text.includes("http://deck.test:8080/doc/panes"));
+});
+
 test("every /doc sub-page includes a Parent link with one-line description leading back to /doc", async (t) => {
   const { getDoc } = await setupDocApp(t);
   const subPages = [

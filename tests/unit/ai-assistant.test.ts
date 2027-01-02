@@ -315,6 +315,45 @@ test("reopening waits for pending destination writes, including after a failed w
   );
 });
 
+test("assistant docs never infer the server address from the browser's forwarded port", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const forwarded = "http://localhost:45000";
+  const local = "http://127.0.0.1:32100";
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { location: { origin: forwarded } },
+  });
+  try {
+    for (const connection of ["local", "remote"] as const) {
+      const source = {
+        ...launch,
+        context: { ...context, connection, homeId: "work space" },
+      };
+      assert.equal(
+        resolveAssistantDocUrls(source).root,
+        "/doc?codexHome=work%20space",
+      );
+      const explicit = { ...source, docBaseUrl: "http://cli.test:4321/" };
+      assert.equal(
+        resolveAssistantDocUrls(explicit).root,
+        "http://cli.test:4321/doc?codexHome=work%20space",
+      );
+      const preset = assistantPreset(explicit, [], undefined, local + "/");
+      assert.ok(
+        preset.includes(
+          local +
+            "/doc/plugins/com.example.notes/config?codexHome=work%20space",
+        ),
+      );
+      assert.ok(!preset.includes(forwarded));
+      assert.ok(!preset.includes("cli.test"));
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
 test("assistantPreset injects dynamic /doc URLs for surfaces, plugins, settings, and secondary Codex homes", () => {
   assert.throws(
     () => readAiPreset({ preset: "Help", docPath: "/not-doc" }),

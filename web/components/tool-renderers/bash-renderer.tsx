@@ -7,6 +7,7 @@ import {
   Check,
 } from "lucide-react";
 import { useState } from "react";
+import { copyTextToClipboard } from "../../clipboard";
 import { AnsiText } from "./ansi-text";
 import { useHighlightedShellCommand } from "./shell-highlight";
 
@@ -40,10 +41,14 @@ export function BashRenderer(props: BashRendererProps) {
   const description = input.description;
   const highlightedCommand = useHighlightedShellCommand(command);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(command);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async () => {
+    try {
+      await copyTextToClipboard(command);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
   };
 
   return (

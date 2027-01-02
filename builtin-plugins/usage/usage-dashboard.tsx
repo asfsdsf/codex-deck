@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UsageLimit, UsageWindow } from "@codex-deck/api";
 import { consumeCodexResetCredit, getCodexUsageDashboard } from "../../web/api";
+import { newIdempotencyKey } from "../../web/codex-projects-view";
 import { useNativeSnapshot } from "../../web/hooks/use-native-snapshot";
 
 const number = (value: number | null | undefined) =>
@@ -77,7 +78,7 @@ export default function UsageDashboard({
   const redeem = async () => {
     if (busy) return;
     if (!attempt.current || attempt.current.id !== creditId)
-      attempt.current = { id: creditId, key: crypto.randomUUID() };
+      attempt.current = { id: creditId, key: newIdempotencyKey() };
     setBusy(true);
     setResult("");
     try {

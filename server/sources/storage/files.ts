@@ -45,9 +45,7 @@ export async function loadFiles() {
 
 export function getPublicUrl(filePath: string) {
   if (useLocalStorage) {
-    const baseUrl =
-      process.env.PUBLIC_URL ||
-      `http://localhost:${process.env.PORT || "3005"}`;
+    const baseUrl = process.env.PUBLIC_URL?.trim().replace(/\/+$/, "") ?? "";
     return `${baseUrl}/files/${filePath}`;
   }
   return `${s3public}/${filePath}`;

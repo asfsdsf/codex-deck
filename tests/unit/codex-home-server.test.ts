@@ -100,8 +100,20 @@ test("server exposes the home catalog and rejects invalid selections", async () 
     const address = httpServer.address();
     assert.equal(typeof address, "object");
     assert.ok(address && typeof address === "object" && address.port > 0);
+    const context = await server.app.request("/api/system/context", {
+      headers: {
+        host: "localhost:54001",
+        "x-forwarded-proto": "https",
+        "x-forwarded-host": "deck.example.test:8443",
+      },
+    });
+    assert.equal(
+      (await context.json()).localOrigin,
+      `http://127.0.0.1:${address.port}`,
+    );
+    assert.equal(context.headers.get("x-accel-buffering"), null);
   } finally {
-    server.stop();
+    await server.stop();
     await rm(root, { recursive: true, force: true });
   }
 });

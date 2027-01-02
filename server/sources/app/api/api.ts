@@ -112,7 +112,9 @@ export async function startApi() {
   });
   const webDistPath = getWebDistPath();
   const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3005;
-  const publicUrl = process.env.PUBLIC_URL || `http://localhost:${port}`;
+  // An empty default lets the web app use its own origin, including a
+  // tunnel's external port. PORT only describes the server's listener.
+  const publicUrl = process.env.PUBLIC_URL?.trim() ?? "";
 
   app.get("/", function (request, reply) {
     if (!webDistPath) {

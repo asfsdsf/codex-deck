@@ -36,6 +36,8 @@ interface RuntimeHandle {
 }
 
 export interface CodexHomeRuntimeManagerOptions {
+  /** The parent owns the HTTP listener. Children serve requests over IPC. */
+  getParentPort?: () => number;
   /** How long a runtime gets to exit after SIGTERM before it is SIGKILLed. */
   stopTimeoutMs?: number;
 }
@@ -242,7 +244,7 @@ export class CodexHomeRuntimeManager {
     homes: ResolvedCodexHome[],
     private readonly entryPath: string,
     private readonly mainCodexHome?: string,
-    options: CodexHomeRuntimeManagerOptions = {},
+    private readonly options: CodexHomeRuntimeManagerOptions = {},
   ) {
     this.homesById = new Map(homes.map((home) => [home.id, home]));
     this.stopTimeoutMs =
@@ -647,7 +649,12 @@ export class CodexHomeRuntimeManager {
         delete env[CODEX_HOME_RUNTIME_MAIN_HOME_ENV];
       }
 
-      const child = fork(this.entryPath, ["--dir", home.path, "--no-open"], {
+      // A CLI override or a config edit since startup can make the port in
+      // config.toml different from the one this runtime should advertise.
+      const args = ["--dir", home.path, "--no-open"];
+      const port = this.options.getParentPort?.();
+      if (port) args.push("--port", String(port));
+      const child = fork(this.entryPath, args, {
         env,
         execArgv: process.execArgv,
         stdio: ["ignore", "inherit", "inherit", "ipc"],

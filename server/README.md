@@ -75,7 +75,7 @@ Users then open `http://your-server-host:3005/` in a browser and log in with the
 | `CODEXDECK_REMOTE_ADMIN_PASSWORD`           | Yes      | -                       | Bootstrap admin password for `/admin`                                           |
 | `CODEXDECK_REMOTE_SETUP_TOKENS`             | No       | -                       | Optional comma- or newline-separated CLI setup tokens to seed on first boot     |
 | `CODEXDECK_REMOTE_BROWSER_AUTH_PERSISTENCE` | No       | `remember`              | `session` for refresh-only browser auth, `remember` for persistent login        |
-| `PUBLIC_URL`                                | No       | `http://localhost:3005` | Public base URL for file URLs sent to clients                                   |
+| `PUBLIC_URL`                                | No       | Browser origin          | Public base URL for remote login and locally stored files                        |
 | `PORT`                                      | No       | `3005`                  | Server port                                                                     |
 | `DATA_DIR`                                  | No       | `/data`                 | Base data directory                                                             |
 | `PGLITE_DIR`                                | No       | `/data/pglite`          | PGlite database directory                                                       |

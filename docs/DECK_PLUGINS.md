@@ -1330,7 +1330,12 @@ helpButton.onclick = () =>
   (`POST /api/plugins/services/<service>/<method>` with `{"params": ...}`).
   Every assistant preset automatically includes dynamic live documentation URLs
   (override the topic page with `AiPreset.docPath`, e.g.
-  `"/doc/plugins/my-plugin/config"`).
+  `"/doc/plugins/my-plugin/config"`). The assistant runs curl on the Deck
+  machine, so its instructions and input edits use the loopback address and
+  listening port from `/api/system/context`. This works even when the browser
+  reaches Deck through a different port. For browser-facing links, preserve
+  the external `Host` or forward `X-Forwarded-Host`, `X-Forwarded-Proto` and,
+  if the host omits the port, `X-Forwarded-Port`.
 - **Configuration** uses a built-in `configure` proposal for package plugins.
   The reviewed object replaces the named top-level fields while preserving
   unrelated fields. The host checks the previous configuration and the

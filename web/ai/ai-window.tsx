@@ -58,6 +58,7 @@ import {
   assistantPreset,
   buildAiSourceContext,
   messageOf,
+  resolveAssistantDocBaseUrl,
   resolveCurrentAssistantContext,
   type AiLaunch,
 } from "./assistant";
@@ -104,6 +105,23 @@ function AiWindow({
 }: WindowProps & { launch: AiLaunch }) {
   const destination = useAiDestination(registry, launch, homes, refreshHomes);
   const { homeId, error, restoring } = destination;
+  // Start alongside destination restoration. The window is keyed by the
+  // connection, so changing the destination cannot change Deck's address.
+  const [docOrigin, setDocOrigin] = useState<string | null>();
+  useEffect(() => {
+    if (docOrigin !== undefined) return;
+    let cancelled = false;
+    void getSystemContext()
+      .then(({ localOrigin }) => {
+        if (!cancelled) setDocOrigin(localOrigin ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setDocOrigin(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [docOrigin]);
   const liveDeckContext = useSyncExternalStore(
     registry.context.subscribe,
     registry.context.getSnapshot,
@@ -159,6 +177,8 @@ function AiWindow({
           key={homeId}
           registry={registry}
           launch={currentLaunch}
+          docOrigin={docOrigin}
+          retryDocOrigin={() => setDocOrigin(undefined)}
           liveDeckContext={liveDeckContext}
           homes={homes}
           homeId={homeId}
@@ -185,6 +205,8 @@ function AiChat({
   header,
   registry,
   launch,
+  docOrigin,
+  retryDocOrigin,
   homes,
   homeId,
   drafts,
@@ -197,6 +219,8 @@ function AiChat({
   header: ConversationActions;
   registry: PluginClientRegistry;
   launch: AiLaunch;
+  docOrigin: string | null | undefined;
+  retryDocOrigin(): void;
   liveDeckContext: DeckContext;
   homes: CodexHomeDescriptor[];
   homeId: string;
@@ -242,27 +266,9 @@ function AiChat({
   const [recent, setRecent] = useState("");
   const [loadingRecent, setLoadingRecent] = useState(false);
   const [recentError, setRecentError] = useState("");
-  const [remoteDocOrigin, setRemoteDocOrigin] = useState<string | null>(null);
   const input = useRef<MessageComposerHandle>(null);
   const actions = useMemo(() => assistantActions(launch), [launch]);
-  useEffect(() => {
-    if (launch.context.connection !== "remote") {
-      setRemoteDocOrigin(null);
-      return;
-    }
-    let cancelled = false;
-    void getSystemContext()
-      .then((info) => {
-        if (!cancelled && info.localOrigin)
-          setRemoteDocOrigin(info.localOrigin);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [launch.context.connection, launch.context.homeId]);
-  const docBaseUrl =
-    launch.context.connection === "remote" ? remoteDocOrigin : undefined;
+  const docBaseUrl = resolveAssistantDocBaseUrl(launch, docOrigin);
   const edit = useInputEdit(
     registry.assistant,
     launch,
@@ -275,8 +281,11 @@ function AiChat({
   const unavailable = !home?.available
     ? home?.unavailableReason || "Choose an available AI destination."
     : "";
+  // Presets are sent once. Field edits also include a URL on every turn.
+  const needsAddress = view === null || !!view?.needsPreset || !!launch.input;
   const locked =
     busy ||
+    (needsAddress && !docBaseUrl) ||
     (waiting && home?.kind === "llm") ||
     // Only ai.send produces a receipt. Never steer or queue a field edit
     // onto a different request, including one from another browser.
@@ -606,15 +615,17 @@ function AiChat({
       {showInfo && (
         <div className="deck-ai-info">
           <strong>Instructions for new sessions</strong>
-          <p>
-            {assistantPreset(
-              launch,
-              actions,
-              recent,
-              docBaseUrl,
-              sourceHome?.label,
-            )}
-          </p>
+          {docBaseUrl && (
+            <p>
+              {assistantPreset(
+                launch,
+                actions,
+                recent,
+                docBaseUrl,
+                sourceHome?.label,
+              )}
+            </p>
+          )}
           {launch.input && (
             <>
               <strong>Current text for the next edit</strong>
@@ -668,6 +679,22 @@ function AiChat({
             {transcript.error}
           </div>
         )}
+        {!docBaseUrl &&
+          (needsAddress || showInfo) &&
+          (docOrigin === undefined ? (
+            <p role="status" className="deck-ai-pending">
+              Loading the Deck address for assistant instructions…
+            </p>
+          ) : (
+            <div role="alert" className="deck-ai-error">
+              <span>
+                Could not load the Deck address for assistant instructions.
+              </span>
+              <button type="button" onClick={retryDocOrigin}>
+                Retry
+              </button>
+            </div>
+          ))}
         {unavailable || loadError || error || view?.error || recentError ? (
           <div role="alert" className="deck-ai-error">
             <span>

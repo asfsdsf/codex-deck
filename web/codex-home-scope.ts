@@ -32,6 +32,8 @@ export function addCodexHomeToApiUrl(
     !url.startsWith("/api/") ||
     url.startsWith("/api/codex-homes") ||
     url.startsWith("/api/codex-deck/config") ||
+    // The listening address belongs to the connected Deck process.
+    url === "/api/system/context" ||
     // A chat provider or an agent has no Codex home of its own: its pages
     // use the main home's services (translation, files, plugins).
     isNonCodexOriginId(homeId)

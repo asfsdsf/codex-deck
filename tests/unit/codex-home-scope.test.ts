@@ -46,6 +46,10 @@ test("API URL scoping preserves main URLs and existing query parameters", () => 
     "/api/codex-deck/config",
   );
   assert.equal(
+    addCodexHomeToApiUrl("/api/system/context", "work"),
+    "/api/system/context",
+  );
+  assert.equal(
     addCodexHomeToApiUrl("/assets/app.js", "work"),
     "/assets/app.js",
   );

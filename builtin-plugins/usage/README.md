@@ -15,7 +15,7 @@ Inspect Codex account rate limits, usage history, per-conversation cost/token es
   - `account/rateLimits/read` — primary/secondary windows (`usedPercent`, `windowDurationMins`, `resetsAt`), `rateLimitReachedType`, `ordinaryUsageAllowed`, `credits`, and `rateLimitResetCredits`.
   - `account/usage/read` — account summary (`lifetimeTokens`, `peakDailyTokens`, `currentStreakDays`, `longestStreakDays`, `longestRunningTurnSec`) and `dailyUsageBuckets`.
   - `account/usage/read` with `{ threadId }` (when a conversation is selected) — estimated credits micros, USD micros, and per-model/reasoning-effort/speed token groups.
-- Supports redeeming an available `codexRateLimits` reset credit via `account/rateLimitResetCredit/consume` with a client-generated `idempotencyKey` (`crypto.randomUUID()`, reused on retry for the same credit selection) and explicit two-step confirmation in the UI.
+- Supports redeeming an available `codexRateLimits` reset credit via `account/rateLimitResetCredit/consume` with a client-generated `idempotencyKey` (reused on retry for the same credit selection) and explicit two-step confirmation in the UI.
 - Refreshes via `"usage"` native state events (`useNativeSnapshot`), a 30-second visible-tab interval, and a manual **Refresh usage** button.
 
 ## UI & Server Surfaces

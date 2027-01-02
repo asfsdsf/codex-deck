@@ -1,4 +1,5 @@
 import type { ClientContext } from "../../plugin-sdk";
+import { copyTextToClipboard } from "../../web/clipboard";
 import { agentSessionTarget, findSessionAgent } from "./agents-model";
 import { OfficeFrame, type OpenSessionDetails } from "./office-frame";
 import type {
@@ -205,13 +206,7 @@ export class SpriteCubbyStore {
           ? { tone: "success", message: `Copied ${what}.`, durationMs: 2000 }
           : { tone: "warning", message: `Could not copy the ${what}.` },
       );
-    const clipboard =
-      typeof navigator === "undefined" ? undefined : navigator.clipboard;
-    if (!clipboard) {
-      done(false);
-      return;
-    }
-    clipboard.writeText(text).then(
+    void copyTextToClipboard(text).then(
       () => done(true),
       () => done(false),
     );

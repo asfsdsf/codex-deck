@@ -469,7 +469,10 @@ import {
   getProjectsByActivity,
   projectFilterShowing,
 } from "../left-pane-list-items";
-import { getThreadOrganizationLabel } from "../codex-projects-view";
+import {
+  getThreadOrganizationLabel,
+  newIdempotencyKey,
+} from "../codex-projects-view";
 import { getReadReceipt, resolveSessionReadStatus } from "../thread-read-state";
 import {
   getSessionStatusStorageKey,
@@ -9723,7 +9726,7 @@ export default function CodexDeckApp() {
         request.sourceSessionId !== sourceSessionId ||
         request.prompt !== prompt
       ) {
-        request = { sourceSessionId, prompt, requestId: crypto.randomUUID() };
+        request = { sourceSessionId, prompt, requestId: newIdempotencyKey() };
         diffStartRequestRef.current = request;
       }
       const defaultMode =

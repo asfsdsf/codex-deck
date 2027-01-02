@@ -15,6 +15,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { Check } from "lucide-react";
+import { copyTextToClipboard } from "../clipboard";
 import { RightPaneIcon } from "./deepseek/right-pane-icons";
 
 function decodeFragment(value: string): string {
@@ -73,8 +74,7 @@ function DocumentCodeBlock({ children }: { children?: ReactNode }) {
           aria-label={copied ? "Copied" : "Copy"}
           title={copied ? "Copied" : "Copy"}
           onClick={() => {
-            void navigator.clipboard
-              .writeText(code)
+            void copyTextToClipboard(code)
               .then(() => {
                 setCopied(true);
                 if (timer.current) clearTimeout(timer.current);
