@@ -1,3 +1,4 @@
+import { markAgentUnreviewed } from "./read-state";
 import type {
   CodexWorktreeList,
   ConversationMessage,
@@ -41,30 +42,6 @@ const MAX_LIST_PAGES = 20;
 const RETRY_MS = 2_000;
 /** Between earlier windows, so the page paints the newest messages first. */
 const HISTORY_PAUSE_MS = 16;
-const UNREVIEWED_KEY = "codex-deck.agents.unreviewed:";
-
-function readUnreviewed(agentId: string): ReadonlySet<string> {
-  try {
-    const value = JSON.parse(
-      localStorage.getItem(UNREVIEWED_KEY + agentId) ?? "[]",
-    );
-    return new Set(
-      Array.isArray(value)
-        ? value.filter((item) => typeof item === "string")
-        : [],
-    );
-  } catch {
-    return new Set();
-  }
-}
-
-function writeUnreviewed(agentId: string, keys: ReadonlySet<string>): void {
-  try {
-    localStorage.setItem(UNREVIEWED_KEY + agentId, JSON.stringify([...keys]));
-  } catch {
-    // Private mode: unread marks last until the page closes.
-  }
-}
 
 /** The Agents service of the main home, where agents run. */
 const api = createPluginApi(MAIN_CODEX_HOME_ID);
@@ -180,11 +157,6 @@ export interface AgentsSnapshot {
   open: OpenSession | null;
   /** The last action the agent did not take (send, stop, an option). */
   actionError: string | null;
-  /**
-   * Sessions whose turn ended while another one was shown: unread, as
-   * Codex marks them, until opened (kept in this browser).
-   */
-  unreviewed: ReadonlySet<string>;
 }
 
 function message(error: unknown): string {
@@ -298,7 +270,6 @@ export class AgentsStore {
     listError: null,
     open: null,
     actionError: null,
-    unreviewed: new Set(),
   };
   private readonly listeners = new Set<() => void>();
   private watchToken = 0;
@@ -333,9 +304,7 @@ export class AgentsStore {
   };
 
   /** `agentId` is the agent home. */
-  constructor(readonly agentId: string) {
-    this.snapshot.unreviewed = readUnreviewed(agentId);
-  }
+  constructor(readonly agentId: string) {}
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -505,7 +474,7 @@ export class AgentsStore {
   }
 
   private show(view: AgentSessionView): void {
-    this.markUnreviewed([view.key], false);
+    markAgentUnreviewed(this.agentId, [view.key], false);
     this.set({
       open: {
         key: view.key,
@@ -1424,25 +1393,8 @@ export class AgentsStore {
     this.liveKeys = new Set(sessions.map((item) => item.key));
     const shown = this.snapshot.open?.key;
     const unread = finished.filter((key) => key !== shown || !this.visible);
-    if (unread.length) this.markUnreviewed(unread, true);
+    if (unread.length) markAgentUnreviewed(this.agentId, unread, true);
     if (list && (changed || added.length))
       this.set({ list: { ...list, sessions: [...added, ...rows] } });
-  }
-
-  /** Mark sessions unread (as a finished turn does) or read. */
-  markUnreviewed(keys: readonly string[], unread: boolean): void {
-    const next = new Set(this.snapshot.unreviewed);
-    for (const key of keys) {
-      if (unread) next.add(key);
-      else next.delete(key);
-    }
-    if (next.size === this.snapshot.unreviewed.size) {
-      let same = true;
-      for (const key of next)
-        if (!this.snapshot.unreviewed.has(key)) same = false;
-      if (same) return;
-    }
-    writeUnreviewed(this.agentId, next);
-    this.set({ unreviewed: next });
   }
 }

@@ -248,11 +248,16 @@ export function persistCollapsedSessionGroups(
   writeStringList(storage, SESSION_LIST_KINDS[kind].collapsedStorageKey, keys);
 }
 
+export type PinnedListKind = SessionListKind | "running";
+
 export function getSessionPinsStorageKey(
   homeId = MAIN_CODEX_HOME_ID,
-  kind: SessionListKind = "session",
+  kind: PinnedListKind = "session",
 ): string {
-  const base = SESSION_LIST_KINDS[kind].pinsStorageKey;
+  const base =
+    kind === "running"
+      ? "codex-deck:running-pins:v1"
+      : SESSION_LIST_KINDS[kind].pinsStorageKey;
   return homeId === MAIN_CODEX_HOME_ID
     ? base
     : `${base}:${encodeURIComponent(homeId)}`;
@@ -261,7 +266,7 @@ export function getSessionPinsStorageKey(
 export function readPinnedSessionIds(
   storage?: ReadableStorage | null,
   homeId = MAIN_CODEX_HOME_ID,
-  kind: SessionListKind = "session",
+  kind: PinnedListKind = "session",
 ): string[] {
   return readStringList(storage, getSessionPinsStorageKey(homeId, kind));
 }
@@ -270,7 +275,7 @@ export function persistPinnedSessionIds(
   ids: readonly string[],
   storage?: WritableStorage | null,
   homeId = MAIN_CODEX_HOME_ID,
-  kind: SessionListKind = "session",
+  kind: PinnedListKind = "session",
 ): void {
   writeStringList(storage, getSessionPinsStorageKey(homeId, kind), ids);
 }

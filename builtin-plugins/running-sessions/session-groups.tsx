@@ -1,12 +1,13 @@
 import { useEffect, useMemo, type ReactNode } from "react";
 import { copyTextToClipboard } from "../../web/clipboard";
-import { usePinnedLists } from "../../web/hooks/use-pinned-list-ids";
+import { usePinnedListIds } from "../../web/hooks/use-pinned-list-ids";
 import { usePluginCtx, useReadable } from "../../web/plugin-host/react";
 import {
   formatAbsoluteSessionTime,
   formatCompactRelativeTime,
   SESSION_GROUP_SHOW_MORE_STEP,
 } from "../../web/session-list-model";
+import { useAgentReadState } from "../agents/read-state";
 import { DraftScope } from "../drafts/drafts";
 import { SessionHoverCard } from "../sessions/session-hover-card";
 import {
@@ -19,6 +20,7 @@ import {
   ShowMoreRow,
 } from "../sessions/session-row";
 import { buildRunningGroups, type ListRow } from "./group-model";
+import { RunningSessionMenu } from "./session-menu";
 import { OpenSessionMark } from "./session-mark";
 import {
   type RunningSessionsState,
@@ -44,7 +46,8 @@ export function SessionGroups({
   children: ReactNode;
 }) {
   const ctx = usePluginCtx();
-  const pins = usePinnedLists();
+  const [pins, togglePin] = usePinnedListIds("running", state.connectionScope);
+  const agentRead = useAgentReadState();
   const stopping = useReadable(state.views.stopping);
   const {
     now,
@@ -61,8 +64,16 @@ export function SessionGroups({
     handleHoverEnd,
   } = useSessionInteractions();
   const { sections, visible, folds } = useMemo(
-    () => buildRunningGroups(state, view, groups, projects, pins.idsFor),
-    [state, view, groups, projects, pins],
+    () =>
+      buildRunningGroups(
+        state,
+        view,
+        groups,
+        projects,
+        new Set(pins),
+        agentRead.get,
+      ),
+    [state, view, groups, projects, pins, agentRead],
   );
   const toggle = (key: string) => {
     closeHoverCard();
@@ -77,6 +88,12 @@ export function SessionGroups({
     void ctx?.app.actions.createSession({ cwd: project, draft: true });
   };
 
+  const copyText = (text: string, description: string) => {
+    void copyTextToClipboard(text).then(
+      () => ctx?.notify.toast({ message: "Copied " + description + "." }),
+      (error) => ctx?.notify.toast({ tone: "error", message: String(error) }),
+    );
+  };
   const menuRow =
     menu?.kind === "session" ? visible.get(menu.sessionId) : undefined;
   const menuGroup =
@@ -237,33 +254,30 @@ export function SessionGroups({
         ),
       )}
       {children}
-      {menu && (menuRow || menuGroup) && (
+      {menu && menuRow && (
+        <RunningSessionMenu
+          key={menuRow.row.key}
+          menu={menu}
+          closeMenu={closeMenu}
+          item={menuRow}
+          onTogglePin={() => togglePin(menuRow.row.key)}
+          onRequestRename={menuRow.actions ? requestRename : undefined}
+          onProjectFilterChange={
+            menuRow.origin ? (project) => update({ project }) : undefined
+          }
+          onCopyText={copyText}
+        />
+      )}
+      {menu && menuGroup && (
         <SessionListMenu
           menu={menu}
           closeMenu={closeMenu}
-          row={menuRow}
-          includePlugins={menuRow?.local ?? menuGroup?.localProject}
-          statusOrigin={menuRow?.origin}
-          onTogglePin={
-            menuRow &&
-            ((id) => pins.toggle(menuRow.kind, menuRow.row.home.id, id))
-          }
-          onRequestRename={menuRow?.actions ? requestRename : undefined}
-          onToggleReadReceipt={menuRow?.actions?.onToggleReadReceipt}
-          onArchiveSession={menuRow?.actions?.onArchiveSession}
-          onRequestDeleteSession={menuRow?.actions?.onRequestDeleteSession}
+          includePlugins={menuGroup.localProject}
           onProjectFilterChange={(project) => update({ project })}
           onCreateSessionInProject={
-            menuGroup?.localProject ? createHere : undefined
+            menuGroup.localProject ? createHere : undefined
           }
-          onCopyText={(text, description) => {
-            void copyTextToClipboard(text).then(
-              () =>
-                ctx?.notify.toast({ message: "Copied " + description + "." }),
-              (error) =>
-                ctx?.notify.toast({ tone: "error", message: String(error) }),
-            );
-          }}
+          onCopyText={copyText}
         />
       )}
       {hovered && hoverCard && (

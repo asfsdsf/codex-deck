@@ -3,7 +3,12 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { test, expect } from "./helpers/codex-deck-fixture";
 import { addMockAgentHome } from "./helpers/mock-agent";
-import { setPluginEnabled } from "./helpers/plugin-packages";
+import {
+  installPluginPackage,
+  notesServerModule,
+  pluginPackage,
+  setPluginEnabled,
+} from "./helpers/plugin-packages";
 import { CodexDeckPage } from "./pages/codex-deck-page";
 
 test("both Running panes switch the existing canvas between Codex, agent and chat sessions", async ({
@@ -12,6 +17,27 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
   request,
 }, testInfo) => {
   const call = await addMockAgentHome(request, app.baseURL, app.rootDir);
+  const agentOnly = {
+    id: "agent-actions",
+    name: "Agent actions",
+    client: "client.mjs",
+    homes: ["agent"],
+  };
+  await installPluginPackage(
+    request,
+    app.baseURL,
+    pluginPackage(agentOnly, {
+      "client.mjs": `export default { apply(ctx) {
+      ctx.session.toggle({label: "Track agent", icon: "bell"});
+      ctx.menus.register("session-row", {
+        id: "inspect", label: "Inspect agent",
+        when: row => ctx.context.get().origin === row.origin.homeId &&
+          ctx.app.state.get().homeKind === "agent",
+        run() {},
+      });
+    } };`,
+    }),
+  );
   const active = await call("newSession", {
     agentId: "demo",
     cwd: app.projects.beta,
@@ -64,6 +90,28 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
     };
     const first = await send("Draft a research report", "research-model");
     const second = await send("Compare the latest findings");
+    const chatOnly = {
+      id: "chat-actions",
+      name: "Chat actions",
+      client: "client.mjs",
+      homes: ["chat"],
+    };
+    await installPluginPackage(
+      request,
+      app.baseURL,
+      pluginPackage(chatOnly, {
+        "client.mjs": `export default { apply(ctx) {
+          ctx.session.toggle({ label: "Track chat", icon: "bell" });
+          ctx.menus.register("session-row", {
+            id: "inspect", label: "Inspect chat",
+            when: row => row.origin.kind === "chat" && row.origin.homeId === "main" &&
+              ctx.context.get().homeKind === "chat" &&
+              ctx.app.state.get().origin === "${provider.id}",
+            run() {},
+          });
+        } };`,
+      }),
+    );
 
     // Supply Main's held turns without contacting a model. Agent and provider
     // sessions, their activity events, and all three workspaces are real.
@@ -109,6 +157,42 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
         0,
       );
     }
+    // These rows share a pane and a plugin runtime but have different menus.
+    const actions = (id: string) =>
+      left.getByRole("button", { name: "Session actions " + id });
+    const items = page.getByRole("menu").locator('[role^="menuitem"]');
+    await actions(first).click();
+    await expect(items).toHaveText(["Pin", "Copy session ID", "Inspect chat"]);
+    await page.keyboard.press("Escape");
+    const agentItems = [
+      "Pin",
+      "Mark as unread",
+      "Track agent",
+      "Copy session ID",
+      "Copy project path",
+      "Show only this project",
+      "Inspect agent",
+    ];
+    await actions(active.sessionId).click();
+    await expect(items).toHaveText(agentItems);
+    const toggled = page.waitForRequest(
+      "**/api/plugins/agent-actions/toggle?codexHome=main",
+    );
+    await page.getByRole("menuitemcheckbox", { name: "Track agent" }).click();
+    expect((await toggled).postDataJSON()).toEqual({
+      threadId: active.key,
+      enabled: true,
+    });
+    await actions(active.sessionId).click();
+    await page.getByRole("menuitem", { name: "Mark as unread" }).click();
+    await actions(active.sessionId).click();
+    await expect(
+      page.getByRole("menuitem", { name: "Mark as read" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("button", { name: "Codex home: Main" }),
+    ).toBeVisible();
     await left.getByRole("button", { name: /Summarize the beta/ }).click();
     await expect(
       canvas.getByText("Beta release notes are ready."),
@@ -157,6 +241,17 @@ test("both Running panes switch the existing canvas between Codex, agent and cha
       left.getByRole("button", { name: /Run the slow checks/ }),
     ).toHaveAttribute("aria-current", "page");
     await expect(right.getByText("2 open")).toBeVisible();
+    // Compare the source list with the same session in Running.
+    await left.getByRole("button", { name: "Sessions", exact: true }).click();
+    await actions(active.sessionId).click();
+    await expect(items).toHaveText(agentItems);
+    await expect(
+      page.getByRole("menuitemcheckbox", { name: "Track agent" }),
+    ).toBeChecked();
+    await page.getByRole("menuitem", { name: "Mark as unread" }).click();
+    await left.getByRole("button", { name: "Running", exact: true }).click();
+    await actions(active.sessionId).click();
+    await page.getByRole("menuitem", { name: "Mark as read" }).click();
     await right
       .getByRole("button", { name: "Fullscreen", exact: true })
       .click();
@@ -655,10 +750,18 @@ test("Running uses the Codex group, hover card and session actions in both panes
   await ui.expectDeleteSessionConfirmVisible();
   await ui.cancelDeleteSession();
   await left.getByRole("button", { name: "Codex", exact: true }).click();
-  await expect(codexRow.getByRole("img", { name: "Pinned" })).toBeVisible();
+  const sourcePin = codexRow.getByRole("img", { name: "Pinned" });
+  await expect(sourcePin).toHaveCount(0);
   await actions(left).click();
+  await item("Pin").click();
+  await expect(sourcePin).toBeVisible();
+  await actions(right).click();
   await item("Unpin").click();
   await expect(right.getByRole("img", { name: "Pinned" })).toHaveCount(0);
+  await expect(sourcePin).toBeVisible();
+  await actions(left).click();
+  await item("Unpin").click();
+  await expect(sourcePin).toHaveCount(0);
   await right.getByRole("button", { name: "View options" }).click();
   const options = page.getByRole("dialog", {
     name: "Running sessions view options",
@@ -845,4 +948,241 @@ test.describe("Running on a short touch screen", () => {
     await expect(actions).toBeFocused();
     await expect(row).toBeVisible();
   });
+});
+
+test("Running resolves plugin actions, toggles and read receipts in the row's Codex home", async ({
+  app,
+  page,
+  request,
+}) => {
+  // Main has a private plugin. Work is the selected home, and has a row
+  // with the very same id. No session has to be opened to use its menu.
+  const { alpha, beta } = app.sessions;
+  const config = app.baseURL + "/api/codex-deck/config";
+  const { revision } = await (await request.get(config)).json();
+  const content =
+    "[codex_homes.work]\npath = " + JSON.stringify(app.projects.alpha);
+  const saved = await request.post(config, { data: { revision, content } });
+  expect(saved.ok(), await saved.text()).toBeTruthy();
+  await installPluginPackage(
+    request,
+    app.baseURL,
+    pluginPackage(
+      {
+        id: "main-actions",
+        name: "Main actions",
+        server: "server.mjs",
+        client: "client.mjs",
+      },
+      {
+        "server.mjs": notesServerModule("main-actions"),
+        "client.mjs": `export default {
+        apply(ctx) {
+          ctx.session.toggle({ label: "Follow", icon: "bell" });
+          ctx.views.register({
+            id: "review", title: "Main review",
+            component: {
+              mount(el, props) {
+                const button = document.createElement("button");
+                button.textContent = "Load note";
+                button.onclick = async () => {
+                  const note = await ctx.server.call("note");
+                  el.textContent = [props.context.origin, props.args, note.text].join(" · ");
+                };
+                el.append(button);
+                return () => el.replaceChildren();
+              },
+            },
+          });
+          ctx.menus.register("session-row", {
+            id: "review", label: "Review unread session",
+            when: row => row.state === "unread",
+            run: row => ctx.navigate.view("review", row.sessionId),
+          });
+          ctx.menus.register("session-row", {
+            id: "details",
+            label: "Inspect in Main",
+            when: row => row.origin.homeId === "main" && row.sessionId === "${alpha}" && !row.pinned,
+            async run(row) {
+              const result = await ctx.server.call("note");
+              ctx.notify.toast({ message: result.text + " for " + row.title });
+            },
+          });
+        }
+      };`,
+      },
+    ),
+  );
+  const activity = {
+    main: {
+      open: 2,
+      idle: 1,
+      running: [alpha],
+      waiting: [],
+      openDetails: [
+        {
+          id: alpha,
+          title: "Main alpha",
+          status: "running",
+          cwd: app.projects.alpha,
+        },
+        { id: beta, title: "Main beta", status: "idle" },
+      ],
+    },
+    work: {
+      open: 1,
+      idle: 0,
+      running: [alpha],
+      waiting: [],
+      openDetails: [
+        {
+          id: alpha,
+          title: "Work alpha",
+          status: "running",
+          cwd: app.projects.beta,
+        },
+      ],
+    },
+  };
+  await page.route("**/api/codex-homes/activity*", (route) =>
+    route.fulfill({ json: { activity } }),
+  );
+  await page.route("**/api/codex/read-states?codexHome=main", (route) =>
+    route.fulfill({
+      json: {
+        available: true,
+        states: {
+          [alpha]: { firstUnread: null, revision: "main-1" },
+          [beta]: { firstUnread: { type: "threadStart" }, revision: "main-2" },
+        },
+      },
+    }),
+  );
+  const writes: { path: string; body: unknown }[] = [];
+  await page.route("**/api/codex/threads/" + alpha + "/*", (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (!/\/(read-state|name|archive)$/.test(url.pathname))
+      return route.continue();
+    writes.push({
+      path: url.pathname.split("/").at(-1) + url.search,
+      body: req.postDataJSON(),
+    });
+    return route.fulfill({ json: { ok: true, status: "updated" } });
+  });
+  await page.route("**/api/diff-guides?codexHome=main", (route) =>
+    route.fulfill({ json: [{ sessionId: alpha }] }),
+  );
+  await page.route("**/api/sessions/" + alpha + "?*", (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    const params = new URL(route.request().url()).searchParams;
+    writes.push({
+      path: "delete",
+      body: [params.get("codexHome"), params.get("deleteDiffGuide")],
+    });
+    return route.fulfill({ json: { sessionId: alpha } });
+  });
+  await page.goto(app.baseURL + "/#work", { waitUntil: "domcontentloaded" });
+  const left = page.locator(".pane-left");
+  await left.getByRole("button", { name: "Running", exact: true }).click();
+  const actions = (home = "main", id = alpha) =>
+    left
+      .locator('[data-home-id="' + home + '"]')
+      .getByRole("button", { name: "Session actions " + id });
+  const menu = page.getByRole("menu", { name: /^Actions for / });
+  const items = menu.locator('[role^="menuitem"]');
+  const choose = (name: string) =>
+    menu.getByRole("menuitem", { name, exact: true }).click();
+  await actions("work").click();
+  await expect(items).toHaveText([
+    "Pin",
+    "Rename",
+    "Copy session ID",
+    "Copy project path",
+    "Show only this project",
+    "Archive",
+    "Delete session",
+  ]);
+  await page.keyboard.press("Escape");
+  await left.getByRole("button", { name: /All open/ }).click();
+  await actions("main", beta).click();
+  await expect(items).toHaveText([
+    "Pin",
+    "Rename",
+    "Mark as read",
+    "Follow",
+    "Copy session ID",
+    "Review unread session",
+    "Archive",
+    "Delete session",
+  ]);
+  await choose("Review unread session");
+  const review = page.getByRole("dialog", { name: "Main review" });
+  await review.getByRole("button", { name: "Load note" }).click();
+  await expect(review).toContainText("main · " + beta + " · Saved plugin note");
+  await review.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(review).toHaveCount(0);
+  await actions().click();
+  await expect(items).toHaveText([
+    "Pin",
+    "Rename",
+    "Mark as unread",
+    "Follow",
+    "Copy session ID",
+    "Copy project path",
+    "Show only this project",
+    "Inspect in Main",
+    "Archive",
+    "Delete session",
+  ]);
+  await choose("Pin");
+  await expect(
+    left.locator('[data-home-id="work"]').getByRole("img", { name: "Pinned" }),
+  ).toHaveCount(0);
+  await actions().click();
+  await choose("Inspect in Main");
+  await expect(
+    page.getByText("Saved plugin note for Main alpha"),
+  ).toBeVisible();
+  await actions().click();
+  const toggle = menu.getByRole("menuitemcheckbox", { name: "Follow" });
+  const toggled = page.waitForResponse(
+    "**/api/plugins/main-actions/toggle?codexHome=main",
+  );
+  await toggle.click();
+  expect((await toggled).ok()).toBeTruthy();
+  await actions().click();
+  await expect(toggle).toBeChecked();
+  await choose("Mark as unread");
+  await actions().click();
+  await choose("Rename");
+  const input = left.getByRole("textbox", { name: "Session name" });
+  await input.fill("Renamed alpha");
+  await input.press("Enter");
+  await expect(page.getByText("Renamed session.")).toBeVisible();
+  await actions().click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await choose("Archive");
+  await expect(page.getByText("Archived session.")).toBeVisible();
+  await actions().click();
+  await choose("Delete session");
+  const dialog = page.getByRole("dialog", {
+    name: "Delete this diff guide session?",
+  });
+  await expect(dialog).toContainText("Main · Main alpha");
+  await dialog.getByRole("button", { name: "Delete session only" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toEqual([
+    {
+      path: "read-state?codexHome=main",
+      body: { operation: "unread", expectedRevision: "main-1" },
+    },
+    { path: "name?codexHome=main", body: { name: "Renamed alpha" } },
+    { path: "archive?codexHome=main", body: null },
+    { path: "delete", body: ["main", "false"] },
+  ]);
+  await expect(page).toHaveURL(/#work$/);
+  await expect(left.locator('[data-home-id="work"]')).toContainText(
+    "Work alpha",
+  );
 });

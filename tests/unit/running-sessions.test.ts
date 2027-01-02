@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { emptyHomeActivity } from "../../api/home-activity";
 import type { CodexHomeDescriptor } from "../../api/storage";
+import {
+  persistPinnedSessionIds,
+  readPinnedSessionIds,
+} from "../../web/session-list-model";
 import { buildRunningGroups } from "../../builtin-plugins/running-sessions/group-model";
 import {
   createRunningViews,
@@ -131,14 +135,35 @@ test("search covers home, project, title and both local and navigable ids", () =
   assert.equal(list().groups.size, 4);
 });
 
+test("Running restores pins only on the same connection and leaves the source lists alone", () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  };
+  const keys = openSessions(state)
+    .filter((row) => row.id === "same")
+    .map((row) => row.key);
+  persistPinnedSessionIds(["source"], storage, "main");
+  persistPinnedSessionIds(keys, storage, "local", "running");
+  assert.deepEqual(readPinnedSessionIds(storage, "local", "running"), keys);
+  assert.deepEqual(readPinnedSessionIds(storage, "remote", "running"), []);
+  assert.deepEqual(readPinnedSessionIds(storage, "main"), ["source"]);
+  assert.deepEqual(
+    readPinnedSessionIds(storage, "llm:studio", "conversation"),
+    [],
+  );
+});
+
 test("mixed groups keep pins, plugins, requests and selection scoped to the owning home", () => {
   const calls: string[] = [];
   const input: RunningSessionsState = {
     ...state,
-    codexActions: {
-      pendingRequests: { pending: { approvals: 2, questions: 0 } },
+    pendingRequests: { pending: { approvals: 2, questions: 0 } },
+    codexActions: (row) => ({
       rename: async () => true,
-    },
+      onArchiveSession: (id) => calls.push(row.home.id + ":" + id),
+    }),
     getRowExtensions(id) {
       calls.push(id);
       return [];
@@ -151,8 +176,8 @@ test("mixed groups keep pins, plugins, requests and selection scoped to the owni
     view,
     groups,
     projects,
-    (kind, homeId) =>
-      kind === "session" && homeId === "other" ? ["same"] : [],
+    new Set([JSON.stringify(["other", "same"])]),
+    (agentId) => new Set([agentId + "/foo%2Fbar%201"]),
   );
   const running = sections.find(({ group }) => group.label === "Running")!;
   assert.equal(running.aggregate.running, 5);
@@ -167,12 +192,16 @@ test("mixed groups keep pins, plugins, requests and selection scoped to the owni
         selected,
       ]),
     [
-      ["other", true, false, false],
+      ["other", true, true, false],
       ["main", false, true, true],
       ["llm:studio", false, false, false],
     ],
   );
-  assert.deepEqual(calls, ["same", "pending"]);
+  const agent = running.shown.find((item) => item.origin?.kind === "agent")!;
+  assert.equal(agent.session.readReceipt, "unread");
+  assert.equal(agent.actions, undefined);
+  running.shown[0].actions?.onArchiveSession?.("same");
+  assert.deepEqual(calls, ["same", "pending", "other:same"]);
   assert.deepEqual(sections[1].shown[0].state, {
     kind: "waiting",
     title: "Waiting for 2 approvals",
@@ -202,7 +231,7 @@ test("project groups show recent sessions, keep the selected row visible and rev
       ...patch,
     };
     const { groups, projects } = list(view, input);
-    return buildRunningGroups(input, view, groups, projects, () => [])
+    return buildRunningGroups(input, view, groups, projects, new Set())
       .sections[0];
   };
   const initial = groupFor();

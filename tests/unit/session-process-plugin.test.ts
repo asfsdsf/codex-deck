@@ -128,6 +128,35 @@ test("home activity counts each session once, prioritizes approvals and never st
   }
 });
 
+test("Running sees a held thread's new name without fetching a transcript or retaining it after close", async () => {
+  const { client, notify, detach } = standaloneClient((method) => {
+    assert.equal(method, "thread/name/set");
+    return {};
+  });
+  const open = () =>
+    notify("thread/status/changed", {
+      threadId: "rename-me",
+      status: { type: "active" },
+    });
+  const title = () => client.homeActivity(true).openDetails?.[0]?.title;
+  try {
+    open();
+    await client.setThreadName("rename-me", "New name");
+    assert.equal(title(), "New name");
+    notify("thread/name/updated", {
+      threadId: "rename-me",
+      threadName: "Newer name",
+    });
+    assert.equal(title(), "Newer name");
+    notify("thread/closed", { threadId: "rename-me" });
+    open();
+    assert.equal(title(), undefined);
+  } finally {
+    detach();
+    await client.close();
+  }
+});
+
 test("Stop idle sessions rechecks each thread, never interrupts, and reports partial failures", async () => {
   const reads: string[] = [];
   const released: string[] = [];

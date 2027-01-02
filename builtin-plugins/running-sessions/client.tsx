@@ -17,7 +17,7 @@ const client: ClientModule = {
       ai: {
         docPath: "/doc/plugins/codex-deck.running-sessions",
         preset:
-          "Help the user find open sessions across Codex homes, agent homes and chat providers. Consult the live documentation below for search, View options, collapsible groups, previews, session menus and navigation. Explain which actions apply to the selected home and when Stop ends an active turn.",
+          "Help the user find open sessions across Codex homes, agent homes and chat providers. Consult the live documentation below for search, View options, collapsible groups, previews, session menus and navigation. Explain how session actions follow the owning home, how pins work in Running and when Stop ends an active turn.",
         suggestions: [
           "How can I see all open sessions?",
           "Where are sessions waiting for me?",

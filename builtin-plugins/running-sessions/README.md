@@ -27,8 +27,9 @@ Select a group heading to collapse or expand it. A collapsed group still shows i
 - Select a session title to open its home, conversation and composer. The current row is highlighted. On a phone the drawer closes to reveal the conversation. A session ID stands in for a missing title.
 - Pause the pointer over a row to preview its title, project, status and available times. The preview opens beside the pane when there is room.
 - Select the icon on the left to open **Session process** without switching conversations. **Stop** closes the held session and ends any running turn. For a chat it interrupts the reply. The conversation stays in history.
-- Open **More actions** (…), or right-click the row, to pin the session, copy its ID or work with its project path. Pins are shared with the original list and appear first within each group. **Show only this project** filters just this pane.
-- In the selected Codex home the menu also offers **Rename**, **Archive**, **Delete session**, available read controls and plugin actions. Select a session in another home to access that home's controls. A project belonging only to the selected Codex home also has a **+** button for a new draft.
+- Open **More actions** (…) or right-click a row to use the same actions offered in that session’s home. You can **Rename**, **Archive** or **Delete session** for a Codex session even while viewing a different home. Read controls and plugin actions depend on the home and session. **Show only this project** filters just this pane.
+- **Pin** and **Unpin** apply only to Running. Pinned sessions appear first in their groups across both Running panes. Each home’s own list keeps its pins separately.
+- A project belonging only to the selected Codex home also has a **+** button for a new draft.
 
 On a keyboard, focus a heading or button and press Enter. Use the arrow keys in a menu and press Escape to return to its button. **Refresh running sessions** checks both the home list and activity.
 

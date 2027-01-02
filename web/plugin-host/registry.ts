@@ -139,6 +139,8 @@ export interface PluginSessionTipState extends PluginSessionTipEntry {
 export interface PluginClientRegistryOptions {
   homeId: string;
   api: PluginRegistryApi;
+  /** A short-lived menu host can send notices to the page. */
+  toasts?: ToastStore;
   /** A bound assistant may live in a different home's runtime. */
   apiForHome?: (homeId: string) => PluginServiceTransport;
   connection?: DeckConnection;
@@ -209,7 +211,7 @@ export class PluginClientRegistry {
   readonly homeId: string;
   readonly stores = new ContributionStores();
   readonly sessionUi = new SessionUiStore();
-  readonly toasts = new ToastStore();
+  readonly toasts: ToastStore;
   readonly context: ValueStore<DeckContext>;
   readonly baseAppState: ValueStore<DeckAppState>;
   readonly appState: Readable<DeckAppState>;
@@ -251,6 +253,7 @@ export class PluginClientRegistry {
   constructor(options: PluginClientRegistryOptions) {
     this.homeId = options.homeId;
     this.api = options.api;
+    this.toasts = options.toasts ?? new ToastStore();
     this.apiForHome = options.apiForHome;
     this.safeMode = options.safeMode === true;
     this.applyTimeoutMs = options.applyTimeoutMs ?? DEFAULT_APPLY_TIMEOUT_MS;

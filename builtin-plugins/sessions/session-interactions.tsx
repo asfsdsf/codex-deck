@@ -11,6 +11,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
+import type { SessionRowMenuContext } from "../../plugin-sdk";
 import { copyTextToClipboard } from "../../web/clipboard";
 import {
   filterEntriesForHomeKind,
@@ -28,7 +29,6 @@ import type {
   SessionActions,
   SessionListItem,
   SessionRowExtension,
-  SessionStatusOrigin,
 } from "./types";
 import {
   FloatingPanel,
@@ -203,7 +203,10 @@ interface SessionListMenuProps extends SessionActions {
     selected: boolean;
     extensions: SessionRowExtension[];
   };
-  statusOrigin?: SessionStatusOrigin;
+  statusOrigin?: SessionRowMenuContext["origin"];
+  /** Mixed lists have their own pins. Plugins still see the source list's pin. */
+  sourcePinned?: boolean;
+  onPluginAction?: (action: Promise<void>) => void;
   /** A plugin registered in the active home must never act on a foreign ID. */
   includePlugins?: boolean;
   countLabel?: string;
@@ -219,6 +222,8 @@ export function SessionListMenu({
   closeMenu,
   includePlugins = true,
   statusOrigin,
+  sourcePinned,
+  onPluginAction,
   countLabel = "session",
   copyIdLabel = "Copy session ID",
   deleteButtonLabel = "Delete session",
@@ -365,7 +370,8 @@ export function SessionListMenu({
         checked={extension.active}
         onSelect={() => {
           closeMenu();
-          void extension.onToggle?.();
+          const action = extension.onToggle?.();
+          if (action) onPluginAction?.(action);
         }}
       />
     )),
@@ -382,14 +388,16 @@ export function SessionListMenu({
     sessionId: session.id,
     title: session.display,
     cwd: session.project ?? "",
-    pinned,
+    pinned: sourcePinned ?? pinned,
     selected,
     state: state.kind,
   };
   const pluginRowItems = filterEntriesForHomeKind(
     pluginSessionRowMenuEntries,
     pluginClients,
-    deckContext?.homeKind,
+    statusOrigin && statusOrigin.kind !== "other"
+      ? statusOrigin.kind
+      : deckContext?.homeKind,
   )
     .filter((entry) => !entry.when || entry.when(rowMenuCtx))
     .map((entry) => (
@@ -407,7 +415,8 @@ export function SessionListMenu({
         }
         onSelect={() => {
           closeMenu();
-          void entry.run(rowMenuCtx);
+          const action = entry.run(rowMenuCtx);
+          onPluginAction?.(action);
         }}
       />
     ));

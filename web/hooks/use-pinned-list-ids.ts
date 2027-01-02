@@ -4,69 +4,26 @@ import {
   persistPinnedSessionIds,
   readPinnedSessionIds,
   togglePinnedSessionId,
-  type SessionListKind,
+  type PinnedListKind,
 } from "../session-list-model";
+import { createStoredLists } from "../stored-lists";
 
-// Running and the source list may be on screen at the same time. Storage
-// events only reach other tabs, so publish local changes here too.
-const pins = new Map<string, string[]>();
-const listeners = new Set<() => void>();
-let snapshot = { idsFor, toggle };
-const getSnapshot = () => snapshot;
-
-function changed() {
-  snapshot = { idsFor, toggle };
-  for (const notify of listeners) notify();
-}
-
-function onStorage(event: StorageEvent) {
-  if (event.key === null) pins.clear();
-  else if (!pins.delete(event.key)) return;
-  changed();
-}
-
-function subscribe(notify: () => void) {
-  if (!listeners.size) window.addEventListener("storage", onStorage);
-  listeners.add(notify);
-  return () => {
-    listeners.delete(notify);
-    if (!listeners.size) {
-      window.removeEventListener("storage", onStorage);
-      pins.clear();
-    }
-  };
-}
-
-function idsFor(kind: SessionListKind, homeId: string) {
-  const key = getSessionPinsStorageKey(homeId, kind);
-  let ids = pins.get(key);
-  if (!ids) {
-    ids = readPinnedSessionIds(undefined, homeId, kind);
-    pins.set(key, ids);
-  }
-  return ids;
-}
-
-function toggle(kind: SessionListKind, homeId: string, id: string) {
-  const ids = togglePinnedSessionId(idsFor(kind, homeId), id);
-  pins.set(getSessionPinsStorageKey(homeId, kind), ids);
-  persistPinnedSessionIds(ids, undefined, homeId, kind);
-  changed();
-}
-
-/** One subscription covers every home represented in a mixed list. */
-export function usePinnedLists() {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
+const pins = createStoredLists(
+  (homeId: string, kind: PinnedListKind) =>
+    getSessionPinsStorageKey(homeId, kind),
+  (homeId, kind) => readPinnedSessionIds(undefined, homeId, kind),
+  (ids, homeId, kind) => persistPinnedSessionIds(ids, undefined, homeId, kind),
+);
 
 export function usePinnedListIds(
-  kind: SessionListKind,
+  kind: PinnedListKind,
   homeId: string,
 ): [string[], (id: string) => void] {
-  const get = () => idsFor(kind, homeId);
-  const ids = useSyncExternalStore(subscribe, get, get);
+  const get = () => pins.get(homeId, kind);
+  const ids = useSyncExternalStore(pins.subscribe, get, get);
   const toggleId = useCallback(
-    (id: string) => toggle(kind, homeId, id),
+    (id: string) =>
+      pins.set(togglePinnedSessionId(pins.get(homeId, kind), id), homeId, kind),
     [kind, homeId],
   );
   return [ids, toggleId];

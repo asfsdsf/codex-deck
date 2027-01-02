@@ -448,14 +448,24 @@ test("a secondary Codex home reports activity and reconnects only its own client
     await expect(
       rowMenu.getByRole("menuitem", { name: "Copy session ID" }),
     ).toBeVisible();
-    await expect(
-      rowMenu.getByRole("menuitem", { name: "Delete session" }),
-    ).toHaveCount(0);
+    for (const name of ["Rename", "Archive", "Delete session"])
+      await expect(rowMenu.getByRole("menuitem", { name })).toBeVisible();
     await rowMenu.getByRole("menuitem", { name: "Pin", exact: true }).click();
     await expect(foreign.getByRole("img", { name: "Pinned" })).toBeVisible();
     await expect(
       page.locator(".pane-right").getByRole("img", { name: "Pinned" }),
     ).toBeVisible();
+    await foreign
+      .getByRole("button", { name: "Session actions " + id })
+      .click();
+    await rowMenu.getByRole("menuitem", { name: "Rename" }).click();
+    const input = left.getByRole("textbox", { name: "Session name" });
+    await input.fill("Check the work build again");
+    await input.press("Enter");
+    await expect(
+      page.getByText("Check the work build again", { exact: true }),
+    ).toHaveCount(2);
+    expect(methods).toContain("thread/name/set");
     const processMenu = page.getByRole("menu", { name: "Session process" });
     await foreign.locator('[data-session-process="running"]').click();
     await expect(

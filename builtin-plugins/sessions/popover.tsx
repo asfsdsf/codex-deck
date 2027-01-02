@@ -72,23 +72,30 @@ export function FloatingPanel({
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
-    const { width, height } = panel.getBoundingClientRect();
-    const maxLeft = Math.max(EDGE, window.innerWidth - width - EDGE);
-    const left = Math.min(
-      maxLeft,
-      Math.max(EDGE, anchor.alignEnd ? anchor.x - width : anchor.x),
-    );
-    const fitsBelow = anchor.y + height <= window.innerHeight - EDGE;
-    const top = fitsBelow
-      ? anchor.y
-      : Math.max(
-          EDGE,
-          Math.min(
-            (anchor.flipY ?? anchor.y) - height,
-            window.innerHeight - height - EDGE,
-          ),
-        );
-    setPosition({ left, top });
+    const place = () => {
+      const { width, height } = panel.getBoundingClientRect();
+      const maxLeft = Math.max(EDGE, window.innerWidth - width - EDGE);
+      const left = Math.min(
+        maxLeft,
+        Math.max(EDGE, anchor.alignEnd ? anchor.x - width : anchor.x),
+      );
+      const fitsBelow = anchor.y + height <= window.innerHeight - EDGE;
+      const top = fitsBelow
+        ? anchor.y
+        : Math.max(
+            EDGE,
+            Math.min(
+              (anchor.flipY ?? anchor.y) - height,
+              window.innerHeight - height - EDGE,
+            ),
+          );
+      setPosition({ left, top });
+    };
+    place();
+    // A different home's read receipt and plugin entries can arrive after open.
+    const observer = new ResizeObserver(place);
+    observer.observe(panel);
+    return () => observer.disconnect();
   }, [anchor]);
 
   useEffect(() => {

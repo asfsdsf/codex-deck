@@ -47,6 +47,7 @@ import {
 } from "../../web/components/session-page";
 import { AgentSessionComposer } from "../../web/components/session-composer";
 import { AgentsStore } from "./store";
+import { markAgentUnreviewed, useAgentReadState } from "./read-state";
 import { type ComposerCardHandle } from "../../web/components/composer-card";
 import {
   imageOf,
@@ -360,7 +361,7 @@ export function AgentWorkspace({
     const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
     return () => window.clearTimeout(timer);
   }, [notice]);
-  const unreviewed = snapshot.unreviewed;
+  const unreviewed = useAgentReadState().get(agentId);
   const items = useMemo(
     () =>
       sessions.map((item, index) =>
@@ -1014,10 +1015,11 @@ export function AgentWorkspace({
               onProjectFilterChange={setProjectFilter}
               onCopyText={copyText}
               onToggleReadReceipt={(sessionId, unread) => {
-                const target = sessions.find(
-                  (item) => item.sessionId === sessionId,
+                markAgentUnreviewed(
+                  agentId,
+                  [sessionKey(agentId, sessionId)],
+                  unread,
                 );
-                if (target) store.markUnreviewed([target.key], unread);
               }}
               copyIdLabel="Copy session ID"
               noMatchLabel="No sessions match"

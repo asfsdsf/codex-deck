@@ -7,6 +7,7 @@ import type {
 } from "@codex-deck/api";
 import { activityForHome } from "../../web/home-activity";
 import { getPathBaseName } from "../../web/path-utils";
+import type { PluginClientRegistry } from "../../web/plugin-host/registry";
 import { ValueStore } from "../../web/plugin-host/store";
 import { sessionKey } from "../agents/types";
 import type {
@@ -75,6 +76,13 @@ export function createRunningViews() {
   };
 }
 
+/** A plugin view can outlive the menu and still need its home's services. */
+export interface RunningPluginView {
+  key: string;
+  args?: string;
+  scope: { registry: PluginClientRegistry; release(): void };
+}
+
 /** Shared with the home picker and both docks, including a split right pane. */
 export interface RunningSessionsState {
   homes: readonly CodexHomeDescriptor[];
@@ -85,11 +93,12 @@ export interface RunningSessionsState {
   threadId: string | null;
   sessions: readonly SessionListItem[];
   connectionScope: string;
-  /** The app's Codex handlers belong exclusively to the selected home. */
-  codexActions?: SessionActions & {
+  /** Bind mutations to the row. Only the selected home has live request counts. */
+  codexActions?(row: SessionRow): SessionActions & {
     rename(id: string, name: string): Promise<boolean>;
-    pendingRequests: Readonly<Record<string, SessionPendingRequests>>;
   };
+  pendingRequests?: Readonly<Record<string, SessionPendingRequests>>;
+  openPluginView?(view: RunningPluginView): void;
   getRowExtensions?(threadId: string): SessionRowExtension[];
   views: ReturnType<typeof createRunningViews>;
   refresh(): void;

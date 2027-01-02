@@ -1260,9 +1260,13 @@ export async function interruptCodexThread(
 export async function setCodexThreadName(
   threadId: string,
   input: CodexThreadNameSetRequest,
+  homeId?: string,
 ): Promise<CodexThreadNameSetResponse> {
   return requestJson<CodexThreadNameSetResponse>(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/name`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/name`,
+      homeId,
+    ),
     {
       method: "POST",
       headers: {
@@ -1385,8 +1389,8 @@ export function retryDiffGuide(
   );
 }
 
-export function getDiffGuides(): Promise<DiffGuideSummary[]> {
-  return requestJson("/api/diff-guides");
+export function getDiffGuides(homeId?: string): Promise<DiffGuideSummary[]> {
+  return requestJson(pinCodexHomeToApiUrl("/api/diff-guides", homeId));
 }
 
 export function getDiffGuide(
@@ -1445,9 +1449,13 @@ export async function compactCodexThread(
 
 export async function archiveCodexThread(
   threadId: string,
+  homeId?: string,
 ): Promise<CodexThreadArchiveResponse> {
   return requestJson<CodexThreadArchiveResponse>(
-    `/api/codex/threads/${encodeURIComponent(threadId)}/archive`,
+    pinCodexHomeToApiUrl(
+      `/api/codex/threads/${encodeURIComponent(threadId)}/archive`,
+      homeId,
+    ),
     {
       method: "POST",
     },
@@ -1746,6 +1754,7 @@ export async function deleteSession(
   sessionId: string,
   clientId?: string,
   options: DeleteSessionOptions = {},
+  homeId?: string,
 ): Promise<DeleteSessionResponse> {
   const params = new URLSearchParams();
   if (clientId) params.set("clientId", clientId);
@@ -1754,7 +1763,10 @@ export async function deleteSession(
   }
   const query = params.size ? `?${params.toString()}` : "";
   return requestJson<DeleteSessionResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}${query}`,
+    pinCodexHomeToApiUrl(
+      `/api/sessions/${encodeURIComponent(sessionId)}${query}`,
+      homeId,
+    ),
     {
       method: "DELETE",
     },

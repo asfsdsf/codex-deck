@@ -43,6 +43,8 @@ import {
   createRunningViews,
   RUNNING_PANE,
   RunningSessionsContext,
+  type RunningPluginView,
+  type SessionRow as RunningSession,
 } from "../../builtin-plugins/running-sessions/sessions";
 import { PluginMount } from "../plugin-host/mount";
 import type { WorkspacePlugins } from "../components/workspace-plugins";
@@ -1594,9 +1596,10 @@ export default function CodexDeckApp() {
   const [sessionDeleteMode, setSessionDeleteMode] =
     useState<SessionDeleteMode>(null);
   const deletingSession = sessionDeleteMode !== null;
-  const [deleteSessionTargetId, setDeleteSessionTargetId] = useState<
-    string | null
-  >(null);
+  const [deleteSessionTarget, setDeleteSessionTarget] = useState<{
+    id: string;
+    otherHome?: { id: string; label: string; hasDiffGuide: boolean };
+  } | null>(null);
   const [workflowDeleteMode, setWorkflowDeleteMode] = useState<
     "workflow" | "workflow-and-sessions" | null
   >(null);
@@ -1882,7 +1885,6 @@ export default function CodexDeckApp() {
       })),
     [agentPaneSessionForOrigin, pluginCommands, pluginRegistry],
   );
-  const pluginViews = useViews(pluginRegistry);
   const registeredToggles = useSessionToggles(pluginRegistry);
   const sessionToggles = useMemo(
     () =>
@@ -1941,7 +1943,14 @@ export default function CodexDeckApp() {
   const [pluginDialog, setPluginDialog] = useState<{
     key: string;
     args?: string;
+    scope?: RunningPluginView["scope"];
   } | null>(null);
+  const dialogScope = pluginDialog?.scope;
+  const dialogRegistry = dialogScope?.registry ?? pluginRegistry;
+  const pluginViews = useViews(dialogRegistry);
+  const dialogContext =
+    dialogScope?.registry.context.getSnapshot() ?? deckContext;
+  useEffect(() => () => dialogScope?.release(), [dialogScope]);
   const closePluginDialog = useCallback(() => setPluginDialog(null), []);
   const pluginDialogEntry = pluginDialog
     ? pluginViews.find((view) => view.key === pluginDialog.key)
@@ -1957,13 +1966,19 @@ export default function CodexDeckApp() {
   useEffect(() => {
     // The view's plugin was disabled or unloaded.
     if (
-      !nonCodexOrigin &&
+      (!nonCodexOrigin || dialogScope) &&
       pluginDialog &&
       pluginSnapshotLoaded &&
       !pluginDialogEntry
     )
       setPluginDialog(null);
-  }, [pluginDialog, pluginDialogEntry, pluginSnapshotLoaded, nonCodexOrigin]);
+  }, [
+    pluginDialog,
+    pluginDialogEntry,
+    pluginSnapshotLoaded,
+    nonCodexOrigin,
+    dialogScope,
+  ]);
   const [nativeDialog, setNativeDialog] = useState<{
     kind: "mcp" | "voice-settings" | OrganizationDialogKind;
     model?: string | null;
@@ -2295,7 +2310,7 @@ export default function CodexDeckApp() {
     setCommandNotice(null);
     setThreadNameOverrides(EMPTY_SESSION_LOOKUP);
     setSessionDeleteMode(null);
-    setDeleteSessionTargetId(null);
+    setDeleteSessionTarget(null);
     setWorkflowDeleteMode(null);
     setDeleteWorkflowTargetId(null);
     setTerminalDeleteMode(null);
@@ -2857,8 +2872,10 @@ export default function CodexDeckApp() {
     setConnectionFailureNotice((current) =>
       current?.sessionId === normalizedSessionId ? null : current,
     );
-    setDeleteSessionTargetId((current) =>
-      current === normalizedSessionId ? null : current,
+    setDeleteSessionTarget((current) =>
+      !current?.otherHome && current?.id === normalizedSessionId
+        ? null
+        : current,
     );
     setSelectedSession((current) =>
       current === normalizedSessionId ? null : current,
@@ -3159,16 +3176,18 @@ export default function CodexDeckApp() {
     ? (sessionTerminalRolesById[selectedSession] ?? null)
     : null;
 
-  const deleteSessionTargetData = useMemo(() => {
-    if (!deleteSessionTargetId) {
-      return null;
-    }
-
+  const deleteSessionLabel = useMemo(() => {
+    if (!deleteSessionTarget) return "";
+    const { id, otherHome } = deleteSessionTarget;
     return (
-      sessionsWithThreadNames.find((s) => s.id === deleteSessionTargetId) ||
-      null
+      otherHome?.label ??
+      sessionsWithThreadNames.find((s) => s.id === id)?.display ??
+      id
     );
-  }, [sessionsWithThreadNames, deleteSessionTargetId]);
+  }, [sessionsWithThreadNames, deleteSessionTarget]);
+  const deleteSessionHasDiffGuide =
+    deleteSessionTarget?.otherHome?.hasDiffGuide ??
+    !!(deleteSessionTarget && diffGuidesBySession[deleteSessionTarget.id]);
 
   const deleteTerminalTargetData = useMemo(() => {
     if (!deleteTerminalTargetId) {
@@ -9096,8 +9115,12 @@ export default function CodexDeckApp() {
   );
 
   const handleRenameThread = useEventCallback(
-    async (threadId: string, rawName: string): Promise<boolean> => {
-      const sideThread = sideThreadsById[threadId];
+    async (
+      threadId: string,
+      rawName: string,
+      otherHomeId?: string,
+    ): Promise<boolean> => {
+      const sideThread = !otherHomeId && sideThreadsById[threadId];
       if (sideThread && !sideThread.attached) {
         setInteractionError("This side conversation cannot be renamed.");
         return false;
@@ -9109,10 +9132,19 @@ export default function CodexDeckApp() {
         return false;
       }
 
-      setRenamingSession(true);
-      setInteractionError(null);
+      const generation = codexHomeGenerationRef.current;
+      if (!otherHomeId) {
+        setRenamingSession(true);
+        setInteractionError(null);
+      }
       try {
-        await setCodexThreadName(threadId, { name });
+        await setCodexThreadName(threadId, { name }, otherHomeId);
+        if (generation !== codexHomeGenerationRef.current) return true;
+        if (otherHomeId) {
+          pluginRegistry?.toasts.push({ message: "Renamed session." });
+          refreshActivity();
+          return true;
+        }
         setThreadNameOverrides((current) => ({
           ...current,
           [threadId]: name,
@@ -9120,18 +9152,23 @@ export default function CodexDeckApp() {
         showCommandNoticeForDuration("Renamed session.");
         return true;
       } catch (error) {
-        setInteractionError(
-          error instanceof Error ? error.message : String(error),
-        );
+        if (generation !== codexHomeGenerationRef.current) return false;
+        if (otherHomeId)
+          pluginRegistry?.toasts.push({
+            tone: "error",
+            message: errorMessage(error),
+          });
+        else setInteractionError(errorMessage(error));
         return false;
       } finally {
-        setRenamingSession(false);
+        if (!otherHomeId && generation === codexHomeGenerationRef.current)
+          setRenamingSession(false);
       }
     },
   );
 
   const handleArchiveThread = useCallback(
-    async (threadId: string): Promise<boolean> => {
+    async (threadId: string, otherHomeId?: string): Promise<boolean> => {
       const normalizedThreadId = threadId.trim();
       if (!normalizedThreadId) {
         setInteractionError("Select a session before using /archive.");
@@ -9148,10 +9185,16 @@ export default function CodexDeckApp() {
         return true;
       }
 
-      setInteractionError(null);
-
+      if (!otherHomeId) setInteractionError(null);
+      const generation = codexHomeGenerationRef.current;
       try {
-        await archiveCodexThread(normalizedThreadId);
+        await archiveCodexThread(normalizedThreadId, otherHomeId);
+        if (generation !== codexHomeGenerationRef.current) return true;
+        refreshActivity();
+        if (otherHomeId) {
+          pluginRegistry?.toasts.push({ message: "Archived session." });
+          return true;
+        }
 
         if (
           workflowComposerSessionId === normalizedThreadId &&
@@ -9182,13 +9225,19 @@ export default function CodexDeckApp() {
         showCommandNoticeForDuration("Archived session.");
         return true;
       } catch (error) {
-        setInteractionError(
-          error instanceof Error ? error.message : String(error),
-        );
+        if (generation !== codexHomeGenerationRef.current) return false;
+        if (otherHomeId)
+          pluginRegistry?.toasts.push({
+            tone: "error",
+            message: errorMessage(error),
+          });
+        else setInteractionError(errorMessage(error));
         return false;
       }
     },
     [
+      pluginRegistry,
+      refreshActivity,
       workflowComposerSessionId,
       selectedWorkflowKey,
       selectedTerminalData,
@@ -11885,10 +11934,41 @@ export default function CodexDeckApp() {
     [selectedSession, syncSessionWaitState],
   );
 
-  const handleRequestDeleteSession = useCallback((sessionId: string) => {
-    setDeleteSessionTargetId(sessionId);
-    setInteractionError(null);
-  }, []);
+  // A delayed lookup of another home's diff guide must never replace a
+  // newer confirmation, particularly when both homes hold the same ID.
+  const deleteLookup = useRef(0);
+  const handleRequestDeleteSession = useEventCallback(
+    async (id: string, other?: RunningSession) => {
+      const request = ++deleteLookup.current;
+      if (!other) {
+        setDeleteSessionTarget({ id });
+        setInteractionError(null);
+        return;
+      }
+      const generation = codexHomeGenerationRef.current;
+      const current = () =>
+        request === deleteLookup.current &&
+        generation === codexHomeGenerationRef.current;
+      try {
+        const guides = await getDiffGuides(other.home.id);
+        if (!current()) return;
+        setDeleteSessionTarget({
+          id,
+          otherHome: {
+            id: other.home.id,
+            label: other.home.label + " · " + other.title,
+            hasDiffGuide: guides.some((guide) => guide.sessionId === id),
+          },
+        });
+      } catch (error) {
+        if (current())
+          pluginRegistry?.toasts.push({
+            tone: "error",
+            message: errorMessage(error),
+          });
+      }
+    },
+  );
 
   const handleRequestDeleteTerminal = useCallback((terminalId: string) => {
     setDeleteTerminalTargetId(terminalId);
@@ -11916,45 +11996,52 @@ export default function CodexDeckApp() {
   ]);
 
   const handleConfirmDeleteSession = async (deleteDiffGuide = true) => {
-    if (!deleteSessionTargetId || deletingSession) {
-      return;
-    }
-
-    const sessionId = deleteSessionTargetId;
-    const hasDiffGuide = !!diffGuidesBySession[sessionId];
+    if (!deleteSessionTarget || deletingSession) return;
+    const { id: sessionId, otherHome } = deleteSessionTarget;
+    const hasDiffGuide = deleteSessionHasDiffGuide;
     const generation = codexHomeGenerationRef.current;
     setSessionDeleteMode(
       hasDiffGuide && deleteDiffGuide ? "session-and-diff-guide" : "session",
     );
-    setInteractionError(null);
+    if (!otherHome) setInteractionError(null);
 
     try {
-      const response = await deleteSessionRequest(sessionId, pageClientId, {
-        deleteDiffGuide,
-      });
+      const response = await deleteSessionRequest(
+        sessionId,
+        pageClientId,
+        { deleteDiffGuide },
+        otherHome?.id,
+      );
       if (codexHomeGenerationRef.current !== generation) return;
-      removeSessionFromLocalState(response.sessionId);
-      if (deleteDiffGuide) {
+      if (!otherHome) removeSessionFromLocalState(response.sessionId);
+      if (!otherHome && deleteDiffGuide) {
         setDiffGuidesBySession((current) => {
           const next = { ...current };
           delete next[response.sessionId];
           return next;
         });
       }
-      setDeleteSessionTargetId(null);
-      showCommandNoticeForDuration(
-        hasDiffGuide
-          ? deleteDiffGuide
-            ? "Deleted session and diff guide files."
-            : "Deleted session; kept diff guide files."
-          : "Deleted session.",
-      );
+      setDeleteSessionTarget(null);
+      refreshActivity();
+      const message = hasDiffGuide
+        ? deleteDiffGuide
+          ? "Deleted session and diff guide files."
+          : "Deleted session; kept diff guide files."
+        : "Deleted session.";
+      if (otherHome) pluginRegistry?.toasts.push({ message });
+      else showCommandNoticeForDuration(message);
     } catch (error) {
       if (codexHomeGenerationRef.current !== generation) return;
-      const message = error instanceof Error ? error.message : String(error);
-      if (isSessionUnavailableMessage(message)) {
-        notifyDeletedSessionAndCleanup(deleteSessionTargetId);
-        setDeleteSessionTargetId(null);
+      const message = errorMessage(error);
+      if (otherHome) {
+        pluginRegistry?.toasts.push({ tone: "error", message });
+        if (isSessionUnavailableMessage(message)) {
+          setDeleteSessionTarget(null);
+          refreshActivity();
+        }
+      } else if (isSessionUnavailableMessage(message)) {
+        notifyDeletedSessionAndCleanup(sessionId);
+        setDeleteSessionTarget(null);
       } else {
         setInteractionError(message);
       }
@@ -12125,15 +12212,20 @@ export default function CodexDeckApp() {
     () => ({
       views: runningViews,
       connectionScope: configScopeKey,
-      codexActions: nonCodexOrigin
-        ? undefined
-        : {
-            onToggleReadReceipt: handleToggleReadReceipt,
-            onRequestDeleteSession: handleRequestDeleteSession,
-            onArchiveSession: (id: string) => void handleArchiveThread(id),
-            rename: handleRenameThread,
-            pendingRequests: pendingRequestCounts,
-          },
+      openPluginView: setPluginDialog,
+      pendingRequests: pendingRequestCounts,
+      codexActions: (row: RunningSession) => {
+        const other = row.home.id === selectedCodexHomeId ? undefined : row;
+        return {
+          onArchiveSession: (id: string) =>
+            void handleArchiveThread(id, other?.home.id),
+          onToggleReadReceipt: other ? undefined : handleToggleReadReceipt,
+          onRequestDeleteSession: (id: string) =>
+            void handleRequestDeleteSession(id, other),
+          rename: (id: string, name: string) =>
+            handleRenameThread(id, name, other?.home.id),
+        };
+      },
       getRowExtensions: sessionToggles.length
         ? getSessionRowExtensions
         : undefined,
@@ -12151,7 +12243,6 @@ export default function CodexDeckApp() {
     [
       runningViews,
       configScopeKey,
-      nonCodexOrigin,
       handleToggleReadReceipt,
       handleRequestDeleteSession,
       handleArchiveThread,
@@ -13550,20 +13641,6 @@ export default function CodexDeckApp() {
           />
         )}
 
-        {deleteSessionTargetId && (
-          <SessionDeleteDialog
-            sessionLabel={
-              deleteSessionTargetData?.display ?? deleteSessionTargetId
-            }
-            hasDiffGuide={!!diffGuidesBySession[deleteSessionTargetId]}
-            deleteMode={sessionDeleteMode}
-            onCancel={() => setDeleteSessionTargetId(null)}
-            onConfirm={(deleteDiffGuide) => {
-              void handleConfirmDeleteSession(deleteDiffGuide);
-            }}
-          />
-        )}
-
         {rewindTarget && (
           <ConversationRewindDialog
             key={`${rewindTarget.sessionId}:${rewindTarget.turnId}`}
@@ -14262,6 +14339,7 @@ export default function CodexDeckApp() {
             title={pluginDialogEntry?.title ?? "Plugins"}
             onClose={closePluginDialog}
             headerAction={
+              !dialogScope &&
               pluginDialogEntry &&
               pluginDialogEntry.key !== PLUGIN_MANAGER_VIEW_KEY ? (
                 <AiButton
@@ -14282,23 +14360,25 @@ export default function CodexDeckApp() {
               ) : null
             }
           >
-            {nonCodexOrigin ? (
+            {nonCodexOrigin && !dialogScope ? (
               <Suspense fallback={<p role="status">Loading plugins...</p>}>
                 <DeckPluginsDirectory homeId={MAIN_CODEX_HOME_ID} />
               </Suspense>
-            ) : pluginDialogEntry && deckContext ? (
-              <PluginMount
-                key={`${selectedCodexHomeId}:${pluginDialogEntry.key}`}
-                piece={pluginDialogEntry.component}
-                props={{
-                  context: deckContext,
-                  args: pluginDialog.args,
-                  active: true,
-                  close: closePluginDialog,
-                }}
-                isolation={pluginDialogEntry.isolation}
-                pluginId={pluginDialogEntry.pluginId}
-              />
+            ) : pluginDialogEntry && dialogContext ? (
+              <PluginRegistryProvider registry={dialogRegistry}>
+                <PluginMount
+                  key={`${dialogContext.origin}:${pluginDialogEntry.key}`}
+                  piece={pluginDialogEntry.component}
+                  props={{
+                    context: dialogContext,
+                    args: pluginDialog.args,
+                    active: true,
+                    close: closePluginDialog,
+                  }}
+                  isolation={pluginDialogEntry.isolation}
+                  pluginId={pluginDialogEntry.pluginId}
+                />
+              </PluginRegistryProvider>
             ) : (
               <p role="status" className="text-sm text-zinc-400">
                 Loading plugins...
@@ -14318,6 +14398,18 @@ export default function CodexDeckApp() {
             refreshHomes={refreshOrigins}
           />
         )}
+        {deleteSessionTarget && (
+          <SessionDeleteDialog
+            sessionLabel={deleteSessionLabel}
+            hasDiffGuide={deleteSessionHasDiffGuide}
+            deleteMode={sessionDeleteMode}
+            onCancel={() => setDeleteSessionTarget(null)}
+            onConfirm={(deleteDiffGuide) => {
+              void handleConfirmDeleteSession(deleteDiffGuide);
+            }}
+          />
+        )}
+
         <PluginToastHost />
         {!nonCodexOrigin && (
           <>

@@ -11,6 +11,7 @@ import type {
   ThreadReadStatesSnapshot,
   ThreadReadStateUpdateResult,
 } from "@codex-deck/api";
+import { pinCodexHomeToApiUrl } from "./codex-home-scope";
 import { requestCodexSnapshot, requestJson } from "./transport";
 
 // Browser calls for upstream organization/remote APIs. These go through the
@@ -23,17 +24,22 @@ const post = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export function getThreadReadStates(): Promise<ThreadReadStatesSnapshot> {
-  return requestCodexSnapshot("/api/codex/read-states");
+export function getThreadReadStates(
+  homeId?: string,
+): Promise<ThreadReadStatesSnapshot> {
+  return requestCodexSnapshot(
+    pinCodexHomeToApiUrl("/api/codex/read-states", homeId),
+  );
 }
 
 export function updateThreadReadState(
   threadId: string,
   operation: ThreadReadStateOperation,
   expectedRevision: string,
+  homeId?: string,
 ): Promise<ThreadReadStateUpdateResult> {
   return requestJson(
-    `${threadPath(threadId)}/read-state`,
+    pinCodexHomeToApiUrl(`${threadPath(threadId)}/read-state`, homeId),
     post({ operation, expectedRevision }),
   );
 }

@@ -1151,6 +1151,9 @@ export class CodexAppServerClient {
   >();
   /** Sessions this app-server holds (see `CodexHeldThread`). */
   private readonly heldThreads = new Map<string, "idle" | "active" | "error">();
+  // Other homes only see the activity feed, not the selected home's thread
+  // summaries. Keep known names while held, without reading any extra threads.
+  private readonly heldThreadNames = new Map<string, string>();
   /** Held sessions asked to stop that have not unloaded yet. */
   private readonly releasingThreadIds = new Set<string>();
   /**
@@ -2958,6 +2961,7 @@ export class CodexAppServerClient {
       await this.resumeThread(normalizedThreadId);
       await this.request("thread/name/set", payload);
     }
+    this.noteHeldThreadName(normalizedThreadId, normalizedName);
   }
 
   public async forkThread(
@@ -3605,6 +3609,20 @@ export class CodexAppServerClient {
     }));
   }
 
+  private noteHeldThreadName(id: string, value: unknown): void {
+    if (!this.heldThreads.has(id) || value === undefined) return;
+    const name = asTrimmedString(value);
+    if (name === (this.heldThreadNames.get(id) ?? null)) return;
+    if (name) this.heldThreadNames.set(id, name);
+    else this.heldThreadNames.delete(id);
+    this.onHomeActivityChanged?.();
+  }
+
+  private heldSessionDetails(id: string) {
+    const details = cachedSessionDetails(id);
+    return { ...details, title: this.heldThreadNames.get(id) ?? details.title };
+  }
+
   /** A read of in-memory state only, even for a home that has never run Codex. */
   public homeActivity(includeOpen = false): HomeActivity {
     const waiting = new Set(
@@ -3613,7 +3631,7 @@ export class CodexAppServerClient {
     const running: string[] = [];
     const openDetails: HomeActivity["openDetails"] = includeOpen
       ? [...waiting].map((id) => ({
-          ...cachedSessionDetails(id),
+          ...this.heldSessionDetails(id),
           status: "waiting",
         }))
       : undefined;
@@ -3631,7 +3649,10 @@ export class CodexAppServerClient {
             : "idle";
       if (state === "running") running.push(threadId);
       if (state === "idle") idle++;
-      openDetails?.push({ ...cachedSessionDetails(threadId), status: state });
+      openDetails?.push({
+        ...this.heldSessionDetails(threadId),
+        status: state,
+      });
     }
     return {
       open,
@@ -3662,6 +3683,7 @@ export class CodexAppServerClient {
       for (const threadId of [...this.heldThreads.keys()]) {
         if (loaded.has(threadId)) continue;
         this.heldThreads.delete(threadId);
+        this.heldThreadNames.delete(threadId);
         this.releasingThreadIds.delete(threadId);
         changed = true;
       }
@@ -3920,6 +3942,7 @@ export class CodexAppServerClient {
   }
 
   private dropHeldThread(threadId: string): void {
+    this.heldThreadNames.delete(threadId);
     const released = this.releasingThreadIds.delete(threadId);
     if (!this.heldThreads.delete(threadId) && !released) {
       return;
@@ -3933,6 +3956,7 @@ export class CodexAppServerClient {
       return;
     }
     this.heldThreads.clear();
+    this.heldThreadNames.clear();
     this.releasingThreadIds.clear();
     this.notifyHeldThreadsChanged();
   }
@@ -6214,8 +6238,9 @@ export class CodexAppServerClient {
       method === "thread/fork"
     ) {
       // These responses carry the thread's permission settings.
+      const thread = asRecord(asRecord(result)?.thread);
       const threadId =
-        asTrimmedString(asRecord(asRecord(result)?.thread)?.id) ??
+        asTrimmedString(thread?.id) ??
         (method === "thread/resume"
           ? asTrimmedString(asRecord(params)?.threadId)
           : null);
@@ -6224,9 +6249,10 @@ export class CodexAppServerClient {
         this.clearHeldElsewhere(threadId);
         this.noteHeldThread(
           threadId,
-          toThreadRuntimeStatus(asRecord(asRecord(result)?.thread)?.status),
+          toThreadRuntimeStatus(thread?.status),
           true,
         );
+        this.noteHeldThreadName(threadId, thread?.name);
       }
     }
     return result;
@@ -6482,6 +6508,11 @@ export class CodexAppServerClient {
       return;
     }
 
+    if (method === "thread/name/updated") {
+      const record = asRecord(params);
+      const id = asTrimmedString(record?.threadId);
+      if (id) this.noteHeldThreadName(id, record?.threadName);
+    }
     if (
       [
         "thread/deleted",

@@ -5,7 +5,6 @@ import {
   SESSION_GROUP_INITIAL_LIMIT,
   type SessionRowState,
   type SessionListGroup,
-  type SessionListKind,
 } from "../../web/session-list-model";
 import type { SessionListItem, SessionStatusOrigin } from "../sessions/types";
 import {
@@ -20,11 +19,12 @@ function describeRow(
   row: OpenRow,
   view: SessionView,
   state: RunningSessionsState,
+  agentUnread?: (agentId: string) => ReadonlySet<string>,
 ) {
   const { home, status, id, cwd } = row;
   const local = state.homeId === home.id;
   const actions =
-    local && !home.kind && home.available ? state.codexActions : undefined;
+    !home.kind && home.available ? state.codexActions?.(row) : undefined;
   const origin: SessionStatusOrigin | undefined =
     home.kind === "llm"
       ? undefined
@@ -61,7 +61,12 @@ function describeRow(
       ...(home.unavailableReason ? [home.unavailableReason] : []),
     ],
   };
-  const pending = actions?.pendingRequests[id];
+  if (origin?.kind === "agent") {
+    const unread = agentUnread?.(origin.agentId).has(row.threadId);
+    session.readReceipt = unread ? "unread" : "read";
+    if (unread) session.status = "unreviewed";
+  }
+  const pending = local && !home.kind ? state.pendingRequests?.[id] : undefined;
   const rowState: SessionRowState =
     status === "waiting"
       ? pending?.approvals || pending?.questions
@@ -104,7 +109,8 @@ export function buildRunningGroups(
   view: SessionView,
   groups: ReadonlyMap<string, OpenRow[]>,
   projects: ReadonlyMap<string, string>,
-  idsFor: (kind: SessionListKind, homeId: string) => readonly string[],
+  pinnedKeys: ReadonlySet<string>,
+  agentUnread?: (agentId: string) => ReadonlySet<string>,
 ) {
   const folds = view.query.trim() ? "collapsedResults" : "collapsed";
   // Keep handlers and previews tied to the full home/session pair. Only the
@@ -127,12 +133,12 @@ export function buildRunningGroups(
       unread: 0,
     };
     const rows = items.map((item): ListRow => {
-      const data = describeRow(item, view, state);
+      const data = describeRow(item, view, state, agentUnread);
       const kind = data.state.kind;
       if (kind !== "idle" && kind !== "draft") aggregate[kind]++;
       return {
         ...data,
-        pinned: idsFor(data.kind, item.home.id).includes(item.id),
+        pinned: pinnedKeys.has(item.key),
       };
     });
     rows.sort(
@@ -149,7 +155,7 @@ export function buildRunningGroups(
       sessions: rows.map((item) => item.session),
     };
     const localProject =
-      !!group.project && rows.every((item) => !!item.actions);
+      !!group.project && rows.every((item) => item.local && !!item.actions);
     const limit = view.limits.get(key) ?? SESSION_GROUP_INITIAL_LIMIT;
     const limitGroup =
       Boolean(group.project) && view.show === "open" && !view.query.trim();
